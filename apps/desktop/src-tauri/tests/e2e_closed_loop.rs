@@ -40,11 +40,16 @@ fn el(t0: Instant) -> u64 {
 }
 
 /// 后台持续送 100ms“人声”；采样率/声道可在运行中切换（模拟蓝牙 A2DP↔HFP）。
+/// 每次送帧的名义时长（毫秒）：`Talker` 每轮送 100 ms 的声音。
+const CHUNK_MS: u64 = 100;
+
 struct Talker {
     stop: Arc<AtomicBool>,
     rate: Arc<AtomicU32>,
     channels: Arc<AtomicU32>,
     pushed: Arc<AtomicU64>,
+    /// 每一轮送帧的墙钟时刻（无论 `push_frame` 是否收下）：本次送入的声音时长 = 落在期望区间内的轮数 × `CHUNK_MS`。
+    attempts: Arc<Mutex<Vec<Instant>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -54,12 +59,14 @@ impl Talker {
         let rate_a = Arc::new(AtomicU32::new(rate));
         let ch_a = Arc::new(AtomicU32::new(channels));
         let pushed = Arc::new(AtomicU64::new(0));
-        let (s, ra, ca, pu, mic) = (
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let (s, ra, ca, pu, mic, att) = (
             stop.clone(),
             rate_a.clone(),
             ch_a.clone(),
             pushed.clone(),
             r.mock.mic.clone(),
+            attempts.clone(),
         );
         // E-19：送帧必须用**独立线程 + std 睡眠**，不能用 tokio 定时器——被测管线的任务与定时器
         // 在同一个 runtime 里，满载时 tokio 定时器会被拖到接近一整块（实测 98 ms），
@@ -78,6 +85,7 @@ impl Talker {
                         v.push(x);
                     }
                 }
+                att.lock().unwrap().push(std::time::Instant::now());
                 if mic.push_frame(AudioFrame {
                     samples: v.into(),
                     sample_rate: rt,
@@ -95,6 +103,7 @@ impl Talker {
             rate: rate_a,
             channels: ch_a,
             pushed,
+            attempts,
             task,
         }
     }
@@ -102,11 +111,13 @@ impl Talker {
         self.rate.store(rate, Ordering::SeqCst);
         self.channels.store(ch, Ordering::SeqCst);
     }
-    async fn stop(self) -> u64 {
+    /// 返回（被麦克风收下的帧数，每轮送帧的墙钟时刻）。
+    async fn stop(self) -> (u64, Vec<Instant>) {
         self.stop.store(true, Ordering::SeqCst);
         // 允许丢弃：等待后台任务/线程结束，结果不参与断言
         let _ = self.task.await;
-        self.pushed.load(Ordering::SeqCst)
+        let at = self.attempts.lock().unwrap().clone();
+        (self.pushed.load(Ordering::SeqCst), at)
     }
 }
 
@@ -165,12 +176,30 @@ async fn finish(
     sampler: Sampler,
     spans: &[Span],
 ) -> Outcome {
-    let frames = talker.stop().await;
+    let (frames, attempts) = talker.stop().await;
     let log = sampler.finish().await;
     let total = el(t0);
     let sub_block_gaps = r.writer.sub_block_gaps(t0);
     let ranges: Vec<(u64, u64)> = spans.iter().map(|s| (s.start_ms, s.end_ms)).collect();
     let write_stalls = r.writer.write_stalls_in(t0, &ranges);
+    // 写入比例的分母 = 期望区间内**实际送入**虚拟麦链路的声音时长（送帧轮数 × 100 ms），不是墙钟时长。
+    // 送帧线程在共享 runner 上会整体迟到（实测每轮多出约 90 ms），墙钟分母会把“送晚了”误判成“没写进去”；
+    // 而管线真正丢数据（写掉一半、整段不写）仍会使写入/送入比例明显低于 0.8，照样判红。
+    let delivered_ms = attempts
+        .iter()
+        .filter(|at| {
+            let ms = at.saturating_duration_since(t0).as_millis() as u64;
+            spans.iter().any(|s| ms >= s.start_ms && ms < s.end_ms)
+        })
+        .count() as u64
+        * CHUNK_MS;
+    let written_ms = r.writer.written_ms_in(t0, &ranges);
+    let written_vs_input = if delivered_ms == 0 {
+        1.0
+    } else {
+        (written_ms as f32 / delivered_ms as f32).min(1.0)
+    };
+    let written_vs_wall = r.writer.written_ratio(t0, &ranges);
     let tl = r.writer.timeline(t0, total);
     let a = analyze(&tl, 24_000);
     let in_spans = |ms: u64| spans.iter().any(|s| ms >= s.start_ms && ms < s.end_ms);
@@ -196,14 +225,19 @@ async fn finish(
         mic_frames: Some(frames),
         passing_ratio: Some(passing as f32 / inside.max(1) as f32),
         blocked_by: blocked.into_iter().max_by_key(|(_, n)| *n).map(|(k, _)| k),
-        written_ratio: Some(r.writer.written_ratio(t0, &ranges)),
+        written_ratio: Some(written_vs_input),
         tone_fraction: Some(tone_fraction(&tl, 24_000, TONE_HZ, spans)),
     };
     let stages = diagnose(&facts, &a, spans);
     let failed = first_failed(&stages).map(|s| s.name);
     eprintln!(
-        "[closed-loop] {name}: 出错环节={failed:?} peak={:.1}dBFS 亚块空档={:?} 写端断流={:?}",
-        a.peak_dbfs, sub_block_gaps, write_stalls
+        "[closed-loop] {name}: 出错环节={failed:?} peak={:.1}dBFS 亚块空档={:?} 写端断流={:?} \
+         写入/送入={:.0}%（送入 {delivered_ms} ms，写入 {written_ms} ms；参考墙钟比 {:.0}%）",
+        a.peak_dbfs,
+        sub_block_gaps,
+        write_stalls,
+        written_vs_input * 100.0,
+        written_vs_wall * 100.0
     );
     for s in &stages {
         eprintln!("    {:?} {} — {}", s.level, s.name, s.detail);
