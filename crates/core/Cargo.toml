@@ -8,7 +8,7 @@ rust-version.workspace = true
 description = "业务内核：状态机、会话编排、上下文、热词、配置、事件总线。只依赖 trait，不依赖具体平台与模型实现。"
 
 [dependencies]
-jsonschema = { version = "0.60.2", default-features = false }
+jsonschema = { version = "0.61.2", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 regex = { version = "1.13.1", default-features = false, features = ["std", "perf"] }
