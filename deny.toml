@@ -1,5 +1,15 @@
+# The app ships for macOS only. Platform-specific crates for other OSes (for example the Linux zbus/zvariant
+# stack pulled in by Tauri) are never compiled, so they are not part of what we audit.
+[graph]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+
 [advisories]
 version = 2
+ignore = [
+    # paste is a compile-time proc-macro (no runtime code) pulled in by specta, which tauri-specta pins.
+    # Locked dependency (AGENTS: do not upgrade the Tauri stack ad hoc). Re-check on the next Tauri/specta bump.
+    { id = "RUSTSEC-2024-0436", reason = "unmaintained proc-macro only; reachable solely through the locked specta/tauri-specta stack" },
+]
 
 [licenses]
 version = 2
