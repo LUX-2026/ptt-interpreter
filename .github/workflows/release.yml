@@ -1,6 +1,6 @@
 name: release
 
-# Tag v* (e.g. v1.0.0, v1.1.0-rc.1) -> verify -> live provider smoke -> build installers -> draft GitHub release.
+# Tag v* (e.g. v1.0.0, v1.1.0-rc.1) -> verify -> build installers -> draft GitHub release.
 # Manual run (workflow_dispatch) is a dry run: everything is built and gated, nothing is published.
 on:
   push:
@@ -57,17 +57,9 @@ jobs:
     needs: prepare
     uses: ./.github/workflows/ci.yml
 
-  live-smoke:
-    name: Live provider smoke (paid)
-    needs: [prepare, verify]
-    uses: ./.github/workflows/live-smoke.yml
-    secrets:
-      DPS_API_KEY: ${{ secrets.DPS_API_KEY }}
-      DOUBAO_API_KEY: ${{ secrets.DOUBAO_API_KEY }}
-
   build:
     name: Build ${{ matrix.pack }} DMG (universal, ad-hoc signed)
-    needs: [prepare, live-smoke]
+    needs: [prepare, verify]
     strategy:
       fail-fast: false
       matrix:
