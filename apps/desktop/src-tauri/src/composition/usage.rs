@@ -33,8 +33,7 @@ fn task_of(t: Task) -> UsageTask {
 
 /// 本地时区相对 UTC 的偏移（分钟）。
 pub fn local_tz_offset_min() -> i32 {
-    use chrono::Offset;
-    chrono::Local::now().offset().fix().local_minus_utc() / 60
+    jiff::Zoned::now().offset().seconds() / 60
 }
 
 /// `UsageSink` 的 Store 适配：每次调用写一行 `usage`（失败只丢这一行，不影响翻译）。

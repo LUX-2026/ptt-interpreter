@@ -534,8 +534,8 @@ pub fn collect_blocking<R: tauri::Runtime>(
     let cfg = svc.config.get();
     let p = crate::platform::services();
     let inventory = crate::platform::audio_inventory();
-    let now = chrono::Local::now();
-    let now_ms = now.timestamp_millis();
+    let now = jiff::Zoned::now();
+    let now_ms = now.timestamp().as_millisecond();
 
     let (models_ok, models_finding, models_sec) = model_findings_and_section(state);
     let inputs = preflight::collect(
@@ -613,7 +613,7 @@ pub fn collect_blocking<R: tauri::Runtime>(
         errors_section(state),
     ];
     Ok(Collected {
-        generated_at: now.format("%Y-%m-%d %H:%M:%S %:z").to_string(),
+        generated_at: now.strftime("%Y-%m-%d %H:%M:%S %:z").to_string(),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         findings,
         sections,
@@ -673,7 +673,7 @@ pub async fn export_diagnostics(
     let downloads = app.path().download_dir().ok();
     let c = collect(app, state.inner().clone()).await?;
     let pkg = assemble(c);
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let stamp = jiff::Zoned::now().strftime("%Y%m%d-%H%M%S").to_string();
     let (dir, fallback) = pick_export_dir(downloads, &data_dir);
     let version = env!("CARGO_PKG_VERSION");
     // 下载夹写失败（权限被拒等）再回落一次到数据目录，不让导出白费。

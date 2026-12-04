@@ -4262,10 +4262,10 @@ dependencies = [
 name = "ptt-app"
 version = "1.0.0"
 dependencies = [
- "chrono",
  "fastrand",
  "getrandom 0.2.17",
  "hound",
+ "jiff",
  "ptt-asr",
  "ptt-audio",
  "ptt-capability",
