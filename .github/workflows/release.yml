@@ -1,19 +1,23 @@
 name: release
 
 # Tag v* (e.g. v1.0.0, v1.1.0-rc.1) -> verify -> build installers -> draft GitHub release.
-# Manual run (workflow_dispatch) is a dry run: everything is built and gated, nothing is published.
+# Manual run (workflow_dispatch) and the weekly schedule are dry runs: everything is built and gated,
+# nothing is published. Only tag pushes can publish (`publish` is gated to github.event_name == 'push').
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       version:
-        description: "Version without the leading v (dry run: builds, does not publish)"
-        required: true
+        description: "Version without the leading v (leave empty to use apps/desktop/src-tauri/tauri.conf.json)"
+        required: false
       full:
         description: "Also build the full package (bundles models; slow, large)"
         type: boolean
         default: false
+  schedule:
+    # Weekly dry run: Monday 05:23 UTC. Builds lite + full and never publishes.
+    - cron: "23 5 * * 1"
 
 permissions:
   contents: read
@@ -39,12 +43,26 @@ jobs:
           INPUT_VERSION: ${{ github.event.inputs.version }}
           INPUT_FULL: ${{ github.event.inputs.full }}
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; else version="$INPUT_VERSION"; fi
+          version_source="input"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$INPUT_VERSION"
+            # Scheduled or keyless manual run: use the version the repo builds.
+            if [[ -z "$version" ]]; then
+              version="$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)"
+              version_source="tauri.conf.json"
+            fi
+          fi
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then echo "not a semantic version: $version" >&2; exit 1; fi
+          echo "version $version (source: $version_source)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [[ "$version" == *-* ]]; then echo "prerelease=true" >> "$GITHUB_OUTPUT"; else echo "prerelease=false" >> "$GITHUB_OUTPUT"; fi
-          # lite always; full for stable tags or when asked in a manual run
-          if [[ "$GITHUB_EVENT_NAME" == push && "$version" != *-* ]] || [[ "$INPUT_FULL" == true ]]; then
+          # lite always; full for stable tags, scheduled/keyless dry runs, or when asked in a manual run
+          if [[ "$GITHUB_EVENT_NAME" == push && "$version" != *-* ]] \
+            || [[ "$INPUT_FULL" == true ]] \
+            || [[ "$GITHUB_EVENT_NAME" == schedule ]] \
+            || [[ "$version_source" == "tauri.conf.json" ]]; then
             echo 'packs=["lite","full"]' >> "$GITHUB_OUTPUT"
           else
             echo 'packs=["lite"]' >> "$GITHUB_OUTPUT"
