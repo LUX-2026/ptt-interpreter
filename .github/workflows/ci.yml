@@ -172,4 +172,11 @@ jobs:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "results: $RESULTS"
-          case " $RESULTS " in *" failure "*|*" cancelled "*) exit 1;; esac
+          # Allow only success/skipped. A blacklist missed `abandoned`, which GitHub reports for a
+          # job whose macOS runner is reclaimed while queued: `CI OK` went green over two dead jobs.
+          for r in $RESULTS; do
+            case "$r" in
+              success|skipped) ;;
+              *) echo "needed job did not pass: $r" >&2; exit 1 ;;
+            esac
+          done
