@@ -25,7 +25,7 @@ device = [
 # 本地离线转写（与 scripts/py/transcribe_ref.py 同模型）；L1 不需要。
 asr = [
   "sherpa-onnx>=1.13,<2",                  # Apache-2.0，项目已采纳（语音模型运行时）
-  "sherpa-onnx-core>=1.13,<2",             # Apache-2.0，提供 libonnxruntime（wheel 不自带，缺它 import 会失败）
+  "sherpa-onnx-core>=1.13,<3",             # Apache-2.0，提供 libonnxruntime（wheel 不自带，缺它 import 会失败）
 ]
 
 [tool.uv]
