@@ -31,10 +31,17 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          # The macOS Rust job is expensive: always run it outside PRs, and on PRs only when Rust-relevant paths changed.
+          # The macOS Rust jobs are expensive: always run them outside PRs. On PRs, skip them only when EVERY changed
+          # file is on the docs-only list below; any other path (including new ones) runs them, so a path missing from
+          # a list can only cost an extra run, never a skipped check.
+          #   docs/design/ is NOT on the list: scripts/check-config-truth.sh reads it. spec/ and the frontend are read
+          #   by the Rust build too (include_str!), so they are not on it either.
           if [ "$EVENT" != "pull_request" ]; then echo "rust=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          CHANGED="$(git diff --name-only "$BASE_SHA" HEAD)"
-          if grep -qE '^(crates/|apps/desktop/src-tauri/|spec/|migrations/|scripts/|Cargo\.|rust-toolchain|deny\.toml|clippy\.toml|rustfmt\.toml|\.github/workflows/ci\.yml|\.github/actions/)' <<< "$CHANGED"; then
+          CHANGED="$(git diff --name-only --no-renames "$BASE_SHA" HEAD)"
+          DOCS_ONLY='^(docs/(images/|plans/|product/|pitfalls\.md|manifest\.json|architecture\.md|constraints\.md)|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE|CODEOWNERS|dependabot\.yml)|[A-Za-z0-9_.-]+\.md$|LICENSE$|NOTICE$)'
+          echo "changed files:"; echo "$CHANGED"
+          OTHER="$(grep -vE "$DOCS_ONLY" <<< "$CHANGED" || true)"
+          if [ -z "$CHANGED" ] || [ -n "$OTHER" ]; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else
             echo "rust=false" >> "$GITHUB_OUTPUT"
