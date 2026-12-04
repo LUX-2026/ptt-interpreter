@@ -56,13 +56,16 @@ jobs:
         id: route
         env:
           TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
         run: |
           dow=$(date -u +%u); hour=$((10#$(date -u +%H)))
           peak=false
           if [ "$dow" -le 5 ] && { { [ "$hour" -ge 1 ] && [ "$hour" -lt 4 ]; } || { [ "$hour" -ge 6 ] && [ "$hour" -lt 10 ]; }; }; then
             peak=true
           fi
-          if [ -n "$TRIAGE_MODEL" ]; then
+          if [ -n "$LLM_MODEL" ]; then
+            model="llm/$LLM_MODEL"
+          elif [ -n "$TRIAGE_MODEL" ]; then
             model="$TRIAGE_MODEL"
           elif [ "$peak" = true ]; then
             model=opencode-go/glm-5.3-flash
@@ -77,9 +80,22 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # 用任意 OpenAI 兼容端点时，把模型 id 写进 provider.llm.models。
+      # 用 OpenCode Go 时不设 LLM_* 变量，这一步跳过。
+      - name: Configure custom provider
+        if: vars.LLM_MODEL != ''
+        env:
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+        run: |
+          jq --arg m "$LLM_MODEL" '.provider.llm.models = {($m): {name: $m}}' opencode.json > /tmp/oc.json
+          mv /tmp/oc.json opencode.json
+          jq -c '.provider.llm' opencode.json
+
       - uses: anomalyco/opencode/github@latest
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
         with:
           model: ${{ steps.route.outputs.model }}
           agent: triage
