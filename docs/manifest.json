@@ -1,5 +1,13 @@
 {
   "schema": 1,
+  "allowed_roots": [
+    ".harness/",
+    ".scratch/",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "docs/",
+    "spec/"
+  ],
   "documents": [
     {
       "path": "README.md",
@@ -172,7 +180,7 @@
   ],
   "pending": [],
   "agent_roles": {
-    "repo-rules": null,
+    "repo-rules": "CONTRIBUTING.md",
     "state": null,
     "glossary": null,
     "requirements": "docs/constraints.md",
@@ -189,7 +197,7 @@
     "changelog": "CHANGELOG.md",
     "design": "docs/design/",
     "archive": null,
-    "scratch": null
+    "scratch": ".scratch/"
   },
   "install_paths": {
     "harness-dir": ".harness/",

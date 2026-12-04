@@ -211,10 +211,17 @@ def validate_manifest(data: object, root: Path) -> list[str]:
     if not isinstance(data, dict):
         return ["顶层必须是 JSON 对象"]
     required_top = {"schema", "documents", "pending", "agent_roles", "install_paths", "policy", "spec"}
+    optional_top = {"allowed_roots"}
     for key in sorted(required_top - set(data)):
         err(f"缺少顶层字段 {key}")
-    for key in sorted(set(data) - required_top):
+    for key in sorted(set(data) - required_top - optional_top):
         err(f"未知顶层字段 {key}")
+    if "allowed_roots" in data:
+        roots = data["allowed_roots"]
+        if not isinstance(roots, list) or not all(
+            isinstance(x, str) and valid_rel_path(x.rstrip("/")) for x in roots
+        ):
+            err("allowed_roots 必须是仓内相对路径字符串数组")
 
     if data.get("schema") != 1 or isinstance(data.get("schema"), bool):
         err("schema 必须是数字 1")
@@ -312,7 +319,8 @@ def validate_manifest(data: object, root: Path) -> list[str]:
                 err(f"agent_roles.{key} 必须为 null 或仓内相对路径")
                 continue
             target = root / value
-            if not target.exists():
+            # 过程路径（如 .scratch/）是本地工作区，故意不入库，干净检出中不存在属正常
+            if not target.exists() and not value.startswith(tuple(policy.get("process_path_prefixes", []))):
                 err(f"agent_roles.{key} 指向的路径不存在：{value}")
 
     if not isinstance(data.get("install_paths"), dict):

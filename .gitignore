@@ -28,6 +28,8 @@ __pycache__/
 *.aiff
 # harness 本地安装件：每台机器按需安装，不入库
 .harness/
+# harness 需求工作区（草稿、过程记录）：本地保留，不入库
+/.scratch/
 # 系统翻译 helper 的 Swift 编译产物（build.rs / scripts/build-system-mt-helper.sh 生成）
 apps/desktop/src-tauri/binaries/
 
