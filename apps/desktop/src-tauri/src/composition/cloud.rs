@@ -3312,18 +3312,21 @@ mod tests {
     /// 05-link-phases §7「立即停声」）。能变红的点：写耳机前不再查 `voice_silent`，只靠循环开头那一次。
     #[test]
     fn listen_voice_yield_during_recv_wait_drops_the_next_block() {
-        let sink = Arc::new(CaptureVoiceSink::new(24_000));
-        let alive = Arc::new(AtomicBool::new(true));
-        let shared = test_listen_shared();
-        let (tx, rx) = mpsc::channel();
-        let handle = std::thread::spawn({
-            let sink = Arc::clone(&sink) as Arc<dyn VirtualMicSink>;
-            let alive = Arc::clone(&alive);
-            let shared = Arc::clone(&shared);
-            move || voice_loop(rx, sink, alive, shared)
-        });
-
+        // Each round uses a fresh loop and channel. The yield flag is never cleared and the sender is
+        // dropped after the packet, so `join` returns only once the loop has consumed the packet and
+        // seen the disconnect. Checking the sink after the join cannot be fooled by a slow runner
+        // (a packet consumed late, after the flag was cleared, used to fail this test spuriously).
         for round in 0..10_u32 {
+            let sink = Arc::new(CaptureVoiceSink::new(24_000));
+            let alive = Arc::new(AtomicBool::new(true));
+            let shared = test_listen_shared();
+            let (tx, rx) = mpsc::channel();
+            let handle = std::thread::spawn({
+                let sink = Arc::clone(&sink) as Arc<dyn VirtualMicSink>;
+                let alive = Arc::clone(&alive);
+                let shared = Arc::clone(&shared);
+                move || voice_loop(rx, sink, alive, shared)
+            });
             // 让循环越过开头的检查、停在 recv_timeout 里，再置让路并立刻送一块。
             std::thread::sleep(Duration::from_millis(3));
             shared.tts_yield.store(true, Ordering::SeqCst);
@@ -3339,15 +3342,13 @@ mod tests {
                 },
             })
             .unwrap();
-            std::thread::sleep(Duration::from_millis(60));
+            drop(tx);
+            handle.join().expect("voice loop thread exits cleanly");
             assert!(
                 sink.samples().is_empty(),
-                "第 {round} 轮：让路生效后到达的译音块不得写耳机"
+                "round {round}: a block arriving after the yield took effect must not reach the headphones"
             );
-            shared.tts_yield.store(false, Ordering::SeqCst);
         }
-        alive.store(false, Ordering::SeqCst);
-        handle.join().expect("voice loop 线程应正常退出");
     }
 
     /// 票 15 P1-1：运行中从已同意供应商切到未同意供应商时，新腿不得先 start（短暂建连/接音频），
