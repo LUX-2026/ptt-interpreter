@@ -465,6 +465,9 @@ def validate_manifest(data: object, root: Path) -> list[str]:
 
 
 class Checker:
+    # 本机入口：只在本机生效、已被 .gitignore 忽略；被 force-add 跟踪就是事故
+    LOCAL_ENTRY_NAMES = ("AGENTS.local.md", "CLAUDE.local.md")
+
     def __init__(self, root: Path, args: argparse.Namespace) -> None:
         self.root = root
         self.args = args
@@ -570,6 +573,12 @@ class Checker:
         segments = set(self.policy["process_path_segments"])
         globs = self.policy["process_filename_globs"]
         for path in self.files:
+            if path in self.LOCAL_ENTRY_NAMES:
+                self.problems.add(
+                    f"本机入口不得入库：{path}",
+                    "这两个文件只在本机生效；执行 git rm --cached 保留本地文件，团队内容改正式文档。",
+                )
+                continue
             hit = next((p for p in prefixes if path.startswith(p)), None)
             if hit:
                 self.problems.add(

@@ -9,9 +9,11 @@
 退出码：0 正常；1 有错误；2 用法错误；3 角色未启用。
 """
 import argparse
+import contextlib
 import datetime as _dt
 import fnmatch
 import hashlib
+import io
 import json
 import os
 import re
@@ -28,14 +30,24 @@ HERE = Path(__file__).resolve()
 SKILL_ROOT = HERE.parent.parent
 SRC = Path(os.environ.get("HARNESS_SRC") or (SKILL_ROOT / "harness")).resolve()
 IN_SKILL = (SRC / "core" / "pack.json").is_file()
-HDIR = ".harness"
+# 安装目录：默认 .harness；可被 --harness-dir 或脚本自身位置改写（如 .personal/harness）
+HDIR_DEFAULT = ".harness"
+HDIR_CANDIDATES = (HDIR_DEFAULT, ".personal/harness")
+HDIR = HDIR_DEFAULT
+
+
+def localize(text):
+    """把面向用户的 .harness 路径换成本仓实际的安装目录（默认目录时原样返回）。"""
+    if HDIR == HDIR_DEFAULT:
+        return text
+    return text.replace(".harness/", HDIR + "/").replace("`.harness`", f"`{HDIR}`")
 ROLE_TOKEN_RE = re.compile(r"\{role:([a-z][a-z0-9-]*)\}")
 DISABLED_ROLE = "（本仓未启用：{}）"
 TOOL_FILES = ("AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md",
               "lefthook.yml", ".lefthook.yml", ".pre-commit-config.yaml")
 TOOL_PREFIXES = (".cursor/rules/", ".husky/", ".githooks/")
 SNAPSHOT_SKIP = {".git", "node_modules", "vendor", "dist", "build", "target", ".venv", "venv",
-                 "__pycache__", ".harness", "Pods", ".gradle", ".idea", ".next", "coverage"}
+                 "__pycache__", ".harness", ".personal", "Pods", ".gradle", ".idea", ".next", "coverage"}
 TP_SNAPSHOT_NAME = "third-party-snapshot.json"
 BEGIN_RE = re.compile(r"^<!-- HARNESS:BEGIN v=[^\n]*-->[ \t]*$", re.M)
 END_RE = re.compile(r"^<!-- HARNESS:END -->[ \t]*$", re.M)
@@ -110,17 +122,61 @@ def git(root, *args):
         return 1, ""
 
 
-def find_root(arg):
+def _script_install():
+    """脚本自己就在安装目录里时，返回 (仓根, 相对仓根的安装目录)。"""
+    if not (HERE / "config.json").is_file():
+        return None, None
+    rc, out = git(HERE, "rev-parse", "--show-toplevel")
+    root = Path(out) if rc == 0 and out else HERE.parent
+    try:
+        return root, HERE.relative_to(root).as_posix()
+    except ValueError:
+        return root, HDIR
+
+
+def find_root(arg, hdir=None):
+    global HDIR
+    explicit = (hdir or "").strip("/")
+    iroot, ihdir = _script_install()
     if arg:
-        return Path(arg).resolve()
-    if HERE.parent.name == HDIR:
-        return HERE.parent.parent
-    cur = Path.cwd().resolve()
-    for p in [cur, *cur.parents]:
-        if (p / HDIR / "config.json").is_file():
-            return p
-    rc, out = git(cur, "rev-parse", "--show-toplevel")
-    return Path(out) if rc == 0 and out else cur
+        root = Path(arg).resolve()
+    elif iroot is not None:
+        root = iroot
+    else:
+        cur = Path.cwd().resolve()
+        cands = (explicit,) if explicit else HDIR_CANDIDATES
+        root = None
+        for p in [cur, *cur.parents]:
+            for h in cands:
+                if h and (p / h / "config.json").is_file():
+                    HDIR = h
+                    root = p
+                    break
+            if root is not None:
+                break
+        if root is None:
+            rc, out = git(cur, "rev-parse", "--show-toplevel")
+            root = Path(out) if rc == 0 and out else cur
+    if explicit:
+        HDIR = explicit
+    elif ihdir and (not arg or root == iroot):
+        HDIR = ihdir
+    else:
+        for h in HDIR_CANDIDATES:
+            if (root / h / "config.json").is_file():
+                HDIR = h
+                break
+    _refresh_paths()
+    return root
+
+
+def _refresh_paths():
+    """安装目录确定后，把内置命令与片段里的 .harness 路径换成实际目录。"""
+    global GATE_LINE, CI_SNIPPET
+    GATE_LINE = localize(GATE_LINE)
+    CI_SNIPPET = localize(CI_SNIPPET)
+    for c in BUILTIN_CHECKS:
+        c["cmd"] = localize(c["cmd"])
 
 
 def need_skill():
@@ -481,7 +537,9 @@ def resolve_paths(root, packs, cli_roles=None, cli_paths=None, accept_proposals=
     if manifest is not None:
         for group, table in (("角色", roles), ("符号键", symbols)):
             for k, e in table.items():
-                if e.get("path") and proots and not under_roots(e["path"], proots):
+                # 以 . 开头的顶层目录是本机私有 / 工具目录（.personal、.scratch 等），不受产品文档政策约束
+                if e.get("path") and proots and not under_roots(e["path"], proots) \
+                        and not e["path"].startswith("."):
                     errors.append(f"{group} {k} 的落点 {e['path']} 不在本仓文档政策允许的根（{'、'.join(proots)}）里；"
                                   f"改到政策内路径，或更新 docs/manifest.json 的 allowed_roots")
 
@@ -503,7 +561,7 @@ def resolve_paths(root, packs, cli_roles=None, cli_paths=None, accept_proposals=
 
 # ---------------------------------------------------------------- detect
 SKIP_DIRS = {".git", "node_modules", "vendor", "dist", "build", "target", ".venv", "venv", "__pycache__",
-             ".harness", ".scratch", "Pods", ".gradle", ".idea", ".next", "coverage"}
+             ".harness", ".scratch", ".personal", "Pods", ".gradle", ".idea", ".next", "coverage"}
 
 
 def _scan(root, maxdepth=5, limit=20000):
@@ -1751,7 +1809,7 @@ def render_readme(version, packs, roles, needed, caps_cfg=None, platforms=None, 
           "- 看安装状态与本地改动：`python3 .harness/harness.py status`",
           "- 卸载：`python3 .harness/harness.py uninstall --out /tmp/plan.json` 后 `python3 .harness/harness.py apply --plan /tmp/plan.json`",
           "- 升级、改选包、改文档角色：用 setup-harness skill 重新运行。", ""]
-    return "\n".join(L)
+    return localize("\n".join(L))
 
 
 def redline_items(text):
@@ -1766,9 +1824,9 @@ CURSOR_FRONT = "---\ndescription: 本仓协作规范入口（安装生成）\nal
 def render_ref_block(version, roles):
     """其他工具的入口：只放一段指向 AGENTS.md 的引用和红线摘要，红线取自 redlines.md（按记录路径渲染），和 AGENTS.md 同源。"""
     rl = "\n".join(f"  {n}. {render_text(t, roles)}" for n, t in redline_items(read(SRC / "core" / "redlines.md")))
-    return (f"<!-- HARNESS:BEGIN v={version} -->\n## Harness（安装生成，勿手改本段）\n\n"
-            f"- 本仓规则入口是 `AGENTS.md` 与 `.harness/README.md`，动手前先读；冲突时项目规则优先。\n"
-            f"- 红线（与 AGENTS.md 一致，违反了就废）：\n{rl}\n<!-- HARNESS:END -->")
+    return localize(f"<!-- HARNESS:BEGIN v={version} -->\n## Harness（安装生成，勿手改本段）\n\n"
+                    f"- 本仓规则入口是 `AGENTS.md` 与 `.harness/README.md`，动手前先读；冲突时项目规则优先。\n"
+                    f"- 红线（与 AGENTS.md 一致，违反了就废）：\n{rl}\n<!-- HARNESS:END -->")
 
 
 def block_redlines(text):
@@ -1816,19 +1874,19 @@ def render_block(version, roles, stages=None):
     if stages is not None:
         line = f"- 本仓启用的阶段：{'、'.join(stages) or '无（只装红线与分流）'}；没装的阶段不要求走，但跳段不免门。加阶段：`plan --stages +阶段`。"
         out = out.replace("<!-- HARNESS:END -->", line + "\n<!-- HARNESS:END -->")
-    return render_text(out, roles)  # 红线、收尾清单里的 {role:名} 一并按记录渲染
+    return localize(render_text(out, roles))  # 红线、收尾清单里的 {role:名} 一并按记录渲染
 
 
 ENTRY_MODES = ("repo", "local")
 
 
 def render_local_entry(version, roles, stages=None):
-    """本地模式入口：整份文件放 .harness/ENTRY.md，不写任何会被提交的入口。"""
+    """本地模式入口：整份文件放 <安装目录>/ENTRY.md，不写任何会被提交的入口。"""
     body = render_block(version, roles, stages)
     body = body.split("\n", 1)[1].replace("<!-- HARNESS:END -->", "").rstrip()  # 去掉开始标记
-    body = body.replace("](.harness/", "](")  # 本文件就在 .harness/ 里，链接改成相对本文件
+    body = body.replace(f"]({HDIR}/", "](")  # 本文件就在安装目录里，链接改成相对本文件
     head = (f"# harness 本地入口（v{version}）\n\n"
-            "> 本文件与整个 `.harness/` 只在本机生效，**不要提交到仓库**。\n"
+            f"> 本文件与整个 `{HDIR}/` 只在本机生效，**不要提交到仓库**。\n"
             "> 团队共享的规则写进项目规则；没装 harness 的队友照常工作，不受影响。\n")
     return head + "\n" + body + "\n"
 
@@ -2937,7 +2995,7 @@ def cmd_quickstart(a):
     need_skill()
     import contextlib
     import io
-    root = find_root(a.root)
+    root = find_root(a.root, getattr(a, "harness_dir", None))
     items = doctor(root)
     print("① 体检")
     print_doctor(items)
@@ -3558,7 +3616,7 @@ def print_resolution(res, root, manifest):
 
 
 def cmd_resolve(a):
-    root = find_root(a.root)
+    root = find_root(a.root, getattr(a, "harness_dir", None))
     if not root.is_dir():
         die(f"目录不存在：{root}")
     cfg = load_json(root / HDIR / "config.json") or {}
@@ -3690,7 +3748,7 @@ def resolve_pack_choices(adds, config, skills, gap, first_install, root=None, pa
 
 def cmd_plan(a):
     need_skill()
-    root = find_root(a.root)
+    root = find_root(a.root, getattr(a, "harness_dir", None))
     if not root.is_dir():
         die(f"目录不存在：{root}")
     lock = load_json(root / HDIR / "lock.json")
@@ -3764,8 +3822,9 @@ def cmd_plan(a):
     if entry_mode == "local":
         for k in needed:
             cur = roles.get(k)
-            if not cur or (root / cur.rstrip("/")).exists() or cur.startswith(HDIR + "/"):
-                continue  # 已有落点、或本来就在 .harness/ 下（如个人规则），照用不搬
+            src = ((paths_doc.get("roles") or {}).get(k) or {}).get("source")
+            if not cur or (root / cur.rstrip("/")).exists() or cur.startswith(HDIR + "/") or src == "cli":
+                continue  # 已有落点、本来就在安装目录下、或用户显式指定（如 .personal/scratch/），照用不搬
             newp = f"{HDIR}/local/{k}/"
             roles[k] = newp
             role_kinds[k] = "dir"
@@ -4035,8 +4094,9 @@ def cmd_plan(a):
             # 个人规则不进安装件清单，也不随仓库发布；卸载保留
             if kind != "dir" or (target.exists() and not target.is_dir()):
                 continue
-            if not target.exists():
-                p.write(role_entry(path, reg[k]["kind"]),
+            entry = role_entry(path, reg[k]["kind"])
+            if not (root / entry).exists():
+                p.write(entry,
                         render_text(read(SRC / "doc-templates" / reg[k]["template"]), roles),
                         "个人规则目录入口（本机私有，不随仓库发布）")
             gi = path.rstrip("/") + "/.gitignore"
@@ -4135,7 +4195,8 @@ def cmd_plan(a):
     if wired:
         newlock["wired"] = wired
     tool_files = sorted({ENTRY_TOOLS[x] for x in ents if x in ENTRY_TOOLS} | {t["file"] for t in sel["wire"]})
-    plan = p.dump(version_from=(lock or {}).get("version") or ("legacy" if legacy else None),
+    plan = p.dump(harness_dir=HDIR,
+                  version_from=(lock or {}).get("version") or ("legacy" if legacy else None),
                   version_to=version, config=newcfg, lock=newlock, upgrade_notes=upgrade_notes,
                   paths=paths_doc, paths_base=file_sha(root / HDIR / "paths.json"),
                   tool_files=tool_files,
@@ -4441,12 +4502,15 @@ def op_path_allowed(rel, paths_doc, tool_files=()):
 
 
 def cmd_apply(a):
+    global HDIR
     plan = json.loads(read(a.plan))
     if plan.get("schema") != SCHEMA:
         die("计划格式版本不对，请重新生成计划")
     if plan["errors"]:
         print_summary(plan)
         die("计划里有错误，拒绝执行", 1)
+    if plan.get("harness_dir"):
+        HDIR = str(plan["harness_dir"]).strip("/")
     root = Path(plan["root"])
     paths_doc = plan.get("paths")
     paths_target = root / HDIR / "paths.json"
@@ -4544,10 +4608,10 @@ def prune_dirs(d, root):
 
 # ---------------------------------------------------------------- uninstall
 def cmd_uninstall(a):
-    root = find_root(a.root)
+    root = find_root(a.root, getattr(a, "harness_dir", None))
     lock = load_json(root / HDIR / "lock.json")
     if not lock:
-        die("这里没有装 harness（找不到 .harness/lock.json）", 1)
+        die(f"这里没有装 harness（找不到 {HDIR}/lock.json）", 1)
     p = Plan(root, "uninstall")
     personal_prefix = f"{HDIR}/personal/"
     local_prefix = f"{HDIR}/local/"
@@ -4604,7 +4668,7 @@ def cmd_uninstall(a):
         p.warnings.append(f"{HDIR}/personal/ 保留：个人规则，卸载不删")
     if (root / HDIR / "local").is_dir():
         p.warnings.append(f"{HDIR}/local/ 保留：本地模式生成的工作文档，卸载不删")
-    emit(p.dump(), a.out)
+    emit(p.dump(harness_dir=HDIR), a.out)
     return 0
 
 
@@ -5486,8 +5550,9 @@ def main(argv=None):
     sp = ap.add_subparsers(dest="cmd", required=True)
     x = sp.add_parser("detect", help="只读：报告仓库画像与建议的包")
     x.add_argument("--root")
-    x = sp.add_parser("resolve", help="装前解析并记录文档角色与第三方产物路径（默认只读；--write 才写 .harness/paths.json）")
+    x = sp.add_parser("resolve", help="装前解析并记录文档角色与第三方产物路径（默认只读；--write 才写 paths.json）")
     x.add_argument("--root")
+    x.add_argument("--harness-dir", help="安装目录相对仓根的路径；默认 .harness，也可放在本地私有目录里（如 .personal/harness）")
     x.add_argument("--packs", help="按哪些包的角色需要解析；省略=现有 config 的包或默认包")
     x.add_argument("--role", action="append", help="文档角色：名字=路径 或 名字=none，可多次")
     x.add_argument("--path", action="append", help="第三方产物符号键：名字=路径，可多次")
@@ -5497,6 +5562,7 @@ def main(argv=None):
     x.add_argument("--json", action="store_true")
     x = sp.add_parser("plan", help="生成安装 / 升级计划（不写盘）")
     x.add_argument("--root")
+    x.add_argument("--harness-dir", help="安装目录相对仓根的路径；默认 .harness，也可放在本地私有目录里（如 .personal/harness）")
     x.add_argument("--packs", help="逗号分隔的包名；auto=按画像；+x,-y=在现有选择上增减（以 - 开头时写成 --packs=-y）；省略=保持现状或按画像")
     x.add_argument("--role", action="append", help="文档角色映射：名字=路径 或 名字=none，可多次")
     x.add_argument("--path", action="append", help="第三方产物符号键映射：issue-tracker=路径，可多次（会写进计划里的 paths.json）")
@@ -5544,6 +5610,7 @@ def main(argv=None):
     x.add_argument("--json", action="store_true")
     x = sp.add_parser("uninstall", help="生成卸载计划（再用 apply 执行）")
     x.add_argument("--root")
+    x.add_argument("--harness-dir", help="安装目录相对仓根的路径；默认按脚本位置或 .harness")
     x.add_argument("--out")
     x = sp.add_parser("role", help="打印文档角色在本仓的实际路径")
     x.add_argument("name")
@@ -5610,6 +5677,7 @@ def main(argv=None):
     x.add_argument("--json", action="store_true")
     x = sp.add_parser("quickstart", help="新手一条龙：体检 → 自动选包 → 白话方案 → 加 --yes 才安装")
     x.add_argument("--root")
+    x.add_argument("--harness-dir", help="安装目录相对仓根的路径；默认 .harness，也可放在本地私有目录里（如 .personal/harness）")
     x.add_argument("--yes", action="store_true", help="确认安装")
     x.add_argument("--out", help="计划文件位置（默认系统临时目录）")
     x.add_argument("--survey", help="填好的装前调查文件；仓里已有规则文件时必须给")
@@ -5625,16 +5693,23 @@ def main(argv=None):
     x.add_argument("--prune", action="store_true", help="移除已不存在的登记")
     x.add_argument("--plans", metavar="目录", help="给每个可升级的仓生成升级计划到这个目录（不写盘）")
     a = ap.parse_args(argv)
-    if a.cmd == "detect":
-        print(json.dumps(detect(find_root(a.root)), ensure_ascii=False, indent=2))
-        return 0
-    return {"resolve": cmd_resolve, "plan": cmd_plan, "apply": cmd_apply, "status": cmd_status, "validate": cmd_validate,
-            "links": cmd_links, "uninstall": cmd_uninstall, "role": cmd_role, "lint": cmd_lint, "absorb": cmd_absorb,
-            "caps": cmd_caps, "next": cmd_next, "registry": cmd_registry,
-            "harvest": cmd_harvest, "rules": cmd_rules,
-            "doctor": cmd_doctor, "stats": cmd_stats, "brief": cmd_brief, "quickstart": cmd_quickstart,
-            "pack-plugin": cmd_pack_plugin, "guard": cmd_guard, "stop": cmd_stop, "preflight": cmd_preflight,
-            "survey": cmd_survey, "adopt": cmd_adopt, "trace": cmd_trace, "gate": cmd_gate}[a.cmd](a)
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            if a.cmd == "detect":
+                print(json.dumps(detect(find_root(a.root)), ensure_ascii=False, indent=2))
+                rc = 0
+            else:
+                rc = {"resolve": cmd_resolve, "plan": cmd_plan, "apply": cmd_apply, "status": cmd_status, "validate": cmd_validate,
+                      "links": cmd_links, "uninstall": cmd_uninstall, "role": cmd_role, "lint": cmd_lint, "absorb": cmd_absorb,
+                      "caps": cmd_caps, "next": cmd_next, "registry": cmd_registry,
+                      "harvest": cmd_harvest, "rules": cmd_rules,
+                      "doctor": cmd_doctor, "stats": cmd_stats, "brief": cmd_brief, "quickstart": cmd_quickstart,
+                      "pack-plugin": cmd_pack_plugin, "guard": cmd_guard, "stop": cmd_stop, "preflight": cmd_preflight,
+                      "survey": cmd_survey, "adopt": cmd_adopt, "trace": cmd_trace, "gate": cmd_gate}[a.cmd](a)
+    finally:
+        sys.stdout.write(localize(buf.getvalue()))
+    return rc
 
 
 if __name__ == "__main__":

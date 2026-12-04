@@ -1,5 +1,14 @@
 # setup-harness Changelog
 
+## v2.7.1（2026-12-04）
+
+入口块新增本机个人约定入口，安装目录不再写死。
+
+- 安装生成的入口（repo 模式写进 AGENTS.md 标记块、local 模式写进 `<安装目录>/ENTRY.md`）新增一条：仓根若有 `AGENTS.local.md` 或 `CLAUDE.local.md`，动手前先读并按其中约定执行。两者是固定文件名，不用通配 `*.local.md`；只在本机生效、不入库，冲突时以仓库规则为准。
+- 新增 `--harness-dir D`（`resolve` / `plan` / `quickstart` / `uninstall`）：安装目录默认 `.harness`，可放到本地私有目录（如 `.personal/harness`）。引擎按脚本自身位置识别实际目录，入口、README、检查项与命令自动改写；计划记录 `harness_dir`，apply 按它落盘与回滚。skill 不替仓决定目录，按仓的规则或使用者的要求放。
+- `--role` 显式指定的落点（如 `.personal/scratch/`）在 local 模式下不再被重映射；以 `.` 开头的顶层目录（`.personal/` 等）不受文档政策 `allowed_roots` 约束；个人规则目录已存在但缺 `README.md` 时补写入口。
+- 升级已安装的仓时，标记块内容变化会走正常的安装件更新与本地改动保护，不会覆盖手改。
+
 ## v2.7.0（2026-12-04）
 
 新增本地（私有）安装模式：安装不再必须改动仓库里的任何文件。

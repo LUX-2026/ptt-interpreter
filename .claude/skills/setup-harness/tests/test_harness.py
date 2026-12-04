@@ -36,7 +36,17 @@ def run(*args, cwd=None, engine=ENGINE, check=True, env=None, raw=False, auto_re
             elif x.startswith("--root="):
                 root = Path(x.split("=", 1)[1])
         root = (root or Path(cwd or Path.cwd())).resolve()
-        if not (root / ".harness" / "paths.json").is_file():
+        hdir = None
+        for i, x in enumerate(args):
+            if x == "--harness-dir" and i + 1 < len(args):
+                hdir = args[i + 1].strip("/")
+            elif x.startswith("--harness-dir="):
+                hdir = x.split("=", 1)[1].strip("/")
+        if hdir and not (root / hdir / "paths.json").is_file():
+            subprocess.run([sys.executable, str(ENGINE), "resolve", "--root", str(root),
+                            "--harness-dir", hdir, "--accept-proposals", "--write"],
+                           capture_output=True, text=True, env=env or ENV)
+        elif not hdir and not (root / ".harness" / "paths.json").is_file():
             subprocess.run([sys.executable, str(ENGINE), "resolve", "--root", str(root),
                             "--accept-proposals", "--write"], capture_output=True, text=True, env=env or ENV)
     r = subprocess.run([sys.executable, str(engine), *args], cwd=cwd, capture_output=True, text=True, env=env or ENV)
@@ -270,6 +280,42 @@ class TestEntryMode(Base):
                             capture_output=True).returncode
         self.assertEqual(rc, 0)
 
+    # spec: J-install-29
+    def test_entry_points_to_local_notes(self):
+        self.install()
+        agents = (self.repo / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("AGENTS.local.md", agents)
+        self.assertIn("CLAUDE.local.md", agents)
+        self.assertNotIn("*.local.md", agents)       # 固定两个文件名，不用通配
+        (self.repo / ".gitignore").write_text(".harness/\n", encoding="utf-8")
+        self.install("--entry", "local")
+        entry = (self.repo / ".harness" / "ENTRY.md").read_text(encoding="utf-8")
+        self.assertIn("AGENTS.local.md", entry)
+        self.assertIn("CLAUDE.local.md", entry)
+        self.assertNotIn("*.local.md", entry)
+
+    # spec: J-install-30
+    def test_custom_harness_dir_under_personal(self):
+        (self.repo / ".gitignore").write_text(".personal/\nAGENTS.local.md\nCLAUDE.local.md\n", encoding="utf-8")
+        run("resolve", "--root", str(self.repo), "--harness-dir", ".personal/harness",
+            "--role", "personal=.personal/", "--role", "scratch=.personal/scratch/",
+            "--accept-proposals", "--write", raw=True)
+        self.install("--entry", "local", "--harness-dir", ".personal/harness",
+                     "--role", "personal=.personal/", "--role", "scratch=.personal/scratch/")
+        for gone in (".harness", ".scratch"):
+            self.assertFalse((self.repo / gone).exists(), gone)  # 根上只剩 .personal 一个本地目录
+        for rel in (".personal/harness/harness.py", ".personal/harness/ENTRY.md",
+                    ".personal/README.md"):
+            self.assertTrue((self.repo / rel).is_file(), rel)
+        entry = (self.repo / ".personal/harness/ENTRY.md").read_text(encoding="utf-8")
+        self.assertIn(".personal/harness", entry)
+        self.assertNotIn("](.harness/", entry)
+        self.assertEqual(run("role", "scratch", "--root", str(self.repo)).stdout.strip(), ".personal/scratch/")
+        r = run("validate", "--root", str(self.repo))
+        self.assertIn("OK", r.stdout)
+        status = run("status", "--root", str(self.repo)).stdout
+        self.assertNotIn("不属于安装件", status)
+
     # spec: J-install-27
     def test_switch_between_repo_and_local(self):
         (self.repo / "AGENTS.md").write_text("# 我的项目\n\n简介。\n", encoding="utf-8")
@@ -327,7 +373,7 @@ class TestUpgradeSafety(Base):
     def test_block_hand_edit_refused(self):
         self.install()
         a = self.repo / "AGENTS.md"
-        a.write_text(a.read_text(encoding="utf-8").replace("- 命令（", "- 手改了\n- 命令（"), encoding="utf-8")
+        a.write_text(a.read_text(encoding="utf-8").replace("- 命令：", "- 手改了\n- 命令："), encoding="utf-8")
         r, p = self.plan(check=False)
         self.assertEqual(r.returncode, 1)
         self.assertTrue(p["errors"])

@@ -28,8 +28,9 @@ description: 给仓库装协作规范（harness）、升级或卸载它、接管
 - **skill 与软件都只是推荐，要不要由用户定，绝不自动安装。** 顺序固定：`caps` 看缺口与推荐 → 用户逐个决定（要装的选范围，推荐当前项目）→ agent 经同意运行安装命令，并用 `caps` 确认装好；`caps` 打印的前置（needs，如 matt 的 `setup-matt-pocock-skills`）由 agent 自己读该 skill 的说明去初始化完，选项按我们的角色落点选（本地 markdown 等）；注册表 `init.artifacts` 用符号键（如 `issue-tracker`）登记初始化产物，落点从 `.harness/paths.json` 解析，未解析时 `caps` 标「未定」并给 `resolve --path` 命令，产物缺了 plan 报错 → `plan --pack-choice 来源=install|skip` → `apply`。没选完、选了装却没装好，plan 报错、apply 拒绝，不提前生成 harness。用户说「你帮我定」就用 `--pack-choice auto`（高风险带钩子的包默认跳过），agent 直接装完再生成，并把代定结果告诉用户。
 - **只补流程的关键节点，只推荐公开可安装的来源。** 用户自己有的 skill 先用；不推荐用户本地独有的 skill。
 - **路径不写死。** 文档角色和第三方产物落点在安装前动态解析（命令行 > `docs/manifest.json` > 已有记录 / 仓库结构 > 提议），用户接受后记录到 `.harness/paths.json`；安装件按记录渲染，未启用的角色显示「本仓未启用」，不回落到默认路径。`plan` 没有记录就报错并打印应先跑的 `resolve`。
+- **安装目录也不写死。** 默认 `.harness/`；仓或使用者要求把本地东西收进一个目录时，用 `plan --harness-dir .personal/harness`，并用 `--role` 把个人规则、scratch 等落到同一目录下（如 `.personal/`、`.personal/scratch/`）。引擎按脚本自身位置识别安装目录，命令、入口、检查项自动指向实际路径；以 `.` 开头的顶层目录不受文档政策 `allowed_roots` 约束。skill 不替仓决定放哪，只按仓的规则或使用者的要求放。
 - **引擎出候选，agent 判断，人拍板，引擎确定性执行。** 引擎认不出的东西变成 survey 里的 TODO，读原文后填，不默认、不跳过。
-- **`.harness/` 归 harness，项目不改。** `AGENTS.md` 只有 `HARNESS:BEGIN/END` 标记块归 harness；项目规则写在 `repo-rules` 角色里，冲突时项目优先，并在「覆盖登记」写被覆盖规则的编号。入口方式安装时定：`--entry repo`（默认）写根 AGENTS.md 标记块，`--entry local` 只写 `.harness/ENTRY.md`、不碰任何会被提交的文件（公共仓、非 owner 的共享者用）；`.harness/` 已被 gitignore 时新装默认 local。
+- **`.harness/` 归 harness，项目不改。** `AGENTS.md` 只有 `HARNESS:BEGIN/END` 标记块归 harness；项目规则写在 `repo-rules` 角色里，冲突时项目优先，并在「覆盖登记」写被覆盖规则的编号。入口方式安装时定：`--entry repo`（默认）写根 AGENTS.md 标记块，`--entry local` 只写 `<安装目录>/ENTRY.md`、不碰任何会被提交的文件（公共仓、非 owner 的共享者用）；安装目录已被 gitignore 时新装默认 local。
 - **规则靠自觉，机制才可靠。** 钩子（SessionStart 注入进度、PreToolUse 守卫红线 2、Stop 收尾门）是兜底；不装钩子的仓缺这层保护，装好后要告诉用户。接法见 `references/hooks-ci.md`。
 - 其余概念（切入阶段、仓库类型、已有体系承接、门禁、规则编号、能力映射、反哺登记等）见 `references/concepts.md`，用到再读。
 

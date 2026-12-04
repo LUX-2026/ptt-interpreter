@@ -301,6 +301,8 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 
 提交前运行 `python3 scripts/check-docs-manifest.py`；PR 改动清单、门禁脚本或 CI 时必须带 `docs-approved`。维护者需在 GitHub 手工创建 `docs-approved` 标签并配置分支保护。
 
+个人本机规则只能用仓根的 `AGENTS.local.md` 或 `CLAUDE.local.md` 定义（二选一或都用，已被 git 忽略、不入库），并由它们指向根目录 `.personal/`：个人规则、`.personal/scratch/`、`.personal/harness/` 本地安装件都放那里，整个目录同样被忽略、不入库。不要用其他本地规则文件；这些内容只在本机生效，需要团队照做的改正式文档。
+
 ## 文档
 
 - 产品约束：[docs/constraints.md](docs/constraints.md)

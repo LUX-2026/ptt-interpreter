@@ -34,6 +34,8 @@
 | J-install-26 | 公共/共享仓，安装不能改动或新增任何会被提交的文件 | plan --entry local → apply | 不写也不改 AGENTS.md、CLAUDE.md、其他工具入口，也不在跟踪目录新增任何文件（缺的角色落点改到 `.harness/local/<角色>/`，已在 `.harness/` 下的落点保持原位如 `personal`，已有落点照用不建）；入口写进 `.harness/ENTRY.md`（链接相对 `.harness/`，从仓根跑的命令不变），config/lock 记 `entry=local`；`.harness/` 没被忽略时警告；validate 通过，brief 指向本地入口并内嵌红线；uninstall 不动 AGENTS.md，保留 `.harness/local/` 与 `.harness/personal/` 里的工作文档 | 现行 | `tests/test_harness.py::TestEntryMode::test_local_entry_keeps_agents_untouched` |
 | J-install-27 | 已安装的仓要换入口方式 | plan --entry 另一方式 → apply | repo→local：移除自己插入的标记块、删掉自己新建且未改的 CLAUDE.md 与工具入口；local→repo：重新写标记块与工具入口、删掉本地入口；标记块被手改时拒绝执行 | 现行 | `tests/test_harness.py::TestEntryMode::test_switch_between_repo_and_local`、`test_switch_refuses_hand_edited_block` |
 | J-install-28 | 仓把 `.harness/` 写进 .gitignore、从没装过，plan 没给 --entry | plan | 默认 local（不往跟踪文件写入口，避免队友拿到指向不存在文件的入口）；`.harness/` 没被忽略时仍默认 repo | 现行 | `tests/test_harness.py::TestEntryMode::test_entry_defaults_to_local_when_harness_ignored` |
+| J-install-29 | 任意仓安装（repo 或 local） | apply | 入口（AGENTS.md 标记块与 `.harness/ENTRY.md`）写明本机个人约定入口固定为 `AGENTS.local.md`、`CLAUDE.local.md` 两个文件：存在就先读、按其中约定执行，只对本机生效、不入库、冲突时仓库规则优先；不用通配 `*.local.md` | 现行 | `tests/test_harness.py::TestEntryMode::test_entry_points_to_local_notes` |
+| J-install-30 | 仓只想对外暴露一个本地目录（如 `.personal/`） | plan --harness-dir .personal/harness --role personal=.personal/ --role scratch=.personal/scratch/ → apply | 安装件、入口、个人规则、scratch 全部落在该目录下，根上不出现 `.harness`、`.scratch`；README/ENTRY 里的命令指向实际安装目录；`validate`、`status` 不误报；以 `.` 开头的顶层目录不受文档政策 `allowed_roots` 约束 | 现行 | `tests/test_harness.py::TestEntryMode::test_custom_harness_dir_under_personal` |
 
 ## 未决
 

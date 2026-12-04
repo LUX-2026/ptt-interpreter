@@ -6,15 +6,15 @@
 |---|---|
 | `detect --root R` | 仓库画像（JSON） |
 | `survey --root R --out F` | 装前调查骨架：已有规则逐段待归类、疑似冲突待裁定、门禁与检查候选、仓库类型、已有体系、相关 skill、钩子、建议结论 |
-| `resolve --root R [--role k=v|none]… [--path 符号键=路径]… [--accept-proposals] [--from-config] [--write] [--json]` | 解析文档角色与第三方产物落点：优先级命令行 > `docs/manifest.json` > 已有记录/仓库结构 > 提议；默认只读，`--accept-proposals` 接受提议，`--write` 记录到 `.harness/paths.json`；有未接受提议不落盘 |
-| `plan --root R [--survey F] [--packs P] [--platforms L] [--kinds K] [--adapters A] [--checks C] [--wire W] [--reject 编号:原因]… [--accept-new all|编号,…] [--guard ask|deny|off] [--guard-allow T] [--stages 需求,界面,设计,开发,测试,评审|+x|-x|all|none] [--suggest 能力=名称|出处|可信度|理由]… [--suggest-decline 能力=名称]… [--entries cursor,copilot|+x|-x|none] [--entry repo|local] [--role k=v|none]… [--path 符号键=路径]… [--cap 能力=skill|none|]… [--overwrite-local] --out F` | 安装/升级/改选计划；没有 `.harness/paths.json` 或仍有未接受提议时报错并给 resolve 命令 |
+| `resolve --root R [--harness-dir D] [--role k=v|none]… [--path 符号键=路径]… [--accept-proposals] [--from-config] [--write] [--json]` | 解析文档角色与第三方产物落点：优先级命令行 > `docs/manifest.json` > 已有记录/仓库结构 > 提议；默认只读，`--accept-proposals` 接受提议，`--write` 记录到 `<D>/paths.json`（默认 `.harness/paths.json`）；有未接受提议不落盘 |
+| `plan --root R [--harness-dir D] [--survey F] [--packs P] [--platforms L] [--kinds K] [--adapters A] [--checks C] [--wire W] [--reject 编号:原因]… [--accept-new all|编号,…] [--guard ask|deny|off] [--guard-allow T] [--stages 需求,界面,设计,开发,测试,评审|+x|-x|all|none] [--suggest 能力=名称|出处|可信度|理由]… [--suggest-decline 能力=名称]… [--entries cursor,copilot|+x|-x|none] [--entry repo|local] [--role k=v|none]… [--path 符号键=路径]… [--cap 能力=skill|none|]… [--overwrite-local] --out F` | 安装/升级/改选计划；`--harness-dir` 改安装目录（默认 `.harness`，可放 `.personal/harness` 等本地私有目录）；没有 `<D>/paths.json` 或仍有未接受提议时报错并给 resolve 命令 |
 | `gate [--fast|--full] [--root R]` | 跑安装时定下的检查清单；任一失败退出 1，带来源和修法 |
 | `adopt [--root R] [--done ID]… [--skip ID --note 原因] [--json]` | 接管进度：装完还要做的事 |
 | `apply --plan F` | 落盘（校验、备份、回滚） |
 | `status --root R` | 已装版本、包、角色、改动 |
 | `validate [--strict] --root R` | 校验安装完整性、断链、角色路径 |
 | `links [--root R] [--paths P]… [--json]` | 只读：扫 Markdown 相对链接，目标不存在即死链；`--paths` 限定文件或目录，有死链退出 1 |
-| `uninstall --root R --out F` | 卸载计划 |
+| `uninstall --root R [--harness-dir D] --out F` | 卸载计划 |
 | `role NAME [--root R]` | 打印角色路径；角色关闭时退出码 3 |
 | `rules [编号或名字] [--root R] [--json]` | 规则清单与编号，标出本项目已覆盖的；带参数时打印路径 |
 | `caps [--root R] [--json] [--snapshot] [--policy-diff]` | 每项能力用哪个 skill、缺口与兜底规则；第三方初始化产物按 paths.json 符号键查；`--snapshot` 记录装前文件清单与哈希，`--policy-diff` 只读对比装后新增/修改/删除并标出政策外项（含 `.claude/`、`.scratch/`），有政策外项退出 1 |
