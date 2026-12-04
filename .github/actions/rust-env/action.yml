@@ -1,0 +1,51 @@
+name: Rust build environment (macOS)
+description: Frontend build, Rust toolchain with cache, sherpa-onnx libs and test tools shared by the Rust CI jobs.
+inputs:
+  cache-key:
+    description: Shared key for the Rust build cache. Jobs that build the same artifacts share one key.
+    required: true
+  tools:
+    description: Tools for taiki-e/install-action.
+    default: cargo-nextest,cargo-deny
+runs:
+  using: composite
+  steps:
+    - name: Install jq and a sqlite3 CLI with FTS5
+      # The runner's built-in sqlite3 lacks FTS5, which spec/db.sql needs (keg-only, so put it first on PATH).
+      shell: bash
+      run: |
+        brew install jq sqlite
+        echo "$(brew --prefix sqlite)/bin" >> "$GITHUB_PATH"
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      with:
+        version: 11.15.1
+        run_install: false
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version-file: .nvmrc
+        cache: pnpm
+        cache-dependency-path: apps/desktop/pnpm-lock.yaml
+    - name: Build frontend (the Tauri crate embeds it)
+      shell: bash
+      run: |
+        pnpm -C apps/desktop install --frozen-lockfile
+        pnpm -C apps/desktop build
+    - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      with:
+        cache: true
+        cache-shared-key: ${{ inputs.cache-key }}
+        # Only main writes the cache. PR runs read main's cache but never store their own copy, so the
+        # 10 GB repository quota is not eaten by per-PR duplicates that no other PR can read anyway.
+        cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+    - name: Reset cached sherpa-onnx-sys build
+      # rust-cache restores the sys crate's build script as fresh and target/sherpa-onnx-prebuilt with an empty lib/
+      # (its .a files are pruned), so nothing re-extracts the archive and linking fails. Drop both to force a rebuild.
+      shell: bash
+      run: |
+        rm -rf target/sherpa-onnx-prebuilt
+        [ -d target ] && find target -type d \( -path '*/build/sherpa-onnx-sys-*' -o -path '*/.fingerprint/sherpa-onnx-sys-*' \) -prune -exec rm -rf {} + || true
+    - shell: bash
+      run: bash scripts/fetch-sherpa-libs.sh
+    - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+      with:
+        tool: ${{ inputs.tools }}
