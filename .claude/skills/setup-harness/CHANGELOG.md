@@ -1,5 +1,15 @@
 # setup-harness Changelog
 
+## v2.7.0（2026-12-04）
+
+新增本地（私有）安装模式：安装不再必须改动仓库里的任何文件。
+
+- 新增 `plan --entry repo|local`（`quickstart` 同名参数）。`repo` 是原有行为：入口标记块写进根 AGENTS.md，`.harness/` 与标记块随仓库提交。`local` 不写也不改 AGENTS.md、CLAUDE.md 和其他工具入口，入口只写 `.harness/ENTRY.md`；缺的角色落点改到 `.harness/local/<角色>/`（已在 `.harness/` 下的落点保持原位，如个人规则），已有落点照用不建，跟踪目录一个文件都不新增。config 与 lock 记录 `entry`。
+- 新装省略 `--entry` 时：`.harness/` 已被 gitignore 就默认 `local`（入口不能指向队友拿不到的文件），否则 `repo`；已安装的仓沿用记录。repo↔local 可随时切换，切换时只拆自己写的、没被手改的标记块与工具入口，块被手改则拒绝。
+- 配套读取路径按安装方式分流：`validate`/`status` 在 local 下不要求 AGENTS.md，改为检查 `.harness/ENTRY.md`；`brief` 指向本地入口并始终内嵌红线；`adopt` 不再在 local 下要求 CLAUDE.md 引用 AGENTS.md；`uninstall` 不动 AGENTS.md，并保留 `.harness/local/` 里的工作文档；`.harness/local/` 不算「不属于安装件的文件」。
+- 这些行为是通用的，不绑定任何仓的政策；仓要「只保留任何人上手所需的文档」时选 local 即可。没有用 harness 的贡献者不受影响：local 安装不产生可提交的入口，也不在跟踪目录新增文件。
+- 规格新增 J-install-26～28、J-teammate-06，测试见 `tests/test_harness.py::TestEntryMode`。
+
 ## v2.6.0（2026-12-04）
 
 路径改为安装时确定并记录，不再写死默认目录。

@@ -7,7 +7,7 @@
 | `detect --root R` | 仓库画像（JSON） |
 | `survey --root R --out F` | 装前调查骨架：已有规则逐段待归类、疑似冲突待裁定、门禁与检查候选、仓库类型、已有体系、相关 skill、钩子、建议结论 |
 | `resolve --root R [--role k=v|none]… [--path 符号键=路径]… [--accept-proposals] [--from-config] [--write] [--json]` | 解析文档角色与第三方产物落点：优先级命令行 > `docs/manifest.json` > 已有记录/仓库结构 > 提议；默认只读，`--accept-proposals` 接受提议，`--write` 记录到 `.harness/paths.json`；有未接受提议不落盘 |
-| `plan --root R [--survey F] [--packs P] [--platforms L] [--kinds K] [--adapters A] [--checks C] [--wire W] [--reject 编号:原因]… [--accept-new all|编号,…] [--guard ask|deny|off] [--guard-allow T] [--stages 需求,界面,设计,开发,测试,评审|+x|-x|all|none] [--suggest 能力=名称|出处|可信度|理由]… [--suggest-decline 能力=名称]… [--entries cursor,copilot|+x|-x|none] [--role k=v|none]… [--path 符号键=路径]… [--cap 能力=skill|none|]… [--overwrite-local] --out F` | 安装/升级/改选计划；没有 `.harness/paths.json` 或仍有未接受提议时报错并给 resolve 命令 |
+| `plan --root R [--survey F] [--packs P] [--platforms L] [--kinds K] [--adapters A] [--checks C] [--wire W] [--reject 编号:原因]… [--accept-new all|编号,…] [--guard ask|deny|off] [--guard-allow T] [--stages 需求,界面,设计,开发,测试,评审|+x|-x|all|none] [--suggest 能力=名称|出处|可信度|理由]… [--suggest-decline 能力=名称]… [--entries cursor,copilot|+x|-x|none] [--entry repo|local] [--role k=v|none]… [--path 符号键=路径]… [--cap 能力=skill|none|]… [--overwrite-local] --out F` | 安装/升级/改选计划；没有 `.harness/paths.json` 或仍有未接受提议时报错并给 resolve 命令 |
 | `gate [--fast|--full] [--root R]` | 跑安装时定下的检查清单；任一失败退出 1，带来源和修法 |
 | `adopt [--root R] [--done ID]… [--skip ID --note 原因] [--json]` | 接管进度：装完还要做的事 |
 | `apply --plan F` | 落盘（校验、备份、回滚） |

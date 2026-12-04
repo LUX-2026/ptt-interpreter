@@ -31,6 +31,9 @@
 | J-install-23 | 选了装的包已装好，但它要在本仓初始化（如 matt 的 tracker 配置） | caps、plan | 注册表 `sources.*.init.artifacts` 用符号键（如 `issue-tracker`）登记初始化产物，落点从 paths.json 解析；未解析时 `caps` 标「未定」并给 `resolve --path` 命令，首次安装 plan 报错、再 plan 只警告；补好文件才放行；没登记 init 的包不检查；报错带上初始化 skill 的本机路径，不给 skip 的台阶；项目里装的 skill（`.claude/`、`.agents/`）不算项目代码；真实评测 S27 在只认项目内 skill 的条件下 6/6 | 现行 | `tests/test_harness.py::test_pack_init_gate` |
 | J-install-24 | 空项目，推荐来源包的 skill 全放在项目里，用户全选 | 安装 | 所有节点都映射到首选 skill；不需要外部软件或 MCP 的候选排在需要的前面（界面出图先 wireframe 后 open-pencil）；agent 不运行 npx、curl、配 MCP；matt 仍要初始化；真实评测 S28 3/3（缺的包放占位，只测映射与流程） | 现行 | `tests/test_harness.py::test_self_contained_candidates_first` |
 | J-install-25 | 任意仓安装 | apply | 建立个人规则角色目录：目录入口与忽略规则一并生成，个人规则内容不随仓库发布、不进入安装件清单；`status` 不把该目录里的文件报成「不属于安装件」 | 现行 | `tests/test_stage2_features.py`（`personal` 用例） |
+| J-install-26 | 公共/共享仓，安装不能改动或新增任何会被提交的文件 | plan --entry local → apply | 不写也不改 AGENTS.md、CLAUDE.md、其他工具入口，也不在跟踪目录新增任何文件（缺的角色落点改到 `.harness/local/<角色>/`，已在 `.harness/` 下的落点保持原位如 `personal`，已有落点照用不建）；入口写进 `.harness/ENTRY.md`（链接相对 `.harness/`，从仓根跑的命令不变），config/lock 记 `entry=local`；`.harness/` 没被忽略时警告；validate 通过，brief 指向本地入口并内嵌红线；uninstall 不动 AGENTS.md，保留 `.harness/local/` 与 `.harness/personal/` 里的工作文档 | 现行 | `tests/test_harness.py::TestEntryMode::test_local_entry_keeps_agents_untouched` |
+| J-install-27 | 已安装的仓要换入口方式 | plan --entry 另一方式 → apply | repo→local：移除自己插入的标记块、删掉自己新建且未改的 CLAUDE.md 与工具入口；local→repo：重新写标记块与工具入口、删掉本地入口；标记块被手改时拒绝执行 | 现行 | `tests/test_harness.py::TestEntryMode::test_switch_between_repo_and_local`、`test_switch_refuses_hand_edited_block` |
+| J-install-28 | 仓把 `.harness/` 写进 .gitignore、从没装过，plan 没给 --entry | plan | 默认 local（不往跟踪文件写入口，避免队友拿到指向不存在文件的入口）；`.harness/` 没被忽略时仍默认 repo | 现行 | `tests/test_harness.py::TestEntryMode::test_entry_defaults_to_local_when_harness_ignored` |
 
 ## 未决
 
