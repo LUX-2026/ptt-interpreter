@@ -84,7 +84,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # 卸载页统计各数据目录占用大小。C16：BurntSushi/walkdir，MIT/Unlicense，成熟稳定；已在 Cargo.lock（传递依赖）。
 walkdir = "2"
 # Local time zone (usage accounting by local day/month; diagnostics timestamps). C16: BurntSushi/jiff, MIT OR Unlicense, actively maintained; replaces chrono (RUSTSEC-2026-0543, unmaintained).
-jiff = { version = "0.2", default-features = false, features = ["std", "tz-system"] }
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 # 环路分析写临时 wav（hound，Apache-2.0，事实标准 wav 读写）。C16 已登记 THIRD_PARTY_LICENSES.md。
 hound = "3.5"
 # 会议中退出确认框（Tauri 官方 dialog 插件，MIT/Apache-2.0，随 tauri 2.x 活跃维护）
