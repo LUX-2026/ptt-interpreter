@@ -280,7 +280,7 @@ gh workflow run release.yml
 
 每周一 05:23 UTC 会自动跑一次定时演练（`schedule`），与不填版本的手动演练一样构建轻量包与完整包，且从不发布。`publish` 任务只在 tag 推送（`github.event_name == 'push'`）时执行，手动与定时运行的产物只作为本次 run 的 artifacts 保留，不会创建 release。
 
-一次成功的演练必须：`verify`（完整 CI）通过，并产出两个 DMG artifact：`TongChuanXiang-<version>-lite-universal.dmg` 与 `TongChuanXiang-<version>-full-universal.dmg`。完整发布（tag 推送）在此之外还会由 `publish` 任务生成 `SHA256SUMS`、SBOM（`sbom.spdx.json`）与 provenance 证明，并创建 draft release；演练不进入该任务，因此不会生成这些发布产物。
+一次成功的演练必须：`verify`（完整 CI）通过，产出两个 DMG artifact：`TongChuanXiang-<version>-lite-universal.dmg` 与 `TongChuanXiang-<version>-full-universal.dmg`，并由 `Attest release artifacts` 任务生成 `SHA256SUMS`、SBOM（`sbom.spdx.json`）与 provenance 证明。这些文件以 `release-artifacts` artifact 随本次 run 保留，provenance 也可在 run 的 attestations 中查看。演练与 tag 发布的唯一区别是 `Draft GitHub release` 任务只在 tag 推送时执行；演练不会创建或发布 release。
 
 预计耗时：`prepare` 约 1 分钟，`verify`（完整 CI）约 20–40 分钟；两个 DMG 并行构建，单个 job timeout 180 分钟，通常 40–90 分钟，完整包更久。在 Actions 的 `release` workflow run 页面查看日志与 artifacts；失败时按 job 名定位：`Resolve version and check notes`（版本一致性）、`Full CI on the release commit`（测试）、`Build <pack> DMG`（打包）。
 

@@ -2,7 +2,8 @@ name: release
 
 # Tag v* (e.g. v1.0.0, v1.1.0-rc.1) -> verify -> build installers -> draft GitHub release.
 # Manual run (workflow_dispatch) and the weekly schedule are dry runs: everything is built and gated,
-# nothing is published. Only tag pushes can publish (`publish` is gated to github.event_name == 'push').
+# nothing is published. The `attest` job still produces SHA256SUMS, the SBOM and provenance.
+# Only tag pushes publish (`publish` is gated to github.event_name == 'push').
 on:
   push:
     tags: ["v*"]
@@ -126,14 +127,13 @@ jobs:
           path: dist/TongChuanXiang-*.dmg
           if-no-files-found: error
 
-  publish:
-    name: Attest and draft GitHub release
+  attest:
+    name: Attest release artifacts
     needs: [prepare, build]
-    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: write
+      contents: read
       id-token: write
       attestations: write
     steps:
@@ -156,6 +156,33 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: dist/TongChuanXiang-*.dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-artifacts
+          path: |
+            dist/SHA256SUMS
+            dist/sbom.spdx.json
+          if-no-files-found: error
+
+  publish:
+    name: Draft GitHub release
+    needs: [prepare, build, attest]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dmg-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-artifacts
+          path: dist
       - name: Release notes
         run: |
           bash scripts/release-notes.sh "${{ needs.prepare.outputs.version }}" > notes.md
