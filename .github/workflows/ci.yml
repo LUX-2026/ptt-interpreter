@@ -124,7 +124,7 @@ jobs:
         # (its .a files are pruned), so nothing re-extracts the archive and linking fails. Drop both to force a rebuild.
         run: |
           rm -rf target/sherpa-onnx-prebuilt
-          find target -type d \( -path '*/build/sherpa-onnx-sys-*' -o -path '*/.fingerprint/sherpa-onnx-sys-*' \) -prune -exec rm -rf {} +
+          [ -d target ] && find target -type d \( -path '*/build/sherpa-onnx-sys-*' -o -path '*/.fingerprint/sherpa-onnx-sys-*' \) -prune -exec rm -rf {} + || true
       - run: bash scripts/fetch-sherpa-libs.sh
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
