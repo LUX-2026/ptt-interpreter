@@ -13,7 +13,9 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Only supersede runs for pull requests. A push to main (e.g. a PR merge) used to cancel an
+  # in-flight release-verify run that shares refs/heads/main, aborting the release dry run.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
