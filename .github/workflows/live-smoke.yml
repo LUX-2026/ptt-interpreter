@@ -1,0 +1,34 @@
+name: live-smoke
+
+# Paid, networked checks against the real DeepSeek and Doubao services.
+# Never runs on push or PR: only as the release gate (called by release.yml) or by hand.
+on:
+  workflow_call:
+    secrets:
+      DPS_API_KEY:
+        required: true
+      DOUBAO_API_KEY:
+        required: true
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: Live provider smoke (DeepSeek, Doubao)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache: true
+      - name: DeepSeek translation (one short request)
+        env:
+          DPS_API_KEY: ${{ secrets.DPS_API_KEY }}
+        run: cargo test -p ptt-translate --test live_deepseek -- --ignored --nocapture
+      - name: Doubao realtime handshake (no audio sent)
+        env:
+          DOUBAO_API_KEY: ${{ secrets.DOUBAO_API_KEY }}
+        run: cargo test -p ptt-link --test live_doubao -- --ignored --nocapture
