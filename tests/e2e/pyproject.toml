@@ -9,7 +9,7 @@ description = "同传箱端到端测试：度量库、虚拟设备音频 IO、ap
 requires-python = ">=3.11,<3.14"
 dependencies = [
   "numpy>=2.0,<3",          # BSD-3，音频数组
-  "soundfile>=0.13,<0.14",  # BSD-3，wav 读写（libsndfile，macOS wheel 自带）
+  "soundfile>=0.13,<0.15",  # BSD-3，wav 读写（libsndfile，macOS wheel 自带）
   "rapidfuzz>=3.9,<4",      # MIT，归一化编辑距离（CER/WER 相似度）
   "pytest>=8.3,<9",         # MIT，测试框架
   "tomli-w>=1.0,<2",        # MIT，写 toml（阈值标定回写）
