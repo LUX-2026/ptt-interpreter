@@ -1,6 +1,14 @@
 # 阶段一：只读分诊。
 # 骨架来自 meta-models/meta-model-cookbook 的 workflow/opencode-triage.yml（MIT），
 # 改动：改为管理员评论触发、加写权限校验、模型按时段路由、agent 在 opencode.json 里定为只读。
+#
+# 换模型供应商（例如不再用 OpenCode Go）：只改仓库 Settings → Variables 的 TRIAGE_MODEL，
+# 不用改这个文件，也不用改 opencode.json。步骤：
+#   1. 设 Variables.TRIAGE_MODEL，例如 deepseek/deepseek-chat。
+#   2. 建 Secrets.OPENCODE_API_KEY 之外的对应 key（模型 SDK 读各自的环境变量）。
+#   3. 若是 OpenAI 兼容端点，在 opencode.json 加 provider 块，options 用
+#      {env:BASE_URL} / {env:API_KEY}（OpenCode 支持 {env:} / {file:} 替换）。
+# 触发器、权限校验、prompt、skill 都与供应商无关，不受影响。
 name: issue-triage
 
 on:
@@ -46,13 +54,17 @@ jobs:
 
       - name: Route model
         id: route
+        env:
+          TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
         run: |
           dow=$(date -u +%u); hour=$((10#$(date -u +%H)))
           peak=false
           if [ "$dow" -le 5 ] && { { [ "$hour" -ge 1 ] && [ "$hour" -lt 4 ]; } || { [ "$hour" -ge 6 ] && [ "$hour" -lt 10 ]; }; }; then
             peak=true
           fi
-          if [ "$peak" = true ]; then
+          if [ -n "$TRIAGE_MODEL" ]; then
+            model="$TRIAGE_MODEL"
+          elif [ "$peak" = true ]; then
             model=opencode-go/glm-5.3-flash
           else
             model=opencode-go/deepseek-v4.1-flash
