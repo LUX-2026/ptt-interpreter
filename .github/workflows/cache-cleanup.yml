@@ -1,0 +1,39 @@
+name: Cache cleanup
+
+# Keeps the Actions cache under the 10 GiB repository quota (issue #38). Every change to Cargo.lock/toolchain
+# adds a generation on main, and closed PRs leave caches behind, so maintenance runs on a schedule instead of
+# by hand. There is deliberately no pull_request trigger: a workflow cannot be dispatched until it is on main,
+# and the first scheduled run after merge is the verification.
+on:
+  schedule:
+    # Weekly, Monday 03:17 UTC (off the hour to avoid runner peaks).
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Log the deletion plan without deleting anything
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: actions-cache-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Prune stale caches
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Prune caches and check usage
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          # schedule events have no inputs, so the empty string falls through to 0.
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+        run: bash scripts/cleanup-actions-caches.sh
