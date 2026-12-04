@@ -11,7 +11,7 @@ dependencies = [
   "numpy>=2.0,<3",          # BSD-3，音频数组
   "soundfile>=0.13,<0.14",  # BSD-3，wav 读写（libsndfile，macOS wheel 自带）
   "rapidfuzz>=3.9,<4",      # MIT，归一化编辑距离（CER/WER 相似度）
-  "pytest>=8.3,<9",         # MIT，测试框架
+  "pytest>=9.0.3,<10",      # MIT, test framework (9.0.3 fixes GHSA-6w46-j5rx-g56g tmpdir)
   "tomli-w>=1.0,<2",        # MIT，写 toml（阈值标定回写）
 ]
 
