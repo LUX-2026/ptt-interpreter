@@ -44,6 +44,10 @@ jobs:
         with:
           target: aarch64-apple-darwin,x86_64-apple-darwin
           cache: true
+      - name: Reset cached sherpa extraction
+        # rust-cache restores target/sherpa-onnx-prebuilt with an empty lib/ (its .a files are pruned),
+        # and the sys crate build script skips extraction when lib/ exists.
+        run: rm -rf target/sherpa-onnx-prebuilt
       - run: bash scripts/fetch-sherpa-libs.sh
       - name: Build universal DMG (no models bundled; ad-hoc signature, no notarization)
         run: bash scripts/build-dmg.sh --lite --adhoc --arch universal
