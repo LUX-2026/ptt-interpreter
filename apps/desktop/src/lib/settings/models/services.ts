@@ -1,0 +1,110 @@
+// 模型供给的真实服务：命令 models_status / models_verify / models_repair / models_download / models_cancel /
+// models_delete（后端 `ipc_models.rs`）与事件 download_progress（global）。设置→语音模型页与首次向导共用。
+// 备齐顺序（后端）：数据目录已有且校验通过→跳过；完整包随包→复制；否则按镜像下载（续传、校验）。
+import { commands, events } from '$lib/bindings';
+import { unwrap } from '$lib/ipc';
+import type { DownloadProgressEvent, ModelFailureKind, ModelJob, ModelRow, ModelStatus } from './types';
+
+/** 后端 `ModelRowDto` 的形状（bindings 生成后可直接换成生成类型）。 */
+export interface ModelRowWire {
+  id: string;
+  name: string;
+  size_bytes: number | null;
+  status: 'ready' | 'missing' | 'corrupt';
+  note: string;
+  delivery: 'required' | 'optional';
+  source: 'installed' | 'bundled' | 'download';
+  job: {
+    state: string;
+    done_bytes: number | null;
+    total_bytes: number | null;
+    mirror: string | null;
+    failure: { kind: string; short_bytes: number | null; message: string } | null;
+  } | null;
+  /** `corrupt` 时的白话原因；旧后端没有。 */
+  reason?: string | null;
+}
+
+const JOB_STATES: readonly ModelJob['state'][] = ['queued', 'copying', 'running', 'verifying', 'failed', 'cancelled'];
+const FAIL_KINDS: readonly ModelFailureKind[] = ['download', 'hash', 'disk_full'];
+
+/** 任务是否还在进行（排队/复制/下载/校验）。 */
+export const jobActive = (j: ModelJob | null | undefined): boolean =>
+  !!j && (j.state === 'queued' || j.state === 'copying' || j.state === 'running' || j.state === 'verifying');
+
+function normJob(w: NonNullable<ModelRowWire['job']>): ModelJob {
+  const state = (JOB_STATES as readonly string[]).includes(w.state) ? (w.state as ModelJob['state']) : 'running';
+  const f = w.failure;
+  return {
+    state,
+    done_bytes: w.done_bytes ?? 0,
+    total_bytes: w.total_bytes ?? 0,
+    mirror: w.mirror,
+    failure: f
+      ? {
+          kind: (FAIL_KINDS as readonly string[]).includes(f.kind) ? (f.kind as ModelFailureKind) : 'download',
+          short_bytes: f.short_bytes,
+          message: f.message,
+        }
+      : null,
+  };
+}
+
+export function normRow(r: ModelRowWire): ModelRow {
+  const job = r.job ? normJob(r.job) : null;
+  let status: ModelStatus = r.status === 'ready' || r.status === 'corrupt' ? r.status : 'missing';
+  // 正在备齐的模型界面显示“下载中/校验中”（盘上暂时还没有）；失败/取消的仍按盘上状态。
+  if (status !== 'ready' && job) {
+    if (job.state === 'verifying') status = 'verifying';
+    else if (jobActive(job)) status = 'downloading';
+  }
+  return { id: r.id, name: r.name, size_bytes: r.size_bytes, status, note: r.note, delivery: r.delivery, source: r.source, job, reason: r.reason ?? null };
+}
+
+/** 后端事件信封里的 `data`。 */
+interface ProgressEnvelope {
+  data: DownloadProgressEvent;
+}
+
+export interface ModelsServices {
+  /** 廉价：只看文件在不在，附带来源与备齐任务状态。 */
+  status(): Promise<ModelRow[]>;
+  /** 重算单文件模型的哈希；不传 = 全部。返回完整列表。 */
+  verify(id?: string): Promise<ModelRow[]>;
+  /** 缺失/损坏则重新备齐（随包复制或下载）；已就绪原样返回列表。磁盘不够等会抛带白话的错误。 */
+  repair(id: string): Promise<ModelRow[]>;
+  /** 开始备齐；`ids` 为空 = 当前必需且缺失的全部。`switchMirror`：让下一个镜像打头。立即返回，进度走事件。 */
+  download(ids: string[], switchMirror?: boolean): Promise<ModelRow[]>;
+  /** 取消全部进行中/排队中的备齐（已下载的部分保留，下次续传）。 */
+  cancel(): Promise<void>;
+  /** 删除一个可选模型（必需模型、会议中、下载中会被拒绝并抛白话错误）。 */
+  remove(id: string): Promise<ModelRow[]>;
+  /** 订阅 `download_progress`；返回取消订阅函数（订阅在返回前已生效，不丢事件）。 */
+  onProgress(cb: (e: DownloadProgressEvent) => void): Promise<() => void>;
+}
+
+export const realModelsServices: ModelsServices = {
+  status: async () => unwrap(await commands.modelsStatus()).map(normRow),
+  verify: async (id) => unwrap(await commands.modelsVerify(id ?? null)).map(normRow),
+  repair: async (id) => unwrap(await commands.modelsRepair(id)).map(normRow),
+  download: async (ids, switchMirror = false) => unwrap(await commands.modelsDownload(ids, switchMirror)).map(normRow),
+  cancel: async () => {
+    unwrap(await commands.modelsCancel());
+  },
+  remove: async (id) => unwrap(await commands.modelsDelete(id)).map(normRow),
+  onProgress: async (cb) => {
+    const un = await events.downloadProgress.listen((e) => cb((e.payload as ProgressEnvelope).data));
+    return un;
+  },
+};
+
+/** 没接后端的占位（向导组件默认值/测试基线）：什么都不做、没有模型。生产窗口入口注入 `realModelsServices`。 */
+export const idleModelsServices: ModelsServices = {
+  status: async () => [],
+  verify: async () => [],
+  repair: async () => [],
+  download: async () => [],
+  cancel: async () => undefined,
+  remove: async () => [],
+  onProgress: async () => () => undefined,
+};

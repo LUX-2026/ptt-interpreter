@@ -1,0 +1,20 @@
+[advisories]
+version = 2
+
+[licenses]
+version = 2
+# Workspace crates are never published; their own license is not subject to the dependency allow-list.
+private = { ignore = true }
+allow = ["MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0", "Unicode-3.0", "Zlib", "CC0-1.0", "bzip2-1.0.6", "CDLA-Permissive-2.0"]
+# bzip2-1.0.6：libbz2-rs-sys（Rust 实现，随备份/解压链引入）；CDLA-Permissive-2.0：webpki-root-certs（根证书数据）。
+# MIT-0：borrow-or-share（jsonschema → fluent-uri 链）。三者均为宽松许可、无传染性（MIT-0 比 MIT 更宽松），2026-11-06/07 裁定放行。
+
+[bans]
+multiple-versions = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# 已登记的 git 依赖（tauri-nspanel、cpal fork）按 commit 哈希在此添加
+allow-git = []

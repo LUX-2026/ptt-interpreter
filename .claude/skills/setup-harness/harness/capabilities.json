@@ -1,0 +1,912 @@
+{
+  "note": "能力注册表：每项能力的内置兜底规则、检测关键词、推荐 skill。规则正文只写能力名；本表决定「用谁来做」。candidates 只收评测过或标明 seed 的；trust: vetted=评测通过 / seed=本机种子未评测 / community=社区来源需安装前审阅。sources 记各来源包的仓库、安装命令、风险，只用来提示，永远不自动安装；候选顺序即优先级：用户本机已装的先用，没有才推荐。fallback 是相对 .harness/ 的路径，没有任何 skill 时照它手工做。maps_to 写该 skill 产物应落到哪个文档角色或路径，避免它自带的目录和我们打架。",
+  "sources": {
+    "matt": {
+      "repo": "mattpocock/skills",
+      "license": "MIT",
+      "version": "1.3.2（2026-12-01 读取 main）",
+      "install": "claude plugin install mattpocock-skills@claude-plugins-official；或 npx skills@latest add mattpocock/skills -a <agent>（装时把 setup-matt-pocock-skills 一并勾上）",
+      "install_global": "插件方式按所用 agent 的用户级安装；npx 方式的全局开关以 npx skills@latest add --help 为准",
+      "hooks": "插件不注册任何 hook；只有 misc 里的 git-guardrails-claude-code 会写 hook，它不在插件里，也不在我们的推荐里",
+      "risks": [
+        "第三方安装器 npx skills，装前先读它要写哪些目录",
+        "to-spec、to-tickets、implement-spec、wayfinder、triage 必须先跑 setup-matt-pocock-skills 配 tracker、标签和文档目录；选本地 markdown，并把落点指到我们的角色，别让两套目录并存",
+        "同一个 agent 只选一种装法（插件或 npx），两种都装会装两份",
+        "in-progress（beta）和 misc 不进插件，不在推荐里"
+      ],
+      "unmapped": {
+        "grill-me、grill-with-docs": "访谈的变体，和 grilling 重复",
+        "ask-matt": "只是 Matt 包的路由",
+        "writing-for-agents": "已映射到「规则写作」",
+        "implement-spec、implement": "一票八步与并行车道已覆盖；不单列",
+        "teach、wait-what、wizard、pr": "teach/wait-what/wizard 与交付主链无关；pr 已映射到「PR描述」"
+      },
+      "auto": "install",
+      "auto_reason": "覆盖主链最多（需求拷问/规格/切票/TDD/评审/复盘），MIT，不注册钩子",
+      "verified_at": "2026-12-01",
+      "init": {
+        "skill": "setup-matt-pocock-skills",
+        "artifacts": [
+          {
+            "key": "issue-tracker",
+            "kind": "file",
+            "purpose": "本地工单落点",
+            "hint": "安装时把 resolve 得到的路径作为 tracker 位置回答"
+          }
+        ],
+        "hint": "选本地 markdown 作 tracker，落点用安装时 resolve 记录的位置（工单落到 scratch 角色的 issues/ 下）；它是对话式 skill，auto 时按推荐值答"
+      }
+    },
+    "intent": {
+      "repo": "ghaida/intent",
+      "license": "CC0-1.0",
+      "version": "1.7.5（2026-12-01 读取 main）",
+      "install": "npx skills add ghaida/intent --all；或 /plugin marketplace add ghaida/intent 再在 /plugin 里装",
+      "install_global": "npx 方式的全局开关以 npx skills add --help 为准；插件方式即用户级",
+      "hooks": "没有 hook：plugin.json 与 marketplace.json 都没声明，hooks/ 里只有 banner.sh 和 check-banner-map.sh 两个脚本，无 hooks.json，未接线，我读过全文，不联网不写文件",
+      "risks": [
+        "偏体验设计，不含开发与测试",
+        "wireframe、blueprint 默认出自包含的 HTML；出 Figma 或 pencil 需要对应 MCP；present 出 pptx 需要 python-pptx，出 reveal.js 会从 CDN 取脚本",
+        "共 18 个 skill 与 6 个 agent；本机已装，节点只收其中 10 个主链相关的，blueprint、measure、localize、transpose、present、storytelling、philosopher 不入主链"
+      ],
+      "auto": "skip",
+      "auto_reason": "界面类可选包，需 Figma/pencil 等额外前置，用户没提设计需求就不替人装",
+      "verified_at": "2026-12-01"
+    },
+    "impeccable": {
+      "repo": "pbakaus/impeccable",
+      "license": "Apache-2.0",
+      "version": "4.12.1（2026-12-01 读取 main）",
+      "install": "npx impeccable install --providers=claude --scope=project",
+      "install_global": "npx impeccable install --providers=claude --scope=global",
+      "hooks": "安装器会写 hook：SessionStart、PostToolUse（Edit|Write）、Stop；项目范围写 .claude/settings.local.json，全局写 ~/.claude/settings.json。hook 不依赖模型审批，非沙箱，带网络。想只要 skill：用 git submodule 加 npx impeccable link（不装 hook），或装完 /impeccable hooks off",
+      "risks": [
+        "它只有一个 skill（impeccable），critique、audit、shape 等是它里面的子命令",
+        "每个子命令先跑 scripts/impeccable 这个原生二进制；本机没有就从 GitHub releases 下载，有校验和",
+        "遥测默认开：会取 impeccable.style 的方向目录并匿名记录选择，每天检查更新；npx impeccable telemetry off 可关",
+        "live 模式的 Apply 在没有聊天 agent 轮询时，可能以关闭审批与沙箱的方式拉起 codex 或 claude；IMPECCABLE_LIVE_COPY_AGENT=chat 可限制",
+        "只管 web 界面；后端仓库用不上",
+        "我没读安装器的 Rust 源码，写入文件清单来自它的 README 与 hooks.md"
+      ],
+      "auto": "skip",
+      "auto_reason": "会写入非沙箱钩子、联网下载引擎、默认遥测，风险高，不替人决定",
+      "verified_at": "2026-12-01"
+    },
+    "open-pencil": {
+      "repo": "open-pencil/open-pencil",
+      "license": "MIT（它的 Cloud 部分是 Apache-2.0）",
+      "version": "0.18.0-beta.1（2026-12-01 读取 master，默认分支不是 main）",
+      "install": "桌面应用 brew install --cask openpencil；CLI npm install -g @open-pencil/cli；给 agent 用的 MCP：npm install -g @open-pencil/mcp，再 claude mcp add --scope project open-pencil -- openpencil-mcp；skill：npx skills add open-pencil/open-pencil",
+      "install_global": "MCP 把 --scope project 换成 --scope user（它 README 的写法）；skill 的全局开关以 npx skills add --help 为准",
+      "hooks": "没有 hook：.claude/ 里只有 attribution 设置，没有 hooks 也没有 MCP 配置；它的能力来自 MCP 工具和一个 skill（skills/open-pencil）",
+      "risks": [
+        "0.x beta，作者自述「可用但有毛边」，更新快，装前锁版本",
+        "读写 .fig 与 .pen；和 Figma 的兼容缺口我没读它的路线图，保真度未核实",
+        "官方构建每天发一次匿名 ping，是否共享使用统计取决于你同不同意，字段与关闭方式在它的隐私页，我没读",
+        "MCP 的 HTTP 模式（openpencil-mcp-http）在 127.0.0.1:7600 提供服务，默认带 token；用 OPENPENCIL_MCP_ROOT 把可访问目录限制到设计文件夹，不要用默认的当前目录",
+        "多人协作走 WebRTC 点对点，依赖里有 trystero，可能用公共信令服务，这是我的推断，没证实",
+        "根 package.json 有 postinstall 会执行 fork-releases fetch，我没读，从源码装之前先看",
+        "工具名以 MCP 实际列出的为准（它说有 100+ 个，我只看到其中一部分），不要写死；装上后工具名是 mcp__open-pencil__*，和 Intent 提到的 mcp__pencil__* 不是同一套，没有文档说它们互通"
+      ],
+      "auto": "skip",
+      "auto_reason": "桌面设计软件，需要用户自己想用才装",
+      "verified_at": "2026-12-01"
+    },
+    "addy": {
+      "repo": "addyosmani/agent-skills",
+      "license": "MIT",
+      "version": "0.6.18（2026-12-01 读取 main）",
+      "install": "npx skills add addyosmani/agent-skills --list（先看，再用 --skill <名> 装需要的）；或 /plugin marketplace add addyosmani/agent-skills 再 /plugin install agent-skills@addy-agent-skills",
+      "install_global": "npx 方式的全局开关以 npx skills add --help 为准；插件方式即用户级",
+      "hooks": "没有 hook：plugin.json 不声明，hooks/ 里的 session-start.sh、sdd-cache-*.sh、simplify-ignore.sh 全是手动选装，不要配；其中 sdd-cache 会对每个抓取的 URL 多发 HEAD 并把内容缓存到 .claude/sdd-cache/",
+      "risks": [
+        "26 个 skill 的目录名已核对，但 SKILL.md 只读了 2 个；其余默认纯 markdown，未逐个确认",
+        "10 个斜杠命令（/spec、/plan 等）只有插件方式才有，npx 方式只装 skill",
+        "npx 单 skill 装法不带仓库级 references/ 清单，相关路径会失效（它的 issue #361）",
+        "browser-testing-with-devtools 需要 Chrome DevTools MCP；accessibility-engineering 需要 npx 跑 axe 与 pa11y",
+        "预 1.0 版本，更新快，装前锁版本"
+      ],
+      "auto": "install",
+      "auto_reason": "补 matt 没覆盖的系统设计/安全/性能节点，MIT，不注册钩子",
+      "verified_at": "2026-12-01"
+    }
+  },
+  "capabilities": {
+    "需求拷问": {
+      "stage": 0,
+      "fallback": "packs/planning/rules/需求先定稳再进全局.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "grill",
+        "拷问",
+        "stress-test",
+        "需求澄清",
+        "interview",
+        "brainstorm"
+      ],
+      "candidates": [
+        {
+          "skill": "grilling",
+          "trust": "seed",
+          "pack": "matt",
+          "maps_to": "{role:scratch}<YYYYMMDD-名字>/notes/",
+          "note": "一次一个问题问到底；结论按主链第 0 段落盘"
+        }
+      ]
+    },
+    "领域建模": {
+      "stage": 0,
+      "fallback": "packs/planning/rules/领域词表与决策记录.md",
+      "keywords": [
+        "domain",
+        "glossary",
+        "术语",
+        "ADR",
+        "领域"
+      ],
+      "candidates": [
+        {
+          "skill": "domain-modeling",
+          "trust": "seed",
+          "pack": "matt",
+          "maps_to": "glossary、adr 角色",
+          "note": "术语进 glossary 角色，难逆转决定进 adr 角色"
+        }
+      ],
+      "core_fallback": "core/rules/文档角色.md"
+    },
+    "界面契约": {
+      "stage": 1,
+      "fallback": "packs/ui-design/rules/任务流检查表.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "PRD",
+        "界面清单",
+        "screen",
+        "契约",
+        "ux spec"
+      ],
+      "candidates": [
+        {
+          "skill": "journey",
+          "trust": "community",
+          "pack": "intent",
+          "maps_to": "界面契约（ui-design 包）",
+          "note": "用户流与旅程；落成界面契约里的进出路径"
+        },
+        {
+          "skill": "impeccable",
+          "trust": "community",
+          "pack": "impeccable",
+          "needs": "需要引擎二进制（首次运行从 GitHub releases 下载并校验）；安装器默认写 hook，见 sources.impeccable.hooks",
+          "maps_to": "界面契约（ui-design 包）",
+          "note": "只用 shape / init / document 三个子命令；DESIGN.md、PRODUCT.md 的位置按我们的文档角色重定向"
+        }
+      ]
+    },
+    "界面出图": {
+      "stage": 2,
+      "fallback": "packs/ui-design/rules/线框检查表.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "mockup",
+        "出图",
+        "figma",
+        "stitch",
+        "visual design"
+      ],
+      "candidates": [
+        {
+          "skill": "wireframe",
+          "trust": "community",
+          "pack": "intent",
+          "needs": "默认出自包含 HTML；Figma 或 pencil 输出需要对应 MCP",
+          "maps_to": "界面契约旁的稿",
+          "note": "线框与可点原型，视觉精度止于线框"
+        },
+        {
+          "skill": "open-pencil",
+          "trust": "community",
+          "pack": "open-pencil",
+          "needs": "需要装它的 MCP（@open-pencil/mcp）或桌面应用；skill 只教 agent 怎么用这些工具",
+          "maps_to": "界面契约旁的稿",
+          "note": "开源的类 Figma 设计编辑器，agent 通过 MCP 读写 .fig 与 .pen；稿的位置按契约旁的稿，评审用它的 lint"
+        }
+      ]
+    },
+    "写规格": {
+      "stage": 3,
+      "fallback": "packs/planning/rules/规格写法要点.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "spec",
+        "规格",
+        "specification",
+        "acceptance criteria"
+      ],
+      "candidates": [
+        {
+          "skill": "to-spec",
+          "trust": "seed",
+          "pack": "matt",
+          "needs": "须先跑 setup-matt-pocock-skills（tracker、标签）；选本地 markdown 并指到我们的规格角色",
+          "maps_to": "规格角色",
+          "note": "把已有讨论综合成规格，不另起访谈；落点按我们的规格角色"
+        },
+        {
+          "skill": "spec-driven-development",
+          "trust": "community",
+          "pack": "addy",
+          "maps_to": "规格角色",
+          "note": "先写 PRD 再写码；落点按我们的规格角色，不另建 docs"
+        }
+      ]
+    },
+    "切票": {
+      "stage": 4,
+      "fallback": "packs/planning/rules/票怎么切.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "issues",
+        "tickets",
+        "切票",
+        "break down",
+        "tasks from"
+      ],
+      "candidates": [
+        {
+          "skill": "to-tickets",
+          "trust": "seed",
+          "pack": "matt",
+          "needs": "须先跑 setup-matt-pocock-skills；选本地 markdown 并指到 {role:scratch}<需求>/issues/",
+          "maps_to": "{role:scratch}<YYYYMMDD-名字>/issues/",
+          "note": "按我们的票格式落到 {role:scratch}<需求>/issues/"
+        },
+        {
+          "skill": "planning-and-task-breakdown",
+          "trust": "community",
+          "pack": "addy",
+          "maps_to": "{role:scratch}<YYYYMMDD-名字>/issues/",
+          "note": "拆成小而可验证的任务；票文件格式仍按我们的"
+        }
+      ]
+    },
+    "实现一张票": {
+      "stage": 5,
+      "fallback": "packs/coding/rules/一票八步.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "implement",
+        "实现"
+      ],
+      "candidates": [
+        {
+          "skill": "tdd",
+          "trust": "seed",
+          "pack": "matt",
+          "maps_to": "代码 + 票末完成记录",
+          "note": "实现时内嵌测试驱动"
+        },
+        {
+          "skill": "implement-spec",
+          "trust": "seed",
+          "pack": "matt",
+          "needs": "须先跑 setup-matt-pocock-skills（读 tracker）",
+          "note": "落实 to-spec 与 to-tickets 的产出；仍遵守一票八步和测试先红"
+        }
+      ]
+    },
+    "测试驱动": {
+      "stage": 5,
+      "fallback": "core/rules/测试先红.md",
+      "core_fallback": "core/rules/测试先红.md",
+      "keywords": [
+        "tdd",
+        "test-driven",
+        "red-green",
+        "先红后绿"
+      ],
+      "candidates": [
+        {
+          "skill": "tdd",
+          "trust": "seed",
+          "pack": "matt",
+          "maps_to": "测试代码",
+          "note": ""
+        }
+      ]
+    },
+    "评审": {
+      "stage": 6,
+      "fallback": "packs/coding/rules/审查按视角分.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "review",
+        "评审",
+        "审查",
+        "audit"
+      ],
+      "candidates": [
+        {
+          "skill": "code-review",
+          "trust": "seed",
+          "pack": "matt",
+          "needs": "取原始 issue 时用 tracker；没配会提示先跑 setup-matt-pocock-skills",
+          "maps_to": "评审结论",
+          "note": "规范、规格两轴，与我们的口径一致"
+        },
+        {
+          "skill": "evaluate",
+          "trust": "community",
+          "pack": "intent",
+          "maps_to": "评审结论",
+          "note": "只用于体验评审：启发式评估、按严重度排序；不替代规格与代码评审"
+        },
+        {
+          "skill": "impeccable",
+          "trust": "community",
+          "pack": "impeccable",
+          "needs": "需要引擎二进制（首次运行从 GitHub releases 下载并校验）；安装器默认写 hook，见 sources.impeccable.hooks",
+          "maps_to": "评审结论",
+          "note": "只用于界面评审：critique / audit；不替代规格与代码评审"
+        }
+      ]
+    },
+    "诊断修 bug": {
+      "stage": null,
+      "fallback": "packs/coding/rules/修bug七步.md",
+      "core_fallback": "core/rules/情境分流.md",
+      "keywords": [
+        "debug",
+        "diagnos",
+        "bug",
+        "regression",
+        "诊断"
+      ],
+      "candidates": [
+        {
+          "skill": "diagnosing-bugs",
+          "trust": "seed",
+          "pack": "matt",
+          "maps_to": "修复 + 拦截层",
+          "note": ""
+        }
+      ]
+    },
+    "原型验证": {
+      "stage": null,
+      "fallback": "packs/research/rules/原型验证用完即删.md",
+      "core_fallback": "core/rules/情境分流.md",
+      "keywords": [
+        "prototype",
+        "spike",
+        "原型",
+        "throwaway"
+      ],
+      "candidates": [
+        {
+          "skill": "prototype",
+          "trust": "seed",
+          "pack": "matt",
+          "maps_to": "{role:scratch}<YYYYMMDD-名字>/",
+          "note": "用完即删，结论进调研笔记"
+        }
+      ]
+    },
+    "探路": {
+      "stage": null,
+      "fallback": "packs/planning/rules/动手前先出方案.md",
+      "keywords": [
+        "explore",
+        "探路",
+        "decision map",
+        "wayfind",
+        "module design"
+      ],
+      "candidates": [
+        {
+          "skill": "codebase-design",
+          "trust": "seed",
+          "pack": "matt",
+          "maps_to": "{role:scratch}<YYYYMMDD-名字>/notes/",
+          "note": "模块与接口层面的探路"
+        }
+      ],
+      "core_fallback": "core/rules/情境分流.md"
+    },
+    "调研": {
+      "stage": null,
+      "fallback": "packs/research/rules/调研怎么做.md",
+      "core_fallback": "core/rules/情境分流.md",
+      "keywords": [
+        "research",
+        "调研",
+        "investigate",
+        "primary sources"
+      ],
+      "candidates": [
+        {
+          "skill": "research",
+          "trust": "seed",
+          "pack": "matt",
+          "maps_to": "research-notes 角色",
+          "note": "结论带来源与可信度"
+        }
+      ]
+    },
+    "复盘": {
+      "stage": 7,
+      "fallback": "packs/planning/rules/复盘做法补充.md",
+      "keywords": [
+        "retro",
+        "复盘",
+        "postmortem",
+        "lessons"
+      ],
+      "candidates": [
+        {
+          "skill": "retro",
+          "trust": "seed",
+          "pack": "matt",
+          "maps_to": "",
+          "note": "复盘材料落到我们的复盘位置"
+        }
+      ],
+      "core_fallback": "core/rules/每批复盘.md"
+    },
+    "规则写作": {
+      "stage": null,
+      "fallback": "core/rule-template.md",
+      "keywords": [
+        "writing for agents",
+        "prompt",
+        "AGENTS.md",
+        "规则写作",
+        "instructions"
+      ],
+      "candidates": [
+        {
+          "skill": "writing-for-agents",
+          "trust": "seed",
+          "pack": "matt",
+          "maps_to": "repo-rules 角色",
+          "note": ""
+        }
+      ]
+    },
+    "系统设计": {
+      "stage": 3.5,
+      "fallback": "packs/planning/rules/动手前先出方案.md",
+      "keywords": [
+        "system design",
+        "architecture",
+        "系统设计",
+        "架构",
+        "design doc",
+        "adr"
+      ],
+      "candidates": [
+        {
+          "skill": "codebase-design",
+          "trust": "seed",
+          "pack": "matt",
+          "maps_to": "{role:scratch}<YYYYMMDD-名字>/design-notes.md",
+          "note": "深模块词汇，用来讨论接口与边界；草稿仍放 design-notes.md"
+        },
+        {
+          "skill": "api-and-interface-design",
+          "trust": "community",
+          "pack": "addy",
+          "maps_to": "{role:scratch}<YYYYMMDD-名字>/design-notes.md",
+          "note": "只覆盖接口与模块边界；ADR 另用 documentation-and-adrs，进 adr 角色"
+        }
+      ],
+      "core_fallback": "core/rules/主链-需求到复盘.md"
+    },
+    "测试策略": {
+      "stage": 5.5,
+      "fallback": "packs/testing/rules/测试选哪一层.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "test strategy",
+        "coverage",
+        "测试策略",
+        "覆盖率",
+        "test plan"
+      ],
+      "candidates": [
+        {
+          "skill": "test-driven-development",
+          "trust": "community",
+          "pack": "addy",
+          "maps_to": "",
+          "note": "测试金字塔与分层比例；选哪一层仍按测试选哪一层规则"
+        }
+      ]
+    },
+    "安全与性能审查": {
+      "stage": 6,
+      "fallback": "packs/coding/rules/审查按视角分.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "security review",
+        "performance review",
+        "安全审查",
+        "性能审查",
+        "owasp"
+      ],
+      "candidates": [
+        {
+          "skill": "security-and-hardening",
+          "trust": "community",
+          "pack": "addy",
+          "maps_to": "",
+          "note": "OWASP、鉴权、密钥、依赖审计；密钥规则以红线为准"
+        },
+        {
+          "skill": "performance-optimization",
+          "trust": "community",
+          "pack": "addy",
+          "maps_to": "",
+          "note": "先测量再优化；前端指标另有 /webperf"
+        }
+      ]
+    },
+    "找 skill": {
+      "stage": null,
+      "fallback": "core/rules/能力映射.md",
+      "keywords": [
+        "find skill",
+        "discover skills",
+        "install skill"
+      ],
+      "candidates": []
+    },
+    "用户研究": {
+      "stage": 0,
+      "fallback": "packs/ui-design/rules/用户研究检查表.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "user research",
+        "用户研究",
+        "访谈",
+        "usability test",
+        "问卷"
+      ],
+      "candidates": [
+        {
+          "skill": "investigate",
+          "trust": "community",
+          "pack": "intent",
+          "maps_to": "research-notes 角色",
+          "note": "访谈提纲、可用性测试、综合洞察；结论落调研笔记，不当规格"
+        }
+      ]
+    },
+    "问题定义": {
+      "stage": 0,
+      "fallback": "packs/ui-design/rules/问题定义检查表.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "problem framing",
+        "opportunity",
+        "立项",
+        "问题定义",
+        "design brief"
+      ],
+      "candidates": [
+        {
+          "skill": "strategize",
+          "trust": "community",
+          "pack": "intent",
+          "maps_to": "notes 与需求稿",
+          "note": "需求含糊时先框定问题与假设；结论落第 0 段笔记"
+        }
+      ]
+    },
+    "信息架构": {
+      "stage": 1,
+      "fallback": "packs/ui-design/rules/信息架构检查表.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "information architecture",
+        "导航",
+        "taxonomy",
+        "信息架构",
+        "site map"
+      ],
+      "candidates": [
+        {
+          "skill": "organize",
+          "trust": "community",
+          "pack": "intent",
+          "maps_to": "界面契约（ui-design 包）",
+          "note": "导航、分类、标签与搜索结构；落成界面契约的界面清单与进出路径"
+        }
+      ]
+    },
+    "界面文案": {
+      "stage": 1,
+      "fallback": "packs/ui-design/rules/界面文案检查表.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "ux writing",
+        "microcopy",
+        "文案",
+        "错误提示",
+        "empty state copy"
+      ],
+      "candidates": [
+        {
+          "skill": "articulate",
+          "trust": "community",
+          "pack": "intent",
+          "maps_to": "界面契约（ui-design 包）",
+          "note": "标签、报错、空状态、确认语；落成界面契约的文案段"
+        }
+      ]
+    },
+    "边界状态": {
+      "stage": 1,
+      "fallback": "packs/ui-design/rules/边界状态检查表.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "edge case",
+        "error state",
+        "空状态",
+        "加载态",
+        "异常态",
+        "状态清单"
+      ],
+      "candidates": [
+        {
+          "skill": "fortify",
+          "trust": "community",
+          "pack": "intent",
+          "maps_to": "界面契约（ui-design 包）",
+          "note": "穷举空、加载、报错、离线、超时；落成界面契约的状态规格与异常表"
+        }
+      ]
+    },
+    "无障碍": {
+      "stage": 1,
+      "fallback": "packs/ui-design/rules/无障碍检查表.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "accessibility",
+        "a11y",
+        "WCAG",
+        "无障碍",
+        "键盘操作",
+        "对比度"
+      ],
+      "candidates": [
+        {
+          "skill": "include",
+          "trust": "community",
+          "pack": "intent",
+          "maps_to": "界面契约（ui-design 包）",
+          "note": "WCAG 2.2、键盘与读屏；落成界面契约的无障碍要求"
+        }
+      ]
+    },
+    "设计交付": {
+      "stage": 2.5,
+      "fallback": "packs/ui-design/rules/设计交付检查表.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "handoff",
+        "design handoff",
+        "设计交付",
+        "交付包",
+        "readiness"
+      ],
+      "candidates": [
+        {
+          "skill": "specify",
+          "trust": "community",
+          "pack": "intent",
+          "maps_to": "规格角色",
+          "note": "出图后核对就绪度并打包给开发；不重复写规格，指向界面契约与规格角色"
+        }
+      ]
+    },
+    "UX评审": {
+      "stage": 6,
+      "fallback": "packs/ui-design/rules/UX评审检查表.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "ux review",
+        "heuristic",
+        "可用性评审",
+        "暗模式",
+        "严重度"
+      ],
+      "candidates": [
+        {
+          "skill": "evaluate",
+          "trust": "community",
+          "pack": "intent",
+          "maps_to": "评审记录",
+          "note": "没装时照兜底检查表做"
+        }
+      ]
+    },
+    "本地化": {
+      "stage": 1,
+      "fallback": "packs/ui-design/rules/本地化就绪检查表.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "localize",
+        "i18n",
+        "本地化",
+        "国际化",
+        "rtl"
+      ],
+      "candidates": [
+        {
+          "skill": "localize",
+          "trust": "community",
+          "pack": "intent",
+          "maps_to": "界面契约（ui-design 包）",
+          "note": "没装时照兜底检查表做"
+        }
+      ]
+    },
+    "度量": {
+      "stage": 0,
+      "fallback": "packs/ui-design/rules/度量与反指标.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "metrics",
+        "指标",
+        "a/b",
+        "实验",
+        "反指标"
+      ],
+      "candidates": [
+        {
+          "skill": "measure",
+          "trust": "community",
+          "pack": "intent",
+          "maps_to": "需求与验收",
+          "note": "没装时照兜底检查表做"
+        }
+      ]
+    },
+    "服务蓝图": {
+      "stage": 0,
+      "fallback": "packs/ui-design/rules/服务蓝图检查表.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "service blueprint",
+        "蓝图",
+        "依赖图",
+        "泳道"
+      ],
+      "candidates": [
+        {
+          "skill": "blueprint",
+          "trust": "community",
+          "pack": "intent",
+          "maps_to": "scratch 笔记",
+          "note": "没装时照兜底检查表做"
+        }
+      ]
+    },
+    "交接": {
+      "stage": null,
+      "fallback": "packs/planning/rules/交接单怎么写.md",
+      "core_fallback": "core/rules/情境分流.md",
+      "keywords": [
+        "handoff",
+        "交接",
+        "接手说明"
+      ],
+      "candidates": [
+        {
+          "skill": "handoff",
+          "trust": "seed",
+          "pack": "matt",
+          "maps_to": "{role:state}",
+          "note": "没装时照兜底规则做"
+        }
+      ]
+    },
+    "来件分诊": {
+      "stage": null,
+      "fallback": "packs/planning/rules/来件分诊.md",
+      "core_fallback": "core/rules/情境分流.md",
+      "keywords": [
+        "triage",
+        "分诊",
+        "issue triage"
+      ],
+      "candidates": [
+        {
+          "skill": "triage",
+          "trust": "seed",
+          "pack": "matt",
+          "maps_to": "{role:backlog}",
+          "note": "没装时照兜底规则做"
+        }
+      ]
+    },
+    "大块工作规划": {
+      "stage": null,
+      "fallback": "packs/planning/rules/大块工作分阶段.md",
+      "core_fallback": "core/rules/情境分流.md",
+      "keywords": [
+        "wayfinder",
+        "大块工作",
+        "分阶段规划"
+      ],
+      "candidates": [
+        {
+          "skill": "wayfinder",
+          "trust": "seed",
+          "pack": "matt",
+          "maps_to": "{role:scratch}<需求>/",
+          "note": "没装时照兜底规则做"
+        }
+      ]
+    },
+    "问卷提问": {
+      "stage": 0,
+      "fallback": "packs/planning/rules/问卷式提问.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "questionnaire",
+        "问卷",
+        "批量提问"
+      ],
+      "candidates": [
+        {
+          "skill": "to-questionnaire",
+          "trust": "seed",
+          "pack": "matt",
+          "maps_to": "{role:scratch}<需求>/notes/",
+          "note": "没装时照兜底规则做"
+        }
+      ]
+    },
+    "架构加深": {
+      "stage": null,
+      "fallback": "packs/coding/rules/找出模块加深机会.md",
+      "core_fallback": "core/rules/情境分流.md",
+      "keywords": [
+        "improve architecture",
+        "加深模块",
+        "架构改进"
+      ],
+      "candidates": [
+        {
+          "skill": "improve-codebase-architecture",
+          "trust": "seed",
+          "pack": "matt",
+          "maps_to": "{role:scratch}<需求>/notes/",
+          "note": "没装时照兜底规则做"
+        }
+      ]
+    },
+    "PR描述": {
+      "stage": 7,
+      "fallback": "packs/release/rules/PR描述怎么写.md",
+      "core_fallback": "core/rules/主链-需求到复盘.md",
+      "keywords": [
+        "pr description",
+        "PR 描述",
+        "pull request"
+      ],
+      "candidates": [
+        {
+          "skill": "pr",
+          "trust": "seed",
+          "pack": "matt",
+          "maps_to": "PR 描述",
+          "note": "没装时照兜底规则做"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,69 @@
+[
+ {
+  "file": "zh2en.wav",
+  "lang": "zh",
+  "ref": "请在明天会议开始之前把报告发给我，预算是百分之十。",
+  "ref_translation": "Please send me the report before the meeting starts tomorrow. The budget is 10 percent.",
+  "glossary": [
+   [
+    "报告",
+    "report"
+   ],
+   [
+    "会议",
+    "meeting"
+   ],
+   [
+    "明天",
+    "tomorrow"
+   ]
+  ],
+  "numbers": [
+   "10"
+  ]
+ },
+ {
+  "file": "en2zh.wav",
+  "lang": "en",
+  "ref": "The product launch is on October fifteen. Our team needs three more people.",
+  "ref_translation": "产品发布定在 10 月 15 日，我们团队还需要三个人。",
+  "glossary": [
+   [
+    "launch",
+    "发布"
+   ],
+   [
+    "team",
+    "团队"
+   ]
+  ],
+  "numbers": [
+   "15",
+   "3"
+  ]
+ },
+ {
+  "file": "mixed.wav",
+  "lang": "mixed",
+  "ref": "我们这个季度的收入增长了百分之十二，and customer churn dropped by two points.",
+  "ref_translation": "Our revenue grew 12 percent this quarter, and customer churn dropped by 2 points.",
+  "glossary": [
+   [
+    "收入",
+    "revenue"
+   ],
+   [
+    "季度",
+    "quarter"
+   ],
+   [
+    "customer churn",
+    "customer churn"
+   ]
+  ],
+  "numbers": [
+   "12",
+   "2"
+  ]
+ }
+]

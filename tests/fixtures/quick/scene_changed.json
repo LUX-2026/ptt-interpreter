@@ -1,0 +1,11 @@
+{
+  "current_id": "s18c2a7f0e41",
+  "dirty": false,
+  "name": "线上大会",
+  "receipt": {
+    "op_id": 9,
+    "kind": "lang_swap",
+    "label": "语言已互换（翻译上下文已清空）",
+    "expires_ms": 10000
+  }
+}

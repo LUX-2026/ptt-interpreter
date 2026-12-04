@@ -1,0 +1,138 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # The macOS Rust job is expensive: always run it outside PRs, and on PRs only when Rust-relevant paths changed.
+          if [ "$EVENT" != "pull_request" ]; then echo "rust=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          CHANGED="$(git diff --name-only "$BASE_SHA" HEAD)"
+          if grep -qE '^(crates/|apps/desktop/src-tauri/|spec/|migrations/|scripts/|Cargo\.|rust-toolchain|deny\.toml|clippy\.toml|rustfmt\.toml|\.github/workflows/ci\.yml)' <<< "$CHANGED"; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  static:
+    name: Static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Secret scan
+        run: >-
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1
+          detect --source /repo --no-git --redact --verbose --config /repo/.gitleaks.toml
+      - name: Design tokens
+        run: python3 scripts/check-tokens.py
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.15.1
+          run_install: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - run: pnpm -C apps/desktop install --frozen-lockfile
+      - name: Check (svelte-check + eslint)
+        run: pnpm -C apps/desktop check
+      - name: Tests
+        run: pnpm -C apps/desktop test
+      - name: Build
+        run: pnpm -C apps/desktop build
+
+  rust:
+    name: Rust (macOS)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    # macOS 26 SDK: the system-mt Swift helper uses its Translation APIs.
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: brew install jq
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.15.1
+          run_install: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - name: Build frontend (the Tauri crate embeds it)
+        run: |
+          pnpm -C apps/desktop install --frozen-lockfile
+          pnpm -C apps/desktop build
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache: true
+      - run: bash scripts/fetch-sherpa-libs.sh
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        with:
+          tool: cargo-nextest,cargo-deny
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: >-
+          cargo nextest run --workspace --no-fail-fast -E
+          'not (binary(e2e_replay) | test(/e2e_wiring_selftest_auto_pass/) | test(/e2e_wiring_selftest_fix_net_retry/) | test(/system_mt::tests::timeout_kills_and_restarts_helper/))'
+      - run: cargo deny check licenses
+      - name: IPC bindings drift
+        env:
+          GEN_BINDINGS_TIMEOUT: 580
+        run: bash scripts/gen-bindings.sh --check
+      - run: bash scripts/check-contracts.sh
+      - run: bash scripts/check-contract-drift.sh
+      - run: bash scripts/check-platform-isolation.sh
+      - run: bash scripts/check-config-truth.sh
+      - run: bash scripts/check-discarded-results.sh
+      - run: bash scripts/check-shell-var-encoding.sh
+
+  ci-ok:
+    name: CI OK
+    if: always()
+    needs: [changes, static, frontend, rust]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every needed job to pass (skipped Rust job is fine)
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          case " $RESULTS " in *" failure "*|*" cancelled "*) exit 1;; esac

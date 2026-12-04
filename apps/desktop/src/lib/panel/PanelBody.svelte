@@ -1,0 +1,543 @@
+<script lang="ts">
+  // 快捷面板 8 段主体（票 47 / 快捷面板 §3）：运行 → 设备 → 听 → 说 → 记 → 语言 → 术语表 → 出口。
+  // 票 56（§8 / U-25）：运行 + 设备固定在上、出口固定在底部，中间 5 段在面板内部纵向滚动；
+  // 面板高度上限 = 屏幕可用高度的 70%（maxHeight 由宿主算好传入，Infinity = 不限）。
+  // 只负责按固定顺序装配与把内容高度报给窗口；数据与动作全部由宿主注入（测试可直接挂本组件）。
+  import { onMount, tick } from 'svelte';
+  import { t } from '$lib/i18n';
+  import type { SharedDerivedState } from '$lib/stores/shared-derived';
+  import type { CloudStatusDto, DeviceWarningDto } from '$lib/bindings';
+  import type { LinkConfigView, Provider, Scheme } from '$lib/link/scheme';
+  import { speakBlockedByListenSource, type ListenSource, type ListenSourceView } from '$lib/listen/source';
+  import DeviceGroup from './DeviceGroup.svelte';
+  import ExitGroup from './ExitGroup.svelte';
+  import GlossaryGroup from './GlossaryGroup.svelte';
+  import LanguageGroup from './LanguageGroup.svelte';
+  import ListenGroup from './ListenGroup.svelte';
+  import RecordGroup from './RecordGroup.svelte';
+  import RunGroup from './RunGroup.svelte';
+  import SpeakGroup from './SpeakGroup.svelte';
+  import type { GlossaryLike } from './panel-model';
+  import { groupMuted } from './panel-model';
+
+  let {
+    derived,
+    recording = false,
+    /** 面板重新显示计数（宿主订阅窗口获焦 / visibilitychange）；每次隐藏→可见递增（票 29）。 */
+    displaySeq = 0,
+    minutesOn = false,
+    translateOn = false,
+    subtitleOn = false,
+    listenVoiceOn = false,
+    speakMode = 'off',
+    mic,
+    ttsOut,
+    config = null,
+    /** 票 13：`get_config` 读取态；不是 ready 时整块配置区换成 unknown + 重试。 */
+    configState = 'ready',
+    onRetryConfig = undefined,
+    link = null,
+    linkConsent = { gemini: false, doubao: false },
+    cloudStatus = null,
+    onRetryCloudStatus = undefined,
+    inputName,
+    outputName,
+    inputs = [],
+    outputs = [],
+    mine = 'zh',
+    peer = 'en',
+    tables = [],
+    hotkeys = {},
+    deviceTouched = false,
+    warnings = [],
+    undoVisible = false,
+    undoNotice = false,
+    permissionDenied = false,
+    phaseLine = null,
+    toast = '',
+    maxHeight = Number.POSITIVE_INFINITY,
+    onToggleRun,
+    onGoFix,
+    onSetInput,
+    onSetOutput,
+    onSetConfig,
+    onPreviewVoice,
+    onToggleTranslate,
+    onToggleSubtitle,
+    onToggleListenVoice,
+    onSetLinkScheme,
+    onSetLinkProvider,
+    onSetLinkMode,
+    onConfirmLinkConsent,
+    onConfigureLink,
+    onSetSpeakMode,
+    onOpenPhrases,
+    onToggleRecord,
+    onToggleMinutes,
+    onSetLang,
+    onSwapLang,
+    onToggleGlossary,
+    onOpenGlossarySettings,
+    onOpenMain,
+    onOpenLast = () => {},
+    onQuit,
+    onInstallVmic,
+    onFixWarnings,
+    onHeight,
+    listenSource = null,
+    onSetListenSource,
+    onSetRoomMic,
+  }: {
+    derived: SharedDerivedState;
+    recording?: boolean;
+    /** 面板重新显示计数；每次隐藏→可见递增，内容区据此重新定位记录组（票 29）。 */
+    displaySeq?: number;
+    minutesOn?: boolean;
+    /** 翻译字幕（`listen.enabled` 手动意愿）。 */
+    translateOn?: boolean;
+    /** 字幕窗可见性（`subtitle.enabled`）：不是翻译字幕的有效值。 */
+    subtitleOn?: boolean;
+    listenVoiceOn?: boolean;
+    /** 发言方式（`speak.mode`，面板三态分段控件同一份真值）。 */
+    speakMode?: 'off' | 'hold' | 'auto';
+    mic?: string | null;
+    ttsOut?: string | null;
+    /** 同一份配置；两槽声音从这里解析实际在用的声音。 */
+    config?: Record<string, unknown> | null;
+    /** 票 13：配置读取态；loading / failed 时不能按缺省值 / 旧值渲染配置区。 */
+    configState?: 'loading' | 'ready' | 'failed';
+    onRetryConfig?: () => void;
+    /** 双同传方案（票 05）：两方向各自独立，读写 `link.*`；null = 不渲染方案控件（独立测试壳）。 */
+    link?: LinkConfigView | null;
+    /** 首次告知按服务商记账（`link.cloud.consent.*`）。 */
+    linkConsent?: Record<Provider, boolean>;
+    cloudStatus?: CloudStatusDto | null;
+    /** 票 13：`cloud_status` unknown 时在方案处就地重试。 */
+    onRetryCloudStatus?: () => void;
+    inputName: string;
+    outputName: string;
+    inputs?: { name: string; uid?: string }[];
+    outputs?: { name: string; uid?: string }[];
+    mine?: string;
+    peer?: string;
+    tables?: readonly GlossaryLike[];
+    hotkeys?: { hold?: string; toggle?: string };
+    /** 运行关着时改过设备（设备组尾提示）。 */
+    deviceTouched?: boolean;
+    /** 设备设反提醒（票 07）：与设备状态页同一判据与文案，会中面板也可见。 */
+    warnings?: readonly DeviceWarningDto[] | null;
+    undoVisible?: boolean;
+    /** 停运行时字幕有内容且记录关着：撤销行追加「这次的字幕不会保存」（WB-1 修订）。 */
+    undoNotice?: boolean;
+    /** 权限明确被拒（票 76）：运行组给同一句重启提示 + 同一个重启动作。 */
+    permissionDenied?: boolean;
+    /** 链路卡住 ≥5 秒的只读事实（票 76）。 */
+    phaseLine?: string | null;
+    toast?: string;
+    /** 面板最大高度（屏幕可用高度的 70%，逻辑像素）；Infinity = 不限（浏览器演示 / 测试）。 */
+    maxHeight?: number;
+    onToggleRun: (enabled: boolean) => void;
+    onGoFix?: () => void;
+    onSetInput: (name: string | null) => void;
+    onSetOutput: (name: string | null) => void;
+    /** 写入声音槽（patch 只含该语言的 voice.* 键）。 */
+    onSetConfig: (patch: Record<string, unknown>) => void;
+    onPreviewVoice: (args: { lang: 'zh' | 'en'; engine: string; voice: string | null }) => void;
+    /** 翻译字幕（`listen.enabled`）：与字幕窗顶栏第一开关同一份真值。 */
+    onToggleTranslate?: (on: boolean) => void;
+    /** 字幕窗可见性（`subtitle.enabled`）：只显隐窗口，不启动翻译。 */
+    onToggleSubtitle: (on: boolean) => void;
+    onToggleListenVoice: (on: boolean) => void;
+    /** 方案按方向独立写入（`link.listen.scheme` / `link.speak.scheme`）。 */
+    onSetLinkScheme?: (direction: 'listen' | 'speak', next: Scheme) => void;
+    onSetLinkProvider?: (next: Provider) => void;
+    onSetLinkMode?: (next: string) => void;
+    /** 首次告知确认（provider 记账；scheme=cloud 时同时切该方向）。 */
+    onConfirmLinkConsent?: (direction: 'listen' | 'speak', provider: Provider, scheme: Scheme | null) => void;
+    onConfigureLink?: () => void;
+    onSetSpeakMode: (mode: 'off' | 'hold' | 'auto') => void;
+    /** 票 76：打开常用语列表（设置二级页）。 */
+    onOpenPhrases?: () => void;
+    onToggleRecord: (on: boolean) => void;
+    onToggleMinutes: (on: boolean) => void;
+    onSetLang: (which: 'mine' | 'peer', value: string) => void;
+    onSwapLang: () => void;
+    onToggleGlossary: (id: string, on: boolean) => void;
+    onOpenGlossarySettings: () => void;
+    onOpenMain: () => void;
+    /** 出口「上次会议」：带 session id 直达该场（票 06 / WB-13）。 */
+    onOpenLast?: (sessionId: number) => void;
+    onQuit: () => void;
+    onInstallVmic: () => void;
+    /** 设备设反提醒的出口（打开系统声音设置）；按动作串分别打开输出页/输入页，只跳转不替用户改设备。 */
+    onFixWarnings?: (action: string) => void;
+    /** 内容高度（窗口据此收缩，票 47；上限与滚动归票 56）。 */
+    onHeight?: (height: number) => void;
+    /** 听源（ADR-0023 / 票 A4）：与首页同一份 `link.listen.*`；null = 独立测试壳不渲染。 */
+    listenSource?: ListenSourceView | null;
+    onSetListenSource?: (next: ListenSource) => void;
+    onSetRoomMic?: (uid: string | null) => void;
+  } = $props();
+
+  let root = $state<HTMLElement | null>(null);
+  let scrollerEl = $state<HTMLElement | null>(null);
+  let fadeBelow = $state(false);
+  /** 上次定位时的显示计数；-1 = 本次记录开始后还没定位过（票 29）。 */
+  let revealedAtSeq = -1;
+  // 会话进行中（票 22）：复用共享派生的既有真值（记录 / 在听 / 一直说），不新起本地布尔。
+  // 与主窗 `sessionActive(recording | listen 链 | speak 链)` 同义：本场已按旧链路参数建连，改了下次才生效。
+  const sessionActiveNow = (d: SharedDerivedState): boolean => d.recording || d.listen.active || d.onAir;
+
+  /** 滚动区底部淡出：还有内容在下方时显示（与字幕窗总结带同款渐变，票 21）。 */
+  function updateFade(): void {
+    const el = scrollerEl;
+    fadeBelow = !!el && el.clientHeight > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+  }
+
+  // 票 21：记录中打开面板时把记录组带到视口顶部，保证「停止记录」首屏可见且不从半截分组开始。
+  // 票 29：面板 hide 不销毁；每次由隐藏变可见（displaySeq 递增）都要重新定位，不能只滚一次。
+  $effect(() => {
+    const seq = displaySeq;
+    if (!recording) {
+      revealedAtSeq = -1;
+      return;
+    }
+    if (revealedAtSeq === seq || !scrollerEl) return;
+    revealedAtSeq = seq;
+    void tick().then(() => {
+      scrollerEl
+        ?.querySelector<HTMLElement>('[data-testid="panel-record-group"]')
+        ?.scrollIntoView?.({ block: 'start' });
+      updateFade();
+    });
+  });
+
+  onMount(() => {
+    if (!root) return;
+    const report = () => onHeight?.(root?.getBoundingClientRect().height ?? 0);
+    report();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(report);
+    ro.observe(root);
+    return () => ro.disconnect();
+  });
+
+  // 内容增减 / 宽度变化后重算底部淡出；滚动手势由 onscroll 直接更新。
+  onMount(() => {
+    if (!scrollerEl) return;
+    updateFade();
+    if (typeof ResizeObserver === 'undefined' || typeof MutationObserver === 'undefined') return;
+    const ro = new ResizeObserver(updateFade);
+    ro.observe(scrollerEl);
+    const mo = new MutationObserver(updateFade);
+    mo.observe(scrollerEl, { childList: true, subtree: true, characterData: true });
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+    };
+  });
+</script>
+
+<main
+  class="panel"
+  data-testid="panel-shell"
+  aria-label={t('panel.aria')}
+  style:max-height={Number.isFinite(maxHeight) ? `min(${maxHeight}px, 100vh)` : '100vh'}
+  bind:this={root}
+>
+  {#if configState !== 'ready'}
+    <!-- 票 13：配置读不到 = unknown；不渲染按缺省值填出来的各组，只留一句事实 + 重试。 -->
+    <div class="config-unknown" role="status" data-testid="panel-config-unknown">
+      <span>{t('config.read_unknown')}</span>
+      {#if configState === 'failed' && onRetryConfig}
+        <button type="button" class="config-retry" data-testid="panel-config-retry" onclick={onRetryConfig}>
+          {t('common.retry')}
+        </button>
+      {/if}
+    </div>
+  {:else}
+  <!-- 固定区上部（§8 / U-25）：运行与设备两组在任意滚动位置都不滚出视野。 -->
+  <div class="pin" data-testid="panel-fixed-top">
+    <RunGroup
+      runEnabled={derived.runEnabled}
+      state={derived}
+      {undoVisible}
+      {undoNotice}
+      {permissionDenied}
+      {phaseLine}
+      onToggleRun={onToggleRun}
+      onGoFix={onGoFix}
+    />
+
+    <DeviceGroup
+      runEnabled={derived.runEnabled}
+      {deviceTouched}
+      {inputName}
+      {outputName}
+      {inputs}
+      {outputs}
+      {mic}
+      {ttsOut}
+      {config}
+      {warnings}
+      onSetInput={onSetInput}
+      onSetOutput={onSetOutput}
+      onSetConfig={onSetConfig}
+      onPreviewVoice={onPreviewVoice}
+      onFixWarnings={onFixWarnings}
+    />
+  </div>
+
+  <!-- 滚动区（§8 / U-25）：听 → 说 → 记 → 语言 → 术语表；只在需要时出现纵向滚动条，永不横向滚动。 -->
+  <div class="scroll-wrap" data-testid="panel-scroll-wrap">
+    <div class="scroller" data-testid="panel-scroll" bind:this={scrollerEl} onscroll={updateFade}>
+    <div
+      class="muted-wrap"
+      class:muted={groupMuted(derived.runEnabled, 'listen')}
+      inert={groupMuted(derived.runEnabled, 'listen')}
+    >
+      <ListenGroup
+        on={listenVoiceOn}
+        onToggle={onToggleListenVoice}
+        {translateOn}
+        onToggleTranslate={onToggleTranslate}
+        {subtitleOn}
+        onToggleSubtitle={onToggleSubtitle}
+        {minutesOn}
+        onToggleMinutes={onToggleMinutes}
+        {link}
+        {linkConsent}
+        {cloudStatus}
+        {onRetryCloudStatus}
+        {config}
+        onSetLinkScheme={(next) => onSetLinkScheme?.('listen', next)}
+        onSetLinkProvider={onSetLinkProvider}
+        onSetLinkMode={onSetLinkMode}
+        onConfirmLinkConsent={(provider, scheme) => onConfirmLinkConsent?.('listen', provider, scheme)}
+        onConfigureLink={onConfigureLink}
+        sessionRunning={sessionActiveNow(derived)}
+        unreadDisabledReason={derived.conclusion.level === 'sharing' ? 'share' : null}
+        {listenSource}
+        {inputs}
+        roomLegFailed={derived.roomLegFailed}
+        {onSetListenSource}
+        {onSetRoomMic}
+      />
+    </div>
+
+    <div
+      class="muted-wrap"
+      class:muted={groupMuted(derived.runEnabled, 'speak')}
+      inert={groupMuted(derived.runEnabled, 'speak')}
+    >
+      <SpeakGroup
+        mode={speakMode}
+        holdKeys={hotkeys.hold}
+        toggleKeys={hotkeys.toggle}
+        vmicMissing={derived.vmicMissing}
+        {link}
+        {linkConsent}
+        {cloudStatus}
+        {onRetryCloudStatus}
+        {config}
+        onSetLinkScheme={(next) => onSetLinkScheme?.('speak', next)}
+        onSetLinkProvider={onSetLinkProvider}
+        onSetLinkMode={onSetLinkMode}
+        onConfirmLinkConsent={(provider, scheme) => onConfirmLinkConsent?.('speak', provider, scheme)}
+        onConfigureLink={onConfigureLink}
+        sessionRunning={sessionActiveNow(derived)}
+        onSetMode={onSetSpeakMode}
+        onInstall={onInstallVmic}
+        {onOpenPhrases}
+        roomBlocked={listenSource !== null && speakBlockedByListenSource(listenSource.source)}
+      />
+    </div>
+
+    <div
+      class="muted-wrap"
+      class:muted={groupMuted(derived.runEnabled, 'record')}
+      inert={groupMuted(derived.runEnabled, 'record')}
+    >
+      <RecordGroup {recording} {minutesOn} onToggleRecord={onToggleRecord} onToggleMinutes={onToggleMinutes} />
+    </div>
+
+    <div
+      class="muted-wrap"
+      class:muted={groupMuted(derived.runEnabled, 'language')}
+      inert={groupMuted(derived.runEnabled, 'language')}
+    >
+      <LanguageGroup {mine} {peer} onSetLang={onSetLang} onSwap={onSwapLang} />
+    </div>
+
+    <div
+      class="muted-wrap"
+      class:muted={groupMuted(derived.runEnabled, 'glossary')}
+      inert={groupMuted(derived.runEnabled, 'glossary')}
+    >
+      <GlossaryGroup {tables} onToggleTable={onToggleGlossary} onOpenSettings={onOpenGlossarySettings} />
+    </div>
+
+    {#if toast}
+      <p class="toast" role="status" data-testid="panel-toast">{toast}</p>
+    {/if}
+    </div>
+    {#if fadeBelow}
+      <!-- 票 21：与字幕窗总结带同款底部渐变，提示下面还有内容；滚到底自动消失。 -->
+      <div class="scroll-fade" data-testid="panel-scroll-fade" aria-hidden="true"></div>
+    {/if}
+  </div>
+  {/if}
+
+  <!-- 固定区底部（§8 / U-25）：出口始终可达，不被内容挤出。 -->
+  <div class="pin pin-bottom" data-testid="panel-fixed-bottom">
+    <ExitGroup {onOpenMain} {onOpenLast} {onQuit} />
+  </div>
+</main>
+
+<style>
+  .panel {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-height: 1px;
+    /* 滚动条沟宽（票 15）：固定区与滚动区共用同一右内边距，行尾控件右缘对齐。 */
+    --panel-scrollbar-w: 8px;
+    /* 上限 = min(70% 可用高, 100vh)（style:max-height）：即使窗口 setSize 被拒 / 失败停在
+       默认高度，也不会把出口切在窗口外；超出时内部滚动，不撑高窗口。 */
+    overflow: hidden;
+    padding: 10px 12px;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    /* 面板出现时极轻地淡入（D8：只表达“出现了”；减少动效由全局规则清零）。 */
+    animation: panel-in var(--dur) var(--ease);
+  }
+  @keyframes panel-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  /* 票 13：读不到配置时的唯一内容——一行事实 + 重试，不铺缺省值。 */
+  .config-unknown {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    color: var(--ink-2);
+    font-size: var(--fs-small, 12px);
+  }
+  .config-retry {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    font: inherit;
+    font-size: var(--fs-small, 12px);
+    cursor: pointer;
+  }
+  .config-retry:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  /* 固定区：运行 + 设备（上）与出口（下）不参与滚动。 */
+  /* 类名避开 Tailwind 工具类（fixed = position: fixed），只表达「固定区」。 */
+  .pin {
+    flex: 0 0 auto;
+    /* 与滚动区为滚动条保留的沟对齐（票 15）：否则固定区行尾会比滚动区多出 8px。 */
+    margin-right: var(--panel-scrollbar-w);
+  }
+
+  /* 出口组不再是 .panel 的直接子元素，补回它与上方内容之间的分隔线（与 8 段组间线一致）。 */
+  .pin-bottom {
+    border-top: 1px solid var(--line);
+  }
+
+  /* 滚动区（§8 / U-25）：只纵向、按需出滚条；320 宽下不横向滚动。 */
+  .scroll-wrap {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .scroller {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    /* 滚动条出现/消失不挤动内容（面板较窄，避免行尾控件左右跳）。 */
+    scrollbar-gutter: stable;
+  }
+
+  /* 底部淡出（票 21）：与字幕窗总结带同款语言——绝对定位、1.5em、渐变到面板底色，不拦点击。 */
+  .scroll-fade {
+    pointer-events: none;
+    position: absolute;
+    right: var(--panel-scrollbar-w);
+    bottom: 0;
+    left: 0;
+    height: 1.5em;
+    background: linear-gradient(to bottom, transparent, var(--surface));
+  }
+
+  /* 滚动条只在内容超出时出现；颜色走令牌，不用裸色值。 */
+  .scroller::-webkit-scrollbar {
+    width: var(--panel-scrollbar-w);
+  }
+
+  .scroller::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .scroller::-webkit-scrollbar-thumb {
+    border-radius: var(--radius);
+    background: var(--line-strong);
+  }
+
+  /* 运行关：整段可见但置灰、不可操作；设备组与出口组不套这一层（U-07 / 出口始终可达）。
+     inert 同时挡住鼠标、键盘焦点与辅助技术（§8「禁用行不响应且不可聚焦」）；
+     pointer-events 作为旧 WebView 的兜底。 */
+  .muted-wrap.muted {
+    opacity: 0.38;
+    pointer-events: none;
+  }
+
+  .toast {
+    margin: 8px 0 0;
+    color: var(--ink-2);
+    font-size: var(--fs-small);
+  }
+
+  /* 屏幕可用高度太小时（面板窗口 ≤480px）：固定区（运行 + 设备约 326px）与出口（约 80px）
+     已接近上限，中间 5 段会被 flex 压成 0 高而完全不可达（实测 420px 高时 scroller 高度为 0）。
+     此时改为整块面板滚动，保证「听 / 说 / 记 / 语言」永远够得着；正常高度不受影响。 */
+  @media (max-height: 480px) {
+    .panel {
+      overflow-y: auto;
+    }
+
+    .scroller {
+      flex: 0 0 auto;
+      overflow: visible;
+    }
+
+    /* 整块面板滚动时没有「滚动区底部」，不显示淡出层。 */
+    .scroll-fade {
+      display: none;
+    }
+
+    /* 整块面板滚动时由面板自己留滚动条，固定区不再额外让位。 */
+    .pin {
+      margin-right: 0;
+    }
+  }
+</style>

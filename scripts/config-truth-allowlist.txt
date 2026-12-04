@@ -1,0 +1,12 @@
+# 配置真值门禁 allowlist（票 12）
+# 用法：每行「配置键 说明」。列在这里 = 该键跨文件有多个写入实现，但已确认是同一语义：
+#   - 唯一 IPC 适配层 + 行控件在回调缺失时的退化路径（同一 rowId、同一次 set_config）；
+#   - 或已经/计划抽成共享 helper，门禁不再重复要求。
+# 新增行必须写明共享 helper 或“唯一实现”的依据；键不在 spec/config.schema.json 仍会红。
+
+hotkeys.auto_open_run  hotkeys/services.ts 是唯一 IPC 适配层；SpeakGroup 仅在回调缺失时退化，共用 rowId set-hotkeys-auto-run
+lang.mine  首页与设置页各有一个行控件，读写同一份 lang；对调已统一 peerLangPatch/swapLangPatch，单侧 mine 仍待统一 helper（票 12 登记）
+link.cloud.provider  SettingsShell.requestProvider 是唯一首次告知闸门；CloudGroup.chooseProvider 仅在回调缺失时退化，共用 rowId set-cloud-provider
+speak.mode  SettingsShell.setSpeakMode 优先 speak_mode_set；SpeakGroup 仅在回调缺失时退化，共用 rowId set-speak-mode
+speak.passthrough  passthrough/services.ts 是唯一 IPC 适配层；SpeakGroup 行控件经同一 setConfig 写 speak.passthrough
+subtitle.enabled  首页与设置页各一处开关，同为单次 set_config；候选统一 helper（票 12 登记）

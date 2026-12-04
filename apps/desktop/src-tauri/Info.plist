@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 与 Tauri 生成的默认 Info.plist 合并（tauri.conf.json → bundle.macOS.infoPlist）。契约见 spec/packaging.md「Info.plist 与权限」。
+     LSMinimumSystemVersion 由 bundle.macOS.minimumSystemVersion 生成，不在此重复。
+     bundle id（CFBundleIdentifier）来自 tauri.conf.json 的 identifier = com.local.tongchuanxiang，永不更改（TCC 授权按它+签名要求绑定）。 -->
+<plist version="1.0">
+<dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>用于录下你说的话并翻译（音频不会上传）</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>用于听取会议声音并生成字幕（音频不会上传）</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于让同一网络下的手机查看字幕（只传文字）</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>

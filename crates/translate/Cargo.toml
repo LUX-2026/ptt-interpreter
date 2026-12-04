@@ -1,0 +1,39 @@
+[package]
+name = "ptt-translate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+rust-version.workspace = true
+description = "LLM 客户端、重试与熔断、prompt 组装。"
+
+[features]
+# 真实后端（genai 0.7.1）。W6 起联网启用并默认开；关掉后只剩纯逻辑（路由/重试/熔断/预算）。
+default = ["genai"]
+genai = ["dep:genai"]
+
+[dependencies]
+ptt-core = { path = "../core" }
+ptt-platform = { path = "../platform" }
+serde_json = "1.0.154"
+thiserror = { workspace = true }
+# C16：genai 为锁定依赖（=0.7.1，多厂商 + OpenAI 兼容端点，Apache-2/MIT）。
+genai = { version = "=0.7.1", optional = true }
+# 真实 HTTP 探测（本地后端列模型）；已在 Cargo.lock（tts/models 同版本）。只连回环明文地址，不开 TLS。
+reqwest = { version = "0.13", default-features = false }
+# C16：url（MIT/Apache-2，servo 项目，WHATWG URL 解析）：回环地址判定与 URL 拼接，替代手写字符串切分。已在 Cargo.lock（reqwest 依赖）。
+url = "2.5.9"
+tokio = { version = "1", default-features = false, features = ["time", "macros"] }
+# C16：futures-util（MIT/Apache-2，rust-lang 官方）：消费 genai 的流式响应（StreamExt）；已在 Cargo.lock（models 同版本）。
+futures-util = { version = "0.3.34", default-features = false }
+# C16：pinyin（MIT，mozillazg/rust-pinyin）：译中纠错的无声调拼音相似判定（票 10，移植 Cicada
+# Correction.soundsAlike）；与 ptt-asr 同一版本与 feature，已在 Cargo.lock。
+pinyin = { version = "0.11", default-features = false, features = ["plain", "heteronym"] }
+
+[dev-dependencies]
+# 测试用本地 mock HTTP 服务器（C16：成熟、活跃、MIT/Apache-2；仅 dev）。
+wiremock = "0.6"
+tokio = { version = "1", features = ["rt", "macros", "time", "test-util"] }
+
+[lints]
+workspace = true

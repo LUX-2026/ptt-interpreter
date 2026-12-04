@@ -1,0 +1,23 @@
+[package]
+name = "ptt-diar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+rust-version.workspace = true
+description = "SpeakerEmbedder 与增量聚类。"
+
+[dependencies]
+thiserror = { workspace = true }
+# 离线回填的层次聚类（平均链接）：成熟库，纯 Rust、无运行时依赖、MIT，O(n²)（C16；登记见 THIRD_PARTY_LICENSES.md）。
+kodama = "0.3"
+sherpa-onnx = { version = "=2.0.0", default-features = false, optional = true }
+
+# feature `sherpa`：CAM++ 嵌入提取适配（src/sherpa.rs）。T-0027 已启用 sherpa-onnx =2.0.0（optional，默认构建与测试不依赖它）；
+# 真实模型冒烟：`cargo test -p ptt-diar --features sherpa --test sherpa_real -- --ignored`（静态库来源见 scripts/fetch-sherpa-libs.sh）。
+[features]
+default = []
+sherpa = ["dep:sherpa-onnx", "sherpa-onnx/static"]
+
+[lints]
+workspace = true

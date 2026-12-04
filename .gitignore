@@ -1,0 +1,35 @@
+target/
+node_modules
+dist/
+/models/
+__pycache__/
+*.pyc
+.venv/
+*.dmg
+*.wav
+!tests/audio-golden/**/*.wav
+*.aiff
+*.log
+.DS_Store
+.env*
+# 下载包与缓存
+/.cache
+# Playwright MCP 运行产物（console 日志、trace）
+/.playwright-mcp/
+# 本机机密（自签证书备份、口令、DR 基线等）：不入库、不属缓存、清理脚本不得删除
+/.secrets/
+*.onnx
+*.safetensors
+*.bin
+*.pkg
+*.bz2
+*.tar.gz
+*.gguf
+*.aiff
+# harness 本地安装件：每台机器按需安装，不入库
+.harness/
+# 系统翻译 helper 的 Swift 编译产物（build.rs / scripts/build-system-mt-helper.sh 生成）
+apps/desktop/src-tauri/binaries/
+
+# vitest 缓存（工具产物，不入库）
+apps/desktop/.vitest/

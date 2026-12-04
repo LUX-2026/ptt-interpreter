@@ -1,0 +1,24 @@
+{
+  "note": "文档角色登记表。规则正文只用这里的默认路径（反引号包住，不写成链接）；目标仓实际放在哪由安装时的映射决定，映射表渲染在目标仓 .harness/README.md。kind=file 是单文件，kind=dir 是目录（目录角色用 README.md 做入口）。",
+  "roles": {
+    "repo-rules":     {"default": "docs/repo-rules/",      "kind": "dir",  "template": "repo-rules.md",     "title": "项目自己的规则", "answer": "只对本项目成立的规则、红线、命令、对通用规则的覆盖"},
+    "personal":       {"default": ".harness/personal/",    "kind": "dir",  "template": "personal.md",       "title": "个人规则",       "answer": "只在本机生效、不随仓库发布的个人规则与偏好"},
+    "state":          {"default": "STATE.md",              "kind": "file", "template": "state.md",          "title": "现状页",         "answer": "当前做到哪、卡在谁、下一步第一件事"},
+    "glossary":       {"default": "GLOSSARY.md",           "kind": "file", "template": "glossary.md",       "title": "术语表",         "answer": "项目术语与含义，一个词一个意思"},
+    "requirements":   {"default": "docs/requirements.md",  "kind": "file", "template": "requirements.md",   "title": "需求",           "answer": "约束与明确不做；行为写进规格角色"},
+    "specs":          {"default": "docs/specs/",           "kind": "dir",  "template": "specs.md",          "title": "能力规格",       "answer": "现行行为：每份能力一个文件，场景带编号"},
+    "architecture":   {"default": "docs/architecture.md",  "kind": "file", "template": "architecture.md",   "title": "架构",           "answer": "模块边界与依赖方向"},
+    "decisions":      {"default": "docs/decisions.md",     "kind": "file", "template": "decisions.md",      "title": "小决定",         "answer": "已定的小决定，一行一条"},
+    "adr":            {"default": "docs/adr/",             "kind": "dir",  "template": "adr.md",            "title": "ADR",            "answer": "难逆转的决定"},
+    "open-questions": {"default": "docs/open-questions.md","kind": "file", "template": "open-questions.md", "title": "未决问题",       "answer": "还没定、卡着东西的问题"},
+    "backlog":        {"default": "docs/backlog/",         "kind": "dir",  "template": "backlog.md",        "title": "欠账",           "answer": "没开票的已知缺陷、改进、技术债"},
+    "traps":          {"default": "docs/traps/",           "kind": "dir",  "template": "traps.md",          "title": "坑",             "answer": "踩过的坑与对策落点"},
+    "frictions":      {"default": "docs/frictions/",       "kind": "dir",  "template": "frictions.md",      "title": "协作卡点",       "answer": "规则或流程卡住人的地方，等着转成规则或脚本"},
+    "research-notes": {"default": "docs/research-notes/",  "kind": "dir",  "template": "research-notes.md", "title": "调研结论",       "answer": "值得长期保留的调研结论"},
+    "review-log":     {"default": "docs/review-log/",      "kind": "dir",  "template": "review-log.md",     "title": "评审记录",       "answer": "已解决的问题与留下的教训"},
+    "changelog":      {"default": "docs/changelog/",       "kind": "dir",  "template": "changelog.md",      "title": "变更记录",       "answer": "哪天对外发了什么"},
+    "design":         {"default": "docs/design/",          "kind": "dir",  "template": "design.md",         "title": "设计",           "answer": "现行界面规格与设计权威"},
+    "archive":        {"default": "docs/archive/",         "kind": "dir",  "template": "archive.md",        "title": "归档",           "answer": "失效文档，只读"},
+    "scratch":        {"default": ".scratch/",             "kind": "dir",  "template": "scratch.md",        "title": "需求工作区",     "answer": "一次交付的草稿、票、过程产物，交付后删"}
+  }
+}

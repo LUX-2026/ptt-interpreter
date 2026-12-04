@@ -1,0 +1,53 @@
+{
+  "_note": "config v2 → v3 迁移表驱动夹具（spec/migrations.md；读取方 crates/core/tests/migrations_v3.rs）。input 是 v2 旧文件（可只含部分键，加载时由 schema 默认值补齐）；expect 是升到 v3 后各点分路径的取值；effective_mode 是升级后的有效发言模式（必须等于升级前的有效行为：live→auto、off→off、其余→hold）。夹具为合成数据，不含任何密钥/文本。",
+  "cases": [
+    {
+      "name": "旧默认：trigger=hold 缺 mode → hold",
+      "input": { "schema_version": 2, "speak": { "trigger": "hold" } },
+      "expect": { "speak.mode": "hold" },
+      "effective_mode": "hold"
+    },
+    {
+      "name": "trigger=toggle 缺 mode → hold（按键翻译，点一下手势保留）",
+      "input": { "schema_version": 2, "speak": { "trigger": "toggle" } },
+      "expect": { "speak.mode": "hold", "speak.trigger": "toggle" },
+      "effective_mode": "hold"
+    },
+    {
+      "name": "trigger=live 缺 mode → auto（有效模式不变，不突变成按键翻译）",
+      "input": { "schema_version": 2, "speak": { "trigger": "live" } },
+      "expect": { "speak.mode": "auto" },
+      "effective_mode": "auto"
+    },
+    {
+      "name": "trigger=off 缺 mode → off（旧 off 读作 off）",
+      "input": { "schema_version": 2, "speak": { "trigger": "off" } },
+      "expect": { "speak.mode": "off" },
+      "effective_mode": "off"
+    },
+    {
+      "name": "显式 mode=auto 不动",
+      "input": { "schema_version": 2, "speak": { "mode": "auto", "trigger": "hold" } },
+      "expect": { "speak.mode": "auto" },
+      "effective_mode": "auto"
+    },
+    {
+      "name": "显式 mode=hold + trigger=live：mode 不动，有效模式仍按旧读法为 auto",
+      "input": { "schema_version": 2, "speak": { "mode": "hold", "trigger": "live" } },
+      "expect": { "speak.mode": "hold", "speak.trigger": "live" },
+      "effective_mode": "auto"
+    },
+    {
+      "name": "空配置（只有版本号）→ hold",
+      "input": { "schema_version": 2 },
+      "expect": { "speak.mode": "hold" },
+      "effective_mode": "hold"
+    },
+    {
+      "name": "旧向导值原样保留（models|vmic|voice|guide|rehearsal）",
+      "input": { "schema_version": 2, "onboarding": { "done": true, "step": 4, "done_steps": ["models", "vmic"], "later_steps": ["voice", "guide", "rehearsal"] } },
+      "expect": { "onboarding.done": true, "onboarding.step": 3 },
+      "effective_mode": "hold"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "_note": "示例（不加载）：假设 v2 把 listen.output 的 'voice' 改名为 'subtitle_voice'",
+  "from": 1,
+  "to": 2,
+  "input":  { "schema_version": 1, "listen": { "output": "voice" } },
+  "output": { "schema_version": 2, "listen": { "output": "subtitle_voice" } }
+}

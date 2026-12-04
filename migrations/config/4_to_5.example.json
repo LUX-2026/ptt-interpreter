@@ -1,0 +1,19 @@
+{
+  "_note": "样例（R7 / X15）：config v4→v5 剔除克隆 / sidecar 键。真实实现是 ptt_core::migrate::migrate_v4_to_v5；表驱动用例见 tests/fixtures/migrations/v5/cases.json。speak.voice 缺省或 clone → fixed；voice.active_pack/active_by_lang/ref_audio 等、perf.clone* / sidecar_restart_mb、device.tier_rules.clone_* 全部剔除；onboarding.done_steps/later_steps 去 selftest；其余键值不变。",
+  "from": 4,
+  "to": 5,
+  "input": {
+    "schema_version": 4,
+    "speak": { "voice": "clone", "mode": "hold" },
+    "voice": { "active_pack": "mine", "fixed_voice": "alloy" },
+    "perf": { "clone": true, "sidecar_restart_mb": 5632 },
+    "onboarding": { "done_steps": ["models", "selftest"] }
+  },
+  "output": {
+    "schema_version": 5,
+    "speak": { "voice": "fixed", "mode": "hold" },
+    "voice": { "fixed_voice": "alloy" },
+    "perf": {},
+    "onboarding": { "done_steps": ["models"] }
+  }
+}

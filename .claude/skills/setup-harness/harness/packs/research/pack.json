@@ -1,0 +1,20 @@
+{
+  "title": "调研与验证",
+  "answer": "查外部资料、先验一个未知点、采信别人报来的结论之前读",
+  "when": "做决定要依赖外部资料或未验证的可行性，或要采信子 agent、评审、审计报来的结论",
+  "default": false,
+  "depends": [],
+  "roles": [
+    "scratch",
+    "research-notes",
+    "requirements",
+    "adr",
+    "archive"
+  ],
+  "must": [
+    "调研怎么做.md",
+    "结论带来源与可信度.md",
+    "调研产物放哪.md"
+  ],
+  "experimental": true
+}
