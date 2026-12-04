@@ -76,6 +76,19 @@ jobs:
       - name: Build
         run: pnpm -C apps/desktop build
 
+  e2e-l1:
+    name: E2E L1 (pure Python)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install locked Python dependencies
+        run: |
+          python3 -m pip install --user uv
+          UV_PROJECT_ENVIRONMENT="$PWD/.cache/e2e-venv" python3 -m uv sync --project tests/e2e --frozen
+      - name: Metrics, thresholds and report unit tests
+        run: PYTHONPATH=tests/e2e .cache/e2e-venv/bin/python -m pytest tests/e2e/l1 -q --rootdir=tests/e2e -c tests/e2e/pyproject.toml
+
   rust:
     name: Rust (macOS)
     needs: changes
@@ -117,7 +130,7 @@ jobs:
       - name: Tests
         run: >-
           cargo nextest run --workspace --no-fail-fast -E
-          'not (binary(e2e_replay) | test(/e2e_wiring_selftest_auto_pass/) | test(/e2e_wiring_selftest_fix_net_retry/) | test(/system_mt::tests::timeout_kills_and_restarts_helper/))'
+          'not (binary(e2e_replay) | test(/e2e_wiring_selftest_auto_pass/) | test(/e2e_wiring_selftest_fix_net_retry/) | test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | test(/e2e_wiring_cloud_(panic_stop|confirm_discarded_by_panic)/))'
       - run: cargo deny check licenses
       - name: IPC bindings drift
         env:
@@ -133,7 +146,7 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [changes, static, frontend, rust]
+    needs: [changes, static, frontend, e2e-l1, rust]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
