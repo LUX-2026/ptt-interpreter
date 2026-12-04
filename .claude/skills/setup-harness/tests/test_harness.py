@@ -65,13 +65,17 @@ class Base(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def plan(self, *extra, check=True):
+    def plan(self, *extra, check=True, default_entry="repo"):
         out = self.tmp / "plan.json"
-        r = run("plan", "--root", str(self.repo), "--out", str(out), *extra, check=check)
+        args = list(extra)
+        # 多数用例测的是 repo 入口；默认入口行为由 TestEntryMode 单独覆盖
+        if default_entry and not any(a == "--entry" or a.startswith("--entry=") for a in args):
+            args += ["--entry", default_entry]
+        r = run("plan", "--root", str(self.repo), "--out", str(out), *args, check=check)
         return r, (json.loads(out.read_text(encoding="utf-8")) if out.exists() else None)
 
-    def install(self, *extra):
-        r, p = self.plan(*extra)
+    def install(self, *extra, default_entry="repo"):
+        r, p = self.plan(*extra, default_entry=default_entry)
         run("apply", "--plan", str(self.tmp / "plan.json"))
         return p
 
@@ -104,7 +108,7 @@ class TestPackDefaults(unittest.TestCase):
 class TestInstall(Base):
     # spec: J-install-01
     def test_fresh_install(self):
-        self.install()
+        self.install("--entry", "repo")
         for f in ["AGENTS.md", "CLAUDE.md", ".harness/README.md", ".harness/lock.json", ".harness/config.json",
                   ".harness/harness.py", ".harness/core/redlines.md", "docs/repo-rules/README.md",
                   ".scratch/.gitignore"]:
@@ -118,7 +122,7 @@ class TestInstall(Base):
 
     # spec: J-install-05
     def test_installed_copy_runs_without_skill(self):
-        self.install()
+        self.install("--entry", "repo")
         bare = {k: v for k, v in ENV.items() if k != "HARNESS_SRC"}
         eng = self.repo / ".harness" / "harness.py"
         r = run("validate", cwd=self.repo, engine=eng, env=bare)
@@ -133,7 +137,7 @@ class TestInstall(Base):
         (self.repo / "AGENTS.md").write_text("# 我的项目\n\n简介。\n\n## 命令\n\n- make test\n", encoding="utf-8")
         (self.repo / "CLAUDE.md").write_text("自定义\n", encoding="utf-8")
         before = self.snapshot()
-        p = self.install()
+        p = self.install("--entry", "repo")
         text = (self.repo / "AGENTS.md").read_text(encoding="utf-8")
         self.assertTrue(text.startswith("# 我的项目\n\n简介。\n\n<!-- HARNESS:BEGIN"))
         self.assertIn("## 命令\n\n- make test\n", text)
@@ -152,7 +156,7 @@ class TestInstall(Base):
 
     # spec: J-uninstall-02, J-uninstall-06
     def test_fresh_uninstall_leaves_nothing(self):
-        self.install()
+        self.install("--entry", "repo")
         eng = self.repo / ".harness" / "harness.py"
         out = self.tmp / "un.json"
         run("uninstall", "--out", str(out), cwd=self.repo, engine=eng)
@@ -163,7 +167,7 @@ class TestInstall(Base):
 
     # spec: J-uninstall-03
     def test_uninstall_keeps_project_content(self):
-        self.install()
+        self.install("--entry", "repo")
         rr = self.repo / "docs" / "repo-rules" / "README.md"
         rr.write_text(rr.read_text(encoding="utf-8") + "\n项目写的内容\n", encoding="utf-8")
         out = self.tmp / "un.json"
@@ -178,7 +182,7 @@ class TestInstall(Base):
         (self.repo / "docs" / "pitfalls" / "a.md").write_text("x\n", encoding="utf-8")
         (self.repo / "docs" / "rules").mkdir(parents=True)
         (self.repo / "docs" / "rules" / "README.md").write_text("我们的规则\n", encoding="utf-8")
-        self.install("--role", "frictions=none")
+        self.install("--entry", "repo", "--role", "frictions=none")
         cfg = json.loads((self.repo / ".harness/config.json").read_text(encoding="utf-8"))
         self.assertEqual(cfg["roles"]["traps"], "docs/pitfalls/")
         self.assertEqual(cfg["roles"]["repo-rules"], "docs/rules/")
@@ -214,7 +218,7 @@ class TestInstall(Base):
 class TestEntryMode(Base):
     # spec: J-install-26
     def test_local_entry_keeps_agents_untouched(self):
-        (self.repo / ".gitignore").write_text(".harness/\n.scratch/\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text(".harness/\n.scratch/\n*.local.md\n", encoding="utf-8")
         agents_text = "# 我的项目\n\n简介。\n\n## 命令\n\n- make test\n"
         (self.repo / "AGENTS.md").write_text(agents_text, encoding="utf-8")
         before_outside = {f.relative_to(self.repo).as_posix() for f in self.repo.rglob("*")
@@ -223,7 +227,13 @@ class TestEntryMode(Base):
         after_outside = {f.relative_to(self.repo).as_posix() for f in self.repo.rglob("*")
                          if f.is_file() and ".git" not in f.relative_to(self.repo).parts
                          and not f.relative_to(self.repo).as_posix().startswith(".harness/")}
-        self.assertEqual(after_outside, before_outside)  # 跟踪目录一个文件都没新增
+        self.assertEqual(after_outside,
+                         before_outside | {"AGENTS.local.md", "CLAUDE.local.md"})  # 只多两个被忽略的本地入口
+        st = subprocess.run(["git", "-C", str(self.repo), "status", "--porcelain", "--untracked-files=all"],
+                            capture_output=True, text=True, check=True).stdout
+        self.assertNotIn("AGENTS.local.md", st)   # 本地入口已被忽略，不会进仓库
+        self.assertNotIn("CLAUDE.local.md", st)
+        self.assertNotIn(".harness/", st)
         self.assertEqual((self.repo / "AGENTS.md").read_text(encoding="utf-8"), agents_text)
         self.assertTrue((self.repo / ".harness" / "personal" / "README.md").is_file())  # 已在 .harness/ 下的落点不搬
         self.assertFalse((self.repo / ".harness" / "local" / "personal").exists())
@@ -255,12 +265,14 @@ class TestEntryMode(Base):
         run("apply", "--plan", str(out))
         self.assertEqual((self.repo / "AGENTS.md").read_text(encoding="utf-8"), agents_text)
         self.assertFalse((self.repo / ".harness" / "ENTRY.md").exists())
+        for name in ("AGENTS.local.md", "CLAUDE.local.md"):
+            self.assertFalse((self.repo / name).exists(), name)  # 自己新建、没改过的本地入口一并删除
         self.assertTrue((self.repo / ".harness" / "local" / "scratch" / "README.md").is_file())  # 本地工作文档保留
 
     # spec: J-install-28
     def test_entry_defaults_to_local_when_harness_ignored(self):
         (self.repo / ".gitignore").write_text(".harness/\n.scratch/\n", encoding="utf-8")
-        self.install()
+        self.install(default_entry=None)
         self.assertFalse((self.repo / "AGENTS.md").exists())
         self.assertFalse((self.repo / "CLAUDE.md").exists())
         self.assertTrue((self.repo / ".harness" / "ENTRY.md").is_file())
@@ -269,8 +281,8 @@ class TestEntryMode(Base):
 
     # spec: J-teammate-06
     def test_local_install_leaves_no_tracked_entry_changes(self):
-        (self.repo / ".gitignore").write_text(".harness/\n.scratch/\n", encoding="utf-8")
-        self.install()
+        (self.repo / ".gitignore").write_text(".harness/\n.scratch/\n*.local.md\n", encoding="utf-8")
+        self.install(default_entry=None)
         st = subprocess.run(["git", "-C", str(self.repo), "status", "--porcelain", "--untracked-files=all"],
                             capture_output=True, text=True, check=True).stdout
         self.assertNotIn("AGENTS.md", st)
@@ -282,17 +294,14 @@ class TestEntryMode(Base):
 
     # spec: J-install-29
     def test_entry_points_to_local_notes(self):
-        self.install()
-        agents = (self.repo / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertIn("AGENTS.local.md", agents)
-        self.assertIn("CLAUDE.local.md", agents)
-        self.assertNotIn("*.local.md", agents)       # 固定两个文件名，不用通配
-        (self.repo / ".gitignore").write_text(".harness/\n", encoding="utf-8")
-        self.install("--entry", "local")
+        self.install(default_entry=None)
+        for name in ("AGENTS.local.md", "CLAUDE.local.md"):
+            text = (self.repo / name).read_text(encoding="utf-8")
+            self.assertIn(".harness/ENTRY.md", text, name)
         entry = (self.repo / ".harness" / "ENTRY.md").read_text(encoding="utf-8")
         self.assertIn("AGENTS.local.md", entry)
         self.assertIn("CLAUDE.local.md", entry)
-        self.assertNotIn("*.local.md", entry)
+        self.assertNotIn("*.local.md", entry)       # 固定两个文件名，不用通配
 
     # spec: J-install-30
     def test_custom_harness_dir_under_personal(self):
@@ -316,10 +325,41 @@ class TestEntryMode(Base):
         status = run("status", "--root", str(self.repo)).stdout
         self.assertNotIn("不属于安装件", status)
 
+    # spec: J-install-31
+    def test_default_local_when_entry_files_exist(self):
+        (self.repo / ".gitignore").write_text(".harness/\n*.local.md\n", encoding="utf-8")
+        agents = "# 我的项目\n\n简介。\n"
+        (self.repo / "AGENTS.md").write_text(agents, encoding="utf-8")
+        self.install(default_entry=None)
+        self.assertEqual((self.repo / "AGENTS.md").read_text(encoding="utf-8"), agents)  # 不插标记块
+        for name in ("AGENTS.local.md", "CLAUDE.local.md"):
+            text = (self.repo / name).read_text(encoding="utf-8")
+            self.assertIn(".harness/ENTRY.md", text, name)
+        cfg = json.loads((self.repo / ".harness/config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["entry"], "local")
+
+    # spec: J-install-32
+    def test_existing_local_md_gets_appended_and_removed(self):
+        (self.repo / ".gitignore").write_text(".harness/\n*.local.md\n", encoding="utf-8")
+        mine = "# 我的本机规则\n\n- 用 zsh\n"
+        (self.repo / "CLAUDE.local.md").write_text(mine, encoding="utf-8")
+        (self.repo / "AGENTS.md").write_text("# 项目\n", encoding="utf-8")
+        self.install(default_entry=None)
+        text = (self.repo / "CLAUDE.local.md").read_text(encoding="utf-8")
+        self.assertIn("用 zsh", text)  # 原文不动
+        self.assertIn("HARNESS:LOCAL:BEGIN", text)  # 追加指向段
+        self.assertIn(".harness/ENTRY.md", text)
+        self.assertTrue((self.repo / "AGENTS.local.md").is_file())  # 另一个文件新建
+        out = self.tmp / "un.json"
+        run("uninstall", "--root", str(self.repo), "--out", str(out))
+        run("apply", "--plan", str(out))
+        self.assertEqual((self.repo / "CLAUDE.local.md").read_text(encoding="utf-8"), mine)
+        self.assertFalse((self.repo / "AGENTS.local.md").exists())
+
     # spec: J-install-27
     def test_switch_between_repo_and_local(self):
         (self.repo / "AGENTS.md").write_text("# 我的项目\n\n简介。\n", encoding="utf-8")
-        self.install()
+        self.install("--entry", "repo")
         self.assertIn("HARNESS:BEGIN", (self.repo / "AGENTS.md").read_text(encoding="utf-8"))
         self.assertTrue((self.repo / "CLAUDE.md").is_file())
         # repo → local：拆掉标记块，删掉自己新建的 CLAUDE.md
@@ -336,7 +376,7 @@ class TestEntryMode(Base):
 
     # spec: J-install-27
     def test_switch_refuses_hand_edited_block(self):
-        self.install()
+        self.install("--entry", "repo")
         f = self.repo / "AGENTS.md"
         f.write_text(f.read_text(encoding="utf-8").replace("收尾清单", "收尾清单（手改）"), encoding="utf-8")
         before = f.read_text(encoding="utf-8")
@@ -535,7 +575,7 @@ class TestHarvest(Base):
         subprocess.run(["git", "init", "-q"], cwd=self.repo2, check=True)
         self.install("--packs", "coding,docs")
         out = self.tmp / "p2.json"
-        run("plan", "--root", str(self.repo2), "--packs", "coding,docs", "--out", str(out))
+        run("plan", "--root", str(self.repo2), "--entry", "repo", "--packs", "coding,docs", "--out", str(out))
         run("apply", "--plan", str(out))
         st = Path(ENV["HARNESS_HARVEST_STATE"])
         if st.exists():
@@ -761,13 +801,15 @@ class TestNovice(Base):
         sf.write_text(json.dumps(sv, ensure_ascii=False), encoding="utf-8")
         r = run("quickstart", "--root", str(self.repo), "--out", out, "--survey", str(sf))
         self.assertIn("还没动任何文件", r.stdout)
-        self.assertIn("只插入一段标记块", r.stdout)
+        self.assertIn("入口只写", r.stdout)  # 已有 AGENTS.md：默认 local，不插标记块
         self.assertEqual(self.snapshot(), before)
         r = run("quickstart", "--root", str(self.repo), "--out", out, "--survey", str(sf), "--yes")
         self.assertIn("接下来", r.stdout)
         self.assertIn("验收", r.stdout)
         self.assertIn("acceptance", r.stdout)
-        self.assertIn("自己的规则", (self.repo / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertEqual((self.repo / "AGENTS.md").read_text(encoding="utf-8"),
+                         "# 我的项目\n\n- 自己的规则\n")  # 原文一字不改
+        self.assertIn(".harness/ENTRY.md", (self.repo / "AGENTS.local.md").read_text(encoding="utf-8"))
         run("validate", "--root", str(self.repo))
         self.assertIn("第一次用", (self.repo / ".harness/README.md").read_text(encoding="utf-8"))
         r = run("doctor", "--root", str(self.repo), engine=self.repo / ".harness/harness.py")

@@ -54,8 +54,11 @@ class Base(unittest.TestCase):
 
     def plan(self, *extra, check=True):
         out = self.tmp / "plan.json"
+        args = list(extra)
+        if not any(a == "--entry" or a.startswith("--entry=") for a in args):
+            args = ["--entry", "repo", *args]  # 这些用例测路径解析，不测入口方式
         r = run("plan", "--root", str(self.repo), "--out", str(out),
-                "--pack-choice", "all=skip", *extra, check=check)
+                "--pack-choice", "all=skip", *args, check=check)
         return r, (json.loads(out.read_text(encoding="utf-8")) if out.exists() else None)
 
     def apply(self, check=True):

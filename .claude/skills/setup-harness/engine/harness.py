@@ -439,6 +439,20 @@ def resolve_paths(root, packs, cli_roles=None, cli_paths=None, accept_proposals=
             except ValueError as exc:
                 errors.append(f"角色 {k}：{exc}")
                 return None, True
+        if existing:
+            e = (existing.get("roles") or {}).get(k) or {}
+            if e.get("source") == "cli" and e.get("path"):
+                # 记录里的 cli 落点是使用者曾显式指定的（本机选择，如 .personal/scratch/）：
+                # 清单是团队政策，不该把它翻回清单的默认目录或判成未启用。
+                try:
+                    kind = e.get("kind") or reg[k]["kind"]
+                    out = {"path": clean_rel_path(root_resolved, e["path"], kind), "kind": kind, "source": "cli"}
+                    if e.get("accepted"):
+                        out["accepted"] = True
+                    return out, True
+                except ValueError as exc:
+                    errors.append(f"角色 {k}（记录）：{exc}")
+                    return None, True
         if manifest is not None:
             if k in manifest["roles"]:
                 e = manifest["roles"][k]
@@ -1891,9 +1905,63 @@ def render_local_entry(version, roles, stages=None):
     return head + "\n" + body + "\n"
 
 
+LOCAL_ENTRY_FILES = ("AGENTS.local.md", "CLAUDE.local.md")
+LOCAL_MD_BEGIN = "<!-- HARNESS:LOCAL:BEGIN -->"
+LOCAL_MD_END = "<!-- HARNESS:LOCAL:END -->"
+
+
+def render_local_md(version):
+    """本地模式在仓根新建的入口文件：指向安装目录里的 ENTRY.md，个人规则可写在这里。
+
+    新建时就带上标记段：再次 plan 时 upsert 能认出这段，避免每跑一次就重复追加。
+    """
+    return (f"# 本机协作规范入口（v{version}）\n\n"
+            f"> 只在本机生效，**不要提交**；个人规则可以直接写在这里。\n\n"
+            + local_md_block(version))
+
+
+def local_md_block(version):
+    return (f"{LOCAL_MD_BEGIN}\n"
+            f"- harness 本机入口：`{HDIR}/ENTRY.md`（v{version}；卸载时移除本段）\n"
+            f"{LOCAL_MD_END}\n")
+
+
+def upsert_local_md(text, version):
+    """已有本地入口文件：有我们的段就更新，没有就在末尾追加；不动用户原文。"""
+    block = local_md_block(version)
+    if LOCAL_MD_BEGIN in text:
+        return re.sub(rf"{re.escape(LOCAL_MD_BEGIN)}.*?{re.escape(LOCAL_MD_END)}\n?",
+                      block, text, flags=re.S)
+    sep = "" if not text or text.endswith("\n") else "\n"
+    gap = "\n" if text.strip() else ""
+    return text + sep + gap + block
+
+
+def remove_local_md_block(text):
+    out = re.sub(rf"\n?{re.escape(LOCAL_MD_BEGIN)}.*?{re.escape(LOCAL_MD_END)}\n?", "\n", text, flags=re.S)
+    return out.rstrip("\n") + "\n" if out.strip() else ""
+
+
 def git_ignored(root, rel):
     rc, _ = git(root, "check-ignore", "-q", rel)
     return rc == 0
+
+
+def remap_local_paths(root, paths_doc, needed):
+    """本地模式：缺失的角色落点改到 <HDIR>/local/<角色>/。
+
+    已有落点、本来就在安装目录下、或用户显式指定（如 .personal/scratch/）照用不搬。
+    返回被改写的角色名。plan 与 quickstart 共用，保证首次记录下来的路径与 plan 的结果一致。
+    """
+    changed = []
+    for k in needed:
+        e = (paths_doc.get("roles") or {}).get(k) or {}
+        cur = e.get("path")
+        if not cur or (root / cur.rstrip("/")).exists() or cur.startswith(HDIR + "/") or e.get("source") == "cli":
+            continue
+        e.update(path=f"{HDIR}/local/{k}/", kind="dir", source="local")
+        changed.append(k)
+    return changed
 
 
 def recorded_entry(config, lock):
@@ -1903,7 +1971,11 @@ def recorded_entry(config, lock):
 
 
 def resolve_entry(req, config, lock, root):
-    """入口方式：命令行 > 已有记录 > 老安装推断 > 新装默认（.harness/ 被忽略就 local）。"""
+    """入口方式：命令行 > 已有记录 > 老安装推断 > 新装默认 local。
+
+    新装一律走本地入口文件（AGENTS.local.md / CLAUDE.local.md 指向安装目录的 ENTRY.md），
+    不假定仓里有标记块、不改仓库已有入口；`--entry repo` 仍可显式选（团队共享的旧方式）。
+    """
     if req:
         if req not in ENTRY_MODES:
             die(f"不认识的入口方式：{req}（可选：{'、'.join(ENTRY_MODES)}）", 1)
@@ -1912,7 +1984,7 @@ def resolve_entry(req, config, lock, root):
         return recorded_entry(config, lock)
     if (lock or {}).get("agents_mode") or (lock or {}).get("block_sha"):
         return "repo"
-    return "local" if git_ignored(root, f"{HDIR}/README.md") else "repo"
+    return "local"
 
 
 def find_block(text):
@@ -3030,6 +3102,10 @@ def cmd_quickstart(a):
                 print(f"  ✗ {e}")
             die("文档路径解析失败，没有动任何文件", 1)
         pdoc = paths_doc_from(preset)
+        # 入口方式在 plan 里才最终确定，但 paths.json 是安装前先落盘的记录：这里先按同一规则
+        # 预判一次，否则首次安装后的下一次 plan 会把角色落点改到 <HDIR>/local/ 并重写一次。
+        if resolve_entry(None, cfg0, load_json(root / HDIR / "lock.json"), root) == "local":
+            remap_local_paths(root, pdoc, preset["needed"])
         if a.yes:
             atomic_write(root / HDIR / "paths.json", dumps(pdoc))
             print("\n② 文档路径（已记录到 .harness/paths.json）")
@@ -3820,18 +3896,10 @@ def cmd_plan(a):
     # 已有的落点照用不建（安装只缺了才建）。通用行为，不绑定任何仓的政策。
     entry_mode = resolve_entry(getattr(a, "entry", None), config, lock, root)
     if entry_mode == "local":
-        for k in needed:
-            cur = roles.get(k)
-            src = ((paths_doc.get("roles") or {}).get(k) or {}).get("source")
-            if not cur or (root / cur.rstrip("/")).exists() or cur.startswith(HDIR + "/") or src == "cli":
-                continue  # 已有落点、本来就在安装目录下、或用户显式指定（如 .personal/scratch/），照用不搬
-            newp = f"{HDIR}/local/{k}/"
-            roles[k] = newp
+        for k in remap_local_paths(root, paths_doc, needed):
+            roles[k] = paths_doc["roles"][k]["path"]
             role_kinds[k] = "dir"
-            e = (paths_doc.get("roles") or {}).get(k)
-            if e is not None:
-                e.update(path=newp, kind="dir", source="local")
-            p.warnings.append(f"本地模式：{k} 没有现成落点，新建到 {newp}（只在本机，不进仓库）")
+            p.warnings.append(f"本地模式：{k} 没有现成落点，新建到 {roles[k]}（只在本机，不进仓库）")
     for k in pres["pending"]:
         p.errors.append(f"角色 {k} 的提议还没接受：先运行 resolve --accept-proposals --write"
                         f"（或 resolve --role {k}=<路径> --write）再 plan")
@@ -3944,8 +4012,24 @@ def cmd_plan(a):
     want[f"{HDIR}/config.json"] = dumps(newcfg)
     want[f"{HDIR}/README.md"] = render_readme(version, packs, roles, needed, caps_cfg, platforms, stages, sugg,
                                               entry=entry_mode) + "\n" + render_adapt(newcfg)
+    local_md_meta = {}
     if entry_mode == "local":
         want[f"{HDIR}/ENTRY.md"] = render_local_entry(version, roles, stages)
+        for name in LOCAL_ENTRY_FILES:
+            f = root / name
+            if f.is_file():
+                text = read(f)
+                new = upsert_local_md(text, version)
+                if new != text:
+                    p.write(name, new, "本地入口：追加指向 harness 的段落（卸载时移除）")
+                    local_md_meta[name] = {"kind": "appended"}
+            else:
+                content = render_local_md(version)
+                p.write(name, content, "本机入口（只在本机生效，不入库）")
+                local_md_meta[name] = {"kind": "created", "sha": sha(content)}
+            if not git_ignored(root, name):
+                p.warnings.append(f"{name} 没有被 git 忽略：它会进仓库。把 `*.local.md` 或 "
+                                  f"`{name}` 写进 .gitignore（引擎不改 .gitignore）")
     paths_text = dumps(paths_doc)
     if file_sha(root / HDIR / "paths.json") != sha(paths_text):
         p.write(f"{HDIR}/paths.json", paths_text, "记录解析后的文档路径（角色与第三方符号键），apply 第一步写入")
@@ -4192,9 +4276,12 @@ def cmd_plan(a):
     if entry_mode == "repo":
         newlock["block_sha"] = sha(block)
         newlock["agents_mode"] = agents_mode
+    if local_md_meta:
+        newlock["local_md"] = local_md_meta
     if wired:
         newlock["wired"] = wired
-    tool_files = sorted({ENTRY_TOOLS[x] for x in ents if x in ENTRY_TOOLS} | {t["file"] for t in sel["wire"]})
+    tool_files = sorted({ENTRY_TOOLS[x] for x in ents if x in ENTRY_TOOLS} | {t["file"] for t in sel["wire"]}
+                        | (set(LOCAL_ENTRY_FILES) if entry_mode == "local" else set()))
     plan = p.dump(harness_dir=HDIR,
                   version_from=(lock or {}).get("version") or ("legacy" if legacy else None),
                   version_to=version, config=newcfg, lock=newlock, upgrade_notes=upgrade_notes,
@@ -4613,6 +4700,20 @@ def cmd_uninstall(a):
     if not lock:
         die(f"这里没有装 harness（找不到 {HDIR}/lock.json）", 1)
     p = Plan(root, "uninstall")
+    for name, meta in (lock.get("local_md") or {}).items():
+        f = root / name
+        if not f.is_file():
+            continue
+        if meta.get("kind") == "created":
+            if file_sha(f) == meta.get("sha"):
+                p.delete(name, "安装时新建的本机入口且没被改过")
+            else:
+                p.warnings.append(f"{name} 是安装时新建的，但已有你的内容，保留")
+        else:
+            text = read(f)
+            kept = remove_local_md_block(text)
+            if kept != text:
+                p.write(name, kept, "移除 harness 追加的入口段")
     personal_prefix = f"{HDIR}/personal/"
     local_prefix = f"{HDIR}/local/"
     for f in sorted((root / HDIR).rglob("*")):

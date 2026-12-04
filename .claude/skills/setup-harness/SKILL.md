@@ -30,7 +30,7 @@ description: 给仓库装协作规范（harness）、升级或卸载它、接管
 - **路径不写死。** 文档角色和第三方产物落点在安装前动态解析（命令行 > `docs/manifest.json` > 已有记录 / 仓库结构 > 提议），用户接受后记录到 `.harness/paths.json`；安装件按记录渲染，未启用的角色显示「本仓未启用」，不回落到默认路径。`plan` 没有记录就报错并打印应先跑的 `resolve`。
 - **安装目录也不写死。** 默认 `.harness/`；仓或使用者要求把本地东西收进一个目录时，用 `plan --harness-dir .personal/harness`，并用 `--role` 把个人规则、scratch 等落到同一目录下（如 `.personal/`、`.personal/scratch/`）。引擎按脚本自身位置识别安装目录，命令、入口、检查项自动指向实际路径；以 `.` 开头的顶层目录不受文档政策 `allowed_roots` 约束。skill 不替仓决定放哪，只按仓的规则或使用者的要求放。
 - **引擎出候选，agent 判断，人拍板，引擎确定性执行。** 引擎认不出的东西变成 survey 里的 TODO，读原文后填，不默认、不跳过。
-- **`.harness/` 归 harness，项目不改。** `AGENTS.md` 只有 `HARNESS:BEGIN/END` 标记块归 harness；项目规则写在 `repo-rules` 角色里，冲突时项目优先，并在「覆盖登记」写被覆盖规则的编号。入口方式安装时定：`--entry repo`（默认）写根 AGENTS.md 标记块，`--entry local` 只写 `<安装目录>/ENTRY.md`、不碰任何会被提交的文件（公共仓、非 owner 的共享者用）；安装目录已被 gitignore 时新装默认 local。
+- **`.harness/` 归 harness，项目不改。** `AGENTS.md` 只有 `HARNESS:BEGIN/END` 标记块归 harness；项目规则写在 `repo-rules` 角色里，冲突时项目优先，并在「覆盖登记」写被覆盖规则的编号。入口方式安装时定：**新装默认 `local`**——无论仓里有没有入口文件，都不插标记块、不改原文，新建 `AGENTS.local.md` 与 `CLAUDE.local.md` 指向 `<安装目录>/ENTRY.md`（已有这两个文件时只在末尾追加一段带标记的指向，卸载时移除）。`--entry repo` 仍可显式选（写 AGENTS.md 标记块，团队共享的旧方式）。安装目录放哪由仓的规则或使用者要求决定，skill 不替仓假定 `.personal/` 之类的目录。
 - **规则靠自觉，机制才可靠。** 钩子（SessionStart 注入进度、PreToolUse 守卫红线 2、Stop 收尾门）是兜底；不装钩子的仓缺这层保护，装好后要告诉用户。接法见 `references/hooks-ci.md`。
 - 其余概念（切入阶段、仓库类型、已有体系承接、门禁、规则编号、能力映射、反哺登记等）见 `references/concepts.md`，用到再读。
 

@@ -36,6 +36,8 @@
 | J-install-28 | 仓把 `.harness/` 写进 .gitignore、从没装过，plan 没给 --entry | plan | 默认 local（不往跟踪文件写入口，避免队友拿到指向不存在文件的入口）；`.harness/` 没被忽略时仍默认 repo | 现行 | `tests/test_harness.py::TestEntryMode::test_entry_defaults_to_local_when_harness_ignored` |
 | J-install-29 | 任意仓安装（repo 或 local） | apply | 入口（AGENTS.md 标记块与 `.harness/ENTRY.md`）写明本机个人约定入口固定为 `AGENTS.local.md`、`CLAUDE.local.md` 两个文件：存在就先读、按其中约定执行，只对本机生效、不入库、冲突时仓库规则优先；不用通配 `*.local.md` | 现行 | `tests/test_harness.py::TestEntryMode::test_entry_points_to_local_notes` |
 | J-install-30 | 仓只想对外暴露一个本地目录（如 `.personal/`） | plan --harness-dir .personal/harness --role personal=.personal/ --role scratch=.personal/scratch/ → apply | 安装件、入口、个人规则、scratch 全部落在该目录下，根上不出现 `.harness`、`.scratch`；README/ENTRY 里的命令指向实际安装目录；`validate`、`status` 不误报；以 `.` 开头的顶层目录不受文档政策 `allowed_roots` 约束 | 现行 | `tests/test_harness.py::TestEntryMode::test_custom_harness_dir_under_personal` |
+| J-install-31 | 仓里已有 AGENTS.md / CLAUDE.md，新装没给 `--entry` | plan → apply | 默认 local：不往已有文件插标记块、原文一字不改；新建 `AGENTS.local.md` 与 `CLAUDE.local.md`，指向 `<安装目录>/ENTRY.md`，并写明只在本机生效、不入库；两文件未被 git 忽略时计划警告。新装一律 local，不假定仓里有标记块 | 现行 | `tests/test_harness.py::TestEntryMode::test_default_local_when_entry_files_exist` |
+| J-install-32 | 仓里已有 local md（AGENTS.local.md 或 CLAUDE.local.md） | 安装 / 卸载 | 安装：只追加一段带标记的指向，用户原文一字不改；另一个不存在则新建。卸载：移除追加段，删除安装时新建且没被改过的文件，被改过的保留并警告 | 现行 | `tests/test_harness.py::TestEntryMode::test_existing_local_md_gets_appended_and_removed` |
 
 ## 未决
 

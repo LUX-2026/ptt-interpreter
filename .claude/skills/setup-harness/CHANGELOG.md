@@ -5,9 +5,11 @@
 入口块新增本机个人约定入口，安装目录不再写死。
 
 - 安装生成的入口（repo 模式写进 AGENTS.md 标记块、local 模式写进 `<安装目录>/ENTRY.md`）新增一条：仓根若有 `AGENTS.local.md` 或 `CLAUDE.local.md`，动手前先读并按其中约定执行。两者是固定文件名，不用通配 `*.local.md`；只在本机生效、不入库，冲突时以仓库规则为准。
+- **不再假定仓里有 `HARNESS:BEGIN/END` 标记块。** 新装默认 `local`：不插标记块、不改原文，新建 `AGENTS.local.md` 与 `CLAUDE.local.md`，指向 `<安装目录>/ENTRY.md`（只在本机、不入库）。已有这两个文件时只在末尾追加一段带标记的指向，卸载时移除；安装时新建且没改过的，卸载时删除。`--entry repo` 仍可显式选（标记块，团队共享的旧方式），但不是默认，也不假定仓里已有入口文件。
 - 新增 `--harness-dir D`（`resolve` / `plan` / `quickstart` / `uninstall`）：安装目录默认 `.harness`，可放到本地私有目录（如 `.personal/harness`）。引擎按脚本自身位置识别实际目录，入口、README、检查项与命令自动改写；计划记录 `harness_dir`，apply 按它落盘与回滚。skill 不替仓决定目录，按仓的规则或使用者的要求放。
 - `--role` 显式指定的落点（如 `.personal/scratch/`）在 local 模式下不再被重映射；以 `.` 开头的顶层目录（`.personal/` 等）不受文档政策 `allowed_roots` 约束；个人规则目录已存在但缺 `README.md` 时补写入口。
 - 升级已安装的仓时，标记块内容变化会走正常的安装件更新与本地改动保护，不会覆盖手改。
+- 幂等修正：新建的 `*.local.md` 自带指向段（重复 plan 不再重复追加）；`quickstart` 首次落盘的 `paths.json` 直接应用 local 模式的角色重映射（不再在下一次 plan 里被改写到 `<安装目录>/local/`）。
 
 ## v2.7.0（2026-12-04）
 
