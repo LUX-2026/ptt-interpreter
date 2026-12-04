@@ -1,0 +1,79 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/core", "crates/platform", "crates/platform-macos", "crates/platform-windows",
+  "crates/audio", "crates/asr", "crates/tts", "crates/diar", "crates/translate",
+  "crates/store", "crates/models", "crates/capability", "crates/minutes", "crates/langid",
+  "crates/link",
+  "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "PolyForm-Noncommercial-1.0.0"
+rust-version = "1.99.1"
+
+[workspace.dependencies]
+thiserror = "2"
+tokio = { version = "1", default-features = false, features = ["sync"] }
+
+# 开发构建：少存、多缓存（2026-11-02）。
+# 关闭增量（改由 sccache 缓存，省 target 空间且跨 worktree 命中）；依赖不带调试信息；自有 crate 只留行号。
+# 需要深度调试依赖库时临时改回 debug = true，不入库。
+[profile.dev]
+incremental = false
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# 重依赖在 dev 下开优化：模型 sha256 校验、解压、重采样与 TLS 加密，否则测试与首启校验很慢。
+[profile.dev.package."sha2@0.10.9"]
+opt-level = 3
+[profile.dev.package."sha2@0.11.1"]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package."bzip2@0.4.4"]
+opt-level = 3
+[profile.dev.package."bzip2@0.6.1"]
+opt-level = 3
+[profile.dev.package.rubato]
+opt-level = 3
+[profile.dev.package.ring]
+opt-level = 3
+
+# 测试 profile：36 个 tests/*.rs 各自完整链接 Tauri + sherpa-onnx，带调试信息时单个约 105M、deps 里可执行文件合计 36G。
+# 测试不需要单步调试，关掉后体积与链接时间都明显下降。需要 backtrace 行号时临时用 CARGO_PROFILE_TEST_DEBUG=line-tables-only 覆盖。
+# 注意：profile.test 不继承 [profile.dev.package.*]，依赖与优化覆盖必须在这里再写一遍，否则第三方依赖会退回完整调试信息。
+[profile.test]
+debug = 0
+
+[profile.test.package."*"]
+debug = false
+
+[profile.test.package."sha2@0.10.9"]
+opt-level = 3
+[profile.test.package."sha2@0.11.1"]
+opt-level = 3
+[profile.test.package.flate2]
+opt-level = 3
+[profile.test.package."bzip2@0.4.4"]
+opt-level = 3
+[profile.test.package."bzip2@0.6.1"]
+opt-level = 3
+[profile.test.package.rubato]
+opt-level = 3
+[profile.test.package.ring]
+opt-level = 3
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "warn"
+expect_used = "warn"

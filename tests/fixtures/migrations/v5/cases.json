@@ -1,0 +1,102 @@
+{
+  "_note": "config v4 → v5 迁移表驱动夹具（R7 / X15，spec/migrations.md；读取方 crates/core/tests/migrations_v5.rs）。走真实入口 Config::load_str：验旧克隆/sidecar 键全部剔除、speak.voice 缺省或 clone→fixed、onboarding 去 selftest、其余键值不变、schema 接受、重复加载幂等。夹具为合成数据。",
+  "cases": [
+    {
+      "name": "全量旧克隆键：读取后全部剔除，其余键值不变",
+      "input": {
+        "schema_version": 4,
+        "speak": {
+          "voice": "clone",
+          "clone_disclosure": true,
+          "mode": "hold",
+          "trigger": "hold",
+          "max_record_s": 40
+        },
+        "voice": {
+          "active_pack": "mine",
+          "active_by_lang": { "en": "mine-en" },
+          "choice_made": true,
+          "listen_mode": "clone",
+          "record_s": { "min": 20, "max": 30 },
+          "ref_audio": { "min_speech_s": 10, "max_total_s": 60 },
+          "fixed_voice": "alloy",
+          "speed": 1.2
+        },
+        "perf": {
+          "clone": true,
+          "clone_seeded": true,
+          "clone_backend": "qwen3_tts",
+          "sidecar_restart_mb": 5632,
+          "tier_override": "B"
+        },
+        "tier_defaults": { "A": { "clone": true, "clone_backend": "qwen3_tts", "asr_tier": "high" } },
+        "device": { "tier_rules": { "clone_ok_s": 3, "clone_bad_s": 6, "cpu_ok": 0.7 } },
+        "onboarding": {
+          "done": true,
+          "done_steps": ["models", "selftest", "perms"],
+          "later_steps": ["selftest", "voice"]
+        },
+        "privacy": { "retention_days": 7 }
+      },
+      "absent": [
+        "speak.clone_disclosure",
+        "voice.active_pack",
+        "voice.active_by_lang",
+        "voice.choice_made",
+        "voice.listen_mode",
+        "voice.record_s",
+        "voice.ref_audio",
+        "perf.clone",
+        "perf.clone_seeded",
+        "perf.clone_backend",
+        "perf.sidecar_restart_mb",
+        "tier_defaults.A.clone",
+        "tier_defaults.A.clone_backend",
+        "tier_defaults.A.asr_tier",
+        "device.tier_rules.clone_ok_s",
+        "device.tier_rules.clone_bad_s"
+      ],
+      "expect": {
+        "speak.voice": "fixed",
+        "speak.mode": "hold",
+        "speak.max_record_s": 40,
+        "voice.fixed_voice": "alloy",
+        "voice.speed": 1.2,
+        "perf.tier_override": "B",
+        "device.tier_rules.cpu_ok": 0.7,
+        "privacy.retention_days": 7,
+        "onboarding.done": true,
+        "onboarding.done_steps": ["models", "perms"],
+        "onboarding.later_steps": ["voice"]
+      }
+    },
+    {
+      "name": "场景里的旧克隆键同样剔除，speak.voice=clone 改 fixed",
+      "input": {
+        "schema_version": 4,
+        "scenes": [
+          {
+            "id": "s1",
+            "name": "大会",
+            "values": {
+              "voice": { "active_pack": "mine", "fixed_voice": "alloy" },
+              "speak": { "voice": "clone", "trigger": "hold" }
+            }
+          }
+        ]
+      },
+      "absent": ["scenes.0.values.voice.active_pack", "scenes.0.values.speak.clone_disclosure"],
+      "expect": {
+        "scenes.0.values.voice.fixed_voice": "alloy",
+        "scenes.0.values.speak.voice": "fixed",
+        "scenes.0.values.speak.trigger": "hold"
+      }
+    },
+    {
+      "name": "缺 speak.voice：写完配置按默认 fixed",
+      "input": { "schema_version": 4, "speak": { "mode": "auto" } },
+      "absent": ["voice.active_pack"],
+      "expect": { "speak.voice": "fixed", "speak.mode": "auto" }
+    }
+  ]
+}

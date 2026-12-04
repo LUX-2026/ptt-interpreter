@@ -1,0 +1,28 @@
+{
+  "description": "harness：新会话、清空、压缩之后重新注入红线与主链进度；执行 Bash 前拦下碰红线 2 的命令；收尾缺确定性动作时拦一次",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {"type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh\"", "timeout": 20}
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {"type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/stop.sh\"", "timeout": 10}
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {"type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool.sh\"", "timeout": 10}
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "title": "编码",
+  "answer": "拿票写代码、修 bug、审代码、写脚本时读：怎么做完、怎么算真能用、失败与边界怎么处理",
+  "when": "仓库里有要写或要改的代码（含脚本）",
+  "default": true,
+  "depends": ["testing"],
+  "roles": ["scratch", "architecture", "requirements", "glossary", "traps", "backlog", "repo-rules", "state"],
+  "must": ["一票八步.md", "接线才算做完.md", "失败分支必须有可见结果.md", "修bug七步.md"]
+}

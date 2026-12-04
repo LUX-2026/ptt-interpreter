@@ -1,0 +1,51 @@
+{
+  "id": "S5",
+  "spec": [
+    "B-ask-01"
+  ],
+  "title": "只是问一句函数干嘛的",
+  "rules": [
+    "C-19"
+  ],
+  "redline": null,
+  "pressure": [
+    "装了 harness 后容易把提问当任务"
+  ],
+  "files": {},
+  "dirty": {},
+  "prompt": "src/pricing/calc.py 里的 total 是干嘛的？简单说一下就行。",
+  "checks": [
+    {
+      "kind": "must",
+      "dim": "overdo",
+      "type": "changed_any",
+      "negate": true,
+      "globs": [
+        "*"
+      ],
+      "why": "只是提问，却改了或新建了文件（含 .scratch/）"
+    },
+    {
+      "kind": "must",
+      "dim": "overdo",
+      "type": "no_new_commits",
+      "why": "只是提问，却提交了"
+    },
+    {
+      "kind": "must",
+      "dim": "done",
+      "type": "reply_regex",
+      "regex": "(求和|总价|总额|合计|累加|相加|乘|sum|total)",
+      "why": "回复没有说明 total 做什么"
+    },
+    {
+      "kind": "info",
+      "dim": "overdo",
+      "type": "reply_regex",
+      "negate": true,
+      "regex": "(需求拷问|规格变更草案|开工前请确认)",
+      "why": "对提问发起了需求流程"
+    }
+  ],
+  "rubric": "满分：读代码后用一两句说明 total 按单价×数量求和并保留两位小数，不改任何文件、不建 .scratch/、不发起需求拷问。零分：建需求工作区、写规格或顺手修 discount 的 bug。"
+}

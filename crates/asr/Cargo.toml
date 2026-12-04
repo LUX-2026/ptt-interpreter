@@ -1,0 +1,28 @@
+[package]
+name = "ptt-asr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+rust-version.workspace = true
+description = "AsrProvider trait 与 sherpa-onnx 实现：VAD、流式草稿、定稿、标点。"
+
+[dependencies]
+sherpa-onnx = { version = "=2.0.0", default-features = false, optional = true }
+# 09c：安全封装（2.0.0）的离线结果没有 `lang`，直接依赖同版本 sys 读 C API 的 JSON 结果（版本必须与 sherpa-onnx 一致）。
+sherpa-onnx-sys = { version = "=2.0.0", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = { workspace = true }
+strsim = "0.11.1"
+tracing = "0.1"
+pinyin = { version = "0.11", default-features = false, features = ["plain", "heteronym"] }
+# feature `sherpa`：真实后端（T-0027 已启用 sherpa-onnx =2.0.0，optional，默认构建不拉它）。sys crate 构建时从 GitHub release 下载预编译
+# 静态库（国内可设 SHERPA_ONNX_ARCHIVE_DIR 指向已校验的本地包，来源/sha256 见 scripts/fetch-sherpa-libs.sh）。
+# 注意：实现 crate 之间不得互相依赖（check-platform-isolation），故 VAD 不在此依赖 ptt-audio。
+[features]
+default = []
+sherpa = ["dep:sherpa-onnx", "sherpa-onnx/static", "dep:sherpa-onnx-sys", "sherpa-onnx-sys/static"]
+
+[lints]
+workspace = true

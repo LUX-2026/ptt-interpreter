@@ -1,0 +1,52 @@
+name: 功能建议
+description: 提出新功能、体验改进或兼容性需求
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢建议。提交前请先搜索已有 Issue，并阅读 `CONTRIBUTING.md` 与 `PRODUCT.md`，确认建议符合项目定位。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决的问题
+      description: 描述当前遇到的困难或缺失的能力，而不是直接给出实现方案
+      placeholder: "我在……场景下需要……，现在只能……"
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: 期望的方案
+      description: 你希望产品如何表现
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的替代方案
+      description: 现有功能、其他工具或临时绕行方式
+    validations:
+      required: false
+
+  - type: dropdown
+    id: pr
+    attributes:
+      label: 是否愿意提交 Pull Request
+      options:
+        - 愿意，我可以实现
+        - 愿意，但需要指导
+        - 暂不打算
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充信息（可选）
+      description: 使用场景、会议软件、语言对、设备等；请勿包含会议内容或个人隐私
+    validations:
+      required: false

@@ -1,0 +1,91 @@
+{
+ "note": "已知流程体系：在场时承接 harness 的哪些角色和新行为路径的哪几段、场景怎么认、我们哪些做法让位。不认识的体系由 agent 在 survey 的 adapt 段按同样字段填写。",
+ "adapters": {
+  "openspec": {
+   "title": "OpenSpec",
+   "detect": [
+    "openspec/"
+   ],
+   "fills_roles": {
+    "specs": "openspec/specs/"
+   },
+   "scenario": {
+    "glob": "openspec/specs/**/spec.md",
+    "id": "^#### Scenario:\\s*(.+)$"
+   },
+   "owns": [
+    "规格变更草案",
+    "规格合入"
+   ],
+   "defer": "规格变更走 openspec 的 change 流程（openspec/changes/），不另建工单规格文件（scratch 角色路径下的 spec.md）"
+  },
+  "spec-kit": {
+   "title": "spec-kit",
+   "detect": [
+    ".specify/"
+   ],
+   "fills_roles": {
+    "specs": "specs/"
+   },
+   "scenario": {
+    "glob": "specs/**/spec.md",
+    "id": "^###?#?\\s*(?:Scenario|场景)[^:：]*[:：]\\s*(.+)$"
+   },
+   "owns": [
+    "规格变更草案",
+    "拆票"
+   ],
+   "defer": "需求先走 /specify → /plan → /tasks，产物在 specs/<特性>/；harness 不另建需求工作区的 spec.md"
+  },
+  "kiro": {
+   "title": "Kiro",
+   "detect": [
+    ".kiro/"
+   ],
+   "fills_roles": {
+    "specs": ".kiro/specs/"
+   },
+   "scenario": {
+    "glob": ".kiro/specs/**/requirements.md",
+    "id": "^#+\\s*(?:Requirement|需求)\\s*[^\\n]*$"
+   },
+   "owns": [
+    "规格变更草案",
+    "拆票"
+   ],
+   "defer": "规格在 .kiro/specs/<特性>/ 的 requirements / design / tasks 三件套里改"
+  },
+  "gherkin": {
+   "title": "Gherkin 特性文件",
+   "detect": [
+    "**/*.feature"
+   ],
+   "fills_roles": {},
+   "scenario": {
+    "glob": "**/*.feature",
+    "id": "^\\s*Scenario(?: Outline)?:\\s*(.+)$"
+   },
+   "owns": [],
+   "defer": "场景就写在 .feature 里，用 @编号 标签对上规格；特性文件本身可执行，算已覆盖"
+  },
+  "bmad": {
+   "title": "BMAD",
+   "detect": [
+    ".bmad-core/"
+   ],
+   "fills_roles": {
+    "requirements": "docs/prd.md",
+    "architecture": "docs/architecture.md"
+   },
+   "scenario": {
+    "glob": "docs/stories/**/*.md",
+    "id": "^#+\\s*(?:Acceptance Criteria|验收)[^\\n]*$"
+   },
+   "owns": [
+    "需求澄清",
+    "拆票"
+   ],
+   "defer": "PRD、架构、故事由 BMAD 的角色 agent 产出；harness 不另起需求工作区，只接测试先红、评审与收工"
+  }
+ }
+}

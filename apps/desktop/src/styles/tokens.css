@@ -1,0 +1,193 @@
+/* 设计令牌（v3，唯一真值：docs/design/令牌.md §2）。
+   全产品固定暗色，不提供浅色主题、不跟随系统外观；颜色只出现在四件事上：听、说、主操作、错误。
+   对比度由 src/lib/a11y/contrast.test.ts 读本文件 + hud.css 守护；令牌值保持 #rrggbb / rgba()（该测试只认这两种）。 */
+:root {
+  /* ── 背景与文字（令牌.md §2.1，中性灰阶，不承载语义） ── */
+  --canvas: #0c1214; /* 窗口底、页面底 */
+  --surface: #141c1e; /* 面板、卡片、输入底 */
+  --raised: #1b2528; /* 浮起层、弹层 */
+  --hairline: rgba(255, 255, 255, 0.08); /* 分隔线、装饰边框 */
+  --ink: #e8f0ee; /* 正文与标题 */
+  --ink-2: #a3b5b0; /* 辅助说明 */
+  --ink-3: #7c8f8a; /* 占位、非关键元信息 */
+
+  /* ── 语义色（令牌.md §2.2；全产品只有这四种 + danger-ink 文字档） ── */
+  --accent-listen: #3ecfb2; /* 听：只有字幕译文行、译文预览 + 键盘焦点环 */
+  --accent-speak: #e8a33d; /* 说：按住说话 / 常用语现翻、一直说开、所有正在收音的波形 */
+  --accent-primary: #ededed; /* 主操作：发送 / 保存 / 下一步等实心主按钮 */
+  --accent-danger: #e5484d; /* 危险：错误与失败态的填充、边框、红点、图形 */
+  --danger-ink: #ec5d5e; /* 危险文字档：只有错误文字与错误图标（≥4.5:1） */
+  --accent-speak-soft: rgba(232, 163, 61, 0.16); /* 说话语义的淡底（持续激活 12% 一档）；不是新强调色 */
+  --on-accent-primary: #0c1214; /* accent-primary 实心主按钮上的文字/图标（= canvas） */
+  --focus-ring: var(--accent-listen); /* 键盘焦点环，2px 外扩 2px（令牌.md §2.4） */
+
+  /* ── 控件中性档（令牌.md §2.2 补充；不引入第五种强调色） ── */
+  --switch-track: rgba(255, 255, 255, 0.16); /* 开关轨道底（关态） */
+  --switch-thumb: #e8f0ee; /* 开关滑块（= ink） */
+  --checkbox-fill: #ededed; /* 勾选框选中填充（= accent-primary） */
+  --disabled-overlay: rgba(255, 255, 255, 0.04); /* 禁用控件叠加层 */
+
+  /* ── 状态指示色（令牌.md §2.3；只用于状态点、标签与菜单栏三角，不作强调色、不用于文字） ── */
+  --state-ok: #4cc07a;
+  --state-warn: #e6b450;
+  --state-unknown: #7c8f8a; /* = ink-3 */
+  --state-limited: #e5484d; /* = accent-danger */
+  --state-attention: #e6b450; /* = state-warn，同值同义，不构成新色 */
+
+  /* ── 浮层（令牌.md §5.1）：字幕窗、说话条、快捷面板共用 ── */
+  --overlay-bg: rgba(20, 28, 30, 0.72);
+  --overlay-blur: 18px;
+  --shadow-float: 0 6px 20px rgba(0, 0, 0, 0.55);
+
+  /* ── 旧变量名 → v3 语义别名（本次不一次性改所有组件；后续票逐处替换） ──
+     --bg           → canvas
+     --surface-2    → raised（凹陷/次级面板、悬停底）
+     --line         → hairline（仅装饰分隔线；控件边界用 --line-strong）
+     --line-strong  → 中性控件边界（保持 ≥3:1，不是强调色）
+     --accent       → accent-primary（旧“交互主色”蓝 → v3 中性主操作）
+     --accent-soft  → accent-primary 的 8% 叠色
+     --on-accent    → on-accent-primary
+     --sw-knob      → switch-thumb
+     --ok/--ok-soft → state-ok（仅状态点/标签；文字改 ink / ink-2）
+     --tr/--tr-soft → accent-listen（旧紫译音 → 译文青绿）
+     --mute         → ink-3；--mute-soft → 中性 6% 叠色
+     --warn         → state-warn（仅状态点/标签）
+     --bad          → danger-ink（错误文字与图标）
+     --bad-soft     → accent-danger 的 12% 叠色
+     --bad-solid    → accent-danger（危险实心填充）
+     --on-bad       → ink（danger 填充上的字形） */
+  --bg: var(--canvas);
+  --surface-2: var(--raised);
+  --line: var(--hairline);
+  --line-strong: rgba(255, 255, 255, 0.35);
+  --accent: var(--accent-primary);
+  --accent-soft: rgba(237, 237, 237, 0.08);
+  --sw-knob: var(--switch-thumb);
+  --on-accent: var(--on-accent-primary);
+  --ok: var(--state-ok);
+  --ok-soft: rgba(76, 192, 122, 0.12);
+  --tr: var(--accent-listen);
+  --tr-soft: rgba(62, 207, 178, 0.13);
+  --mute: var(--ink-3);
+  --mute-soft: rgba(255, 255, 255, 0.06);
+  --warn: var(--state-warn);
+  --warn-soft: rgba(230, 180, 80, 0.14);
+  --bad: var(--danger-ink);
+  --bad-soft: rgba(229, 72, 77, 0.12);
+  --bad-solid: var(--accent-danger);
+  --on-bad: var(--ink);
+
+  /* 形态：圆角 / 阴影 / 间距（4px 栅格） */
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-pill: 999px;
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.3);
+  --shadow-thumb: 0 1px 3px rgb(0 0 0 / 0.4); /* 滑块拇指的轻投影（票 10 从组件裸色值抽出） */
+  --shadow-window: 0 14px 44px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  /* 字号阶梯（px，D30 最小 12）：12 辅助 / 13 正文 / 15 小标题 / 17 页面标题 / 20 lead / 22 大标题 */
+  /* 例外（N-185）：9px 只给图标角标数字（Badge），与 HUD 的 --hud-fs-3xs 同档；不用于正常可读文字 */
+  --fs-badge: 9px;
+  --fs-small: 12px;
+  --fs-body: 13px;
+  --fs-title-sm: 15px;
+  --fs-title: 17px;
+  --fs-lead: 20px;
+  --fs-display: 22px;
+  --font-mono: 'SF Mono', 'IBM Plex Mono', monospace;
+  /* 尺寸 */
+  --hit-nav: 36px; /* 主窗口侧栏项高 */
+  --handle-h: 36px; /* 字幕手柄条高 */
+  --handle-h-locked: 32px;
+  /* 最小点击高度（任务窗） */
+  --hit-min: 32px;
+  /* 动效（prefers-reduced-motion 下由全局规则清零） */
+  --dur-fast: 100ms;
+  --dur-enter: 140ms;
+  --dur: 160ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* 窗内层叠：页面 < 吸附（HUD 层见 hud.css） */
+  --z-base: 0;
+  --z-sticky: 5;
+}
+
+/* Tailwind 字号映射：text-small/body/title-sm/title/lead/display/badge 直接引用 --fs-*，不再写字面量 px 字号 */
+@theme inline {
+  --text-badge: var(--fs-badge);
+  --text-small: var(--fs-small);
+  --text-body: var(--fs-body);
+  --text-title-sm: var(--fs-title-sm);
+  --text-title: var(--fs-title);
+  --text-lead: var(--fs-lead);
+  --text-display: var(--fs-display);
+}
+
+/* ---- shadcn-svelte 令牌别名（N-830）：只做“别名”，不新增颜色；v3 固定暗色，不再有浅/深切換。
+   注意：不定义 shadcn 的 `--accent`（它在 shadcn 里是“悬停底色”，与本项目 --accent 同名冲突）；
+   shadcn 的 accent 悬停语义经 @theme 里的 --color-accent 映射到 --surface-2，主色走 --primary。 ---- */
+:root {
+  --background: var(--bg);
+  --foreground: var(--ink);
+  --card: var(--surface);
+  --card-foreground: var(--ink);
+  --popover: var(--surface);
+  --popover-foreground: var(--ink);
+  --primary: var(--accent-primary);
+  --primary-foreground: var(--on-accent-primary);
+  --secondary: var(--surface-2);
+  --secondary-foreground: var(--ink);
+  --muted: var(--surface-2);
+  --muted-foreground: var(--ink-2);
+  --destructive: var(--accent-danger);
+  --border: var(--line); /* 分隔线（非控件） */
+  --input: var(--line-strong); /* 控件边界必须 ≥3:1，勿用 --line */
+  --ring: var(--focus-ring);
+}
+
+/* 历史组件里的 dark: 变体保留；v3 的基础色已是暗色，变体不再改变结果 */
+@custom-variant dark (@media (prefers-color-scheme: dark));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  /* shadcn 的 accent = 悬停/选中底色；映射到 --surface-2，不碰项目的交互主色 --accent */
+  --color-accent: var(--surface-2);
+  --color-accent-foreground: var(--ink);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-success: var(--state-ok);
+  --color-warning: var(--state-warn);
+  /* 圆角：Tailwind 的 rounded-sm/md/lg 与项目 --radius-sm(6)/--radius(8)/--radius-lg(12) 同名异义——
+     不映射的话 shadcn 的 rounded-lg 会变成 12px，32px 高的输入框/按钮就成了“椭圆”。
+     这里用 inline 让 rounded-* 直接取值（不改 :root 里项目自己的 --radius-*）：lg=8、md=6、sm=4；xl 不动（HUD 外壳用的 rounded-xl=16）。 */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+}
+
+/* 系统要求更高对比度时：装饰线提到控件边界强度 */
+@media (prefers-contrast: more) {
+  :root {
+    --line: var(--line-strong);
+  }
+}

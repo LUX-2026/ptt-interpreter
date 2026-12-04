@@ -1,0 +1,131 @@
+[package]
+name = "ptt-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+rust-version.workspace = true
+description = "Tauri 入口（薄层）：命令/事件注册（tauri-specta）、窗口管理、平台工厂；业务逻辑不在此处"
+build = "build.rs"
+default-run = "ptt-app"
+
+[lib]
+name = "ptt_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ptt-app"
+path = "src/main.rs"
+
+# 仅导出 bindings.ts，不启动 Tauri 运行时；由 scripts/gen-bindings.sh 调用
+[[bin]]
+name = "gen-bindings"
+path = "src/bin/gen_bindings.rs"
+# 开发工具：只在 --features gen-bindings 时编译，避免发布/通用(universal)构建里 tauri 要求它也在 lipo 目录（2026-11-02 出包失败）
+required-features = ["gen-bindings"]
+
+[build-dependencies]
+tauri-build = { version = "=2.7.4", features = [] }
+# 构建时间格式化（与运行期同一锁定版本，不新增依赖）。
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+# `sherpa`：真实本地语音后端（Silero VAD + SenseVoice 定稿 + CAM++ 嵌入 + Kokoro 固定音色）。默认开启（静态库由 .cargo/config.toml 指向 .cache/sherpa-libs 离线供给；缺库时用 --no-default-features 构建）。
+# 构建：SHERPA_ONNX_ARCHIVE_DIR=$PWD/.cache/sherpa-libs cargo build -p ptt-app --features sherpa（见 docs/pitfalls.md）。
+[features]
+default = ["sherpa"]
+sherpa = ["ptt-asr/sherpa", "ptt-diar/sherpa", "ptt-tts/sherpa"]
+gen-bindings = []
+# 端到端测试钩子（N-971/N-972，spec/ipc/18-e2e-hooks.md）：默认关；发布包不含（scripts/check-e2e-hooks-absent.sh 断言）。
+e2e-hooks = []
+
+[dependencies]
+ptt-platform = { path = "../../../crates/platform", features = ["mock"] }
+ptt-core = { path = "../../../crates/core" }
+# 发言链路（T-0010）：app 用 trait 组装各实现 crate（实现 crate 之间互不依赖）
+ptt-asr = { path = "../../../crates/asr" }
+ptt-translate = { path = "../../../crates/translate" }
+# 合成前数字读法归一化（T-0032 numeric_norm）：内部 path 依赖，零外部依赖
+ptt-tts = { path = "../../../crates/tts" }
+# 旁听链路（W2）：VAD 分段 Segmenter 与说话人聚类（内部 path 依赖，无新增外部依赖）
+ptt-audio = { path = "../../../crates/audio" }
+ptt-diar = { path = "../../../crates/diar" }
+# 发言链路重采样（麦克风 N→16k、TTS 24k→设备率）：持久状态 FFT 重采样，替换手写线性插值（C16：成熟活跃，MIT/Apache-2.0；用户 2026-10-27 批准联网）
+rubato = "=5.0.1"
+# 体检回环自测音的频谱比对（FFT 单频带能量，spec/ipc/18）。C16：ejmahler/RustFFT，MIT/Apache-2.0，成熟活跃；已在 Cargo.lock（rubato 的传递依赖，6.4.1），不升级。
+rustfft = "6"
+# 日志（spec/engineering.md「日志」：tracing）：门面 + subscriber（JSON 行输出、registry、per-layer 过滤）。
+# C16：均为 tokio-rs 官方维护、MIT、极活跃；tracing 已在 Cargo.lock（传递依赖），subscriber 为新增（用户 2026-10-27 批准联网）。
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "json", "registry", "tracing-log"] }
+thiserror = { workspace = true }
+# 组合根（W1）：配置/会话库/向导/用量由 app 层装配；实现 crate 之间互不依赖，只经 app 汇合
+ptt-store = { path = "../../../crates/store" }
+ptt-capability = { path = "../../../crates/capability" }
+# 向导“模型磁盘检查”读安装状态与清单（只用 Manifest/ModelStore::state，不经本 crate 下载；C16：自家 workspace crate）
+ptt-models = { path = "../../../crates/models" }
+# 纪要/背景的 LLM 端口适配（W7：`composition::llm::MinutesAdapter` 把翻译路由器接到 `MinutesLlm`）
+ptt-minutes = { path = "../../../crates/minutes" }
+# 云端同传客户端（ADR-0020 卡 03/04）：Gemini Live 协议、认证、重连；app 只做装配（卡 04b）。
+ptt-link = { path = "../../../crates/link" }
+# 逐句语种判定（V2-15/G38；lingua-rs 仅 zh/en 模型，见 crates/langid）。
+ptt-langid = { path = "../../../crates/langid" }
+# 路由器重试退避的抖动随机数。C16：smol-rs/fastrand，MIT/Apache-2.0，极活跃；已在 Cargo.lock（tempfile 的传递依赖）。
+fastrand = "2"
+# 同网络看字幕的访问令牌（票 08，ADR-0022）：操作系统随机源，≥256 bit，只进内存。
+# C16：rust-lang/getrandom，MIT OR Apache-2.0，Rust 标准库系事实标准；已在 Cargo.lock（tauri 等的传递依赖 0.2.17），版本不变。
+# 不用 fastrand（非密码学安全，无法保证 ≥128 bit 熵）；标准库没有 CSPRNG。
+getrandom = "0.2"
+# 遗留孤儿进程的查询/终止（名称+启动时间；跨平台，无需 cfg）与模型目录剩余磁盘。
+# C16：GuillaumeGomez/sysinfo，MIT，极活跃，下载量极大（W1 联网加入）。
+sysinfo = { version = "0.37", default-features = false, features = ["system", "disk", "network"] }
+# 诊断包打 zip（一个文件发给开发者）。C16：zip-rs/zip2，MIT，极活跃；已在 Cargo.lock（sherpa-onnx-sys 的传递依赖），
+# 这里只开 deflate-flate2（flate2 同在 lock，纯 Rust 后端），不启加密/lzma/bzip2 等。
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+# 卸载页统计各数据目录占用大小。C16：BurntSushi/walkdir，MIT/Unlicense，成熟稳定；已在 Cargo.lock（传递依赖）。
+walkdir = "2"
+# 本地时区偏移（用量按本地日/月分界）。C16：chronotope/chrono，MIT/Apache-2.0，极活跃；已在 Cargo.lock（传递依赖）。
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# 环路分析写临时 wav（hound，Apache-2.0，事实标准 wav 读写）。C16 已登记 THIRD_PARTY_LICENSES.md。
+hound = "3.5"
+# 会议中退出确认框（Tauri 官方 dialog 插件，MIT/Apache-2.0，随 tauri 2.x 活跃维护）
+tauri-plugin-dialog = "2"
+# rt-multi-thread：`blocking::run_blocking` 用 `block_in_place`（tauri 已启用该特性，这里显式声明依赖关系，不新增依赖）。
+tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }
+tokio-util = "0.7"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+# tauri 精确锁定（与 research 探针一致）；specta 家族按 tauri-specta 要求用 = 锁定
+# macos-private-api：tauri.conf.json 设了 app.macOSPrivateApi=true，tauri-build 要求两边一致（2.12.1+ 该特性本身为 no-op，API 恒开）
+tauri = { version = "=2.12.5", features = ["tray-icon", "macos-private-api"] }
+specta = { version = "=2.0.0-rc.26", features = ["serde_json"] }
+specta-typescript = "=0.0.13"
+tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }
+tauri-plugin-notification = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+ptt-platform-macos = { path = "../../../crates/platform-macos" }
+# 麦克风/输入监控权限检测与跳转（不覆盖系统音频录制，该项走 SystemAudioPermProbe）
+tauri-plugin-macos-permissions = "2"
+tauri-nspanel = "=2.1.1"
+
+# 单实例与开机自启（T-0026；用户 2026-10-27 批准联网加入）
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+ptt-platform-windows = { path = "../../../crates/platform-windows" }
+
+[dev-dependencies]
+tempfile = "3"
+# migration-truth/02：测试里把库的 user_version 拨回旧版以触发真实迁移失败；与 ptt-store 同一锁定版本（0.41），不新增依赖。
+rusqlite = { version = "0.41", features = ["bundled"] }
+# 本地 mock HTTP 服务器：W7 集成冒烟用真实 genai 后端打本地假翻译接口（C16：同 translate crate 的 dev 依赖，MIT/Apache-2.0）。
+wiremock = "0.6"
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "test-util"] }
+# 集成测试用 `tauri::test::mock_app` 取得真实的 `State<AppState>`，逐个调用已注册的命令（tests/e2e_wiring.rs 首次启动遍历）。
+# 同一精确版本只多开 `test` 特性（`test = []`，无新增依赖，Cargo.lock 不变）。
+tauri = { version = "=2.12.5", features = ["test"] }
+
+[lints]
+workspace = true

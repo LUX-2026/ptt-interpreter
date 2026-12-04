@@ -1,0 +1,13 @@
+PTT Interpreter
+
+Required Notice: Copyright 2026 Lux2026 (https://github.com/Lux2026/ptt-interpreter)
+
+Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+Noncommercial use only. Commercial use requires separate permission from
+the copyright holder.
+
+This product includes third-party software, speech models, and audio
+materials. See THIRD_PARTY_LICENSES.md for the list, license texts, and
+attribution requirements. BlackHole 2ch is a separately installed
+third-party virtual audio driver (GPL-3.0) and is not linked into this
+application.

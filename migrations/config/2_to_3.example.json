@@ -1,0 +1,7 @@
+{
+  "_note": "样例（V2-1A，07 §C-21）：config v2→v3 的缺键迁移。真实实现是 ptt_core::migrate::migrate_v2_to_v3；表驱动用例见 tests/fixtures/migrations/v3/cases.json。缺 speak.mode 按旧 speak.trigger 写显式值（live→auto、off→off、其余→hold，有效模式迁移前后不变）；已有显式值不动。",
+  "from": 2,
+  "to": 3,
+  "input":  { "schema_version": 2, "speak": { "trigger": "live" } },
+  "output": { "schema_version": 3, "speak": { "trigger": "live", "mode": "auto" } }
+}

@@ -1,0 +1,371 @@
+{
+  "audio": {
+    "cooldown_ms": 400,
+    "crossfade_ms": 10,
+    "gate_floor_dbfs": -80,
+    "jitter_buffer_ms": 120,
+    "lead_in_ms": 200,
+    "mic_segment_max_s": 25,
+    "normalize_numbers": true,
+    "out_channels": 2,
+    "out_sample_rate": 48000,
+    "pause_ms": {
+      "comma": 150,
+      "para": 600,
+      "period": 300
+    },
+    "peak_limit_dbfs": -1,
+    "replay_cache_n": 5,
+    "target_dbfs": -20
+  },
+  "background": {
+    "auto_max_chars": 220,
+    "fixed": "",
+    "fixed_max_chars": 80,
+    "versions_keep": 3
+  },
+  "cost": {
+    "pricing_file": "pricing.json",
+    "show_usage": true
+  },
+  "device": {
+    "detected_tier": "auto"
+  },
+  "devices": {
+    "allow_same_device_with_cooldown": false,
+    "auto_default_input": false,
+    "mic": null,
+    "mic_prefer_builtin": false,
+    "mic_uid": "",
+    "sys_out_uid": "",
+    "tts_out": null,
+    "tts_out_uid": "",
+    "virtual_mic": "BlackHole 2ch",
+    "virtual_mic_uid": ""
+  },
+  "downloads": {
+    "timeout_s": 5
+  },
+  "duplex": {
+    "on_interrupt": "stop_at_chunk",
+    "yield_after_ms": 1200
+  },
+  "general": {
+    "autostart": false
+  },
+  "hotkeys": {
+    "auto_open_run": false,
+    "cancel": "Ctrl+Alt+C",
+    "confirm_discard": "Ctrl+Alt+N",
+    "confirm_retranslate": "Ctrl+Alt+R",
+    "confirm_send": "Ctrl+Alt+Y",
+    "discard": "Escape",
+    "focus_overlay": "Ctrl+Alt+F",
+    "hold": "Ctrl+Alt+Return",
+    "mute": "",
+    "panic": "Ctrl+Alt+X",
+    "pause_listen": "Ctrl+Alt+P",
+    "read_latest": "Ctrl+Alt+V",
+    "replay": "Ctrl+Alt+Z",
+    "scene_next": "Ctrl+Alt+G",
+    "send": "Enter",
+    "speak_mode": "Ctrl+Alt+M",
+    "toggle": "Ctrl+Alt+T",
+    "toggle_overlay": "Ctrl+Alt+S",
+    "unlock_overlay": "Ctrl+Alt+L"
+  },
+  "hotwords": {
+    "enabled": true,
+    "pinyin": true
+  },
+  "lan_captions": {
+    "enabled": false,
+    "port": 0
+  },
+  "lang": {
+    "mine": "zh",
+    "peer": "en",
+    "per_sentence": false,
+    "uncertain": "ask"
+  },
+  "last_scene": null,
+  "link": {
+    "cloud": {
+      "consent": {
+        "doubao": false,
+        "gemini": false
+      },
+      "doubao": {
+        "access_key": "",
+        "api_key": "",
+        "app_key": "",
+        "mode": "s2s",
+        "voice": ""
+      },
+      "fallback_local": true,
+      "gemini": {
+        "api_key": "",
+        "auth": "adc",
+        "echo_target_language": false,
+        "location": "global",
+        "mode": "translate",
+        "model": "",
+        "project": "",
+        "session_resumption": true,
+        "target_language": ""
+      },
+      "keepalive_ms": null,
+      "provider": "gemini"
+    },
+    "listen": {
+      "room_mic": null,
+      "scheme": "local",
+      "source": "system"
+    },
+    "speak": {
+      "scheme": "local"
+    }
+  },
+  "listen": {
+    "context_turns": 4,
+    "draft_asr": "auto",
+    "early_split": true,
+    "enabled": false,
+    "merge_gap_ms": 1000,
+    "punctuation": true,
+    "stable_prefix": {
+      "agree_n": 2,
+      "enabled": true,
+      "min_chars": 20
+    },
+    "use_itn": true,
+    "vad": {
+      "end_grace_ms": 400,
+      "max_speech_s": 15,
+      "min_silence_s": 0.4,
+      "speech_pad_s": 0.3,
+      "threshold": 0.5
+    },
+    "voice": false
+  },
+  "llm": {
+    "budget": {
+      "daily_cap": null,
+      "monthly_cap": null,
+      "on_cap": "continue",
+      "warn_ratio": 0.8
+    },
+    "fallback": {
+      "system_mt": true
+    },
+    "local": {
+      "primary": "",
+      "system_mt_fallback": true
+    },
+    "never_cloud_fallback": false,
+    "tasks": {
+      "background": {
+        "enabled": true,
+        "fallback": null,
+        "follow": false,
+        "max_chars": 300,
+        "mode": "cloud",
+        "pinned": false,
+        "primary": "deepseek",
+        "timeout_s": 30
+      },
+      "minutes": {
+        "enabled": false,
+        "fallback": null,
+        "follow": false,
+        "interval_min": 5,
+        "lang": "follow_subtitle",
+        "mode": "cloud",
+        "primary": "deepseek",
+        "timeout_s": 30
+      },
+      "translate": {
+        "ctx_max_chars": 400,
+        "ctx_turns": 4,
+        "fallback": null,
+        "mode": "cloud",
+        "primary": "deepseek",
+        "timeout_s": 8,
+        "use_background": true
+      }
+    }
+  },
+  "meeting_detect": {
+    "enabled": false,
+    "mode": "notify"
+  },
+  "minutes": {
+    "early_min_chars": 150,
+    "early_silence_s": 20,
+    "freeze_after": 3,
+    "lang_mismatch_n": 3,
+    "min_new_chars": 300,
+    "session_token_cap": 200000,
+    "sim_threshold": 0.6
+  },
+  "onboarding": {
+    "done": false,
+    "step": 1
+  },
+  "perf": {
+    "accelerator": "cpu",
+    "adaptive": true,
+    "asr_share": "auto",
+    "denoise": false,
+    "diarization": "high",
+    "draft_asr": true,
+    "idle_unload_min": 10,
+    "self_recognition": true,
+    "subtitle_refresh": "medium",
+    "threads": "auto",
+    "tier_override": "auto"
+  },
+  "pipeline": {
+    "asr_queue_max": 3,
+    "translate_concurrency": 2,
+    "translate_queue_max": 6,
+    "tts_queue_max": 3
+  },
+  "power": {
+    "prevent_idle_sleep": true
+  },
+  "preset": "careful",
+  "privacy": {
+    "audio_cache_mb": 500,
+    "audio_retention_hours": 24,
+    "log_keep_days": 7,
+    "log_max_mb": 50,
+    "log_outbound": true,
+    "no_save_session": false,
+    "retention_days": null,
+    "save_history": true
+  },
+  "record": {
+    "idle_stop_min": 15
+  },
+  "run": {
+    "enabled": true
+  },
+  "scene_on_start": "",
+  "speak": {
+    "auto_confirm_s": 0,
+    "auto_send_guard": true,
+    "backtranslate": false,
+    "chunked_send": true,
+    "confirm": true,
+    "confirm_timeout_s": null,
+    "context_turns": 4,
+    "correction_prefix": true,
+    "cue_sound": false,
+    "disclosure": "ask",
+    "disclosure_text": "",
+    "guard": {
+      "cross_talk": true,
+      "lang_mismatch": true,
+      "length_ratio": true,
+      "low_confidence": true,
+      "number": true
+    },
+    "incremental_asr": "auto",
+    "live_auto_ack": false,
+    "max_rate": 1.15,
+    "max_record_s": 90,
+    "mode": "off",
+    "output": "voice",
+    "passthrough": "auto",
+    "self_monitor": true,
+    "tap_to_lock": false,
+    "trigger": "hold",
+    "undo_window_ms": 1200,
+    "voice": "fixed"
+  },
+  "subtitle": {
+    "anchor": "bottom",
+    "auto_fade": false,
+    "auto_jump_s": 15,
+    "bar": {
+      "font": 18,
+      "height": 44,
+      "show_raw": false
+    },
+    "bg_mode": "dark_translucent",
+    "blur": true,
+    "clear_after_s": 20,
+    "collapsed": false,
+    "enabled": true,
+    "fade_after_s": 8,
+    "finalize_anim_ms": 150,
+    "font_size": 20,
+    "font_size_raw": 13,
+    "hide_when_sharing": false,
+    "lag_hint_s": 6,
+    "max_cpl": 26,
+    "max_hold_s": 7,
+    "max_lines": 2,
+    "min_hold_s": 1.5,
+    "mode": "overlay",
+    "opacity": 0.82,
+    "page_lines": 2,
+    "pos": null,
+    "read_cps_en": 17,
+    "read_cps_zh": 9,
+    "review_buffer": 50,
+    "review_exit_s": 10,
+    "rhythm": {
+      "listen": "word",
+      "speak": "word"
+    },
+    "screen_follow": "fixed",
+    "show": "both",
+    "show_raw_lines": 1,
+    "size": {
+      "h": 240,
+      "w": 720
+    },
+    "speaker_colors": "auto",
+    "speaker_style": "color+letter",
+    "trans_stream": true
+  },
+  "translate": {
+    "backlog": {
+      "fast_model": "",
+      "lag_hint_s": 6,
+      "merge_short": true
+    },
+    "max_retries": 2,
+    "timeout_s": 8,
+    "unit_hint": "auto"
+  },
+  "ui": {
+    "announce_subtitles": true,
+    "auto_caption_hint_seen": false,
+    "rehearsal_done": false,
+    "subtitle_hint_shown": false,
+    "window_frame": {
+      "main": null,
+      "settings": null
+    }
+  },
+  "voice": {
+    "catchup": {
+      "enabled": true,
+      "max_rate": 1.3,
+      "pause_after_s": 30,
+      "skip_to_latest": true,
+      "tts_expire_s": 12
+    },
+    "en_engine": "auto",
+    "en_kokoro_voice": "default",
+    "engine": "auto",
+    "fixed_voice": "default",
+    "speed": 1.0,
+    "vctk_sid": 259,
+    "zh_engine": "auto",
+    "zh_kokoro_voice": "default"
+  }
+}

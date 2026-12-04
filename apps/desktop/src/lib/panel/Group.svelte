@@ -1,0 +1,59 @@
+<script lang="ts">
+  // 8 段共用的段壳：组标题、置灰、测试锚点。票 47。
+  import type { Snippet } from 'svelte';
+
+  let {
+    id,
+    title,
+    muted = false,
+    children,
+  }: {
+    id: string;
+    title: string;
+    /** 运行关着时除设备 / 出口外整段置灰（可见但不可操作）。 */
+    muted?: boolean;
+    children: Snippet;
+  } = $props();
+</script>
+
+<section
+  class="group"
+  class:muted
+  data-testid={`panel-${id}-group`}
+  data-group={id}
+  data-muted={muted ? 'true' : 'false'}
+  aria-label={title}
+>
+  <h2 class="title">{title}</h2>
+  {@render children()}
+</section>
+
+<style>
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    /* 票 21：压缩组间距，首屏把高度还给动作（320×640 记录中可见「停止记录」）。 */
+    padding: 6px 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .group:first-child {
+    border-top: 0;
+  }
+
+  /* 禁用不透明度 0.38（令牌 §2.4），并取消整段的指针事件；设备组与出口不套本类。 */
+  .group.muted {
+    opacity: 0.38;
+    pointer-events: none;
+  }
+
+  .title {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--fs-small);
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    line-height: 1.25;
+  }
+</style>

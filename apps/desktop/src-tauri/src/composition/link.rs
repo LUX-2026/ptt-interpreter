@@ -1,0 +1,270 @@
+//! 方案端口（`ptt_core::interpreter`）的本地腿装配（ADR-0020 B0）。
+//!
+//! 只做「旁听 `ListenSink` / 发言 `Notice` → 统一事件」的转发，**不改变任何用户可见行为**：
+//! 既有 IPC 事件仍由原通道发出，端口只是同源的第二条订阅线。云端腿（卡 04）接入后，
+//! 上层消费者再改为只读端口。
+
+use std::sync::Arc;
+
+use ptt_core::interpreter::{
+    Direction, Interpreter, InterpreterEvent, LinkPhase, LocalInterpreter, PatchField, Scheme,
+    SubtitleDraftEvent, SubtitleFinalEvent, SubtitlePatchEvent, SubtitleStage, Text,
+};
+
+use crate::listen::ports::{
+    BacklogEvent, DraftStage, LangHintEvent, ListenHealthEvent, ListenSink,
+    PatchField as SinkPatch, SubtitleDraft, SubtitleFinal, SubtitlePatch, UnreadEvent,
+};
+
+/// 两个方向的本地腿解释器；由 `composition::root::compose` 创建并注入。
+pub struct LinkRuntime {
+    pub listen: Arc<LocalInterpreter>,
+    pub speak: Arc<LocalInterpreter>,
+}
+
+impl LinkRuntime {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            listen: LocalInterpreter::new(Direction::Listen),
+            speak: LocalInterpreter::new(Direction::Speak),
+        })
+    }
+}
+
+/// 首次有字幕事件时把本地腿标成 `live`（B0 粗粒度；精确相位由卡 05 接既有状态机）。
+fn mark_live(interp: &LocalInterpreter) {
+    if interp.link_state().phase != LinkPhase::Live {
+        interp.set_phase(LinkPhase::Live, None);
+    }
+}
+
+/// 旁听出口装饰器：先把事件映射进端口，再原样交给既有 `AppSink`。
+pub struct LocalListenSink {
+    inner: Arc<dyn ListenSink>,
+    interpreter: Arc<LocalInterpreter>,
+}
+
+impl LocalListenSink {
+    pub fn new(inner: Arc<dyn ListenSink>, interpreter: Arc<LocalInterpreter>) -> Self {
+        Self { inner, interpreter }
+    }
+
+    fn draft_event(e: &SubtitleDraft) -> InterpreterEvent {
+        InterpreterEvent::SubtitleDraft(SubtitleDraftEvent {
+            direction: Direction::Listen,
+            utt_id: e.utt_id,
+            scheme: Scheme::Local,
+            speaker: e.speaker.clone(),
+            speaker_uncertain: e.speaker_uncertain,
+            raw: e.raw.as_ref().map(|s| Text::new(s.0.clone())),
+            translated: e.translated.as_ref().map(|s| Text::new(s.0.clone())),
+            stage: match e.stage {
+                DraftStage::Draft => SubtitleStage::Draft,
+                DraftStage::Stable => SubtitleStage::Stable,
+                DraftStage::Cancel => SubtitleStage::Cancel,
+            },
+            // 与 `ipc_events::draft_event` 同口径：listen 的 stable 即追加块。
+            append: e.stage == DraftStage::Stable,
+            origin: None,
+            stable_len: None,
+            heard: None,
+            person: None,
+        })
+    }
+
+    fn final_event(e: &SubtitleFinal) -> InterpreterEvent {
+        InterpreterEvent::SubtitleFinal(SubtitleFinalEvent {
+            direction: Direction::Listen,
+            utt_id: e.utt_id,
+            scheme: Scheme::Local,
+            speaker: e.speaker.clone(),
+            speaker_uncertain: e.speaker_uncertain,
+            raw: Text::new(e.raw.0.clone()),
+            translated: e.translated.as_ref().map(|s| Text::new(s.0.clone())),
+            same_lang: e.same_lang,
+            engine: e.engine.clone(),
+            ended_ago_ms: e.ended_ago_ms,
+            interrupted: e.interrupted,
+            origin: None,
+            stable_len: None,
+            heard: None,
+            person: None,
+        })
+    }
+
+    fn patch_event(e: &SubtitlePatch) -> InterpreterEvent {
+        InterpreterEvent::SubtitlePatch(SubtitlePatchEvent {
+            direction: Direction::Listen,
+            utt_id: e.utt_id,
+            scheme: Scheme::Local,
+            field: match e.field {
+                SinkPatch::Raw => PatchField::Raw,
+                SinkPatch::Translated => PatchField::Translated,
+            },
+            text: Text::new(e.text.0.clone()),
+            origin: None,
+        })
+    }
+}
+
+impl ListenSink for LocalListenSink {
+    fn subtitle_draft(&self, e: SubtitleDraft) {
+        mark_live(&self.interpreter);
+        self.interpreter.publish(Self::draft_event(&e));
+        self.inner.subtitle_draft(e);
+    }
+
+    fn subtitle_final(&self, e: SubtitleFinal) {
+        mark_live(&self.interpreter);
+        self.interpreter.publish(Self::final_event(&e));
+        self.inner.subtitle_final(e);
+    }
+
+    fn subtitle_patch(&self, e: SubtitlePatch) {
+        self.interpreter.publish(Self::patch_event(&e));
+        self.inner.subtitle_patch(e);
+    }
+
+    fn backlog_level(&self, e: BacklogEvent) {
+        self.inner.backlog_level(e);
+    }
+
+    fn lang_hint(&self, e: LangHintEvent) {
+        self.inner.lang_hint(e);
+    }
+
+    fn listen_health(&self, e: ListenHealthEvent) {
+        self.inner.listen_health(e);
+    }
+
+    fn subtitle_unread(&self, e: UnreadEvent) {
+        self.inner.subtitle_unread(e);
+    }
+
+    fn save_paused(&self, paused: bool) {
+        self.inner.save_paused(paused);
+    }
+
+    fn tts_skipped(&self, utt_id: u64, reason: &'static str) {
+        self.inner.tts_skipped(utt_id, reason);
+    }
+
+    fn playback_backlog(&self, depth: usize, rate: f32, skipped_utt_ids: Vec<u64>) {
+        self.inner.playback_backlog(depth, rate, skipped_utt_ids);
+    }
+
+    fn diar_degraded(&self, reason: &'static str) {
+        self.inner.diar_degraded(reason);
+    }
+}
+
+/// 发言草稿（`Notice::SpeakSrc`）：原文先出。
+pub fn publish_speak_src(interp: &LocalInterpreter, utt_id: u64, src: &str) {
+    mark_live(interp);
+    interp.publish(InterpreterEvent::SubtitleDraft(speak_draft(
+        utt_id,
+        Some(Text::new(src)),
+        None,
+        SubtitleStage::Draft,
+    )));
+}
+
+/// 发言草稿增量（`Notice::SpeakDelta`）：`reset` = 先清空再追加。
+pub fn publish_speak_delta(interp: &LocalInterpreter, utt_id: u64, text: &str, reset: bool) {
+    mark_live(interp);
+    interp.publish(InterpreterEvent::SubtitleDraft(speak_draft(
+        utt_id,
+        None,
+        Some(Text::new(if reset { "" } else { text })),
+        SubtitleStage::Stable,
+    )));
+}
+
+/// 发言定稿（`Notice::SpeakFinal`）：`dst=None` = 译文缺失。
+pub fn publish_speak_final(
+    interp: &LocalInterpreter,
+    utt_id: u64,
+    src: &str,
+    dst: Option<&str>,
+    engine: Option<&str>,
+) {
+    mark_live(interp);
+    interp.publish(InterpreterEvent::SubtitleFinal(SubtitleFinalEvent {
+        direction: Direction::Speak,
+        utt_id,
+        scheme: Scheme::Local,
+        speaker: String::new(),
+        speaker_uncertain: false,
+        raw: Text::new(src),
+        translated: dst.map(Text::new),
+        same_lang: false,
+        engine: engine.map(str::to_owned),
+        ended_ago_ms: 0,
+        interrupted: false,
+        origin: None,
+        stable_len: None,
+        heard: None,
+        person: None,
+    }));
+}
+
+fn speak_draft(
+    utt_id: u64,
+    raw: Option<Text>,
+    translated: Option<Text>,
+    stage: SubtitleStage,
+) -> SubtitleDraftEvent {
+    let append = stage == SubtitleStage::Stable
+        && translated.as_ref().is_some_and(|t| !t.as_str().is_empty());
+    SubtitleDraftEvent {
+        direction: Direction::Speak,
+        utt_id,
+        scheme: Scheme::Local,
+        speaker: String::new(),
+        speaker_uncertain: false,
+        raw,
+        translated,
+        stage,
+        append,
+        origin: None,
+        stable_len: None,
+        heard: None,
+        person: None,
+    }
+}
+
+/// 把方案级链路状态映射成落库标注（票 17）：只记事实。
+/// `scheme=cloud` 且供应商未知时 `provider=None`（上游异常/未装配），不臆造供应商。
+pub fn source_tag_of(ls: &ptt_core::interpreter::LinkState) -> ptt_store::SourceTag {
+    match ls.scheme {
+        Scheme::Local => ptt_store::SourceTag::local(),
+        Scheme::Cloud => ptt_store::SourceTag {
+            scheme: ptt_store::UtteranceScheme::Cloud,
+            provider: ls.provider.map(|p| p.as_str().to_string()),
+            mode: ls.mode.map(|m| m.as_str().to_string()),
+        },
+    }
+}
+
+/// `SchemeSource` 端口：每次落库时读当前方案。云端腿接管时读云腿实时快照（`provider/mode` 一并带出），
+/// 否则读本地腿；未选择云端 = 恒本地（旧行为）。读的是**腿槽**：热切换换腿后落库标注自动跟随。
+pub struct LinkSchemeSource {
+    local: Arc<LocalInterpreter>,
+    cloud: Arc<super::cloud::CloudLegSlot>,
+}
+
+impl LinkSchemeSource {
+    pub fn new(local: Arc<LocalInterpreter>, cloud: Arc<super::cloud::CloudLegSlot>) -> Self {
+        Self { local, cloud }
+    }
+}
+
+impl crate::listen::ports::SchemeSource for LinkSchemeSource {
+    fn current(&self) -> ptt_store::SourceTag {
+        let ls = self.cloud.link_state();
+        if ls.scheme == Scheme::Cloud {
+            return source_tag_of(&ls);
+        }
+        source_tag_of(&self.local.link_state())
+    }
+}

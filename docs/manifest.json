@@ -1,0 +1,337 @@
+{
+  "schema": 1,
+  "documents": [
+    {
+      "path": "README.md",
+      "purpose": "介绍产品、隐私边界、构建运行、测试与打包入口。",
+      "audience": "users",
+      "topics": ["overview", "build-and-run", "test-commands", "dmg-packaging", "privacy"],
+      "linked_from": ["AGENTS.md"],
+      "max_lines": 180
+    },
+    {
+      "path": "CONTRIBUTING.md",
+      "purpose": "贡献者环境、命令、契约、测试与 PR 流程。",
+      "audience": "contributors",
+      "topics": ["contributing", "dev-environment", "dev-commands", "contract-first", "pull-requests"],
+      "linked_from": ["AGENTS.md", "README.md"],
+      "max_lines": 378
+    },
+    {
+      "path": "SECURITY.md",
+      "purpose": "安全问题报告渠道、威胁模型与密钥处理边界。",
+      "audience": "contributors",
+      "topics": ["security-reporting", "threat-model", "secret-handling"],
+      "linked_from": ["README.md", "CONTRIBUTING.md"],
+      "max_lines": 69
+    },
+    {
+      "path": "CODE_OF_CONDUCT.md",
+      "purpose": "社区行为准则与执行方式。",
+      "audience": "contributors",
+      "topics": ["code-of-conduct", "community-standards"],
+      "linked_from": ["CONTRIBUTING.md"],
+      "max_lines": 97
+    },
+    {
+      "path": "CHANGELOG.md",
+      "purpose": "重要里程碑，只记版本级变化。",
+      "audience": "users",
+      "topics": ["release-milestones"],
+      "linked_from": [],
+      "max_lines": 34
+    },
+    {
+      "path": "AGENTS.md",
+      "purpose": "AI 代理入口与不可违反的仓库硬规则。",
+      "audience": "contributors",
+      "topics": ["agent-entry", "repository-hard-rules"],
+      "linked_from": [],
+      "max_lines": 33
+    },
+    {
+      "path": "PRODUCT.md",
+      "purpose": "产品定位、用户、原则、语气与无障碍要求。",
+      "audience": "contributors",
+      "topics": ["product-context", "target-users", "product-positioning", "brand-voice", "accessibility-baseline"],
+      "linked_from": ["README.md"],
+      "max_lines": 88
+    },
+    {
+      "path": "THIRD_PARTY_LICENSES.md",
+      "purpose": "第三方依赖、模型与音频的许可和署名。",
+      "audience": "maintainers",
+      "topics": ["third-party-licenses", "model-attribution"],
+      "linked_from": ["README.md", "SECURITY.md"],
+      "max_lines": 85
+    },
+    {
+      "path": "docs/constraints.md",
+      "purpose": "权威产品约束 C1–C16 与产品行为裁定。",
+      "audience": "maintainers",
+      "topics": ["product-constraints", "product-rulings", "product-scope"],
+      "linked_from": ["AGENTS.md", "CONTRIBUTING.md", "PRODUCT.md"],
+      "max_lines": 49
+    },
+    {
+      "path": "docs/architecture.md",
+      "purpose": "crate 地图、依赖方向、数据流与前端窗口。",
+      "audience": "contributors",
+      "topics": ["architecture", "crate-map", "dependency-direction", "data-flow", "frontend-windows"],
+      "linked_from": ["README.md", "AGENTS.md", "CONTRIBUTING.md", "spec/engineering.md"],
+      "max_lines": 187
+    },
+    {
+      "path": "docs/pitfalls.md",
+      "purpose": "已知坑的症状、原因、正确做法与自动检查。",
+      "audience": "contributors",
+      "topics": ["known-pitfalls", "macos-permissions", "audio-loopback"],
+      "linked_from": ["README.md", "CONTRIBUTING.md"],
+      "max_lines": 205
+    },
+    {
+      "path": "docs/design/DESIGN.md",
+      "purpose": "视觉身份、组件语言与交互模式的唯一设计真值。",
+      "audience": "contributors",
+      "topics": ["visual-design", "component-language", "interaction-patterns"],
+      "linked_from": ["PRODUCT.md", "CONTRIBUTING.md", "docs/architecture.md"],
+      "max_lines": 202
+    },
+    {
+      "path": "docs/design/令牌.md",
+      "purpose": "颜色、字体、间距、圆角与动效数值的唯一来源。",
+      "audience": "contributors",
+      "topics": ["design-tokens", "color-tokens", "typography-scale", "spacing-and-radius", "motion-tokens"],
+      "linked_from": ["PRODUCT.md", "CONTRIBUTING.md", "docs/architecture.md"],
+      "max_lines": 347
+    },
+    {
+      "path": "apps/desktop/src/README.md",
+      "purpose": "前端目录结构与窗口入口约定。",
+      "audience": "contributors",
+      "topics": ["frontend-layout", "window-entries"],
+      "linked_from": ["docs/architecture.md"],
+      "max_lines": 15
+    },
+    {
+      "path": "apps/desktop/e2e/README.md",
+      "purpose": "Playwright 冒烟测试的运行方式。",
+      "audience": "contributors",
+      "topics": ["playwright-smoke"],
+      "linked_from": ["CONTRIBUTING.md"],
+      "max_lines": 8
+    },
+    {
+      "path": "assets/licenses/README.md",
+      "purpose": "随安装包分发的第三方模型与语料许可正文。",
+      "audience": "maintainers",
+      "topics": ["bundled-license-texts"],
+      "linked_from": ["THIRD_PARTY_LICENSES.md"],
+      "max_lines": 19
+    },
+    {
+      "path": "migrations/README.md",
+      "purpose": "数据库与配置迁移文件的命名和格式约定。",
+      "audience": "maintainers",
+      "topics": ["database-migrations", "config-migrations"],
+      "linked_from": ["docs/architecture.md"],
+      "max_lines": 7
+    },
+    {
+      "path": "tests/audio-golden/README.md",
+      "purpose": "允许入 git 的小体积测试音频及其来源许可。",
+      "audience": "contributors",
+      "topics": ["golden-audio-samples"],
+      "linked_from": ["CONTRIBUTING.md"],
+      "max_lines": 14
+    },
+    {
+      "path": "tests/e2e/README.md",
+      "purpose": "本地端到端测试的准备、运行、报告与故障排查。",
+      "audience": "contributors",
+      "topics": ["end-to-end-testing", "e2e-authorization", "e2e-reporting"],
+      "linked_from": ["README.md", "CONTRIBUTING.md"],
+      "max_lines": 144
+    },
+    {
+      "path": "tests/e2e/l4/README.md",
+      "purpose": "真实外联层 e2e 的边界、入口与报告隔离。",
+      "audience": "contributors",
+      "topics": ["cloud-e2e"],
+      "linked_from": ["tests/e2e/README.md"],
+      "max_lines": 11
+    },
+    {
+      "path": "tests/fixtures/README.md",
+      "purpose": "测试语料与快捷操作共享 JSON 样例的约定。",
+      "audience": "contributors",
+      "topics": ["test-fixtures", "quick-action-fixtures"],
+      "linked_from": ["CONTRIBUTING.md"],
+      "max_lines": 50
+    }
+  ],
+  "pending": [],
+  "agent_roles": {
+    "repo-rules": null,
+    "state": null,
+    "glossary": null,
+    "requirements": "docs/constraints.md",
+    "specs": "spec/",
+    "architecture": "docs/architecture.md",
+    "decisions": null,
+    "adr": null,
+    "open-questions": null,
+    "backlog": null,
+    "traps": "docs/pitfalls.md",
+    "frictions": null,
+    "research-notes": null,
+    "review-log": null,
+    "changelog": "CHANGELOG.md",
+    "design": "docs/design/",
+    "archive": null,
+    "scratch": null
+  },
+  "install_paths": {
+    "harness-dir": ".harness/",
+    "personal-dir": ".harness/personal/"
+  },
+  "policy": {
+    "max_documents": 30,
+    "max_total_lines": 3200,
+    "max_spec_files": 120,
+    "max_spec_total_lines": 7000,
+    "max_adapter_lines": 10,
+    "adapter_required_mention": "AGENTS.md",
+    "allowed_root_files": [
+      "README.md",
+      "CONTRIBUTING.md",
+      "SECURITY.md",
+      "CODE_OF_CONDUCT.md",
+      "CHANGELOG.md",
+      "AGENTS.md",
+      "PRODUCT.md",
+      "THIRD_PARTY_LICENSES.md",
+      "LICENSE",
+      "NOTICE"
+    ],
+    "allowed_top_level_dirs": [
+      "apps",
+      "assets",
+      "crates",
+      "docs",
+      "migrations",
+      "scripts",
+      "spec",
+      "tests"
+    ],
+    "tool_adapters": [
+      "CLAUDE.md",
+      "GEMINI.md",
+      ".cursor/rules/agents.mdc",
+      ".github/copilot-instructions.md"
+    ],
+    "install_path_keys": ["harness-dir", "personal-dir"],
+    "process_path_prefixes": [
+      ".scratch/",
+      "docs/agents/",
+      "docs/product/",
+      "docs/adr/",
+      "docs/archive/",
+      "docs/backlog/",
+      "docs/design/specs/",
+      "docs/design/frames/",
+      "docs/design/handoff/",
+      "research-notes/",
+      "test-plans/",
+      "future-topics/",
+      "plans/",
+      "notes/",
+      "drafts/",
+      "tickets/",
+      "issues/",
+      "decisions/",
+      "rfc/",
+      "reviews/",
+      "audits/",
+      "meetings/",
+      "tmp/",
+      "wip/"
+    ],
+    "process_path_segments": [
+      "research-notes",
+      "test-plans",
+      "future-topics",
+      "plans",
+      "notes",
+      "drafts",
+      "tickets",
+      "issues",
+      "decisions",
+      "rfc",
+      "reviews",
+      "audits",
+      "meetings",
+      "tmp",
+      "wip"
+    ],
+    "process_filename_globs": [
+      "TODO*",
+      "NOTES*",
+      "PLAN*",
+      "DRAFT*",
+      "WIP*",
+      "SCRATCH*",
+      "manual-acceptance*",
+      "*.draft.md",
+      "*.tmp",
+      "*.bak",
+      "*.orig",
+      "*.rej",
+      "*.log",
+      "*.pid"
+    ],
+    "blocked_heading_patterns": [
+      "更新记录",
+      "修订记录",
+      "修订历史",
+      "变更历史",
+      "变更记录",
+      "版本历史",
+      "历史记录",
+      "流水账",
+      "工作日志",
+      "工作记录",
+      "进度记录",
+      "会议记录",
+      "待办",
+      "计划",
+      "路线图",
+      "(?i)\\bchangelog\\b",
+      "(?i)\\brelease notes?\\b",
+      "(?i)\\brelease history\\b",
+      "(?i)\\bhistory\\b",
+      "(?i)\\bworklog\\b",
+      "(?i)\\bnotes?\\b",
+      "(?i)\\btodo\\b",
+      "(?i)\\broadmap\\b",
+      "(?i)\\bplan\\b"
+    ]
+  },
+  "spec": {
+    "scope": "markdown",
+    "top_level_indexes": [
+      "spec/audio-pipeline.md",
+      "spec/core-api.md",
+      "spec/engineering.md",
+      "spec/errors.md",
+      "spec/ipc.md",
+      "spec/migrations.md",
+      "spec/packaging.md",
+      "spec/platform-abstraction.md",
+      "spec/prompts-and-clustering.md",
+      "spec/state-machine.md",
+      "spec/testing.md",
+      "spec/translation-system-mt.md"
+    ]
+  }
+}

@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# pre-commit：符号链接入库拦截 + 平台隔离快检 + 契约漂移提醒（仅警告）。
+# 符号链接：暂存区含符号链接一律拒绝（.cache / node_modules 等软链不得入库）。
+# 平台隔离：scripts/check-platform-isolation.sh 存在时运行，失败则拦截提交。
+# 契约漂移：改了 crates/ 或 apps/desktop/src-tauri/ 里命中契约关键词/路径的代码、却没有同时改 spec/ 时，
+#           仅打印警告，永远退出 0（不拦提交）。
+# 跳过：SKIP_CONTRACT_HOOK=1（全部）；只跳符号链接：SKIP_SYMLINK_HOOK=1；只跳平台隔离：SKIP_PLATFORM_HOOK=1。
+# 安装：bash scripts/install-hooks.sh（只写本仓库 .git/hooks，不动 git 全局配置）。
+# 之后的完整检查：bash scripts/check-contracts.sh（必过）。
+set -uo pipefail
+[ "${SKIP_CONTRACT_HOOK:-0}" = 1 ] && exit 0
+[ "${1:-}" = "--help" ] && { sed -n '2,/^[^#]/{/^#/p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
+files="$(git diff --cached --name-only --diff-filter=ACMRD 2>/dev/null)" || exit 0
+[ -n "$files" ] || exit 0
+# 拒绝任何符号链接入库。
+links="$(git diff --cached --raw --diff-filter=AM 2>/dev/null | awk '$2 == "120000" { print $NF }')"
+if [ -n "$links" ] && [ "${SKIP_SYMLINK_HOOK:-0}" != 1 ]; then
+  echo "拒绝提交：暂存区含符号链接（.cache / node_modules 等软链不得入库）：" >&2
+  printf '  %s\n' $links >&2
+  echo "修复：git reset -q HEAD -- <路径>，改用按路径 git add；确需提交符号链接：SKIP_SYMLINK_HOOK=1 git commit …" >&2
+  exit 1
+fi
+# 红线快检：业务 crate 不得出现平台 API / cfg(target_os)。
+if [ -f scripts/check-platform-isolation.sh ] && [ "${SKIP_PLATFORM_HOOK:-0}" != 1 ]; then
+  if ! bash scripts/check-platform-isolation.sh >&2; then
+    echo "check-platform-isolation 失败，已拦截提交。修复后重试；确需跳过：SKIP_PLATFORM_HOOK=1 git commit …" >&2
+    exit 1
+  fi
+fi
+code="$(printf '%s\n' "$files" | grep -E '^(crates/|apps/desktop/src-tauri/)' || true)"
+[ -n "$code" ] || exit 0
+# 同一次提交已经带了 spec/ 改动：视为已同步，不提醒。
+if printf '%s\n' "$files" | grep -qE '^spec/'; then exit 0; fi
+pat='collect_commands|collect_events|#\[tauri::command\]|event_struct!|event_name|"E_[A-Z0-9_]+"|ErrorCode::|config\.(get|get_bool|get_str|pointer)\(|include_str!\([^)]*spec/'
+hits=""
+for f in $code; do
+  case "$f" in
+    */ipc*.rs|*/error.rs|*/config*.rs) hits="$hits $f"; continue ;;
+  esac
+  git diff --cached -U0 -- "$f" 2>/dev/null | grep -E '^\+' | grep -vE '^\+\+\+' | grep -qE "$pat" && hits="$hits $f"
+done
+[ -n "$hits" ] || exit 0
+{
+  echo "警告（契约漂移提醒，不拦提交）：本次改了可能涉及契约的代码，但没有同时改 spec/："
+  for f in $hits; do echo "  - $f"; done
+  echo "  命令/事件/错误码/配置键有变化时，先改 spec 再改代码，并跑 bash scripts/check-contracts.sh；"
+  echo "  确认无需同步可忽略；跳过本提醒：SKIP_CONTRACT_HOOK=1 git commit …"
+} >&2
+exit 0

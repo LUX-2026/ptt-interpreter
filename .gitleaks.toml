@@ -1,0 +1,8 @@
+# gitleaks 默认规则会把少量公开示例值误报为密钥。
+# 这里只放行明确的无害样例，不放行任何文件或目录。
+[allowlist]
+description = "公开仓库中的测试与前端能力表示例值"
+regexes = [
+  '''sk-SECRET-abc123''',
+  '''cap\.row\.doubao\.s2t''',
+]

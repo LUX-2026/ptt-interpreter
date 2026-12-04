@@ -1,0 +1,7 @@
+{"setupComplete":{}}
+{"serverContent":{"inputTranscription":{"text":"这句话说到一半"}}}
+{"serverContent":{"outputTranscription":{"text":"this sentence is"}}}
+{"serverContent":{"interrupted":true}}
+{"serverContent":{"inputTranscription":{"text":"新的句子"}}}
+{"serverContent":{"outputTranscription":{"text":"a new sentence"}}}
+{"serverContent":{"turnComplete":true}}

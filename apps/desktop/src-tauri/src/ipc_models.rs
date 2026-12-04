@@ -1,0 +1,1679 @@
+//! 设置→「下载与连接」与「卸载与清理」的后端命令（F1）：`models_status`、`models_verify`、`models_repair`、
+//! `uninstall_plan`、`uninstall_run`。契约见 spec/ipc.md「设置子页」。
+//!
+//! 取舍（已登记，见 git 历史与 spec）：
+//! - 模型供给（C6，波 5 P1）：必需模型首启备齐、可选模型按需拉取，全部经 `composition::models_svc::ModelSupply`
+//!   （已有且校验通过→跳过；完整包→复制；否则按镜像下载）。本文件的 `models_download`/`models_cancel`/`models_repair`
+//!   只做校验与薄转发，进度走 `download_progress` 事件。
+//! - 安装状态按**实际文件**判断（单文件看文件在不在、压缩包型看解压目录非空），不依赖 `ModelStore` 的 `.installed`
+//!   标记：随包/`fetch-models.sh` 放进去的模型没有标记，用标记判断会把全部模型误报成“缺失”。
+//! - `models_verify` 只对单文件模型重算 sha256；压缩包型模型解压后无法复核，改为**轻量内容粗检**
+//!   （关键文件非空 / ONNX 头 / 目录整体大小下限），不逐字节哈希 GB 级模型。**校验不删文件**。
+//! - `uninstall_run` 的数据清除复用 `run_erase` 同一条路径（`ipc_settings::do_erase`）；不删应用本体；
+//!   驱动需要管理员权限，这里不静默删除，只给手动步骤。
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use ptt_core::privacy::{self, CONFIRM_WORD};
+use ptt_models::manifest::{is_hf_directory, url_filename, Delivery, Manifest, ModelEntry};
+use ptt_models::verify::sha256_file;
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::{AppHandle, Manager, State};
+
+use crate::composition::models_svc::{human_bytes, FailKind, JobSnap, ModelSupply, Notify, Source};
+use crate::composition::privacy_svc::{AUDIO_DIR, SESSION_DB_FILE};
+use crate::ipc::{AppErrorDto, AppState, Res};
+
+pub(crate) const MANIFEST_JSON: &str = include_str!("../../../../spec/models-manifest.json");
+
+/// 不能缺的模型：没有它们旁听根本起不来（与 `listen/actor.rs` 的 `ModelMissing` 一致）。
+/// 口径说明（P3-v1-03-4）：这是“旁听硬前提”两项；清单里 `delivery=required` 另有 punct/spk_embed/tts_fixed 共 5 项，
+/// 它们首启自动备齐，但缺失只降级（无标点/不区分说话人/固定音色退系统朗读），不阻塞旁听，所以不在这里。
+pub(crate) const REQUIRED_MODELS: [&str; 2] = ["vad", "asr"];
+
+// ───────────── 模型状态 ─────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelStatusDto {
+    Ready,
+    Missing,
+    Corrupt,
+}
+
+/// 必需（首启自动备齐）还是可选（按需拉取），来自清单 `delivery`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryDto {
+    Required,
+    Optional,
+}
+
+/// 模型从哪来：已在数据目录 / 随包资源里有（复制即可）/ 需要下载。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelSourceDto {
+    Installed,
+    Bundled,
+    Download,
+}
+
+/// 模型的用途归因（V4 / U-20）：设备状态「模型」行缺项时按它显示 识别 / 合成 / 标点 / 说话人。
+/// 与清单里给人看的 `role` 长描述（`spec/models-manifest.json`）无关；这是给前端映射的机器码。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelRoleDto {
+    Asr,
+    Tts,
+    Punct,
+    Speaker,
+    Other,
+}
+
+impl ModelRoleDto {
+    /// 模型 id → 组件归因。未登记的模型归 `other`（前端不猜组件名）。
+    pub(crate) fn of_id(id: &str) -> Self {
+        match id {
+            "vad" | "asr" | "asr_stream" => Self::Asr,
+            "tts_melo" | "tts_vctk" | "tts_fixed" => Self::Tts,
+            "punct" => Self::Punct,
+            "spk_embed" => Self::Speaker,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// 失败信息（白话）。`kind`：`download` | `hash` | `disk_full`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct ModelFailureDto {
+    pub kind: String,
+    /// 磁盘不足时还差多少字节。
+    pub short_bytes: Option<f64>,
+    /// 白话：出了什么事 + 下一步。
+    pub message: String,
+}
+
+/// 备齐任务的当前状态。`state`：`queued` | `copying` | `running` | `verifying` | `failed` | `cancelled`（成功后任务记录消失）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct ModelJobDto {
+    pub state: String,
+    pub done_bytes: f64,
+    pub total_bytes: f64,
+    /// 当前镜像白话名；复制或尚未开始为空。
+    pub mirror: Option<String>,
+    pub failure: Option<ModelFailureDto>,
+}
+
+/// `models_status` 的一行。`size_bytes` 来自清单（f64：前端 number，模型体积远小于 2^53）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct ModelRowDto {
+    pub id: String,
+    /// 界面白话名（不展示原始 id/文件名）。
+    pub name: String,
+    pub size_bytes: Option<f64>,
+    pub status: ModelStatusDto,
+    /// 用途归因：识别 / 合成 / 标点 / 说话人；设备状态行缺项时据此显示白话组件名。
+    pub role: ModelRoleDto,
+    /// 一句话：干什么用的、缺了影响什么（以“必需：/可选：”开头）。
+    pub note: String,
+    pub delivery: DeliveryDto,
+    pub source: ModelSourceDto,
+    /// 正在排队/复制/下载或最近一次失败；没有任务时为空。
+    pub job: Option<ModelJobDto>,
+    /// 状态为 `corrupt` 时的白话原因（如“关键文件缺失、损坏或大小不对”）；其它状态为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// 白话名与用途；未登记的模型回落到清单名。
+fn label(id: &str) -> Option<(&'static str, &'static str)> {
+    Some(match id {
+        "vad" => ("语音检测", "必需：判断会议里什么时候有人在说话。"),
+        "asr" => ("语音识别（主力）", "必需：把会议声音转成文字。"),
+        "asr_stream" => (
+            "实时识别（边说边出字幕）",
+            "可选：让字幕边说边出现；缺了字幕会慢半拍。",
+        ),
+        "punct" => (
+            "中文标点补全",
+            "必需：给识别出的中文加标点；缺了字幕没有标点。",
+        ),
+        "spk_embed" => ("说话人区分", "必需：分辨是谁在说话；缺了不分人。"),
+        "tts_melo" => (
+            "中文声音（女声 · 快）",
+            "必需：中文翻译的默认朗读声音；缺了中文不能朗读。",
+        ),
+        "tts_vctk" => (
+            "英文声音（男声 · 中低音）",
+            "必需：英文翻译的默认朗读声音；缺了英文不能朗读。",
+        ),
+        "tts_fixed" => (
+            "更多声音（Kokoro）",
+            "可选：装上后多一批更自然的中文 / 英文声音；不装也能用自带声音。",
+        ),
+        _ => return None,
+    })
+}
+
+/// 界面要列出的模型：不含虚拟声卡驱动（在向导里管）、不随包的对照项（`tiers` 为空）、当前机器架构不能用的项。
+pub(crate) fn shown_models<'a>(m: &'a Manifest, arch: &str) -> Vec<&'a ModelEntry> {
+    m.models
+        .iter()
+        .filter(|e| e.id != "driver" && !e.tiers.is_empty() && e.arch_ok(arch))
+        .collect()
+}
+
+/// 模型在安装目录里的落盘名，以及它是不是单个文件（否则是解压出的目录）。
+pub(crate) fn artifact(m: &Manifest, e: &ModelEntry) -> (String, bool) {
+    if let Some(s) = m.sources(e).first() {
+        if !is_hf_directory(&s.url) {
+            let n = url_filename(&s.url);
+            if !n.is_empty() && !n.ends_with(".tar.bz2") {
+                return (n, true);
+            }
+        }
+    }
+    // 压缩包/仓库目录：解压后的目录名 = 清单名的第一个词（“Qwen3-… (mlx-community)”→“Qwen3-…”）。
+    (e.dir_name().to_string(), false)
+}
+
+fn safe_name(n: &str) -> bool {
+    !n.is_empty() && n != "." && n != ".." && !n.contains(['/', '\\'])
+}
+
+// ───────────── 轻量内容校验 ─────────────
+//
+// 目录型模型解压后无法用清单里的压缩包 sha256 复核，但只“看目录非空 + 标志文件在”会把
+// 截断/全零的关键文件当成就绪（用户选了某声音却一直听见系统音，界面无解释）。这里在不读
+// 整个模型的前提下做三项粗检：
+//   ① 清单登记的关键文件（`marker_files`）逐个存在、非空、尺寸过下限；
+//   ② `.onnx` 关键文件只读前 8 字节校验 ONNX 头（ir_version + 合法 protobuf tag）；
+//   ③ 整个目录总大小 ≥ 清单压缩包大小的 60%（本机实测解包/压缩比 1.14–1.47，留足余量）。
+// 成本：每个模型 N 次 stat + 至多 N 次 8 字节读（N 为关键文件数；kokoro 约 377 个文件也只
+// 是几百次 stat，毫秒级）；不重算任何 GB 级文件的哈希。`models_verify` 仍对单文件重算 sha256。
+
+/// 文本类关键文件（tokens/lexicon）的下限；真实文件远大于此，只用来排除空文件/占位符。
+const MIN_TEXT_BYTES: u64 = 16;
+/// 二进制关键文件（bpe/voices）与 ONNX 的下限。
+const MIN_BINARY_BYTES: u64 = 256;
+/// 目录整体大小的下限（相对清单压缩包大小，百分比）。
+const MIN_DIR_PERCENT: u64 = 60;
+
+/// 关键文件损坏时的白话原因（设置页在状态旁显示）。
+const REASON_CONTENT: &str = "关键文件缺失、损坏或大小不对。点「修复」会重新下载。";
+/// 单文件大小与清单登记不符时的白话原因。
+const REASON_SIZE: &str = "文件大小和清单对不上，可能没下载完整。点「修复」会重新下载。";
+
+fn is_onnx(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".onnx")
+}
+
+/// ONNX ModelProto 头粗检：首个字段是必需的 `ir_version`（tag 0x08 + varint 1..=20），
+/// 其后一个字节须是合法 protobuf tag。只读前 8 字节，成本与模型大小无关。
+fn onnx_header_ok(p: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(p) else {
+        return false;
+    };
+    let mut buf = [0u8; 8];
+    match f.read(&mut buf) {
+        // 至少要有 tag + varint + 下一个 tag；ir_version 是本项目的 ONNX 导出器固定首字段。
+        Ok(n) if n >= 3 => {
+            let version_ok = buf[0] == 0x08 && (1..=20).contains(&buf[1]);
+            let next_tag_ok = buf[2] >= 0x08 && matches!(buf[2] & 0x07, 0 | 1 | 2 | 5);
+            version_ok && next_tag_ok
+        }
+        _ => false,
+    }
+}
+
+/// 单个关键文件的内容粗检（不读整个文件）。
+fn key_file_ok(p: &Path) -> bool {
+    let Ok(md) = std::fs::metadata(p) else {
+        return false;
+    };
+    if !md.is_file() {
+        return false;
+    }
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if is_onnx(name) {
+        return md.len() >= MIN_BINARY_BYTES && onnx_header_ok(p);
+    }
+    let min = if name.ends_with(".txt") || name.ends_with(".json") {
+        MIN_TEXT_BYTES
+    } else {
+        MIN_BINARY_BYTES
+    };
+    md.len() >= min
+}
+
+fn dir_total_bytes(dir: &Path) -> u64 {
+    walkdir::WalkDir::new(dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum()
+}
+
+/// 清单没登记关键文件时的兜底：找目录里第一个 `.onnx`（如 tts_melo 的 `model.onnx`）；
+/// 没有 ONNX 就要求至少一个 ≥ [`MIN_BINARY_BYTES`] 的常规文件。
+fn dir_has_payload(dir: &Path) -> bool {
+    let walk = walkdir::WalkDir::new(dir)
+        .max_depth(3)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file());
+    let mut any_onnx = false;
+    let mut any_big = false;
+    for e in walk {
+        let name = e.file_name().to_string_lossy();
+        if is_onnx(&name) {
+            any_onnx = true;
+            if key_file_ok(e.path()) {
+                return true;
+            }
+        } else if e.metadata().is_ok_and(|m| m.len() >= MIN_BINARY_BYTES) {
+            any_big = true;
+        }
+    }
+    // 有 ONNX 但都没通过头检 = 损坏；没有 ONNX 时退到“至少有一个像样的文件”。
+    !any_onnx && any_big
+}
+
+/// 目录型模型的内容粗检。
+fn dir_content_ok(dir: &Path, e: &ModelEntry) -> bool {
+    if let Some(archive) = e.size_bytes {
+        let min = archive.saturating_mul(MIN_DIR_PERCENT) / 100;
+        if dir_total_bytes(dir) < min {
+            return false;
+        }
+    }
+    if e.marker_files.is_empty() {
+        return dir_has_payload(dir);
+    }
+    e.marker_files.iter().all(|f| {
+        // marker 允许带子目录，但不得以 `..` 逃出模型目录。
+        !f.split(['/', '\\']).any(|seg| seg == "..") && key_file_ok(&dir.join(f))
+    })
+}
+
+/// 探测结果：状态 + 损坏时的白话原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ModelProbe {
+    pub status: ModelStatusDto,
+    pub reason: Option<&'static str>,
+}
+
+impl ModelProbe {
+    const fn of(status: ModelStatusDto) -> Self {
+        Self {
+            status,
+            reason: None,
+        }
+    }
+
+    const fn corrupt(reason: &'static str) -> Self {
+        Self {
+            status: ModelStatusDto::Corrupt,
+            reason: Some(reason),
+        }
+    }
+}
+
+/// 判断一个模型的安装状态。`verify_hash`：单文件模型重算 sha256（慢，仅“检查”时做）。
+/// 无论是否 `verify_hash`，都会做轻量内容粗检（目录型模型不再只看 marker 是否存在）。
+pub(crate) fn probe_model_detail(
+    root: &Path,
+    m: &Manifest,
+    e: &ModelEntry,
+    verify_hash: bool,
+) -> ModelProbe {
+    let (name, is_file) = artifact(m, e);
+    if !safe_name(&name) {
+        return ModelProbe::of(ModelStatusDto::Missing);
+    }
+    let p = root.join(&name);
+    if is_file {
+        let Ok(md) = std::fs::metadata(&p) else {
+            return ModelProbe::of(ModelStatusDto::Missing);
+        };
+        if !md.is_file() {
+            return ModelProbe::of(ModelStatusDto::Missing);
+        }
+        if md.len() == 0 {
+            return ModelProbe::corrupt(REASON_CONTENT);
+        }
+        // 清单登记了大小：精确比对（单文件下载/复制后就是原始大小），一次 stat 即可发现截断。
+        if e.size_bytes.is_some_and(|expect| md.len() != expect) {
+            return ModelProbe::corrupt(REASON_SIZE);
+        }
+        if verify_hash {
+            if let Some(sha) = e.sha256.as_deref() {
+                return match sha256_file(&p) {
+                    Ok(actual) if actual.eq_ignore_ascii_case(sha.trim()) => {
+                        ModelProbe::of(ModelStatusDto::Ready)
+                    }
+                    _ => ModelProbe::corrupt(REASON_CONTENT),
+                };
+            }
+        }
+        ModelProbe::of(ModelStatusDto::Ready)
+    } else {
+        let non_empty = std::fs::read_dir(&p).is_ok_and(|mut d| d.next().is_some());
+        if !non_empty {
+            ModelProbe::of(ModelStatusDto::Missing)
+        } else if !e.dir_complete(&p) {
+            // 目录在但缺清单里的标志性文件：不完整，按损坏处理（修复会重新备齐）。
+            ModelProbe::corrupt(REASON_CONTENT)
+        } else if !dir_content_ok(&p, e) {
+            ModelProbe::corrupt(REASON_CONTENT)
+        } else {
+            ModelProbe::of(ModelStatusDto::Ready)
+        }
+    }
+}
+
+/// 只要状态的旧入口（供自检/磁盘预检等不需要原因的调用方）。
+pub(crate) fn probe_model(
+    root: &Path,
+    m: &Manifest,
+    e: &ModelEntry,
+    verify_hash: bool,
+) -> ModelStatusDto {
+    probe_model_detail(root, m, e, verify_hash).status
+}
+
+/// 全部要展示的行。`verify_hash` 同 [`probe_model`]；`only` 只对该模型做哈希校验（其余仍廉价探测）。
+pub(crate) fn model_rows(
+    root: &Path,
+    m: &Manifest,
+    arch: &str,
+    verify_hash: bool,
+    only: Option<&str>,
+) -> Vec<ModelRowDto> {
+    shown_models(m, arch)
+        .into_iter()
+        .map(|e| {
+            let hash = verify_hash && only.is_none_or(|o| o == e.id);
+            let (name, note) = label(&e.id).map_or_else(
+                || (e.name.clone(), "可选：功能模型。".to_string()),
+                |(n, d)| (n.to_string(), d.to_string()),
+            );
+            #[allow(clippy::cast_precision_loss)]
+            let size_bytes = e.size_bytes.map(|b| b as f64);
+            let probe = probe_model_detail(root, m, e, hash);
+            let status = probe.status;
+            ModelRowDto {
+                id: e.id.clone(),
+                name,
+                size_bytes,
+                status,
+                role: ModelRoleDto::of_id(&e.id),
+                note,
+                delivery: match e.delivery {
+                    Delivery::Required => DeliveryDto::Required,
+                    Delivery::Optional => DeliveryDto::Optional,
+                },
+                // 来源与任务状态由供给服务补（`decorate`）；这里只给不依赖随包目录的默认值。
+                source: if status == ModelStatusDto::Ready {
+                    ModelSourceDto::Installed
+                } else {
+                    ModelSourceDto::Download
+                },
+                job: None,
+                reason: probe.reason.map(str::to_string),
+            }
+        })
+        .collect()
+}
+
+fn job_dto(j: &JobSnap) -> ModelJobDto {
+    #[allow(clippy::cast_precision_loss)]
+    let f = |v: u64| v as f64;
+    ModelJobDto {
+        state: j.phase.as_str().to_string(),
+        done_bytes: f(j.done),
+        total_bytes: f(j.total),
+        mirror: (!j.mirror.is_empty()).then(|| j.mirror.clone()),
+        failure: j.failure.as_ref().map(|x| ModelFailureDto {
+            kind: match x.kind {
+                FailKind::Download => "download",
+                FailKind::Hash => "hash",
+                FailKind::DiskFull => "disk_full",
+            }
+            .to_string(),
+            short_bytes: x.short_bytes.map(f),
+            message: x.message.clone(),
+        }),
+    }
+}
+
+/// 补上来源与任务状态，并按档位过滤（`tier` 未知则不过滤）。
+pub(crate) fn decorate(
+    supply: &ModelSupply,
+    mut rows: Vec<ModelRowDto>,
+    tier: Option<&str>,
+) -> Vec<ModelRowDto> {
+    let jobs = supply.jobs();
+    let m = supply.manifest();
+    rows.retain(|r| {
+        m.get(&r.id)
+            .is_ok_and(|e| tier.is_none_or(|t| e.tiers.iter().any(|x| x == t)))
+    });
+    for r in &mut rows {
+        if let Ok(e) = m.get(&r.id) {
+            r.source = match supply.source_of(e, r.status) {
+                Source::Installed => ModelSourceDto::Installed,
+                Source::Bundled => ModelSourceDto::Bundled,
+                Source::Download => ModelSourceDto::Download,
+            };
+        }
+        r.job = jobs.get(&r.id).map(job_dto);
+    }
+    rows
+}
+
+/// 当前档位：设置里手动指定（A/B/C）优先，否则取检测到的；都没有则 `None`。
+fn current_tier(state: &AppState) -> Option<String> {
+    crate::ipc_auto::effective_tier(
+        &state.services().config.get(),
+        state.services().bench.cached().as_ref(),
+    )
+}
+
+/// 旁听必需的模型是否都在（供自检）。读不到清单时不下结论（`None`）。
+pub(crate) fn required_models_ok(root: &Path) -> Option<bool> {
+    let m = Manifest::parse(MANIFEST_JSON).ok()?;
+    Some(REQUIRED_MODELS.iter().all(|id| {
+        m.get(id)
+            .is_ok_and(|e| probe_model(root, &m, e, false) == ModelStatusDto::Ready)
+    }))
+}
+
+/// 清单里 `delivery=required` 的模型缺了哪些用途（去重、按清单顺序）。
+/// 与 [`required_models_ok`] 刻意分开：后者是「旁听起不起得来」（vad/asr），这里是设备状态「模型」行要显示的缺项归因。
+pub(crate) fn required_model_roles_missing(root: &Path) -> Option<Vec<ModelRoleDto>> {
+    let m = Manifest::parse(MANIFEST_JSON).ok()?;
+    let mut roles = Vec::new();
+    for e in m.models.iter().filter(|e| e.delivery == Delivery::Required) {
+        if probe_model(root, &m, e, false) != ModelStatusDto::Ready {
+            let role = ModelRoleDto::of_id(&e.id);
+            if !roles.contains(&role) {
+                roles.push(role);
+            }
+        }
+    }
+    Some(roles)
+}
+
+/// 模型根目录（与供给服务的安装目录同一处）。
+fn model_dir(state: &AppState) -> PathBuf {
+    state.services().models.install_dir().to_path_buf()
+}
+
+async fn rows_blocking(
+    state: &AppState,
+    verify_hash: bool,
+    only: Option<String>,
+) -> Res<Vec<ModelRowDto>> {
+    let supply = Arc::clone(&state.services().models);
+    let tier = current_tier(state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let rows = model_rows(
+            supply.install_dir(),
+            supply.manifest(),
+            supply.arch(),
+            verify_hash,
+            only.as_deref(),
+        );
+        decorate(&supply, rows, tier.as_deref())
+    })
+    .await
+    .map_err(|_| ptt_core::AppError::internal("models_join").into())
+}
+
+/// 各模型的安装状态、来源与备齐任务进度（廉价：只看文件在不在，不算哈希）。
+#[tauri::command]
+#[specta::specta]
+pub async fn models_status(state: State<'_, AppState>) -> Res<Vec<ModelRowDto>> {
+    rows_blocking(&state, false, None).await
+}
+
+/// 校验已装模型：单文件重算 sha256（不符标“已损坏”，不删文件）；`model` 省略 = 全部。返回完整列表。
+#[tauri::command]
+#[specta::specta]
+pub async fn models_verify(
+    state: State<'_, AppState>,
+    model: Option<String>,
+) -> Res<Vec<ModelRowDto>> {
+    if let Some(id) = &model {
+        ensure_known(
+            state.services().models.manifest(),
+            state.services().models.arch(),
+            id,
+        )?;
+    }
+    rows_blocking(&state, true, model).await
+}
+
+fn ensure_known(m: &Manifest, arch: &str, id: &str) -> Result<(), AppErrorDto> {
+    if shown_models(m, arch).iter().any(|e| e.id == id) {
+        Ok(())
+    } else {
+        Err(AppErrorDto::rejected("unknown_model", "没有这个模型。"))
+    }
+}
+
+/// `download_progress` 事件的出口：把供给服务的每次进度快照转成全局事件广播。
+fn progress_notifier(app: AppHandle) -> Notify {
+    Arc::new(move |id: &str, j: &JobSnap| {
+        let st = app.state::<AppState>();
+        let ev = st.global_out(|env| {
+            crate::ipc_events::download_progress_event(
+                env,
+                crate::ipc_events::DownloadProgressData {
+                    model: id.to_string(),
+                    file: j.file.clone(),
+                    done_bytes: j.done,
+                    total_bytes: j.total,
+                    mirror: j.mirror.clone(),
+                    state: j.phase.as_str().to_string(),
+                },
+            )
+        });
+        crate::ipc::emit_outbound(&app, &ev);
+        // 运行期装好声音模型后立刻刷新 TTS 装配：下载前装配出的 `UnavailableEngine` 占位要换成真实引擎，
+        // 否则试听会 `rejected:voice_unavailable`、正式合成仍走系统声，直到重启。
+        if j.phase == crate::composition::models_svc::Phase::Done {
+            crate::composition::tts_wiring::on_model_downloaded(&st, id);
+        }
+    })
+}
+
+/// 磁盘预检（复用 `models_disk_check` 的纯逻辑）：不够就拒绝并说清还差多少，不开始下载。
+async fn preflight_disk(state: &AppState, todo: &[String]) -> Result<(), AppErrorDto> {
+    let supply = Arc::clone(&state.services().models);
+    let ids = todo.to_vec();
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        let installed = |id: &str| {
+            supply.manifest().get(id).is_ok_and(|e| {
+                probe_model(supply.install_dir(), supply.manifest(), e, false)
+                    == ModelStatusDto::Ready
+            })
+        };
+        crate::ipc_wizard::disk_check(
+            &ids,
+            supply.manifest(),
+            &installed,
+            &crate::composition::process::SysDiskProbe {
+                dir: supply.install_dir().to_path_buf(),
+            },
+        )
+    })
+    .await
+    .map_err(|_| ptt_core::AppError::internal("models_disk_join"))?;
+    match r {
+        Ok(v) if v.verdict == "insufficient" => {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let b = |x: Option<f64>| human_bytes(x.unwrap_or(0.0) as u64);
+            Err(AppErrorDto::rejected(
+                "disk_insufficient",
+                &format!(
+                    "磁盘空间不够：需要约 {}，现有 {}，还差约 {}。请清理磁盘后再点“下载”。",
+                    b(v.need_bytes),
+                    b(v.free_bytes),
+                    b(v.short_by)
+                ),
+            ))
+        }
+        Ok(_) => Ok(()),
+        Err(_) => Err(AppErrorDto::rejected("unknown_model", "没有这个模型。")),
+    }
+}
+
+/// 开始备齐 `ids`（已展开）里还没装好的；磁盘不够先拒绝。返回最新列表。
+async fn begin_download(
+    app: AppHandle,
+    state: &AppState,
+    ids: Vec<String>,
+    switch_mirror: bool,
+) -> Res<Vec<ModelRowDto>> {
+    let rows = rows_blocking(state, false, None).await?;
+    let todo: Vec<String> = ids
+        .into_iter()
+        .filter(|id| {
+            rows.iter()
+                .find(|r| &r.id == id)
+                .is_none_or(|r| r.status != ModelStatusDto::Ready)
+        })
+        .collect();
+    if todo.is_empty() {
+        return Ok(rows);
+    }
+    preflight_disk(state, &todo).await?;
+    let accepted = state
+        .services()
+        .models
+        .start(todo, switch_mirror, progress_notifier(app));
+    tracing::info!(target: "ptt::app", count = accepted.len(), "models_download started");
+    rows_blocking(state, false, None).await
+}
+
+/// 自测自动修复 `models_repair`（V2-8c，07 §D1b）：重新备齐当前档位必需且没装好的模型（随包复制或下载，镜像顺序由供给服务决定）。
+/// **不等下载完成**——只报"已开始"；磁盘不够/清单读不到 → `Failed`（自测仍报 `models_broken`）。不依赖 `AppHandle`（自测在组合根里装配）。
+pub(crate) async fn repair_required_models(
+    state: &AppState,
+    notify: Notify,
+) -> crate::selftest::fix::RepairOutcome {
+    use crate::selftest::fix::RepairOutcome;
+    // 没有应用数据目录 = 没有安装位置（全内存装配/测试）：不修，更不碰网络。
+    if state.services().data_dir.is_none() {
+        return RepairOutcome::Failed;
+    }
+    let supply = Arc::clone(&state.services().models);
+    let wanted = supply.required_ids(current_tier(state).as_deref());
+    let Ok(rows) = rows_blocking(state, false, None).await else {
+        return RepairOutcome::Failed;
+    };
+    let todo: Vec<String> = wanted
+        .into_iter()
+        .filter(|id| {
+            rows.iter()
+                .find(|r| &r.id == id)
+                .is_none_or(|r| r.status != ModelStatusDto::Ready)
+        })
+        .collect();
+    if todo.is_empty() {
+        return RepairOutcome::AlreadyReady;
+    }
+    if supply.any_active() {
+        return RepairOutcome::Started;
+    }
+    if preflight_disk(state, &todo).await.is_err() {
+        return RepairOutcome::Failed;
+    }
+    if supply.start(todo, false, notify).is_empty() {
+        RepairOutcome::Failed
+    } else {
+        RepairOutcome::Started
+    }
+}
+
+/// 开始下载/备齐模型。`ids` 为空 = 当前档位必需且还没装好的全部（首启“备齐必需模型”与缺模型横幅 [修复]）；
+/// 非空 = 指定模型。已装好的跳过；已在排队/下载的不重复提交。
+/// `switch_mirror`：失败后让下一个镜像打头（界面 [换镜像]）。磁盘不够 → `rejected:disk_insufficient`。
+/// 进度走 `download_progress` 事件；返回提交后的完整列表。
+#[tauri::command]
+#[specta::specta]
+pub async fn models_download(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    switch_mirror: Option<bool>,
+) -> Res<Vec<ModelRowDto>> {
+    let supply = Arc::clone(&state.services().models);
+    let wanted = if ids.is_empty() {
+        supply.required_ids(current_tier(&state).as_deref())
+    } else {
+        for id in &ids {
+            ensure_known(supply.manifest(), supply.arch(), id)?;
+        }
+        ModelSupply::expand_ids(&ids)
+    };
+    begin_download(app, &state, wanted, switch_mirror.unwrap_or(false)).await
+}
+
+/// 取消全部进行中与排队中的备齐任务（已下载的部分保留，下次续传）。
+#[tauri::command]
+#[specta::specta]
+pub async fn models_cancel(state: State<'_, AppState>) -> Res<()> {
+    state.services().models.cancel_all();
+    Ok(())
+}
+
+/// 删除可选模型前的守卫（纯函数）：必需模型不能删；会议进行中不删（克隆/朗读可能正在用）；正在下载/复制的先取消。
+pub(crate) fn guard_delete(
+    delivery: Delivery,
+    session_running: bool,
+    busy: bool,
+) -> Result<(), AppErrorDto> {
+    if delivery == Delivery::Required {
+        return Err(AppErrorDto::rejected(
+            "models_required",
+            "这是必需的模型，删掉后旁听或朗读会不能用，所以不能删除。",
+        ));
+    }
+    if session_running {
+        return Err(AppErrorDto::rejected(
+            "session_running",
+            "有会议正在进行，请先结束会议再删除模型。",
+        ));
+    }
+    if busy {
+        return Err(AppErrorDto::rejected(
+            "models_busy",
+            "这个模型正在下载，请先点“取消”再删除。",
+        ));
+    }
+    Ok(())
+}
+
+/// 删除一个可选模型。必需模型/会议中/下载中 → `rejected:*`。返回最新列表。
+#[tauri::command]
+#[specta::specta]
+pub async fn models_delete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model: String,
+) -> Res<Vec<ModelRowDto>> {
+    let supply = Arc::clone(&state.services().models);
+    ensure_known(supply.manifest(), supply.arch(), &model)?;
+    let ids = ModelSupply::expand_ids(std::slice::from_ref(&model));
+    let running = state.cleanup_busy(); // D57：记录开∨翻译开才拒；仅字幕收听时自动暂停
+    for id in &ids {
+        let delivery = supply
+            .manifest()
+            .get(id)
+            .map_or(Delivery::Required, |e| e.delivery);
+        guard_delete(delivery, running, supply.is_busy(id))?;
+    }
+    let _pause = state.cleanup_pause(&app);
+    let s2 = Arc::clone(&supply);
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        ids.iter().try_for_each(|id| s2.uninstall(id))
+    })
+    .await
+    .map_err(|_| ptt_core::AppError::internal("models_delete_join"))?;
+    if let Err(e) = r {
+        tracing::warn!(target: "ptt::app", code = e.code(), "models_delete failed");
+        return Err(AppErrorDto::rejected(
+            "delete_failed",
+            "没能删除模型文件，请退出应用后到应用数据目录里手动删除。",
+        ));
+    }
+    rows_blocking(&state, false, None).await
+}
+
+/// 修复一个模型：先校验；已就绪原样返回；缺失/损坏则重新备齐（随包复制或下载），进度走 `download_progress`。
+#[tauri::command]
+#[specta::specta]
+pub async fn models_repair(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model: String,
+) -> Res<Vec<ModelRowDto>> {
+    let supply = Arc::clone(&state.services().models);
+    ensure_known(supply.manifest(), supply.arch(), &model)?;
+    let rows = rows_blocking(&state, true, Some(model.clone())).await?;
+    if rows
+        .iter()
+        .find(|r| r.id == model)
+        .is_some_and(|r| r.status == ModelStatusDto::Ready)
+    {
+        return Ok(rows);
+    }
+    // 损坏的单文件由供给服务删除后重来；这里按“未就绪”提交。
+    preflight_disk(
+        &state,
+        &ModelSupply::expand_ids(std::slice::from_ref(&model)),
+    )
+    .await?;
+    let accepted = supply.start(
+        ModelSupply::expand_ids(std::slice::from_ref(&model)),
+        false,
+        progress_notifier(app),
+    );
+    tracing::info!(target: "ptt::app", count = accepted.len(), "models_repair started");
+    rows_blocking(&state, false, None).await
+}
+
+// ───────────── 卸载与清理 ─────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum UninstallItem {
+    AppSettings,
+    Models,
+    History,
+    Driver,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct UninstallPlanItem {
+    pub item: UninstallItem,
+    /// 将处理的位置；没有固定位置的项（驱动）为空串。
+    pub path: String,
+    pub size: Option<f64>,
+    /// 默认勾选（仅应用设置；模型删了不能在应用里重新下载，与历史、音色、驱动一样默认不勾）。
+    pub default_checked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct UninstallFailure {
+    pub item: UninstallItem,
+    /// 白话：没做成的原因与手动步骤。
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, Type)]
+pub struct UninstallReport {
+    pub cleared: Vec<UninstallItem>,
+    pub failed: Vec<UninstallFailure>,
+}
+
+const CONFIG_FILE: &str = "config.json";
+
+fn dir_size(p: &Path) -> Option<f64> {
+    if !p.exists() {
+        return None;
+    }
+    let total: u64 = walkdir::WalkDir::new(p)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum();
+    #[allow(clippy::cast_precision_loss)]
+    Some(total as f64)
+}
+
+/// 模型目录是否在应用数据目录内（只有这种才允许由卸载删除；环境变量覆盖/开发缓存不动）。
+pub(crate) fn models_deletable(data_dir: &Path, model_root: &Path) -> bool {
+    let (Ok(d), Ok(m)) = (
+        std::fs::canonicalize(data_dir),
+        std::fs::canonicalize(model_root),
+    ) else {
+        return false;
+    };
+    m != d && m.starts_with(&d)
+}
+
+/// 只读：列出可删项与大小。数据目录不可用返回空。
+pub(crate) fn build_plan(data_dir: Option<&Path>, model_root: &Path) -> Vec<UninstallPlanItem> {
+    let Some(dir) = data_dir else {
+        return Vec::new();
+    };
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let mut out = Vec::new();
+    let cfg = dir.join(CONFIG_FILE);
+    #[allow(clippy::cast_precision_loss)]
+    out.push(UninstallPlanItem {
+        item: UninstallItem::AppSettings,
+        path: s(&cfg),
+        size: std::fs::metadata(&cfg).ok().map(|m| m.len() as f64),
+        default_checked: true,
+    });
+    if model_root.is_dir() && models_deletable(dir, model_root) {
+        out.push(UninstallPlanItem {
+            item: UninstallItem::Models,
+            path: s(model_root),
+            size: dir_size(model_root),
+            default_checked: false,
+        });
+    }
+    let db = dir.join(SESSION_DB_FILE);
+    let audio = dir.join(AUDIO_DIR);
+    let hist = match (dir_size(&db), dir_size(&audio)) {
+        (None, None) => None,
+        (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
+    };
+    out.push(UninstallPlanItem {
+        item: UninstallItem::History,
+        path: s(&db),
+        size: hist,
+        default_checked: false,
+    });
+    out.push(UninstallPlanItem {
+        item: UninstallItem::Driver,
+        path: String::new(),
+        size: None,
+        default_checked: false,
+    });
+    out
+}
+
+/// 只读：将删除/保留哪些用户数据与大小。
+#[tauri::command]
+#[specta::specta]
+pub async fn uninstall_plan(state: State<'_, AppState>) -> Res<Vec<UninstallPlanItem>> {
+    let data_dir = state.services().data_dir.clone();
+    let root = model_dir(&state);
+    tauri::async_runtime::spawn_blocking(move || build_plan(data_dir.as_deref(), &root))
+        .await
+        .map_err(|_| ptt_core::AppError::internal("uninstall_plan_join").into())
+}
+
+/// 选中的卸载项 → 要交给 `run_erase` 的清除项（模型与驱动不走 `run_erase`）。
+pub(crate) fn erase_items_for(items: &[UninstallItem]) -> Vec<privacy::EraseItem> {
+    use privacy::EraseItem as E;
+    let mut out: Vec<E> = Vec::new();
+    for i in items {
+        match i {
+            UninstallItem::AppSettings => out.push(E::Settings),
+            UninstallItem::History => {
+                out.extend([E::HistoryAndMinutes, E::AudioCache, E::UsageStats])
+            }
+            UninstallItem::Models | UninstallItem::Driver => {}
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn item_of(e: privacy::EraseItem) -> UninstallItem {
+    use privacy::EraseItem as E;
+    match e {
+        E::Settings => UninstallItem::AppSettings,
+        E::HistoryAndMinutes | E::AudioCache | E::UsageStats => UninstallItem::History,
+    }
+}
+
+const ERASE_FAIL_HINT: &str = "没能删干净。请退出应用后，到应用数据目录里手动删除对应文件。";
+const DRIVER_HINT: &str = "虚拟声卡驱动需要管理员权限，这里不会替你删除。需要时请按 BlackHole 官方说明卸载，或在访达里删除 /Library/Audio/Plug-Ins/HAL/BlackHole2ch.driver 后重启电脑。";
+
+/// 把一次 `run_erase` 的结果并入卸载报告（某个卸载项的任一清除项失败就算该项失败）。
+pub(crate) fn merge_erase(
+    report: &mut UninstallReport,
+    asked: &[UninstallItem],
+    r: &privacy::EraseReport,
+) {
+    for it in asked {
+        if matches!(it, UninstallItem::Models | UninstallItem::Driver) {
+            continue;
+        }
+        let failed = r.failed.iter().any(|f| item_of(f.item) == *it);
+        if failed {
+            report.failed.push(UninstallFailure {
+                item: *it,
+                hint: ERASE_FAIL_HINT.into(),
+            });
+        } else if r.cleared.iter().any(|c| item_of(*c) == *it) {
+            report.cleared.push(*it);
+        }
+    }
+}
+
+/// 删模型目录（仅限应用数据目录内）；返回失败说明。
+pub(crate) fn remove_models(data_dir: Option<&Path>, model_root: &Path) -> Result<(), String> {
+    let Some(dir) = data_dir else {
+        return Err("找不到应用数据目录，没有删除模型。".into());
+    };
+    if !model_root.exists() {
+        return Ok(()); // 本来就没有
+    }
+    if !models_deletable(dir, model_root) {
+        return Err(
+            "模型不在应用数据目录里（可能是开发环境或自定义位置），为安全起见没有删除。".into(),
+        );
+    }
+    std::fs::remove_dir_all(model_root)
+        .map_err(|_| "没能删除模型文件，请退出应用后手动删除。".to_string())
+}
+
+/// 执行前的守卫（纯函数，便于测试）：空选 → `nothing_selected`；模型与不可恢复项都须确认词 →
+/// `confirm_mismatch`；会议进行中不得删模型/音色/历史/设置 → `session_running`。
+pub(crate) fn guard_uninstall(
+    items: &[UninstallItem],
+    confirm_text: &str,
+    running: bool,
+) -> Result<(), AppErrorDto> {
+    if items.is_empty() {
+        return Err(AppErrorDto::rejected(
+            "nothing_selected",
+            "请先选择要卸载的内容。",
+        ));
+    }
+    let erase = erase_items_for(items);
+    let needs_word = privacy::needs_confirm_word(&erase) || items.contains(&UninstallItem::Models);
+    if needs_word && confirm_text.trim() != CONFIRM_WORD {
+        return Err(AppErrorDto::rejected(
+            "confirm_mismatch",
+            "请输入“清除”两个字再确认。",
+        ));
+    }
+    let busy_items = items.iter().any(|i| {
+        matches!(
+            i,
+            UninstallItem::Models | UninstallItem::History | UninstallItem::AppSettings
+        )
+    });
+    if running && busy_items {
+        return Err(AppErrorDto::rejected(
+            "session_running",
+            "有会议正在进行，请先结束会议再清理。",
+        ));
+    }
+    Ok(())
+}
+
+/// 卸载含“模型”时，有模型正在下载/复制就拒绝（否则下载会把文件写回刚清空的目录）。
+pub(crate) fn guard_models_busy(items: &[UninstallItem], busy: bool) -> Result<(), AppErrorDto> {
+    if busy && items.contains(&UninstallItem::Models) {
+        return Err(AppErrorDto::rejected(
+            "models_busy",
+            "有模型正在下载，请先到“语音模型”里点“取消”，再卸载模型。",
+        ));
+    }
+    Ok(())
+}
+
+/// 执行卸载清理（不删应用本体）。模型与不可恢复项须 `confirm_text == "清除"`；有会议进行时不得清理。
+#[tauri::command]
+#[specta::specta]
+pub async fn uninstall_run(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    items: Vec<UninstallItem>,
+    confirm_text: String,
+) -> Res<UninstallReport> {
+    guard_uninstall(&items, &confirm_text, state.cleanup_busy())?; // D57：记录开∨翻译开才拒
+    guard_models_busy(&items, state.services().models.any_active())?;
+    let _pause = state.cleanup_pause(&app);
+    let erase = erase_items_for(&items);
+    let mut report = UninstallReport::default();
+    if !erase.is_empty() {
+        let r = crate::ipc_settings::do_erase(&app, &state, erase, &confirm_text)?;
+        merge_erase(&mut report, &items, &r);
+    }
+    if items.contains(&UninstallItem::Models) {
+        let data_dir = state.services().data_dir.clone();
+        let root = model_dir(&state);
+        let r =
+            tauri::async_runtime::spawn_blocking(move || remove_models(data_dir.as_deref(), &root))
+                .await
+                .map_err(|_| ptt_core::AppError::internal("uninstall_models_join"))?;
+        match r {
+            Ok(()) => report.cleared.push(UninstallItem::Models),
+            Err(hint) => report.failed.push(UninstallFailure {
+                item: UninstallItem::Models,
+                hint,
+            }),
+        }
+    }
+    if items.contains(&UninstallItem::Driver) {
+        report.failed.push(UninstallFailure {
+            item: UninstallItem::Driver,
+            hint: DRIVER_HINT.into(),
+        });
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use privacy::EraseItem as E;
+
+    const SHA_ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    /// 造一个能通过 ONNX 头粗检的最小字节串（前 8 字节合法，其余补 0）。
+    fn onnx_stub(len: usize) -> Vec<u8> {
+        let mut v = vec![0u8; len.max(8)];
+        v[0] = 0x08; // ir_version tag
+        v[1] = 0x07; // ir_version = 7
+        v[2] = 0x12; // producer_name tag
+        v[3] = 0x04;
+        v[4..8].copy_from_slice(b"onnx");
+        v
+    }
+
+    /// P3-v1-03-8：代码里 Kokoro/asr_stream 实际要求的文件，必须都写进清单 `marker_files`，
+    /// 否则“目录看着齐全”的探测会漏判缺文件。
+    #[test]
+    fn manifest_marker_files_cover_every_file_the_engines_require() {
+        let m = Manifest::parse(MANIFEST_JSON).unwrap();
+        let has = |id: &str, f: &str| m.get(id).unwrap().marker_files.iter().any(|x| x == f);
+        for f in [
+            "model.int8.onnx",
+            "voices.bin",
+            "tokens.txt",
+            "lexicon-us-en.txt",
+            "lexicon-zh.txt",
+        ] {
+            assert!(has("tts_fixed", f), "tts_fixed 缺 {f}");
+        }
+        for f in [
+            "encoder.int8.onnx",
+            "decoder.onnx",
+            "joiner.int8.onnx",
+            "tokens.txt",
+            "bpe.model",
+        ] {
+            assert!(has("asr_stream", f), "asr_stream 缺 {f}");
+        }
+    }
+
+    fn manifest() -> Manifest {
+        let json = format!(
+            r#"{{
+          "schema_version": 1, "install_dir": "x",
+          "models": [
+            {{"id":"vad","name":"silero_vad.onnx","tiers":["A"],"size_bytes":3,"sha256":"{SHA_ABC}",
+              "urls":{{"github":"https://h/x/silero_vad.onnx"}}}},
+            {{"id":"asr","name":"sherpa-onnx-sense-voice-x","tiers":["A"],"size_bytes":9,
+              "urls":{{"github":"https://h/x/sherpa-onnx-sense-voice-x.tar.bz2"}}}},
+            {{"id":"tts_melo","name":"vits","tiers":[],"urls":{{}}}},
+            {{"id":"driver","name":"BlackHole","tiers":["A"],"urls":{{}}}},
+            {{"id":"tts_extra","name":"extra-model (mlx)","tiers":["A"],"requires_arch":"arm64",
+              "urls":{{"huggingface":"https://huggingface.co/mlx-community/extra-model/tree/main"}}}}
+          ]}}"#
+        );
+        Manifest::parse(&json).unwrap()
+    }
+
+    #[test]
+    fn shown_models_skip_driver_unshipped_and_wrong_arch() {
+        let m = manifest();
+        let a: Vec<_> = shown_models(&m, "aarch64")
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(a, ["vad", "asr", "tts_extra"]);
+        let x: Vec<_> = shown_models(&m, "x86_64")
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(x, ["vad", "asr"]);
+    }
+
+    #[test]
+    fn status_follows_real_files_without_install_markers() {
+        let m = manifest();
+        let d = tempfile::tempdir().unwrap();
+        // 什么都没放：全部缺失。
+        let rows = model_rows(d.path(), &m, "aarch64", false, None);
+        assert!(rows.iter().all(|r| r.status == ModelStatusDto::Missing));
+        // 单文件 + 压缩包解压目录 + HF 目录（取清单名第一个词）。
+        std::fs::write(d.path().join("silero_vad.onnx"), b"abc").unwrap();
+        std::fs::create_dir(d.path().join("sherpa-onnx-sense-voice-x")).unwrap();
+        // 空目录不算已装。
+        let rows = model_rows(d.path(), &m, "aarch64", false, None);
+        assert_eq!(rows[0].status, ModelStatusDto::Ready);
+        assert_eq!(rows[1].status, ModelStatusDto::Missing);
+        std::fs::write(
+            d.path().join("sherpa-onnx-sense-voice-x/model.onnx"),
+            onnx_stub(300),
+        )
+        .unwrap();
+        std::fs::create_dir(d.path().join("extra-model")).unwrap();
+        std::fs::write(d.path().join("extra-model/w.bin"), vec![1u8; 300]).unwrap();
+        let rows = model_rows(d.path(), &m, "aarch64", false, None);
+        assert!(
+            rows.iter().all(|r| r.status == ModelStatusDto::Ready),
+            "{rows:?}"
+        );
+        assert_eq!(rows[0].size_bytes, Some(3.0));
+        assert!(rows[0].note.starts_with("必需："));
+    }
+
+    #[test]
+    fn verify_marks_hash_mismatch_corrupt_but_keeps_the_file() {
+        let m = manifest();
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("silero_vad.onnx");
+        std::fs::write(&p, b"abc").unwrap();
+        let ok = model_rows(d.path(), &m, "aarch64", true, None);
+        assert_eq!(ok[0].status, ModelStatusDto::Ready);
+        std::fs::write(&p, b"abd").unwrap();
+        // 不校验时仍显示已就绪；校验后标已损坏，文件还在。
+        assert_eq!(
+            model_rows(d.path(), &m, "aarch64", false, None)[0].status,
+            ModelStatusDto::Ready
+        );
+        let bad = model_rows(d.path(), &m, "aarch64", true, None);
+        assert_eq!(bad[0].status, ModelStatusDto::Corrupt);
+        assert!(p.exists());
+        // 只校验别的模型时，这个不重算。
+        let only = model_rows(d.path(), &m, "aarch64", true, Some("asr"));
+        assert_eq!(only[0].status, ModelStatusDto::Ready);
+    }
+
+    fn supply_for(m: Manifest, root: &Path) -> ModelSupply {
+        ModelSupply::new(
+            m,
+            root.to_path_buf(),
+            "aarch64",
+            Arc::new(ptt_models::store::UnlimitedDisk),
+        )
+    }
+
+    #[test]
+    fn decorate_adds_source_job_and_filters_by_tier() {
+        let d = tempfile::tempdir().unwrap();
+        let bundle = tempfile::tempdir().unwrap();
+        std::fs::write(bundle.path().join("silero_vad.onnx"), b"abc").unwrap();
+        let s = supply_for(manifest(), d.path());
+        s.set_bundle_dir(bundle.path().to_path_buf());
+        let rows = model_rows(d.path(), s.manifest(), "aarch64", false, None);
+        let out = decorate(&s, rows.clone(), None);
+        let by = |id: &str| out.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(
+            by("vad").source,
+            ModelSourceDto::Bundled,
+            "随包有、数据目录没有"
+        );
+        assert_eq!(by("asr").source, ModelSourceDto::Download);
+        assert!(out.iter().all(|r| r.job.is_none()));
+        // 数据目录里有了 → 已安装。
+        std::fs::write(d.path().join("silero_vad.onnx"), b"abc").unwrap();
+        let rows = model_rows(d.path(), s.manifest(), "aarch64", false, None);
+        assert_eq!(
+            decorate(&s, rows, None)[0].source,
+            ModelSourceDto::Installed
+        );
+        // 档位过滤：清单里都是 A 档，B 档下一个都不剩。
+        assert!(decorate(&s, rows_all(&s, d.path()), Some("B")).is_empty());
+        assert_eq!(decorate(&s, rows_all(&s, d.path()), Some("A")).len(), 3);
+    }
+
+    fn rows_all(s: &ModelSupply, root: &Path) -> Vec<ModelRowDto> {
+        model_rows(root, s.manifest(), "aarch64", false, None)
+    }
+
+    #[test]
+    fn job_dto_maps_phase_progress_mirror_and_failure() {
+        use crate::composition::models_svc::{Failure, Phase};
+        let j = JobSnap {
+            phase: Phase::Failed,
+            done: 10,
+            total: 40,
+            mirror: "GitHub".into(),
+            file: "a".into(),
+            failure: Some(Failure {
+                kind: FailKind::DiskFull,
+                short_bytes: Some(5),
+                message: "空间不够".into(),
+            }),
+        };
+        let d = job_dto(&j);
+        assert_eq!(
+            (d.state.as_str(), d.done_bytes, d.total_bytes),
+            ("failed", 10.0, 40.0)
+        );
+        assert_eq!(d.mirror.as_deref(), Some("GitHub"));
+        let f = d.failure.unwrap();
+        assert_eq!((f.kind.as_str(), f.short_bytes), ("disk_full", Some(5.0)));
+        let queued = JobSnap {
+            phase: Phase::Queued,
+            done: 0,
+            total: 0,
+            mirror: String::new(),
+            file: String::new(),
+            failure: None,
+        };
+        assert!(job_dto(&queued).mirror.is_none());
+    }
+
+    #[test]
+    fn real_manifest_rows_carry_delivery_and_required_are_the_c6_set() {
+        let m = Manifest::parse(MANIFEST_JSON).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let rows = model_rows(d.path(), &m, "aarch64", false, None);
+        let required: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.delivery == DeliveryDto::Required)
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(
+            required,
+            ["vad", "asr", "punct", "spk_embed", "tts_melo", "tts_vctk"]
+        );
+        assert!(rows
+            .iter()
+            .filter(|r| r.delivery == DeliveryDto::Required)
+            .all(|r| r.note.starts_with("必需：")));
+        assert!(rows
+            .iter()
+            .filter(|r| r.delivery == DeliveryDto::Optional)
+            .all(|r| r.note.starts_with("可选：")));
+        let role = |id: &str| rows.iter().find(|r| r.id == id).map(|r| r.role);
+        assert_eq!(role("vad"), Some(ModelRoleDto::Asr));
+        assert_eq!(role("asr"), Some(ModelRoleDto::Asr));
+        assert_eq!(role("asr_stream"), Some(ModelRoleDto::Asr));
+        assert_eq!(role("punct"), Some(ModelRoleDto::Punct));
+        assert_eq!(role("spk_embed"), Some(ModelRoleDto::Speaker));
+        assert_eq!(role("tts_melo"), Some(ModelRoleDto::Tts));
+        assert_eq!(role("tts_vctk"), Some(ModelRoleDto::Tts));
+        assert_eq!(role("tts_fixed"), Some(ModelRoleDto::Tts));
+    }
+
+    #[test]
+    fn required_roles_missing_dedupes_asr_and_keeps_manifest_order() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(
+            required_model_roles_missing(d.path()).unwrap(),
+            vec![
+                ModelRoleDto::Asr,
+                ModelRoleDto::Punct,
+                ModelRoleDto::Speaker,
+                ModelRoleDto::Tts
+            ]
+        );
+        assert_eq!(ModelRoleDto::of_id("unknown-model"), ModelRoleDto::Other);
+    }
+
+    #[test]
+    fn delete_guard_protects_required_running_and_busy() {
+        let tag = |r: Result<(), AppErrorDto>| r.err().and_then(|e| e.detail);
+        assert_eq!(
+            tag(guard_delete(Delivery::Required, false, false)).as_deref(),
+            Some("rejected:models_required")
+        );
+        assert_eq!(
+            tag(guard_delete(Delivery::Optional, true, false)).as_deref(),
+            Some("rejected:session_running")
+        );
+        assert_eq!(
+            tag(guard_delete(Delivery::Optional, false, true)).as_deref(),
+            Some("rejected:models_busy")
+        );
+        assert!(guard_delete(Delivery::Optional, false, false).is_ok());
+    }
+
+    #[test]
+    fn uninstall_with_models_is_refused_while_a_download_runs() {
+        let tag = |r: Result<(), AppErrorDto>| r.err().and_then(|e| e.detail);
+        assert_eq!(
+            tag(guard_models_busy(&[UninstallItem::Models], true)).as_deref(),
+            Some("rejected:models_busy")
+        );
+        assert!(guard_models_busy(&[UninstallItem::Models], false).is_ok());
+        assert!(guard_models_busy(&[UninstallItem::History], true).is_ok());
+    }
+
+    #[tokio::test]
+    async fn supply_refuses_to_uninstall_a_busy_model_and_keeps_files_and_job() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(supply_for(manifest(), d.path()));
+        std::fs::write(d.path().join("silero_vad.onnx"), b"abc").unwrap();
+        let n: Notify = Arc::new(|_, _| {});
+        // 排队即视为进行中（任务在后台跑，尚未完成时）。
+        let started = s.start(vec!["vad".into()], false, n);
+        assert_eq!(started, vec!["vad".to_string()]);
+        if s.is_busy("vad") {
+            assert!(s.any_active());
+            assert!(s.uninstall("vad").is_err());
+            assert!(d.path().join("silero_vad.onnx").exists());
+        }
+        // 取消并等任务收尾后可以删。
+        s.cancel_all();
+        for _ in 0..200 {
+            if !s.any_active() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(!s.any_active());
+        s.uninstall("vad").unwrap();
+        assert!(s.job("vad").is_none());
+        assert!(!d.path().join("silero_vad.onnx").exists());
+        assert!(!d.path().join(".partial").join("vad.part").exists());
+    }
+
+    #[test]
+    fn directory_model_missing_a_marker_file_is_corrupt_not_ready() {
+        let m = Manifest::parse(
+            r#"{"schema_version":1,"install_dir":"x","models":[{"id":"asr","name":"pkg","tiers":["A"],
+              "marker_files":["model.onnx","tokens.txt"],"urls":{"github":"https://h/x/pkg.tar.bz2"}}]}"#,
+        )
+        .unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let e = m.get("asr").unwrap();
+        assert_eq!(probe_model(d.path(), &m, e, false), ModelStatusDto::Missing);
+        std::fs::create_dir(d.path().join("pkg")).unwrap();
+        std::fs::write(d.path().join("pkg/model.onnx"), onnx_stub(300)).unwrap();
+        assert_eq!(probe_model(d.path(), &m, e, false), ModelStatusDto::Corrupt);
+        std::fs::write(d.path().join("pkg/tokens.txt"), vec![b'x'; 16]).unwrap();
+        assert_eq!(probe_model(d.path(), &m, e, false), ModelStatusDto::Ready);
+    }
+
+    #[test]
+    fn directory_model_with_zeroed_or_truncated_key_file_is_corrupt() {
+        let m = Manifest::parse(
+            r#"{"schema_version":1,"install_dir":"x","models":[{"id":"asr","name":"pkg","tiers":["A"],
+              "size_bytes":1000,"marker_files":["model.onnx","tokens.txt"],
+              "urls":{"github":"https://h/x/pkg.tar.bz2"}}]}"#,
+        )
+        .unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let e = m.get("asr").unwrap();
+        let dir = d.path().join("pkg");
+        std::fs::create_dir(&dir).unwrap();
+        // 关键文件都在、大小也够，但 ONNX 是全零（下载中断/占位）：头检失败 → 损坏。
+        std::fs::write(dir.join("model.onnx"), vec![0u8; 700]).unwrap();
+        std::fs::write(dir.join("tokens.txt"), vec![b'x'; 100]).unwrap();
+        let probe = probe_model_detail(d.path(), &m, e, false);
+        assert_eq!(probe.status, ModelStatusDto::Corrupt);
+        assert_eq!(probe.reason, Some(REASON_CONTENT));
+        // ONNX 头正常，但整个目录太小（只解出一部分）→ 损坏。
+        std::fs::write(dir.join("model.onnx"), onnx_stub(400)).unwrap();
+        std::fs::write(dir.join("tokens.txt"), vec![b'x'; 100]).unwrap();
+        let probe = probe_model_detail(d.path(), &m, e, false);
+        assert_eq!(probe.status, ModelStatusDto::Corrupt, "总大小 500 < 600");
+        assert_eq!(probe.reason, Some(REASON_CONTENT));
+        // 达到大小下限且头正常 → 就绪。
+        std::fs::write(dir.join("model.onnx"), onnx_stub(500)).unwrap();
+        std::fs::write(dir.join("tokens.txt"), vec![b'x'; 100]).unwrap();
+        assert_eq!(probe_model(d.path(), &m, e, false), ModelStatusDto::Ready);
+    }
+
+    #[test]
+    fn single_file_with_wrong_size_is_corrupt_before_hashing() {
+        let m = manifest();
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("silero_vad.onnx");
+        std::fs::write(&p, b"ab").unwrap(); // 清单登记 3 字节
+        let probe = probe_model_detail(d.path(), &m, m.get("vad").unwrap(), false);
+        assert_eq!(probe.status, ModelStatusDto::Corrupt);
+        assert_eq!(probe.reason, Some(REASON_SIZE));
+    }
+
+    #[tokio::test]
+    async fn uninstall_through_supply_removes_installed_optional_model() {
+        let d = tempfile::tempdir().unwrap();
+        let s = supply_for(manifest(), d.path());
+        std::fs::create_dir(d.path().join("extra-model")).unwrap();
+        std::fs::write(d.path().join("extra-model/w.bin"), b"1").unwrap();
+        std::fs::write(d.path().join("silero_vad.onnx"), b"abc").unwrap();
+        s.uninstall("tts_extra").unwrap();
+        assert!(!d.path().join("extra-model").exists());
+        assert!(d.path().join("silero_vad.onnx").exists(), "别的模型不动");
+    }
+
+    #[test]
+    fn unknown_or_hidden_models_are_rejected_before_any_download() {
+        let m = manifest();
+        assert!(ensure_known(&m, "aarch64", "vad").is_ok());
+        for id in ["driver", "tts_melo", "nope"] {
+            let e = ensure_known(&m, "aarch64", id).unwrap_err();
+            assert_eq!(e.detail.as_deref(), Some("rejected:unknown_model"), "{id}");
+        }
+        // 架构不符的（该模型只在 arm64）不能下载。
+        assert!(ensure_known(&m, "x86_64", "tts_extra").is_err());
+    }
+
+    #[test]
+    fn real_manifest_lists_core_models_with_friendly_names() {
+        let m = Manifest::parse(MANIFEST_JSON).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let rows = model_rows(d.path(), &m, "aarch64", false, None);
+        for id in REQUIRED_MODELS {
+            let r = rows.iter().find(|r| r.id == id).expect(id);
+            assert_eq!(r.status, ModelStatusDto::Missing);
+            assert!(
+                !r.name.contains(".onnx") && !r.name.contains("sherpa"),
+                "{}",
+                r.name
+            );
+        }
+        assert!(rows.iter().all(|r| r.id != "driver"));
+        assert_eq!(required_models_ok(d.path()), Some(false));
+    }
+
+    #[test]
+    fn plan_lists_user_data_with_sizes_and_defaults() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(CONFIG_FILE), b"{}").unwrap();
+        std::fs::write(d.path().join(SESSION_DB_FILE), vec![0u8; 50]).unwrap();
+        let models = d.path().join("models");
+        std::fs::create_dir(&models).unwrap();
+        std::fs::write(models.join("m.bin"), vec![0u8; 10]).unwrap();
+        let plan = build_plan(Some(d.path()), &models);
+        let get = |i| plan.iter().find(|p| p.item == i).unwrap();
+        assert_eq!(get(UninstallItem::AppSettings).size, Some(2.0));
+        assert!(get(UninstallItem::AppSettings).default_checked);
+        assert_eq!(get(UninstallItem::Models).size, Some(10.0));
+        assert!(!get(UninstallItem::Models).default_checked);
+        assert_eq!(get(UninstallItem::History).size, Some(50.0));
+        assert!(!get(UninstallItem::Driver).default_checked);
+        // 数据目录之外的模型目录（环境变量/开发缓存）不列入。
+        let other = tempfile::tempdir().unwrap();
+        let plan = build_plan(Some(d.path()), other.path());
+        assert!(plan.iter().all(|p| p.item != UninstallItem::Models));
+        assert!(build_plan(None, &models).is_empty());
+    }
+
+    #[test]
+    fn remove_models_refuses_outside_data_dir_and_removes_inside() {
+        let data = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("keep.bin"), b"1").unwrap();
+        assert!(remove_models(Some(data.path()), outside.path()).is_err());
+        assert!(outside.path().join("keep.bin").exists());
+        // 数据目录本身不能当模型目录删。
+        assert!(remove_models(Some(data.path()), data.path()).is_err());
+        let inside = data.path().join("models");
+        std::fs::create_dir(&inside).unwrap();
+        std::fs::write(inside.join("m.bin"), b"1").unwrap();
+        assert!(remove_models(Some(data.path()), &inside).is_ok());
+        assert!(!inside.exists());
+        assert!(remove_models(None, &inside).is_err());
+    }
+
+    #[test]
+    fn selection_maps_to_erase_items_and_reports_back() {
+        assert!(erase_items_for(&[UninstallItem::Models, UninstallItem::Driver]).is_empty());
+        let e = erase_items_for(&[
+            UninstallItem::History,
+            UninstallItem::AppSettings,
+            UninstallItem::History,
+        ]);
+        assert_eq!(
+            e,
+            [
+                E::AudioCache,
+                E::UsageStats,
+                E::HistoryAndMinutes,
+                E::Settings
+            ]
+        );
+        assert!(privacy::needs_confirm_word(&e));
+        // 回报：历史下任一子项失败 → 历史算失败；设置成功 → 已清理。
+        let asked = [
+            UninstallItem::History,
+            UninstallItem::AppSettings,
+            UninstallItem::Models,
+        ];
+        let r = privacy::EraseReport {
+            cleared: vec![E::AudioCache, E::Settings],
+            failed: vec![privacy::EraseFailure {
+                item: E::HistoryAndMinutes,
+                residual: vec!["x".into()],
+            }],
+        };
+        let mut rep = UninstallReport::default();
+        merge_erase(&mut rep, &asked, &r);
+        assert_eq!(rep.cleared, [UninstallItem::AppSettings]);
+        assert_eq!(rep.failed.len(), 1);
+        assert_eq!(rep.failed[0].item, UninstallItem::History);
+        assert!(!rep.failed[0].hint.contains("E_"));
+    }
+
+    fn tag(r: Result<(), AppErrorDto>) -> Option<String> {
+        r.err().and_then(|e| e.detail)
+    }
+
+    #[test]
+    fn guard_rejects_empty_selection() {
+        assert_eq!(
+            tag(guard_uninstall(&[], "清除", false)).as_deref(),
+            Some("rejected:nothing_selected")
+        );
+    }
+
+    #[test]
+    fn guard_requires_confirm_word_for_models_and_irreversible_items() {
+        for it in [
+            UninstallItem::Models,
+            UninstallItem::History,
+            UninstallItem::AppSettings,
+        ] {
+            assert_eq!(
+                tag(guard_uninstall(&[it], "", false)).as_deref(),
+                Some("rejected:confirm_mismatch"),
+                "{it:?}"
+            );
+            assert_eq!(
+                tag(guard_uninstall(&[it], "确认", false)).as_deref(),
+                Some("rejected:confirm_mismatch"),
+                "{it:?}"
+            );
+            assert!(guard_uninstall(&[it], " 清除 ", false).is_ok(), "{it:?}");
+        }
+        // 驱动只给手动步骤，不删东西，无需确认词。
+        assert!(guard_uninstall(&[UninstallItem::Driver], "", false).is_ok());
+    }
+
+    #[test]
+    fn guard_rejects_models_voices_history_while_a_session_runs() {
+        for it in [
+            UninstallItem::Models,
+            UninstallItem::History,
+            UninstallItem::AppSettings,
+        ] {
+            assert_eq!(
+                tag(guard_uninstall(&[it], "清除", true)).as_deref(),
+                Some("rejected:session_running"),
+                "{it:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn models_deletable_rejects_symlink_pointing_outside_data_dir() {
+        let data = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("keep.bin"), b"1").unwrap();
+        let link = data.path().join("models");
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        assert!(!models_deletable(data.path(), &link));
+        assert!(remove_models(Some(data.path()), &link).is_err());
+        assert!(outside.path().join("keep.bin").exists());
+        assert!(build_plan(Some(data.path()), &link)
+            .iter()
+            .all(|p| p.item != UninstallItem::Models));
+    }
+
+    #[test]
+    fn plan_and_selection_never_touch_the_app_bundle() {
+        let d = tempfile::tempdir().unwrap();
+        let plan = build_plan(Some(d.path()), &d.path().join("models"));
+        for p in plan {
+            assert!(
+                p.path.is_empty() || Path::new(&p.path).starts_with(d.path()),
+                "{}",
+                p.path
+            );
+        }
+    }
+}
