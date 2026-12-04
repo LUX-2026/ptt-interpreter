@@ -1,10 +1,14 @@
 # Changelog
 
-本项目的重要里程碑。详细变更通过 git 历史与 PR 查看；本文不按版本记录流水账。
+All notable changes are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/). Release notes on GitHub are built from the section of the tagged version.
 
-## 2026-12 · v1.0.0
+## [Unreleased]
 
-首个公开版本。
+## [1.0.0] - 2026-12-04
+
+First public release.
+
+### Added
 
 - 旁听：系统声音 → VAD → 本地识别 → 翻译 → 双语字幕，可选朗读。
 - 发言：按住说话 / 一直说 / 点击开始结束，本地合成后写入虚拟麦克风；支持确认后发送。
@@ -14,14 +18,7 @@
 - 可选：同网络字幕页、云端实时同传。
 - 源码公开，PolyForm Noncommercial 1.0.0（仅限非商业使用）；提供构建、测试、契约检查与打包脚本。
 
-## 2026-11 · 核心链路可用
+## Pre-release history
 
-- 旁听与发言两条本地链路打通，状态机、配置、IPC 与数据库契约成形。
-- 本地语音模型、说话人区分、TTS 与虚拟麦克风接入。
-- 主窗口、字幕窗、快捷面板与首启引导可用。
-- 端到端测试与打包流程建立。
-
-## 2026-10 · 项目启动
-
-- 确定 Rust + Tauri v2 + Svelte 5 技术栈与本地优先的隐私边界。
-- 建立平台抽象、契约先行与自动检查的基本结构。
+- 2026-11: listen and speak chains working end to end; local speech models, speaker diarization, TTS and virtual microphone integrated; main window, subtitle overlay, quick panel and onboarding usable; end-to-end tests and packaging in place.
+- 2026-10: project started on Rust, Tauri v2 and Svelte 5 with a local-first privacy boundary; platform abstraction, contract-first specs and automated checks established.
