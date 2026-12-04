@@ -26,7 +26,7 @@ url = "2.5.9"
 # OAuth token 刷新（ADC）。与 models/translate 同版本、同 rustls 后端；开启默认特性以沿用系统代理。
 reqwest = { version = "0.13", features = ["json", "form"] }
 # 音频帧 base64（官方协议字段）。已在 Cargo.lock（reqwest/zip 传递依赖）。
-base64 = "0.21"
+base64 = "0.23"
 # 豆包 AST 2.0 的 WebSocket 载荷是 protobuf（官方 protos.tar.gz）。prost 为 tokio-rs 生态，
 # MIT/Apache-2.0；不引入 protoc/代码生成，消息结构按官方 .proto 手写 tag。
 prost = "0.14.4"
