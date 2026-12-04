@@ -10,6 +10,12 @@
 - [docs/architecture.md](docs/architecture.md)：crate 地图与数据流
 - [spec/](spec/)：IPC、配置、错误码、状态机；改行为先改 spec
 
+## 本机补充
+
+- 本地规则**只能用**仓根的 `CLAUDE.local.md` 或 `AGENTS.local.md` 定义（二选一或都用），不接受其他本地规则文件；两个文件已被 git 忽略，不入库。
+- 本机所有私人文档（个人规则、`.personal/scratch/`、`.personal/harness/` 安装件）统一放根目录 `.personal/`，它也已被忽略；两个 local 文件负责把 agent 引到 `.personal/README.md`。
+- 只对本机生效，冲突时以仓库规则为准；需要团队照做的改正式文档。
+
 ## 硬规则
 
 - 会议音频不上云；唯一外联是翻译 LLM 的文本请求。

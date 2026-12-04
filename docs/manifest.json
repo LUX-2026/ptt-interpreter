@@ -1,5 +1,11 @@
 {
   "schema": 1,
+  "allowed_roots": [
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "docs/",
+    "spec/"
+  ],
   "documents": [
     {
       "path": "README.md",
@@ -172,7 +178,7 @@
   ],
   "pending": [],
   "agent_roles": {
-    "repo-rules": null,
+    "repo-rules": "CONTRIBUTING.md",
     "state": null,
     "glossary": null,
     "requirements": "docs/constraints.md",
@@ -191,10 +197,7 @@
     "archive": null,
     "scratch": null
   },
-  "install_paths": {
-    "harness-dir": ".harness/",
-    "personal-dir": ".harness/personal/"
-  },
+  "install_paths": {},
   "policy": {
     "max_documents": 30,
     "max_total_lines": 3200,
@@ -232,7 +235,6 @@
     ],
     "install_path_keys": ["harness-dir", "personal-dir"],
     "process_path_prefixes": [
-      ".scratch/",
       "docs/agents/",
       "docs/product/",
       "docs/adr/",

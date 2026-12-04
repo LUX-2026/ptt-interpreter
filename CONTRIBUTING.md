@@ -297,9 +297,11 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 
 新增文档分两步：先在 PR 中把条目录入 `pending`，取得维护者 `docs-approved` 标签并合并；再提交文件、移入 `documents`。预算是文档 30 份 / 3200 行、spec 120 份 / 7000 行，单文档不得超过清单中的 `max_lines`。
 
-文档只保留最新态：禁止更新记录、修订历史、工作日志等流水账；任务卡、调研、临时设计、会议记录，以及 `docs/agents/`、`docs/product/`、`.scratch/` 等过程目录不得入库。过时内容直接删除或并入现有文档，不追加历史章节。
+文档只保留最新态：禁止更新记录、修订历史、工作日志等流水账；任务卡、调研、临时设计、会议记录，以及 `docs/agents/`、`docs/product/`、`.personal/` 等过程目录不得入库。过时内容直接删除或并入现有文档，不追加历史章节。
 
 提交前运行 `python3 scripts/check-docs-manifest.py`；PR 改动清单、门禁脚本或 CI 时必须带 `docs-approved`。维护者需在 GitHub 手工创建 `docs-approved` 标签并配置分支保护。
+
+个人本机规则只能用仓根的 `AGENTS.local.md` 或 `CLAUDE.local.md` 定义（二选一或都用，已被 git 忽略、不入库），并由它们指向根目录 `.personal/`：个人规则、`.personal/scratch/`、`.personal/harness/` 本地安装件都放那里，整个目录同样被忽略、不入库。不要用其他本地规则文件；这些内容只在本机生效，需要团队照做的改正式文档。
 
 ## 文档
 

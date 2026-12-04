@@ -1,5 +1,30 @@
 # setup-harness Changelog
 
+## v2.7.1（2026-12-04）
+
+入口块新增本机个人约定入口，安装目录不再写死。
+
+- 安装生成的入口（repo 模式写进 AGENTS.md 标记块、local 模式写进 `<安装目录>/ENTRY.md`）新增一条：仓根若有 `AGENTS.local.md` 或 `CLAUDE.local.md`，动手前先读并按其中约定执行。两者是固定文件名，不用通配 `*.local.md`；只在本机生效、不入库，冲突时以仓库规则为准。
+- **不再假定仓里有 `HARNESS:BEGIN/END` 标记块。** 新装默认 `local`：不插标记块、不改原文，新建 `AGENTS.local.md` 与 `CLAUDE.local.md`，指向 `<安装目录>/ENTRY.md`（只在本机、不入库）。已有这两个文件时只在末尾追加一段带标记的指向，卸载时移除；安装时新建且没改过的，卸载时删除。`--entry repo` 仍可显式选（标记块，团队共享的旧方式），但不是默认，也不假定仓里已有入口文件。
+- 新增 `--harness-dir D`（`resolve` / `plan` / `quickstart` / `uninstall`）：安装目录默认 `.harness`，可放到本地私有目录（如 `.personal/harness`）。引擎按脚本自身位置识别实际目录，入口、README、检查项与命令自动改写；计划记录 `harness_dir`，apply 按它落盘与回滚。skill 不替仓决定目录，按仓的规则或使用者的要求放。
+- `--role` 显式指定的落点（如 `.personal/scratch/`）在 local 模式下不再被重映射；以 `.` 开头的顶层目录（`.personal/` 等）不受文档政策 `allowed_roots` 约束；个人规则目录已存在但缺 `README.md` 时补写入口。
+- 升级已安装的仓时，标记块内容变化会走正常的安装件更新与本地改动保护，不会覆盖手改。
+- 幂等修正：新建的 `*.local.md` 自带指向段（重复 plan 不再重复追加）；`quickstart` 首次落盘的 `paths.json` 直接应用 local 模式的角色重映射（不再在下一次 plan 里被改写到 `<安装目录>/local/`）。
+- 本地安装的正确性修复：安装后的引擎按脚本自身位置识别仓根与安装目录（从仓外目录调用、自定义目录都作用于本仓）；`--harness-dir` 只接受仓内相对路径，拒绝 `..`、绝对路径、`.git/`/`.github/`/`.claude/` 与 shell 元字符，apply 会再校验一次；规则正文、README、模板与检查项里的命令全部改写成实际目录，且 `vendor/.harness` 这类目录名不会叠加前缀。
+- 本机入口的生命周期修正：重复 plan 会保留 `lock.local_md` 记录；卸载与 local→repo 切换都会移除 `HARNESS:LOCAL` 段并删掉新建且未改过的文件；用户手动删掉的入口不再被强行补回；单边标记、重复段与 CRLF 文件按同一规则处理。
+- 优先级修正：`source=cli` 的旧记录只在本机私有落点（`.` 开头的顶层目录或安装目录内）优先于 `docs/manifest.json`，会入库的角色仍以清单为准；`.git/` 等工具目录不能作为文档落点。
+- `quickstart` 保留显式 `--entry`，向 `plan` 传递 `--harness-dir`，plan 失败时撤销本次预写的 `paths.json`；插件钩子支持 `HARNESS_DIR` 与 `.personal/harness`。
+
+## v2.7.0（2026-12-04）
+
+新增本地（私有）安装模式：安装不再必须改动仓库里的任何文件。
+
+- 新增 `plan --entry repo|local`（`quickstart` 同名参数）。`repo` 是原有行为：入口标记块写进根 AGENTS.md，`.harness/` 与标记块随仓库提交。`local` 不写也不改 AGENTS.md、CLAUDE.md 和其他工具入口，入口只写 `.harness/ENTRY.md`；缺的角色落点改到 `.harness/local/<角色>/`（已在 `.harness/` 下的落点保持原位，如个人规则），已有落点照用不建，跟踪目录一个文件都不新增。config 与 lock 记录 `entry`。
+- 新装省略 `--entry` 时：`.harness/` 已被 gitignore 就默认 `local`（入口不能指向队友拿不到的文件），否则 `repo`；已安装的仓沿用记录。repo↔local 可随时切换，切换时只拆自己写的、没被手改的标记块与工具入口，块被手改则拒绝。
+- 配套读取路径按安装方式分流：`validate`/`status` 在 local 下不要求 AGENTS.md，改为检查 `.harness/ENTRY.md`；`brief` 指向本地入口并始终内嵌红线；`adopt` 不再在 local 下要求 CLAUDE.md 引用 AGENTS.md；`uninstall` 不动 AGENTS.md，并保留 `.harness/local/` 里的工作文档；`.harness/local/` 不算「不属于安装件的文件」。
+- 这些行为是通用的，不绑定任何仓的政策；仓要「只保留任何人上手所需的文档」时选 local 即可。没有用 harness 的贡献者不受影响：local 安装不产生可提交的入口，也不在跟踪目录新增文件。
+- 规格新增 J-install-26～28、J-teammate-06，测试见 `tests/test_harness.py::TestEntryMode`。
+
 ## v2.6.0（2026-12-04）
 
 路径改为安装时确定并记录，不再写死默认目录。

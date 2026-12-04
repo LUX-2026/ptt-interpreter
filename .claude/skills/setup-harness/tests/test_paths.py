@@ -54,8 +54,11 @@ class Base(unittest.TestCase):
 
     def plan(self, *extra, check=True):
         out = self.tmp / "plan.json"
+        args = list(extra)
+        if not any(a == "--entry" or a.startswith("--entry=") for a in args):
+            args = ["--entry", "repo", *args]  # 这些用例测路径解析，不测入口方式
         r = run("plan", "--root", str(self.repo), "--out", str(out),
-                "--pack-choice", "all=skip", *extra, check=check)
+                "--pack-choice", "all=skip", *args, check=check)
         return r, (json.loads(out.read_text(encoding="utf-8")) if out.exists() else None)
 
     def apply(self, check=True):
@@ -166,6 +169,27 @@ class TestPaths(Base):
             self.assertNotIn("{role:", text, f)
             for gone in ("docs/repo-rules/", "STATE.md", ".scratch/"):
                 self.assertNotIn(gone, text, f)  # 被覆盖角色的源码默认路径不许漏进安装件
+
+    # spec: J-paths-05
+    def test_cli_record_only_wins_for_private_paths(self):
+        self.write("docs/manifest.json", json.dumps({
+            "agent_roles": {"repo-rules": "docs/rules/", "state": None},
+            "allowed_roots": ["docs/"]}, ensure_ascii=False))
+        self.resolve_accept("--role", "state=.personal/state/", "--role", "repo-rules=docs/mine/")
+        doc = self.paths()
+        self.assertEqual(doc["roles"]["state"]["path"], ".personal/state/")  # 本机私有：记录优先
+        self.assertEqual(doc["roles"]["repo-rules"]["path"], "docs/mine/")
+        self.resolve("--write")  # 不带 --role 再解析：会入库的角色回到清单
+        doc = self.paths()
+        self.assertEqual(doc["roles"]["repo-rules"]["path"], "docs/rules/")
+        self.assertEqual(doc["roles"]["state"]["path"], ".personal/state/")  # 清单 null 也不关掉本机私有记录
+
+    # spec: J-paths-06
+    def test_role_path_rejects_tool_dirs(self):
+        for bad in (".git/hooks/state.md", ".github/state.md", ".claude/state.md"):
+            r = self.resolve("--role", f"state={bad}", "--accept-proposals", "--write", check=False)
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertTrue("不能写进" in r.stderr or "工具目录" in r.stderr, bad)
 
     # spec: J-paths-05
     def test_plan_requires_paths_and_acceptance(self):

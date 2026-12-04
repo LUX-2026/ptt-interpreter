@@ -26,8 +26,14 @@ __pycache__/
 *.tar.gz
 *.gguf
 *.aiff
-# harness 本地安装件：每台机器按需安装，不入库
+# 个人文档入口：本机所有私人文档（规则、过程稿、本地安装件）从这里索引，不入库
+/.personal/
+# 本机个人约定入口：只在本机生效，不入库（AGENTS.md 会要求 agent 先读）
+/AGENTS.local.md
+/CLAUDE.local.md
+# 兼容旧位置：默认安装目录与过程目录，万一有人按默认装也别入库
 .harness/
+/.scratch/
 # 系统翻译 helper 的 Swift 编译产物（build.rs / scripts/build-system-mt-helper.sh 生成）
 apps/desktop/src-tauri/binaries/
 
