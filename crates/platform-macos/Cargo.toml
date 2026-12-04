@@ -16,7 +16,7 @@ rubato = "=5.0.1"
 rtrb = "=0.4.1"
 # 全局热键（Carbon RegisterEventHotKey）。C16：tauri-apps/global-hotkey，Tauri 官方组织维护、持续发布，MIT OR Apache-2.0；用户 2026-10-28 批准联网。
 # 本 crate 在非 macOS 上为 no-op 实现，故放在通用依赖里（不引入 cfg）。
-global-hotkey = "0.9"
+global-hotkey = "0.10"
 # 日志门面：电源观察者安装失败不再静默（P3-v2-12-3）。C16：tokio-rs 官方、MIT、已在 Cargo.lock（app 与 store 同用）。
 tracing = "0.1"
 # 系统翻译 helper 的逐行 JSON 协议（C16：serde-rs 官方、MIT/Apache-2.0，已在 Cargo.lock）。
