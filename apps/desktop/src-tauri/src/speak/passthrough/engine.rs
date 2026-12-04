@@ -122,12 +122,6 @@ impl Worker {
     }
 
     pub(crate) fn frame(&mut self, samples: &[f32], rate: u32, channels: u16) {
-        // TEMPORARY: issue #35 red proof — one 200 ms stall on frame #20. Reverted in the next commit.
-        static RED_PROOF_FRAMES: std::sync::atomic::AtomicUsize =
-            std::sync::atomic::AtomicUsize::new(0);
-        if RED_PROOF_FRAMES.fetch_add(1, Ordering::Relaxed) == 20 {
-            std::thread::sleep(Duration::from_millis(200));
-        }
         self.last_frame = Some(Instant::now());
         let target_on = self.ctrl.passing();
         if !target_on && self.p <= 0.0 {
