@@ -12,9 +12,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  # Only supersede runs for pull requests. A push to main (e.g. a PR merge) used to cancel an
-  # in-flight release-verify run that shares refs/heads/main, aborting the release dry run.
+  # Include the workflow name so a release dry run's reusable CI (caller: release, ref: main) does
+  # not share a group with the main-push CI; the two used to wait on each other and cancel each
+  # other's long macOS jobs. Pull requests still supersede their own previous run.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -134,7 +135,7 @@ jobs:
           'not (test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link))'
 
   rust-realtime:
-    name: Rust real-time bounds, run alone (macOS, non-gating)
+    name: Rust real-time bounds, run alone (macOS)
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: macos-26
@@ -149,25 +150,17 @@ jobs:
       - uses: ./.github/actions/speech-assets
       - name: Tests (real-time bounds, run alone)
         id: realtime
-        # These assert millisecond wall-clock bounds (drop grace, audio gaps, write cut-off after pause). They pass
-        # on a developer Mac but can miss by a frame on a shared macOS VM even when run alone, so they cannot gate a
-        # merge here. They still run and report on every CI run; the release gate requires them green locally (L2,
-        # same commit). This job is not in `CI OK`'s needs.
-        continue-on-error: true
+        # issue #35: the assertions measure the sink against per-block push times, so producer
+        # scheduling jitter cancels out and a real stall still goes red. The job now gates merges
+        # (it is in `CI OK`'s needs) and is a required check in the main-branch ruleset.
         run: >-
           cargo nextest run -p ptt-app -p ptt-platform-macos --no-fail-fast --test-threads 1 -E
           'test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link) | test(/system_mt::tests::timeout_kills_and_restarts_helper/)'
-      - name: Flag real-time test failures
-        if: steps.realtime.outcome == 'failure'
-        run: |
-          echo "::warning title=Real-time tests failed on the runner::Not gating, but run them locally: scripts/e2e.sh --level l2"
-          echo "### Real-time-bound tests failed (non-gating)" >> "$GITHUB_STEP_SUMMARY"
-          echo "Run \`bash scripts/e2e.sh --level l2\` locally on the release commit; the release gate requires it." >> "$GITHUB_STEP_SUMMARY"
 
   ci-ok:
     name: CI OK
     if: always()
-    needs: [changes, static, frontend, e2e-l1, rust-lint, rust-test]
+    needs: [changes, static, frontend, e2e-l1, rust-lint, rust-test, rust-realtime]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
