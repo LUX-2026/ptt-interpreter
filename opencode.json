@@ -20,26 +20,6 @@
           "jq *": "allow"
         }
       }
-    },
-    "fixer": {
-      "mode": "primary",
-      "description": "实现与修复：先写测试再改代码，只开 PR 不合并",
-      "permission": {
-        "edit": "allow",
-        "webfetch": "deny",
-        "bash": {
-          "*": "allow",
-          "gh pr merge*": "deny",
-          "gh pr close*": "deny",
-          "git push --force*": "deny",
-          "git push -f*": "deny",
-          "git reset --hard*": "deny",
-          "curl *": "deny",
-          "wget *": "deny",
-          "env*": "deny",
-          "printenv*": "deny"
-        }
-      }
     }
   }
 }
