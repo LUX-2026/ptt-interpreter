@@ -50,7 +50,7 @@ ptt-tts = { path = "../../../crates/tts" }
 ptt-audio = { path = "../../../crates/audio" }
 ptt-diar = { path = "../../../crates/diar" }
 # 发言链路重采样（麦克风 N→16k、TTS 24k→设备率）：持久状态 FFT 重采样，替换手写线性插值（C16：成熟活跃，MIT/Apache-2.0；用户 2026-10-27 批准联网）
-rubato = "=5.0.1"
+rubato = "=5.1.0"
 # 体检回环自测音的频谱比对（FFT 单频带能量，spec/ipc/18）。C16：ejmahler/RustFFT，MIT/Apache-2.0，成熟活跃；已在 Cargo.lock（rubato 的传递依赖，6.4.1），不升级。
 rustfft = "6"
 # 日志（spec/engineering.md「日志」：tracing）：门面 + subscriber（JSON 行输出、registry、per-layer 过滤）。
