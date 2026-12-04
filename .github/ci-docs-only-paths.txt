@@ -1,0 +1,31 @@
+# Paths that cannot affect the Rust CI jobs (rust-lint, rust-test, rust-realtime).
+# A PR skips those jobs only when EVERY changed file matches one line below; any other path runs them.
+# One extended regex per line, matched against the repo-relative path. Blank lines and '#' lines are ignored.
+# Add a path only after checking that no script, build.rs, test or include_str! reads it. If unsure, leave it out:
+# a missing line costs one extra run, a wrong line silently skips a check.
+#
+# NOT allowed here (the Rust path reads them):
+#   docs/design/   scripts/check-config-truth.sh reads it
+#   spec/          include_str! and the contract scripts
+#   apps/desktop/  the Tauri crate embeds the frontend; ipc.ts and legend.ts are include_str!'d
+#   assets/, tests/, scripts/, crates/, Cargo.*, *.toml
+
+# Top-level markdown and license files
+[A-Za-z0-9_.-]+\.md$
+LICENSE$
+NOTICE$
+
+# Documentation that no script reads
+docs/images/
+docs/plans/
+docs/product/
+docs/pitfalls\.md$
+docs/manifest\.json$
+docs/architecture\.md$
+docs/constraints\.md$
+
+# Repository metadata
+\.github/ISSUE_TEMPLATE/
+\.github/PULL_REQUEST_TEMPLATE
+\.github/CODEOWNERS$
+\.github/dependabot\.yml$
