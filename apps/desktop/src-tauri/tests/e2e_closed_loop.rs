@@ -60,13 +60,14 @@ impl Talker {
         let ch_a = Arc::new(AtomicU32::new(channels));
         let pushed = Arc::new(AtomicU64::new(0));
         let attempts = Arc::new(Mutex::new(Vec::new()));
-        let (s, ra, ca, pu, mic, att) = (
+        let (s, ra, ca, pu, mic, att, writer) = (
             stop.clone(),
             rate_a.clone(),
             ch_a.clone(),
             pushed.clone(),
             r.mock.mic.clone(),
             attempts.clone(),
+            r.writer.clone(),
         );
         // E-19：送帧必须用**独立线程 + std 睡眠**，不能用 tokio 定时器——被测管线的任务与定时器
         // 在同一个 runtime 里，满载时 tokio 定时器会被拖到接近一整块（实测 98 ms），
@@ -85,7 +86,8 @@ impl Talker {
                         v.push(x);
                     }
                 }
-                att.lock().unwrap().push(std::time::Instant::now());
+                let at = std::time::Instant::now();
+                att.lock().unwrap().push(at);
                 if mic.push_frame(AudioFrame {
                     samples: v.into(),
                     sample_rate: rt,
@@ -94,6 +96,8 @@ impl Talker {
                     source: FrameSource::Mic,
                 }) {
                     pu.fetch_add(1, Ordering::SeqCst);
+                    // issue #34：滞后以“送入时刻”为基准；只记真正被采集端收下的块。
+                    writer.note_push(at, CHUNK_MS);
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
@@ -160,11 +164,8 @@ impl Sampler {
 struct Outcome {
     stages: Vec<Stage>,
     failed: Option<&'static str>,
-    /// E-19：被 `timeline` 并入连续音频的 <100 ms 空档（个数，最长 ms）。`assert_green` 会断言它足够小。
-    sub_block_gaps: (usize, u64),
-    /// A-02：写端在**期望连续有声区间内**的断流（扫描全部空档、不设上限，≥150ms 计入）次数与最长空档 ms。
-    /// 翻译/键入期间的暂停是设计内的静音，不在区间内，不算断流。`assert_green` 断言次数为 0。
-    write_stalls: (usize, u64),
+    /// issue #34：写入滞后（per_block ms，cumulative ms）。以生产者送入时刻为基准，送帧抖动自动抵消。
+    write_lag: (u64, u64),
 }
 
 /// 收尾：停声源与采样 → 还原时间线 → 逐环诊断 → 按需落盘。`spans` = 期望原声连续有声的区间。
@@ -178,10 +179,12 @@ async fn finish(
 ) -> Outcome {
     let (frames, attempts) = talker.stop().await;
     let log = sampler.finish().await;
-    let total = el(t0);
     let sub_block_gaps = r.writer.sub_block_gaps(t0);
     let ranges: Vec<(u64, u64)> = spans.iter().map(|s| (s.start_ms, s.end_ms)).collect();
     let write_stalls = r.writer.write_stalls_in(t0, &ranges);
+    // issue #34：真正要守的产品保证是“写端不落后于生产者”。用每块送入时刻做基准，
+    // 生产者调度抖动（整轮晚到）不会计入；写端卡住时积压会立刻超限。
+    let write_lag = r.writer.write_lags(t0, &ranges);
     // 写入比例的分母 = 期望区间内**实际送入**虚拟麦链路的声音时长（送帧轮数 × 100 ms），不是墙钟时长。
     // 送帧线程在共享 runner 上会整体迟到（实测每轮多出约 90 ms），墙钟分母会把“送晚了”误判成“没写进去”；
     // 而管线真正丢数据（写掉一半、整段不写）仍会使写入/送入比例明显低于 0.8，照样判红。
@@ -200,7 +203,9 @@ async fn finish(
         (written_ms as f32 / delivered_ms as f32).min(1.0)
     };
     let written_vs_wall = r.writer.written_ratio(t0, &ranges);
-    let tl = r.writer.timeline(t0, total);
+    // 连续性只看**音频内容**（按写入顺序拼接、只取期望有声区间），不看块到达的墙钟间隔：
+    // 送帧线程晚一轮不应被当成断流，设计内暂停（翻译/键入）也不会混进来。
+    let tl = r.writer.audio_timeline(t0, &ranges);
     let a = analyze(&tl, 24_000);
     let in_spans = |ms: u64| spans.iter().any(|s| ms >= s.start_ms && ms < s.end_ms);
     let (mut inside, mut passing) = (0u32, 0u32);
@@ -226,14 +231,15 @@ async fn finish(
         passing_ratio: Some(passing as f32 / inside.max(1) as f32),
         blocked_by: blocked.into_iter().max_by_key(|(_, n)| *n).map(|(k, _)| k),
         written_ratio: Some(written_vs_input),
-        tone_fraction: Some(tone_fraction(&tl, 24_000, TONE_HZ, spans)),
+        tone_fraction: Some(tone_fraction(&tl, 24_000, TONE_HZ, &[])),
     };
-    let stages = diagnose(&facts, &a, spans);
+    let stages = diagnose(&facts, &a, &[]);
     let failed = first_failed(&stages).map(|s| s.name);
     eprintln!(
-        "[closed-loop] {name}: 出错环节={failed:?} peak={:.1}dBFS 亚块空档={:?} 写端断流={:?} \
-         写入/送入={:.0}%（送入 {delivered_ms} ms，写入 {written_ms} ms；参考墙钟比 {:.0}%）",
+        "[closed-loop] {name}: 出错环节={failed:?} peak={:.1}dBFS 写入滞后={:?}ms 亚块空档={:?} \
+         写端断流={:?} 写入/送入={:.0}%（送入 {delivered_ms} ms，写入 {written_ms} ms；参考墙钟比 {:.0}%）",
         a.peak_dbfs,
+        write_lag,
         sub_block_gaps,
         write_stalls,
         written_vs_input * 100.0,
@@ -249,14 +255,14 @@ async fn finish(
         let j = json!({"scene": name, "failed_stage": failed, "stages": stages,
             "peak_dbfs": a.peak_dbfs, "duration_ms": a.duration_ms, "active_ratio": a.active_ratio,
             "sub_block_gaps": {"count": sub_block_gaps.0, "worst_ms": sub_block_gaps.1},
-            "write_stalls": {"count": write_stalls.0, "worst_ms": write_stalls.1}});
+            "write_stalls": {"count": write_stalls.0, "worst_ms": write_stalls.1},
+            "write_lag": {"per_block_ms": write_lag.0, "cumulative_ms": write_lag.1}});
         std::fs::write(dir.join(format!("{name}.json")), j.to_string()).unwrap();
     }
     Outcome {
         stages,
         failed,
-        sub_block_gaps,
-        write_stalls,
+        write_lag,
     }
 }
 
@@ -271,29 +277,19 @@ fn assert_green(o: &Outcome) {
             .map(|s| s.detail.clone())
             .collect::<Vec<_>>()
     );
-    // E-19：`timeline` 会把 <100 ms 的空档当调度抖动并入连续音频；这些空档不能静默消失——
-    // 计数与最长值都打进日志/留证（`PTT_LOOP_OUT` 的 JSON）。这里断言的是**合并边界本身**：
-    // 空档到一块（JITTER_GAP_MS=100）仍算可合并（时间线判据是 < 一块），**超过**一块才说明送帧
-    // 已越过合并边界、时间线会把它当成真空档。边界取 `<=` 而不是 `<`：假 writer 是“到了就播”，
-    // 没有设备环形缓冲模型，全量并行负载下空档本来就会逼近一块，实测 worst 恰好落在 100 ms；
-    // 这是毫秒量化的 ±1 边界，不是产品缺陷。真正的断流由下方 `write_stalls`（≥150 ms、按全部空档
-    // 统计、不设上限）判红，本处放宽不影响那条。
-    let (n, worst) = o.sub_block_gaps;
+    // issue #34：判红依据改为“写端相对生产者送入的滞后”，不再是块到达间隔或写入时长/墙钟时长。
+    // 送帧线程在共享 runner 上可能整轮迟到（亚块空档、墙钟比都会因此变差），那不算应用卡顿；
+    // 只要每块写出时“这块最新样本是什么时候送入的”没有超过 150 ms，且任一时刻积压不超过 150 ms，
+    // 写端就没有落后于生产者。真正的 200 ms 卡顿会让两个值都超限。
+    let (per_block, cumulative) = o.write_lag;
+    let bound = common::CollectWriter::STALL_GAP_MS;
     assert!(
-        (worst as usize) <= common::CollectWriter::JITTER_GAP_MS,
-        "亚块空档 {n} 个，最长 {worst} ms 超过一块（{JITTER_GAP_MS} ms）：时间线会把它当成真空档，\
-         或说明送帧已严重滞后",
-        JITTER_GAP_MS = common::CollectWriter::JITTER_GAP_MS
+        per_block <= bound,
+        "单块写入滞后 {per_block} ms 超过 {bound} ms：写端落后于生产者（送入→写出耗时过长）"
     );
-    // A-02/E-19：合并阈值（100ms）只管画时间线，不能兼作“有没有断流”的判据——旧口径把 >100ms 的空档
-    // 直接排除、cursor 复位，200ms/2s 的托音都报 `worst=0`。断流按**全部**空档统计、不设上限，≥150ms 即判红；
-    // 只看期望连续有声区间（翻译/键入暂停是设计内静音，不算断流）。
-    let (stalls, worst_stall) = o.write_stalls;
-    assert_eq!(
-        stalls,
-        0,
-        "连续有声区间内出现 {stalls} 次 ≥{} ms 的断流（最长 {worst_stall} ms）：虚拟麦会听出托音/静默",
-        common::CollectWriter::STALL_GAP_MS
+    assert!(
+        cumulative <= bound,
+        "累计积压 {cumulative} ms 超过 {bound} ms：写端没有跟上生产者（已送入但未写出的音频过多）"
     );
 }
 

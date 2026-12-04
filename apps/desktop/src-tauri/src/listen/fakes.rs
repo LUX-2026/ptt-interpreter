@@ -731,6 +731,24 @@ impl Rig {
         );
     }
 
+    /// 等“both”听源真正就绪：系统腿已出帧，且 actor 侧房间腿已进入 Running。
+    ///
+    /// 只等设备层 `room_mic.is_active()` 不够（issue #33）：`MockMic::start` 返回后
+    /// `is_active()` 立即为 true，但 actor 可能还没处理完 `RoomStarted` / `RoomVadReady`；
+    /// 此时切到云端会命中迟到消息的云接管分支，把已经打开的房间麦句柄停掉。
+    /// `CollectSink::room_legs()` 的最后一项为 `Some(RoomLegState::Active)` 只在房间腿
+    /// 真正 Running 后推送（`on_room_vad_ready`），因此以它为准。
+    pub async fn wait_room_ready(&self) -> bool {
+        wait_until(5, || {
+            self.caps.capture.is_active()
+                && matches!(
+                    self.sink.room_legs().last(),
+                    Some(Some(s)) if s.state == crate::quick::RoomLegState::Active
+                )
+        })
+        .await
+    }
+
     /// 经 mock 平台把 16kHz 单声道音频当成“会议系统声音”送入（100ms 一帧，边送边让出 CPU 给 actor）。
     pub async fn play(&self, samples: &[f32]) {
         for chunk in samples.chunks(1_600) {
