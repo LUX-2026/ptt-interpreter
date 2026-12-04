@@ -1525,6 +1525,14 @@ fn push_voice_packet(
     }
 }
 
+/// 译音是否应静音：`listen.voice` 关 / 一键全停 / 发言让路任一成立。
+/// `voice_loop` 在循环开头与每次写耳机之前各查一次（见下方写入处）。
+fn voice_silent(shared: &CloudShared) -> bool {
+    !shared.voice_enabled.load(Ordering::SeqCst)
+        || shared.voice_muted.load(Ordering::SeqCst)
+        || shared.tts_yield.load(Ordering::SeqCst)
+}
+
 fn voice_loop(
     rx: Receiver<VoicePacket>,
     sink: Arc<dyn VirtualMicSink>,
@@ -1549,10 +1557,7 @@ fn voice_loop(
     let mut gated = false;
     while alive.load(Ordering::SeqCst) {
         // `listen.voice` 关 / 一键全停 / 发言让路：不出声、丢弃到达的译音帧（队列清了才不滞后）。
-        let silent = !shared.voice_enabled.load(Ordering::SeqCst)
-            || shared.voice_muted.load(Ordering::SeqCst)
-            || shared.tts_yield.load(Ordering::SeqCst);
-        if silent {
+        if voice_silent(&shared) {
             if queue.iter().any(|u| u.started) {
                 sink.clear(); // 硬停：丢掉已写进耳机缓冲但还没播的部分
             }
@@ -1660,6 +1665,12 @@ fn voice_loop(
                     front.started = true;
                 }
                 if front.started && !front.samples.is_empty() {
+                    // 循环开头的检查之后还要等 `recv_timeout`（最长一个块，线程被饿住时更久）。让路/静音/全停
+                    // 若恰在这段等待里生效，这一块不能再写：规格 05-link-phases §7 要求云译音「立即停声」。
+                    // 回到循环开头，由那里的静音分支清掉已写进耳机缓冲但还没播的部分。
+                    if voice_silent(&shared) {
+                        continue;
+                    }
                     if !gated && gate_enabled {
                         // 与本地听译文路径同一套：出声期间登记回声门控（自环风险下才生效），采音侧据此置零。
                         gated = shared.gate.begin_listen_playback();
@@ -3293,6 +3304,48 @@ mod tests {
             wait_until_sync(500, || !sink.samples().is_empty()),
             "让路解除后新到达的译音应恢复出声"
         );
+        alive.store(false, Ordering::SeqCst);
+        handle.join().expect("voice loop 线程应正常退出");
+    }
+
+    /// 让路在 `voice_loop` 阻塞于 `recv_timeout` 期间生效时，随后到达的那一块不得写进耳机（规格
+    /// 05-link-phases §7「立即停声」）。能变红的点：写耳机前不再查 `voice_silent`，只靠循环开头那一次。
+    #[test]
+    fn listen_voice_yield_during_recv_wait_drops_the_next_block() {
+        let sink = Arc::new(CaptureVoiceSink::new(24_000));
+        let alive = Arc::new(AtomicBool::new(true));
+        let shared = test_listen_shared();
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn({
+            let sink = Arc::clone(&sink) as Arc<dyn VirtualMicSink>;
+            let alive = Arc::clone(&alive);
+            let shared = Arc::clone(&shared);
+            move || voice_loop(rx, sink, alive, shared)
+        });
+
+        for round in 0..10_u32 {
+            // 让循环越过开头的检查、停在 recv_timeout 里，再置让路并立刻送一块。
+            std::thread::sleep(Duration::from_millis(3));
+            shared.tts_yield.store(true, Ordering::SeqCst);
+            tx.send(VoicePacket {
+                epoch: 0,
+                frame: VoiceFrame {
+                    direction: Direction::Listen,
+                    seq: u64::from(round),
+                    sample_rate: 24_000,
+                    samples: Arc::from(vec![2_048_i16; 480]),
+                    is_last: true,
+                    utt_id: Some(u64::from(round)),
+                },
+            })
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(60));
+            assert!(
+                sink.samples().is_empty(),
+                "第 {round} 轮：让路生效后到达的译音块不得写耳机"
+            );
+            shared.tts_yield.store(false, Ordering::SeqCst);
+        }
         alive.store(false, Ordering::SeqCst);
         handle.join().expect("voice loop 线程应正常退出");
     }
