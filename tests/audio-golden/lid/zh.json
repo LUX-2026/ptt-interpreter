@@ -1,0 +1,9 @@
+{
+  "file": "zh.wav",
+  "lang": "zh",
+  "text": "请在明天会议开始之前把报告发给我",
+  "sample_rate": 16000,
+  "source": "tests/audio-golden/m3a_zh_request.wav（即 Kokoro-82M int8 合成的 zh_0_A.wav）线性重采样到 16 kHz 后取前 5 秒",
+  "license": "合成语音，由本项目用 Kokoro-82M（Apache-2.0）生成，无第三方录音、无个人声音；可随仓库分发",
+  "used_by": "crates/asr/tests/lid.rs（golden_real_lid_fixtures_report_the_right_language：标签 zh + 文本 CER）"
+}

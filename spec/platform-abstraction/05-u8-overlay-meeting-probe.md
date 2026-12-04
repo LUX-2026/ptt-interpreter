@@ -1,0 +1,15 @@
+# 平台抽象层规范·U8：浮层原生窗口样式、会议检测探针
+
+> 主题：浮层原生窗口样式（`platform-macos::window`）、会议检测探针 `MeetingProbe`（U8）｜条数：2｜最后整理：2026-11-02
+
+## 浮层/悬浮球原生窗口样式（U8 15a）
+`ptt-platform-macos::window` 提供对 Tauri 窗口 `NSWindow` 的原生设置：`set_level`（浮层 floating=3、悬浮球 status=25）、`set_collection`（`WindowFlags{join_all_spaces, full_screen_auxiliary, stationary, ignores_cycle}` → NSWindowCollectionBehavior 位值）、`set_hidden_from_capture`（`NSWindowSharingNone`，对 ScreenCaptureKit/OBS 不保证）、`set_ignores_mouse`（点击穿透）、`set_no_hide_on_deactivate`。只能在主线程用 `Tauri ns_window()` 指针调用；app 层经 `platform::TauriOverlayPanel`（`OverlayPanel` trait 的真实实现）使用，业务 crate 不接触。`PlatformCaps.supports_nonactivating_overlay` 在 macOS 声明为 true（`supports_click_through` 已随字幕窗去穿透于 2026-11-25 删除）；`overlay_hidden_from_capture` 仍为 false（不承诺他人看不到）。未引入 tauri-nspanel（backlog N-100）：悬浮球的非激活由窗口 `focusable(false)` 承担。
+
+## 会议检测探针 `MeetingProbe`（U8 15c；`ptt_platform::meeting`）
+```rust
+pub trait MeetingProbe: Send + Sync {
+    fn running_meeting_apps(&self) -> Option<Vec<MeetingApp>>; // 已知会议软件在运行；读不到=None
+    fn default_input_in_use(&self) -> Option<bool>;            // 默认输入被某进程使用（含本进程）；读不到=None
+}
+```
+`MeetingApp`：`zoom|teams|feishu|tencent_meeting|webex`，由 `KNOWN_BUNDLES`（bundle id 表，**需真机核对**）匹配。macOS 实现 `MacMeetingProbe`：对每个已知 bundle id 问 `NSRunningApplication.runningApplicationsWithBundleIdentifier`（**不枚举全部进程**），麦克风占用读 `kAudioDevicePropertyDeviceIsRunningSomewhere`。**隐私边界**：不读窗口标题/内容、不读摄像头、不读静音状态；读不到一律 `None`，不当“没有”。自占用由 app 层排除（`meeting_detect::SelfMicGuard` + 会话运行中），探针本身不区分。其它平台用 `UnsupportedMeetingProbe`（恒 `None`）；测试用 `StaticMeetingProbe`。蓝牙耳机麦克风读不到占用，必漏判（backlog N-107）。

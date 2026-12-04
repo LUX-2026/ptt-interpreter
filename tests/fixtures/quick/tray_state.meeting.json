@@ -1,0 +1,52 @@
+{
+  "status": { "id": "listening", "glyph": "●", "label": "旁听中", "tone": "listen" },
+  "meeting_active": true,
+  "elapsed_s": 760,
+  "listen": "on",
+  "speak": { "phase": "idle", "muted": false },
+  "output_locked": false,
+  "on_air": false,
+  "offline": false,
+  "ai_unconfigured": false,
+  "toggles": {
+    "overlay_visible": true,
+    "listen_voice": true,
+    "speak_confirm": true,
+    "rehearsal": false
+  },
+  "lang": { "peer": "en", "mine": "zh" },
+  "preset": { "id": "custom", "degraded": false },
+  "scene": { "current_id": "s18c2a7f0e41", "dirty": true, "name": "线上大会" },
+  "scenes": [
+    { "id": "s18c2a7f0e41", "name": "线上大会", "builtin": false },
+    { "id": "s18c2a7f1b02", "name": "面对面访谈", "builtin": false },
+    { "id": "builtin.subtitle_only", "name": "只看字幕", "builtin": true },
+    { "id": "builtin.listen_voice", "name": "听+朗读", "builtin": true },
+    { "id": "builtin.careful", "name": "稳妥发言", "builtin": true },
+    { "id": "builtin.fast", "name": "快速发言", "builtin": true }
+  ],
+  "phrases": [
+    { "id": "p2", "label": "请再说一遍", "state": "ready" },
+    { "id": "p1", "label": "我们稍后回复", "state": "pending" },
+    { "id": "p3", "label": "谢谢", "state": "failed" },
+    { "id": "p4", "label": "请稍等", "state": "missing" }
+  ],
+  "can_replay": true,
+  "onboarding": { "done": true },
+  "health": "too_quiet",
+  "undo": { "op_id": 7, "label": "已切到「线上大会」", "expires_ms": 8200 },
+  "hotkeys": {
+    "cancel": "⌃⌥C",
+    "confirm_discard": "⌃⌥N",
+    "confirm_retranslate": "⌃⌥R",
+    "confirm_send": "⌃⌥Y",
+    "hold": "⌃⌥Return",
+    "pause_listen": "⌃⌥P",
+    "panic": "⌃⌥X",
+    "replay": "⌃⌥Z",
+    "scene_next": "⌃⌥G",
+    "toggle": "⌃⌥T",
+    "toggle_overlay": "⌃⌥S"
+  },
+  "speak_mode": "auto"
+}

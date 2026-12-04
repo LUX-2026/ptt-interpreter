@@ -1,0 +1,8 @@
+{"setupComplete":{}}
+{"serverContent":{"inputTranscription":{"text":"大家"}}}
+{"serverContent":{"inputTranscription":{"text":"好"}}}
+{"serverContent":{"outputTranscription":{"text":"Hello"}}}
+{"serverContent":{"turnComplete":true}}
+{"serverContent":{"inputTranscription":{"text":"再見"}}}
+{"serverContent":{"outputTranscription":{"text":"goodbye"}}}
+{"serverContent":{"turnComplete":true}}

@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Build and test (macOS)
+    runs-on: macos-15
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install jq
+        run: brew install jq
+
+      - name: Secret scan
+        run: |
+          brew install gitleaks
+          gitleaks detect --source . --no-git --redact --verbose --config .gitleaks.toml
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.15.1
+          run_install: false
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm -C apps/desktop install --frozen-lockfile
+
+      - name: Frontend check
+        run: pnpm -C apps/desktop check
+
+      - name: Frontend tests
+        run: pnpm -C apps/desktop test
+
+      - name: Frontend build
+        run: pnpm -C apps/desktop build
+
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: true
+
+      - name: Fetch sherpa-onnx static libraries
+        run: bash scripts/fetch-sherpa-libs.sh
+
+      - name: Install cargo tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-deny
+
+      - name: Rust format
+        run: cargo fmt --all -- --check
+
+      - name: Rust clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Rust tests
+        run: >-
+          cargo nextest run --workspace --no-fail-fast -E
+          'not (binary(e2e_replay) | test(/e2e_wiring_selftest_auto_pass/) | test(/e2e_wiring_selftest_fix_net_retry/) | test(/system_mt::tests::timeout_kills_and_restarts_helper/))'
+
+      - name: License check
+        run: cargo deny check licenses
+
+      - name: IPC bindings drift
+        env:
+          GEN_BINDINGS_TIMEOUT: 580
+        run: bash scripts/gen-bindings.sh --check
+
+      - name: Contract checks
+        run: bash scripts/check-contracts.sh
+
+      - name: Contract drift
+        run: bash scripts/check-contract-drift.sh
+
+      - name: Platform isolation
+        run: bash scripts/check-platform-isolation.sh
+
+      - name: Config truth
+        run: bash scripts/check-config-truth.sh
+
+      - name: Discarded results
+        run: bash scripts/check-discarded-results.sh
+
+      - name: Shell variable encoding
+        run: bash scripts/check-shell-var-encoding.sh
+
+      - name: Design tokens
+        run: python3 scripts/check-tokens.py

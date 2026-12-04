@@ -1,0 +1,15 @@
+[package]
+name = "ptt-langid"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "逐句语种判定（lingua-rs，限定 zh/en）。"
+
+[dependencies]
+# lingua-rs（pemistahl，Apache-2.0，1.8.0 于 2026-03 发布，下载量 280 万+，持续维护；登记见 THIRD_PARTY_LICENSES.md）。
+# 只开 chinese/english 两个语种的特征：语言模型是编译进二进制的，按语种计体积（全语种上百 MB，两个语种十几 MB）。
+lingua = { version = "1.8", default-features = false, features = ["chinese", "english"] }
+
+[lints]
+workspace = true

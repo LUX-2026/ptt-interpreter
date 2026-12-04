@@ -1,0 +1,39 @@
+{
+  "items": [
+    { "id": "status", "label": "● 旁听中 · 对方：英文 · 00:12:40", "enabled": false, "kind": "item" },
+    { "id": "privacy", "label": "音频只在本机处理", "enabled": false, "kind": "item" },
+    { "id": "cmd.undo_last", "label": "撤销：已切到「线上大会」", "enabled": true, "kind": "item" },
+    { "id": "-", "label": "", "enabled": false, "kind": "separator" },
+    { "id": "cmd.session.end", "label": "结束会议", "enabled": true, "kind": "item" },
+    { "id": "cmd.listen.pause_toggle", "label": "暂停旁听", "enabled": true, "kind": "item" },
+    { "id": "cmd.speak.mute_toggle", "label": "发言静音", "enabled": true, "kind": "item" },
+    { "id": "-", "label": "", "enabled": false, "kind": "separator" },
+    {
+      "id": "scenes",
+      "label": "场景",
+      "enabled": true,
+      "kind": "submenu",
+      "children": [
+        { "id": "scene.s18c2a7f0e41", "label": "线上大会（已改动）", "enabled": true, "kind": "check", "checked": true },
+        { "id": "scene.s18c2a7f1b02", "label": "面对面访谈", "enabled": true, "kind": "check", "checked": false },
+        { "id": "-", "label": "", "enabled": false, "kind": "separator" },
+        {
+          "id": "scenes.builtin",
+          "label": "内置预设",
+          "enabled": true,
+          "kind": "submenu",
+          "children": [
+            { "id": "scene.builtin.subtitle_only", "label": "只看字幕", "enabled": true, "kind": "check", "checked": false }
+          ]
+        },
+        { "id": "scene.save_current", "label": "把当前设置存为场景", "enabled": true, "kind": "item" },
+        { "id": "cmd.window.scenes", "label": "管理场景…", "enabled": true, "kind": "item" }
+      ]
+    },
+    { "id": "cmd.lang.swap", "label": "语言  英 ⇄ 中", "enabled": true, "kind": "item" },
+    { "id": "toggle.subtitle_visible", "label": "显示字幕", "enabled": true, "kind": "check", "checked": true },
+    { "id": "toggle.speak_confirm", "label": "发言前确认（需先装虚拟麦克风）", "enabled": false, "kind": "check", "checked": true },
+    { "id": "-", "label": "", "enabled": false, "kind": "separator" },
+    { "id": "quit", "label": "退出", "enabled": true, "kind": "item" }
+  ]
+}

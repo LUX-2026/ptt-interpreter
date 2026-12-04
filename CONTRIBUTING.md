@@ -1,0 +1,312 @@
+# 贡献指南
+
+本文覆盖开发环境、命令、契约规则、提交与 PR 流程，以及从源码构建、测试、打包与签名的完整路径。第一次接触项目，按顺序读完即可开工。
+
+## 快速索引
+
+| 我要… | 命令 / 文档 |
+|---|---|
+| 初始化开发环境 | `bash scripts/bootstrap.sh` |
+| 开发运行 | `pnpm -C apps/desktop tauri dev` |
+| 跑 Rust 测试 | `cargo nextest run`（没有 nextest 时用 `cargo test`；全量需先准备模型与 `scripts/gen-fixtures.sh`，CI 会跳过依赖本机环境的用例） |
+| 跑前端测试 | `pnpm -C apps/desktop test` |
+| 提交前检查 | `bash scripts/check.sh` |
+| 检查契约 | `bash scripts/check-contracts.sh` |
+| 检查平台隔离 | `bash scripts/check-platform-isolation.sh` |
+| 检查配置真值 | `bash scripts/check-config-truth.sh` |
+| 拉取 / 校验模型 | `bash scripts/fetch-models.sh`、`bash scripts/verify-models.sh` |
+| 打包 DMG | `bash scripts/build-dmg.sh`（可选 `--full`） |
+| 创建本地签名证书 | `bash scripts/make-signing-cert.sh`（先预览，再 `--apply`） |
+| 本机环境自检 | `bash scripts/doctor.sh` |
+| 跑端到端测试（可选） | `bash scripts/e2e-setup.sh` → `e2e-doctor.sh` → `e2e.sh` |
+
+## 报告问题与功能建议
+
+- **Bug**：使用仓库的 Bug 报告模板。提交前先搜索已有 Issue；附应用版本、macOS 版本、芯片、安装方式（DMG / 源码）、涉及的音频链路（旁听 / 发言）、复现步骤、预期与实际结果。日志与诊断包请先脱敏，不要包含 API Key、识别/翻译原文、会议内容或个人信息。
+- **功能建议**：使用功能建议模板，说明要解决的问题、期望方案、考虑过的替代方案，以及是否愿意提交 PR。
+- **安全漏洞**：不要开公开 Issue，按 [SECURITY.md](SECURITY.md) 私密报告。
+
+## 环境要求
+
+- macOS ≥ 15.0（Apple 芯片或 Intel）。
+- Xcode 命令行工具：`xcode-select --install`。
+- Rust：版本由 `rust-toolchain.toml` 固定（当前 1.99.1），通过 [rustup](https://rustup.rs) 安装。
+- Node.js 22 与 pnpm：仓库提供 `.nvmrc`，`packageManager` 固定 pnpm 版本；推荐 `corepack enable`。
+- 基础工具：`jq`（契约检查）、`sqlite3`（macOS 自带）。
+- 可选：`cargo-nextest`（更快的测试）、`cargo-deny`（许可检查）、`uv`（e2e Python 环境）、BlackHole 2ch（发言写入会议）。
+- 可选：`@playwright/test`（前端 Playwright 冒烟）。默认未安装，缺它时 `pnpm -C apps/desktop exec playwright test --grep @smoke` 不可用；安装：`bash scripts/enable-online-deps.sh --apply --only playwright`（先不带 `--apply` 预览）。冒烟用例的组织与运行方式见 [前端 Playwright 冒烟测试](apps/desktop/e2e/README.md)。
+
+Homebrew 示例：
+
+```bash
+brew install jq node pnpm uv
+rustup toolchain install 1.99.1
+corepack enable
+```
+
+## 初始化
+
+```bash
+bash scripts/bootstrap.sh
+```
+
+它会依次检查工具链、安装前端依赖、下载并校验本地模型、拉取 sherpa-onnx 静态库，最后跑一遍基础检查。可重复运行，已就绪的步骤会跳过。
+
+公开仓库已默认启用构建与开发所需的联网依赖（sherpa-onnx、genai、tauri-nspanel、rusqlite、rubato/rtrb 等），跑完 `bootstrap.sh` 即可直接开发/构建，不需要再运行 `enable-online-deps.sh`；该脚本只用于可选安装 Playwright 冒烟依赖等单项操作（见「环境要求」）。
+
+常用参数：
+
+- `--skip-models`：先不下载模型（只开发界面时可用）。
+- `--skip-frontend`：不安装前端依赖。
+- `--with-dev-tools`：安装 nextest / cargo-deny / typos 等辅助工具。
+
+模型也可以在之后单独拉取：
+
+```bash
+bash scripts/fetch-models.sh            # 必需模型
+bash scripts/fetch-models.sh --group all   # 含可选模型与默认评测资源
+bash scripts/verify-models.sh
+```
+
+模型写入 `.cache/`（已被 git 忽略），不会进入仓库。
+
+## 开发运行
+
+```bash
+pnpm -C apps/desktop tauri dev
+```
+
+首次运行需要授予：
+
+- 「麦克风」：发言与 e2e 录音。
+- 「屏幕与系统音频录制」：旁听系统声音。
+
+若要在会议软件里接收译音，请安装 BlackHole 2ch，并把会议软件的麦克风输入选为「BlackHole 2ch」。不安装也能旁听与使用原声直通。
+
+系统翻译 helper（`system-mt-helper`）不需要在开发前手动构建：首次构建时 `apps/desktop/src-tauri/build.rs` 会用 `swiftc`（Xcode 命令行工具）自动编到 `src-tauri/binaries/`，Tauri 再复制到可执行文件旁；`scripts/build-system-mt-helper.sh` 主要用于打包（`build-dmg.sh` 会调用）或手动补开发副本。若运行期 helper 缺失或崩溃，系统翻译降级为 `E_TR_SYSMT_UNAVAILABLE`（字幕保留原文），不影响应用启动与其他翻译方式。
+
+## 测试与检查
+
+```bash
+# Rust 全量测试（需先准备模型与 tests/fixtures 合成音频）
+cargo nextest run
+# 与 CI 相同：跳过需要本机模型/合成夹具的用例，以及一条墙钟偶发用例
+cargo nextest run --workspace -E 'not (binary(e2e_replay) | test(/e2e_wiring_selftest_auto_pass/) | test(/e2e_wiring_selftest_fix_net_retry/) | test(/system_mt::tests::timeout_kills_and_restarts_helper/))'
+# 或
+cargo test
+
+# 单个 crate（更快）
+cargo nextest run -p ptt-core
+
+# 前端
+cd apps/desktop && node_modules/.bin/vitest run
+# 类型检查与 lint
+pnpm -C apps/desktop check
+```
+
+全量本地测试的准备与 CI 不同：先 `bash scripts/fetch-models.sh` 拉必需模型，再 `bash scripts/fetch-models.sh --only tts_fixed` 拉 Kokoro（fixtures 合成用），然后 `bash scripts/gen-fixtures.sh` 用 Kokoro 生成 `tests/fixtures/synthetic/`（脚本会自动准备 eval 环境，需要 `uv`）。`tests/audio-golden/` 与 `tests/fixtures/` 的用途、来源与生成约定分别见 [测试音频说明](tests/audio-golden/README.md) 与 [测试夹具说明](tests/fixtures/README.md)。缺前置时不是统一 SKIP：`e2e_replay_*` 会直接失败并提示先生成 fixtures；自测装配用例在缺必需模型时判 `models_broken` 而失败；标 `#[ignore]` 的模型集成测试默认不跑，显式 `--ignored` 运行时缺模型会打印 SKIP 并返回。CI 的命令排除了 `e2e_replay`、`e2e_wiring_selftest_auto_pass`/`fix_net_retry` 与 `timeout_kills_and_restarts_helper`（墙钟时序偶发）。默认测试不依赖 Apple Translation helper（该用例注入假 shell helper）；helper 缺失只影响运行期降级（`E_TR_SYSMT_UNAVAILABLE`）。CI 不拉模型、不生成夹具，所以 CI 绿不等于全量本地绿。
+
+提交前必须跑：
+
+```bash
+bash scripts/check.sh
+bash scripts/check-contracts.sh
+bash scripts/check-platform-isolation.sh
+bash scripts/check-config-truth.sh
+bash scripts/check-contract-drift.sh   # 契约与代码双向漂移
+```
+
+`scripts/check.sh` 会并行执行：Rust 格式、clippy、IPC 绑定漂移、许可检查，以及平台隔离、配置真值、丢弃结果、shell 变量编码、设计令牌、前端 check/test/build。首次没有前端依赖时可加 `--require-frontend` 让缺失直接失败。
+
+可选安装 git 钩子（只警告，不拦提交）：
+
+```bash
+bash scripts/install-hooks.sh
+```
+
+本机环境出问题时先跑：
+
+```bash
+bash scripts/doctor.sh
+```
+
+它会检查工具链、locale、签名证书、打包资源、钩子与工作区状态，并给出下一步命令。
+
+## 契约先行
+
+`spec/` 是行为的唯一真值。以下改动必须先改 `spec/`，再改代码，并在同一个 PR 中提交：
+
+- 配置键、默认值、范围：`spec/config.schema.json`。
+- IPC 命令、事件、错误码：`spec/ipc.md` 与 `spec/ipc/*.md`、`spec/errors.md`。
+- 状态机：`spec/state-machine.md` 与分册。
+- 数据库结构或迁移：`spec/db.sql`、`spec/migrations.md`。
+- 音频管线：`spec/audio-pipeline.md` 与分册。
+- 打包与模型交付：`spec/packaging.md`、`spec/models-manifest.json`。
+
+改完后运行 `scripts/check-contracts.sh` 与 `scripts/check-contract-drift.sh`。前端 IPC 类型由 tauri-specta 生成，**不要手改** `apps/desktop/src/lib/bindings.ts`；契约变化后运行 `scripts/gen-bindings.sh`。
+
+## 平台隔离红线
+
+- 业务 crate（`crates/*` 中除 `platform` 与 `platform-*`）不得出现平台 API、`cfg(target_os)` 或平台依赖。
+- 平台条件编译只允许出现在 `apps/desktop/src-tauri/src/platform.rs` 工厂。
+- 前端不做平台判断，只读后端提供的 `platform_caps`。
+- 实现 crate 之间不得互相依赖；需要协作时由 `core` 或 `app` 组合。
+
+违反以上规则即视为 bug。`scripts/check-platform-isolation.sh` 会自动检查，新增 crate 无需修改脚本。
+
+## 其他硬规则
+
+- 会议音频不上云；唯一外联是翻译服务的文本请求。只有用户显式选择「云端实时同传」时音频才发给所选服务商。
+- 日志不得写识别原文、译文、热词、会议背景、密钥；诊断包按白名单导出。
+- 密钥只存本地配置文件（`0600`），永不进日志、诊断包、配置导出或 git。
+- 非测试代码不得 `unwrap` / `expect`；库 crate 用 `thiserror`，`app` 层用 `anyhow`。
+- 不随手升级锁定依赖（Tauri、Svelte、sherpa-onnx、rtrb、tauri-nspanel 等）；升级需单独变更并跑完整检查。
+- 模型、合成音频、安装包不入 git；测试音频只允许 `tests/audio-golden/` 下的小样本。
+- 界面视觉以 `docs/design/DESIGN.md` 与 `docs/design/令牌.md` 为准，组件里不写裸色值。
+
+## 代码风格
+
+Rust：
+
+- `cargo fmt --all -- --check` 与 `cargo clippy --workspace --all-targets -- -D warnings` 必须通过。
+- 库 crate 用 `thiserror` 定义错误，`app` 层用 `anyhow`；非测试代码不得 `unwrap` / `expect`。
+- 不升级锁定依赖（Tauri、Svelte、sherpa-onnx、rtrb、tauri-nspanel 等）；新增依赖需说明用途、许可与维护状态。
+- 遵守上面「平台隔离红线」：业务 crate 不出现平台 API 或 `cfg(target_os)`。
+
+Svelte / TypeScript：
+
+- 使用 Svelte 5 runes 与 TypeScript；`pnpm -C apps/desktop check` 必须通过。
+- 组件内不写裸色值，颜色、字号、间距、圆角使用 `docs/design/令牌.md` 的令牌，视觉遵循 `docs/design/DESIGN.md`。
+- 不手改 `apps/desktop/src/lib/bindings.ts`；契约变化后运行 `scripts/gen-bindings.sh`。
+- 前端不做平台判断，只读后端提供的 `platform_caps`。
+- 文案与交互状态遵循 `docs/design/DESIGN.md` 与现有界面行为；改前端后至少运行相关 vitest。
+
+## Build & Package
+
+以下命令都是仓库内真实存在的脚本；建议先跑一次 `bash scripts/doctor.sh` 确认本机状态。
+
+### 1. 准备模型
+
+```bash
+bash scripts/fetch-models.sh          # 必需模型（轻量包首启也会走同一套下载逻辑）
+bash scripts/fetch-models.sh --group all
+bash scripts/verify-models.sh         # 逐个复算 size / sha256
+```
+
+模型清单是 `spec/models-manifest.json`。`delivery=required` 的模型缺失会阻塞完整包；`delivery=optional` 的模型缺失不会阻塞打包，应用会在需要时按需下载。
+
+### 2. 构建应用（不打 DMG）
+
+```bash
+pnpm -C apps/desktop tauri build
+```
+
+构建需要 sherpa-onnx 静态库；`bootstrap.sh` 或 `scripts/fetch-sherpa-libs.sh` 会准备 `.cache/sherpa-libs`。没有该缓存时 `cargo` 会尝试联网下载。
+
+### 3. 打包 DMG
+
+```bash
+# 轻量包（默认）：不含模型，首启由应用下载
+bash scripts/build-dmg.sh
+
+# 完整包：必需模型随包
+bash scripts/build-dmg.sh --full
+
+# 只预览将执行的步骤，不构建、不签名、不写 dist/
+bash scripts/build-dmg.sh --dry-run
+
+# 构建后覆盖安装到 /Applications
+bash scripts/build-dmg.sh --install
+```
+
+脚本默认生成轻量包；**v1 对外交付使用完整包（`--full`）**，轻量包仅用于开发与排查。
+
+产物：
+
+- `dist/TongChuanXiang.dmg`
+- `dist/TongChuanXiang.dmg.sha256`
+
+打包前可先跑统一就绪检查：
+
+```bash
+bash scripts/packaging-readiness.sh --no-fix
+```
+
+它逐项检查模型、静态库、签名证书与随包许可文本，给出绿/黄/红；红项会阻塞完整包。
+
+### 4. 签名（打包默认需要固定证书）
+
+应用使用本地自签证书签名，未做 Apple 公证。开发运行不要求签名，但 `build-dmg.sh` 默认必须用固定证书签名；没有固定证书会直接失败，只有显式加 `--adhoc` 才回落临时 ad-hoc 签名。固定证书可以让重编译后的 TCC 授权不失效。
+
+```bash
+# 只预览，不改钥匙串
+bash scripts/make-signing-cert.sh
+
+# 真正创建证书（需要你本人输入钥匙串口令）
+bash scripts/make-signing-cert.sh --apply
+
+# 若系统反复询问 codesign 访问钥匙串，可按脚本提示放行
+bash scripts/allow-codesign.sh
+```
+
+没有证书时：
+
+- `build-dmg.sh` 会明确报错并提示先创建证书，不会悄悄用 ad-hoc 签名。
+- 确实不需要稳定授权时，可显式使用 `bash scripts/build-dmg.sh --adhoc`；每次重编译后麦克风与系统音频授权都会失效，仅用于临时验证。
+- 也可以用环境变量 `PTT_SIGN_SHA1=<证书 SHA-1>` 指定签名身份。
+
+### 5. 完整发布流程（可选）
+
+```bash
+bash scripts/release.sh --lite      # 或 --full / --arch aarch64 / --arch x86_64
+```
+
+`release.sh` 会先跑打包就绪检查与同提交的 e2e L1/L2 报告门禁，再调用 `build-dmg.sh`，最后校验 DMG、生成 `dist/release-manifest.json` 与 SBOM。没有 e2e 报告时发布会失败；只做本地安装包请直接用 `build-dmg.sh`。`--dry-run` 可预览门禁与构建计划。
+
+### 6. 端到端测试（本地可选）
+
+e2e 需要模型、固定签名证书、BlackHole 2ch 与真实音频设备，CI 不运行。完整说明见 [tests/e2e/README.md](tests/e2e/README.md)。
+
+```bash
+bash scripts/e2e-setup.sh      # 建 Python 环境、构建并签名测试 app
+bash scripts/e2e-doctor.sh     # 只读预检：缺什么、需要你授权哪几项
+bash scripts/e2e.sh --level l1 # 纯 Python 度量库测试
+bash scripts/e2e.sh --level l2 # Rust 装配测试
+bash scripts/e2e.sh            # L1 + L2 + L3
+```
+
+缺授权、缺设备或缺可选模型时，对应用例会 SKIP 并写明缺项；SKIP 表示未验证，不算通过。`scripts/e2e.sh` 的退出码 0 只代表没有失败（全 SKIP 也是 0），不代表通过；发布门禁看 `bash scripts/e2e.sh --check-gate` 与报告，不看退出码。
+
+## 提交与 PR
+
+1. Fork 仓库，从 `main` 拉出主题分支。
+2. 一个 PR 只做一件事；提交信息用 Conventional Commits（例如 `feat(asr): 增加流式草稿`）。
+3. 改契约的 PR 必须同时包含 `spec/` 与代码，并在描述里写明契约变更。
+4. 提交前跑完「测试与检查」一节的命令，并在 PR 中附上证据（命令与结果摘要）。
+5. PR 模板会要求确认：测试证据、契约变更、平台隔离、无密钥与隐私数据、UI 按 DESIGN/令牌。
+6. 如使用 AI 工具辅助，请在 PR 描述中声明所用工具、AI 参与的部分以及你如何验证结果。
+7. 维护者可能会 squash 合并；合并后删除主题分支。
+
+提交即表示你同意按 [Apache-2.0](LICENSE) 分发你的贡献（inbound = outbound）。参与本项目即表示同意遵守 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+
+新增依赖前请说明用途、许可与维护状态，并确认在 `deny.toml` 允许的许可范围内。
+
+## 文档准入与预算
+
+`docs/manifest.json` 是产品文档的唯一登记处；不在清单里的文档不能进仓库。
+
+新增文档分两步：先在 PR 中把条目录入 `pending`，取得维护者 `docs-approved` 标签并合并；再提交文件、移入 `documents`。预算是文档 30 份 / 3200 行、spec 120 份 / 7000 行，单文档不得超过清单中的 `max_lines`。
+
+文档只保留最新态：禁止更新记录、修订历史、工作日志等流水账；任务卡、调研、临时设计、会议记录，以及 `docs/agents/`、`docs/product/`、`.scratch/` 等过程目录不得入库。过时内容直接删除或并入现有文档，不追加历史章节。
+
+提交前运行 `python3 scripts/check-docs-manifest.py`；PR 改动清单、门禁脚本或 CI 时必须带 `docs-approved`。维护者需在 GitHub 手工创建 `docs-approved` 标签并配置分支保护。
+
+## 文档
+
+- 产品约束：[docs/constraints.md](docs/constraints.md)
+- 架构与 crate 地图：[docs/architecture.md](docs/architecture.md)
+- 已知坑：[docs/pitfalls.md](docs/pitfalls.md)
+- 视觉真值：[docs/design/DESIGN.md](docs/design/DESIGN.md)、[docs/design/令牌.md](docs/design/令牌.md)
+- 契约：[spec/](spec/)
+
+安全问题不要开公开 Issue，请按 [SECURITY.md](SECURITY.md) 私密报告。

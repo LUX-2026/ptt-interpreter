@@ -1,0 +1,32 @@
+{
+  "status": { "id": "listening", "glyph": "●", "label": "旁听中", "tone": "listen" },
+  "meeting_active": true,
+  "elapsed_s": 12,
+  "listen": "on",
+  "speak": { "phase": "idle", "muted": false },
+  "output_locked": false,
+  "on_air": false,
+  "offline": false,
+  "ai_unconfigured": false,
+  "banner": {
+    "kind": "model",
+    "text": "语音识别模型没有准备好",
+    "action": { "label": "去看看", "cmd": "cmd.window.settings" }
+  },
+  "toggles": {
+    "overlay_visible": true,
+    "listen_voice": false,
+    "speak_confirm": true,
+    "rehearsal": false
+  },
+  "lang": { "peer": "en", "mine": "zh" },
+  "preset": { "id": "careful", "degraded": false },
+  "scene": { "current_id": null, "dirty": false },
+  "scenes": [{ "id": "builtin.careful", "name": "稳妥发言", "builtin": true }],
+  "phrases": [],
+  "can_replay": false,
+  "onboarding": { "done": true },
+  "health": "asr_down",
+  "hotkeys": {},
+  "speak_mode": "hold"
+}

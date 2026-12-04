@@ -1,0 +1,32 @@
+[package]
+name = "ptt-tts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "TtsProvider trait，Kokoro 固定音色与系统 TTS 适配。"
+
+[features]
+# 真实语音后端（sherpa-onnx OfflineTts：Kokoro 固定音色）。默认关，同 `ptt-asr`/`ptt-diar`：
+# 依赖 optional，默认构建不拉它；sys crate 构建时从 GitHub release 下载预编译静态库
+# （国内/离线可设 SHERPA_ONNX_ARCHIVE_DIR 指向已校验的本地包，来源/sha256 见 scripts/fetch-sherpa-libs.sh）。
+sherpa = ["dep:sherpa-onnx", "sherpa-onnx/static"]
+
+[dependencies]
+ptt-core = { path = "../core" }
+ptt-platform = { path = "../platform" }
+thiserror = { workspace = true }
+# 12 精选名单的唯一真源是 spec/audio-pipeline/kokoro-voices.json（票 42），编译期内嵌后解析一次。
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+# 变速不变调（积压追赶/重播，T-0031）：Signalsmith Stretch 的 Rust 封装（MIT，成熟 C++ 库，下载量高；
+# 备选 `wsola` 纯 Rust 但发布较新、rubberband 为 GPL，均未采用）。
+signalsmith-stretch = "0.1.3"
+# 本地语音后端（Kokoro）。C16：k2-fsa/sherpa-onnx，Apache-2.0，极活跃；仓库内 ptt-asr/ptt-diar 已用同一版本。
+sherpa-onnx = { version = "=2.0.0", default-features = false, optional = true }
+
+[dev-dependencies]
+ptt-platform = { path = "../platform", features = ["mock"] }
+
+[lints]
+workspace = true

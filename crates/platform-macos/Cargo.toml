@@ -1,0 +1,48 @@
+[package]
+name = "ptt-platform-macos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "v1 平台实现（CoreAudio tap、NSPanel 等）。唯一允许使用 macOS API 的 crate。"
+
+[dependencies]
+ptt-platform = { path = "../platform" }
+tokio = { workspace = true }
+# 虚拟麦写入重采样（24k→设备采样率）：纯 DSP，无平台 API（C16：成熟活跃，MIT/Apache-2.0；用户 2026-10-27 批准联网）
+rubato = "=5.0.1"
+# 实时回调到 worker 的无锁 SPSC 环（替换手写 AtomicU32 环）。C16：mgeier/rtrb，专为实时音频，运行时零依赖，MIT OR Apache-2.0；用户 2026-10-27 批准联网
+rtrb = "=0.4.1"
+# 全局热键（Carbon RegisterEventHotKey）。C16：tauri-apps/global-hotkey，Tauri 官方组织维护、持续发布，MIT OR Apache-2.0；用户 2026-10-28 批准联网。
+# 本 crate 在非 macOS 上为 no-op 实现，故放在通用依赖里（不引入 cfg）。
+global-hotkey = "0.9"
+# 日志门面：电源观察者安装失败不再静默（P3-v2-12-3）。C16：tokio-rs 官方、MIT、已在 Cargo.lock（app 与 store 同用）。
+tracing = "0.1"
+# 系统翻译 helper 的逐行 JSON 协议（C16：serde-rs 官方、MIT/Apache-2.0，已在 Cargo.lock）。
+serde_json = "1.0.154"
+
+[dev-dependencies]
+tempfile = "3"
+# 测试里捕获 warn 日志（断言丢帧必须留痕，票 75）。C16：tokio-rs 官方、MIT，已在 Cargo.lock（app 同用）。
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt"] }
+
+# 仅 macOS 的系统 API 绑定（C16：objc2 系列为 madsmtm 维护的成熟活跃项目，MIT/Apache-2.0/Zlib；cpal 同样使用）
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-core-audio = "0.3"
+objc2-core-audio-types = "0.3"
+objc2-core-foundation = "0.3"
+objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSNotification", "NSOperation", "NSString", "NSDictionary", "NSArray", "NSURL", "NSDate", "NSRunLoop", "NSData", "NSValue", "NSRange", "block2"] }
+# 以下均为 madsmtm/objc2 系成熟绑定（C16：MIT/Apache-2.0/Zlib，随 objc2 同步发布；cpal/tauri 同生态）。
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace", "NSRunningApplication", "NSWindow", "NSResponder", "NSPasteboard", "NSAttributedString", "libc"] }
+# 键鼠空闲 + 锁屏事实（GE-2）：CGEventSourceSecondsSinceLastEventType / CGSessionCopyCurrentDictionary（C16：objc2 系）。
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGEventSource", "CGEventTypes", "CGSession"] }
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["AVSpeechSynthesis", "AVAudioApplication", "AVAudioBuffer", "AVAudioFormat", "AVAudioTypes", "AVAudioSession", "block2", "objc2-core-audio-types"] }
+objc2-application-services = { version = "0.3", default-features = false, features = ["HIServices", "AXUIElement"] }
+objc2-system-configuration = { version = "0.3", default-features = false, features = ["SCNetworkReachability", "libc"] }
+objc2-io-kit = { version = "0.3", default-features = false, features = ["hidsystem", "objc2"] }
+block2 = "0.6"
+libc = "0.2"
+
+[lints]
+workspace = true

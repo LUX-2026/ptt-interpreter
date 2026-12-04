@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 22 22"
+     fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+  <!-- 运行关 + 三角：唯一允许的叠加组合（§2.4 表） -->
+  <rect x="5" y="5" width="12" height="12" rx="2.5"/>
+  <path d="M17 3 L20 9 L14 9 Z" fill="currentColor" stroke="none"/>
+</svg>

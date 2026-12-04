@@ -1,0 +1,41 @@
+[package]
+name = "ptt-link"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "云端同传客户端（ADR-0020）：Gemini Live 双模式协议、ADC/API Key 认证、转写装配、重连与限流。不依赖平台 API。"
+
+[dependencies]
+# 方案级端口事件（卡 04a 的运行时把装配结果发布成统一事件）。core 无 IO/平台依赖，不成环。
+ptt-core = { path = "../core" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = { workspace = true }
+# 繁转简不在此 crate：中文转写固定繁体（研究记录 §7），由平台 ICU 实现（`ptt_platform::ChineseSimplifier`），
+# 应用层在事件出口调用。zhconv 是 GPL-2.0-or-later，不满足本项目许可（C13）。
+# WebSocket 双向流（Gemini BidiGenerateContent）。C16：tokio-tungstenite，MIT，tokio-rs 生态活跃；rustls 与 workspace 同版本。
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
+# 自建 TLS 连接（为了支持 HTTPS 代理 CONNECT；国内直连 Gemini 需代理）。与 workspace 内 rustls 同版本。
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "0.8"
+# 解析 HTTPS_PROXY（含 userinfo 的形态）；已在 Cargo.lock。
+url = "2.5.9"
+# OAuth token 刷新（ADC）。与 models/translate 同版本、同 rustls 后端；开启默认特性以沿用系统代理。
+reqwest = { version = "0.13", features = ["json", "form"] }
+# 音频帧 base64（官方协议字段）。已在 Cargo.lock（reqwest/zip 传递依赖）。
+base64 = "0.21"
+# 豆包 AST 2.0 的 WebSocket 载荷是 protobuf（官方 protos.tar.gz）。prost 为 tokio-rs 生态，
+# MIT/Apache-2.0；不引入 protoc/代码生成，消息结构按官方 .proto 手写 tag。
+prost = "0.14.4"
+# 超时、通道、时钟。
+tokio = { version = "1", default-features = false, features = ["rt", "time", "sync", "net", "io-util", "macros"] }
+
+[dev-dependencies]
+wiremock = "0.6"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "test-util", "sync"] }
+tempfile = "3"
+
+[lints]
+workspace = true

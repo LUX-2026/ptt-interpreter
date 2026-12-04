@@ -1,0 +1,17 @@
+[package]
+name = "ptt-capability"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "硬件检测、首启自测、档位决策、能力报告数据。"
+
+[dependencies]
+ptt-core = { path = "../core" }
+ptt-platform = { path = "../platform" }
+
+[dev-dependencies]
+ptt-platform = { path = "../platform", features = ["mock"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,34 @@
+{
+  "status": { "id": "emergency_stop", "glyph": "■✕", "label": "输出已暂停（含原声）", "tone": "bad" },
+  "meeting_active": true,
+  "elapsed_s": 0,
+  "listen": "paused",
+  "speak": { "phase": "outputting", "muted": true },
+  "output_locked": true,
+  "on_air": true,
+  "offline": true,
+  "degraded": { "reason": "translate_down" },
+  "ai_unconfigured": false,
+  "banner": {
+    "kind": "perm",
+    "text": "系统声音权限被关闭，旁听已暂停",
+    "action": { "label": "打开系统设置", "cmd": "cmd.window.settings" }
+  },
+  "toggles": {
+    "overlay_visible": false,
+    "listen_voice": false,
+    "speak_confirm": false,
+    "rehearsal": true
+  },
+  "lang": { "peer": "zh", "mine": "en" },
+  "preset": { "id": "fast", "degraded": true },
+  "scene": { "current_id": "builtin.fast", "dirty": false, "name": "快速发言" },
+  "scenes": [{ "id": "builtin.fast", "name": "快速发言", "builtin": true }],
+  "phrases": [],
+  "can_replay": false,
+  "onboarding": { "done": true, "remaining": 2 },
+  "health": "sharing_hidden",
+  "undo": { "op_id": 18446744073709, "label": "语言已互换（翻译上下文已清空）", "expires_ms": 1 },
+  "hotkeys": {},
+  "speak_mode": "hold"
+}

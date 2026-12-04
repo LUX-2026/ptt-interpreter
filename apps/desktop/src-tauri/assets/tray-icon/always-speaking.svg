@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 22 22" fill="currentColor">
+  <!-- 一直说连续说话：实心麦克风（G17 每句完成闪一下，不改变形状） -->
+  <rect x="7.5" y="3.5" width="7" height="10" rx="3.5"/>
+  <g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+    <path d="M5.5 11.5 a5.5 5.5 0 0 0 11 0"/>
+    <path d="M11 17 V20 M8.5 20 H13.5"/>
+  </g>
+</svg>

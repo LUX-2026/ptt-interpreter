@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>同网络看字幕</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:,">
+<!--
+  同网络看字幕 · 随包手机页面（票 09）。
+  契约：spec/ipc/20-lan-captions.md「手机页面」；渲染口径同 docs/design/specs/字幕窗.md §5.10。
+  约束：自包含（不引用任何外部资源）、只读、只消费 subtitle_final / subtitle_patch；
+  文本一律走 textContent。色值取自 docs/design/令牌.md（页面是独立静态资源，不能引用应用样式表）。
+-->
+<style>
+  :root {
+    --canvas: #0C1214;
+    --surface: #141C1E;
+    --hairline: rgba(255, 255, 255, 0.08);
+    --ink: #E8F0EE;
+    --ink-2: #A3B5B0;
+    --ink-3: #7C8F8A;
+    --accent-listen: #3ECFB2;
+    --accent-speak: #E8A33D;
+    --danger-ink: #EC5D5E;
+    --state-ok: #4CC07A;
+    --state-warn: #E6B450;
+    --state-limited: #E5484D;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--canvas);
+    color: var(--ink);
+  }
+
+  body {
+    font-family: -apple-system, 'PingFang SC', 'Helvetica Neue', sans-serif;
+    font-size: 15px;
+    line-height: 1.5;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  .app {
+    max-width: 640px;
+    margin: 0 auto;
+    padding: 0 16px calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .bar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    margin: 0 -16px 12px;
+    padding: calc(14px + env(safe-area-inset-top, 0px)) 16px 10px;
+    background: var(--canvas);
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  h1 {
+    margin: 0;
+    font-size: 18px;
+    line-height: 1.3;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 4px 0 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--ink-3);
+  }
+
+  .dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--state-warn);
+  }
+
+  .status.ok .dot { background: var(--state-ok); }
+  .status.ok { color: var(--ink-2); }
+  .status.bad .dot { background: var(--state-limited); }
+  .status.bad { color: var(--danger-ink); }
+
+  .empty {
+    margin: 28vh 0 0;
+    text-align: center;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--ink-3);
+  }
+
+  .row {
+    margin-top: 8px;
+    padding: 10px 12px 12px;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: 12px;
+  }
+
+  .row.speak {
+    border-left: 3px solid var(--accent-speak);
+  }
+
+  .meta {
+    min-height: 16px;
+    margin-bottom: 2px;
+  }
+
+  .speaker {
+    font-size: 11px;
+    line-height: 1.4;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--ink-3);
+  }
+
+  .raw {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+
+  .trans {
+    margin: 4px 0 0;
+    font-size: 15px;
+    line-height: 1.4;
+    color: var(--accent-listen);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+
+  .trans.failed { color: var(--danger-ink); }
+  .trans.pending { color: var(--ink-3); }
+
+  .trans.same {
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--ink-3);
+  }
+
+  .badge {
+    display: inline-block;
+    margin-right: 6px;
+    padding: 0 6px;
+    font-size: 11px;
+    line-height: 1.4;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    color: var(--ink-3);
+    border: 1px solid var(--hairline);
+    border-radius: 999px;
+    vertical-align: 1px;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="bar">
+    <h1>同网络看字幕</h1>
+    <p class="status" id="status"><span class="dot"></span><span id="status-text">正在连接…</span></p>
+  </header>
+  <main id="feed">
+    <p class="empty" id="empty">字幕会显示在这里。</p>
+  </main>
+</div>
+<script>
+(function () {
+  'use strict';
+
+  var TEXT = {
+    connecting: '正在连接…',
+    connected: '已连接',
+    reconnecting: '连接已断开，正在重连…',
+    invalid: '链接已失效，请让电脑上的人重新打开「同网络看字幕」。',
+    failed: '这句没翻成',
+    pending: '翻译中',
+    sameLang: '这句话和你说的是同一种语言，不需要翻译',
+    systemMt: '系统翻译',
+    me: '我',
+    peer: '对方',
+    unknown: '发言人 ?'
+  };
+  var MAX_ROWS = 200;
+  var RETRY_MS = 10000;
+  var MAX_FAILURES = 3;
+
+  var feed = document.getElementById('feed');
+  var empty = document.getElementById('empty');
+  var status = document.getElementById('status');
+  var statusText = document.getElementById('status-text');
+
+  var token = '';
+  try {
+    token = new URLSearchParams(window.location.search).get('t') || '';
+  } catch (e) {
+    token = '';
+  }
+  var query = token ? '?t=' + encodeURIComponent(token) : '';
+  var eventsUrl = '/events' + query;
+  var healthUrl = '/health' + query;
+
+  var rows = new Map();
+  var order = [];
+  var failures = 0;
+  var invalid = false;
+  var retryTimer = null;
+  var source = null;
+
+  function setStatus(text, kind) {
+    statusText.textContent = text;
+    status.className = 'status' + (kind ? ' ' + kind : '');
+  }
+
+  function scrolling() {
+    return document.scrollingElement || document.documentElement;
+  }
+
+  function nearBottom() {
+    var doc = scrolling();
+    return doc.scrollHeight - doc.scrollTop - window.innerHeight < 24;
+  }
+
+  function scrollToLatest() {
+    var doc = scrolling();
+    window.scrollTo(0, doc.scrollHeight);
+  }
+
+  function node(tag, className, text) {
+    var n = document.createElement(tag);
+    if (className) n.className = className;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  function speakerText(chain, speaker, uncertain) {
+    var name;
+    if (chain === 'speak') {
+      name = TEXT.me;
+    } else if (!speaker) {
+      name = '';
+    } else if (speaker === 'me') {
+      name = TEXT.me;
+    } else if (speaker === 'unknown') {
+      name = TEXT.unknown;
+    } else if (/^spk\d{1,6}$/.test(speaker)) {
+      name = TEXT.peer;
+    } else {
+      name = speaker;
+    }
+    if (name === '') return '';
+    var last = name.charAt(name.length - 1);
+    return uncertain && last !== '?' ? name + ' ?' : name;
+  }
+
+  function buildRow(d) {
+    var chain = d.chain === 'speak' ? 'speak' : 'listen';
+    var el = node('article', 'row' + (chain === 'speak' ? ' speak' : ''));
+    el.setAttribute('data-utt', String(d.utt_id));
+    var meta = node('div', 'meta');
+    var speaker = node('span', 'speaker');
+    meta.appendChild(speaker);
+    var raw = node('p', 'raw');
+    var trans = node('p', 'trans');
+    el.appendChild(meta);
+    el.appendChild(raw);
+    el.appendChild(trans);
+    return { el: el, metaEl: meta, speakerEl: speaker, rawEl: raw, transEl: trans, chain: chain, engine: null };
+  }
+
+  function setTranslation(rec, d) {
+    var trans = rec.transEl;
+    var translated = typeof d.translated === 'string' ? d.translated : '';
+    trans.textContent = '';
+    if (d.same_lang === true) {
+      trans.className = 'trans same';
+      trans.textContent = TEXT.sameLang;
+      return;
+    }
+    if (translated.trim() !== '') {
+      trans.className = 'trans';
+      if (rec.engine === 'system_mt') {
+        trans.appendChild(node('span', 'badge', TEXT.systemMt));
+      }
+      trans.appendChild(document.createTextNode(translated));
+      return;
+    }
+    if (rec.chain === 'speak') {
+      trans.className = 'trans pending';
+      trans.textContent = TEXT.pending;
+    } else {
+      trans.className = 'trans failed';
+      trans.textContent = TEXT.failed;
+    }
+  }
+
+  function onFinal(d) {
+    if (!d || typeof d.utt_id === 'undefined' || d.utt_id === null) return;
+    var id = String(d.utt_id);
+    var keep = nearBottom();
+    var rec = rows.get(id);
+    if (!rec) {
+      rec = buildRow(d);
+      rows.set(id, rec);
+      order.push(id);
+      feed.appendChild(rec.el);
+      while (order.length > MAX_ROWS) {
+        var oldest = order.shift();
+        var old = rows.get(oldest);
+        if (old) {
+          rows.delete(oldest);
+          if (old.el.parentNode === feed) feed.removeChild(old.el);
+        }
+      }
+    }
+    rec.chain = d.chain === 'speak' ? 'speak' : 'listen';
+    rec.el.className = 'row' + (rec.chain === 'speak' ? ' speak' : '');
+    var speaker = speakerText(rec.chain, d.speaker, d.speaker_uncertain === true);
+    rec.speakerEl.textContent = speaker;
+    rec.metaEl.hidden = speaker === '';
+    rec.rawEl.textContent = typeof d.raw === 'string' ? d.raw : '';
+    rec.engine = typeof d.engine === 'string' ? d.engine : null;
+    setTranslation(rec, d);
+    empty.hidden = true;
+    if (keep) scrollToLatest();
+  }
+
+  function onPatch(d) {
+    if (!d || typeof d.utt_id === 'undefined' || d.utt_id === null) return;
+    if (d.field !== 'translated') return;
+    var rec = rows.get(String(d.utt_id));
+    if (!rec) return;
+    var text = typeof d.text === 'string' ? d.text : '';
+    if (text.trim() === '') return;
+    var keep = nearBottom();
+    var trans = rec.transEl;
+    trans.textContent = '';
+    trans.className = 'trans';
+    if (rec.engine === 'system_mt') {
+      trans.appendChild(node('span', 'badge', TEXT.systemMt));
+    }
+    trans.appendChild(document.createTextNode(text));
+    if (keep) scrollToLatest();
+  }
+
+  function scheduleRetry() {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(connect, RETRY_MS);
+  }
+
+  function probe() {
+    fetch(healthUrl, { cache: 'no-store' }).then(function (res) {
+      if (res.status === 404) {
+        invalid = true;
+        setStatus(TEXT.invalid, 'bad');
+      }
+    }).catch(function () {}).then(scheduleRetry);
+  }
+
+  function lost() {
+    failures += 1;
+    if (failures >= MAX_FAILURES) invalid = true;
+    setStatus(invalid ? TEXT.invalid : TEXT.reconnecting, invalid ? 'bad' : 'warn');
+    probe();
+  }
+
+  function connect() {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+    if (source) {
+      try { source.close(); } catch (e) {}
+      source = null;
+    }
+    if (!invalid) setStatus(failures === 0 ? TEXT.connecting : TEXT.reconnecting, failures === 0 ? '' : 'warn');
+    var es;
+    try {
+      es = new EventSource(eventsUrl);
+    } catch (e) {
+      lost();
+      return;
+    }
+    source = es;
+    es.addEventListener('subtitle_final', function (ev) {
+      try { onFinal(JSON.parse(ev.data)); } catch (e) {}
+    });
+    es.addEventListener('subtitle_patch', function (ev) {
+      try { onPatch(JSON.parse(ev.data)); } catch (e) {}
+    });
+    es.onopen = function () {
+      failures = 0;
+      invalid = false;
+      setStatus(TEXT.connected, 'ok');
+      empty.hidden = true;
+    };
+    es.onerror = function () {
+      if (es !== source) return;
+      try { es.close(); } catch (e) {}
+      source = null;
+      lost();
+    };
+  }
+
+  connect();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "file": "en.wav",
+  "lang": "en",
+  "text": "Please send the report before the meeting starts tomorrow",
+  "sample_rate": 16000,
+  "source": "tests/fixtures/synthetic/en_0_A.wav（scripts/gen-fixtures.sh 用 Kokoro-82M int8 合成，说话人 A）线性重采样到 16 kHz 后取前 5 秒",
+  "license": "合成语音，由本项目用 Kokoro-82M（Apache-2.0）生成，无第三方录音、无个人声音；可随仓库分发",
+  "used_by": "crates/asr/tests/lid.rs（golden_real_lid_fixtures_report_the_right_language：标签 en + 文本 CER）"
+}

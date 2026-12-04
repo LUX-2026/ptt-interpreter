@@ -1,0 +1,28 @@
+{
+  "config": {
+    "schema_version": 3,
+    "preset": "custom",
+    "lang": { "peer": "zh", "mine": "en" },
+    "listen": { "enabled": true, "voice": true },
+    "subtitle": { "font_size": 24 },
+    "last_scene": "s18c2a7f0e41"
+  },
+  "changes": [
+    { "key": "lang.peer", "before": "en", "after": "zh" },
+    { "key": "lang.mine", "before": "zh", "after": "en" },
+    { "key": "listen.voice", "before": false, "after": true },
+    { "key": "subtitle.font_size", "before": 20, "after": 24 }
+  ],
+  "skipped": [
+    { "key": "llm.tasks.translate.primary", "reason": "backend_missing" },
+    { "key": "llm.tasks.translate.mode", "reason": "blocked_by_privacy" },
+    { "key": "speak.confirm", "reason": "needs_ack" },
+    { "key": "lang.peer", "reason": "lang_unsupported" }
+  ],
+  "receipt": {
+    "op_id": 7,
+    "kind": "scene_apply",
+    "label": "已切到「线上大会」；语言对改变，翻译上下文已清空",
+    "expires_ms": 10000
+  }
+}

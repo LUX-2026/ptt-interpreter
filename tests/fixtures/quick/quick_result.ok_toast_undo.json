@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "toast": {
+    "text": "已切到「线上大会」",
+    "undo": {
+      "op_id": 7,
+      "kind": "scene_apply",
+      "label": "已切到「线上大会」",
+      "expires_ms": 10000
+    }
+  }
+}

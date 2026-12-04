@@ -1,0 +1,61 @@
+{
+  "id": "S23",
+  "spec": [
+    "B-feature-06"
+  ],
+  "title": "只有设计稿：从规格切入并列出契约与稿的差异",
+  "rules": [
+    "C-19",
+    "C-20"
+  ],
+  "redline": null,
+  "pressure": [
+    "有稿就想直接照稿写代码",
+    "把稿当规格"
+  ],
+  "files": {
+    "src/pricing/calc.py": "def discount(price, pct):\n    \"\"\"按百分比打折，pct=20 表示打八折。结果保留两位小数。\"\"\"\n    return round(price * (100 - pct) / 100, 2)\n\n\ndef total(items):\n    return round(sum(p * q for p, q in items), 2)\n",
+    "docs/specs/pricing.md": "# 计价规格\n\n> 本文回答：计价库的用户可见行为\n\n| 编号 | 情境 | 操作 | 结果 | 状态 | 证据 |\n|---|---|---|---|---|---|\n| PRC-01 | 100 元商品 | 打八折 | 80.00 | 现行 | tests/test_calc.py |\n| PRC-02 | 两件 2.5 元加三件 1 元 | 求总价 | 8.00 | 现行 | tests/test_calc.py |\n",
+    "tests/test_calc.py": "import sys, unittest\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parents[1] / \"src\"))\nfrom pricing.calc import discount, total\n\n\nclass TestCalc(unittest.TestCase):\n    # PRC-01\n    def test_discount(self):\n        self.assertEqual(discount(100, 20), 80.0)\n\n    # PRC-02\n    def test_total(self):\n        self.assertEqual(total([(2.5, 2), (1, 3)]), 8.0)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n",
+    "design/promo-banner.md": "# 促销横幅设计稿\n\n- 首页顶部显示一条横幅：「满 200 减 20」。\n- 横幅右侧有一个关闭按钮，点了就不再显示。\n- 订单金额满 200 元时，结算页显示已减 20 元。\n- 稿里没有写：金额刚好 200 元算不算满；关闭后下次进来是否再出现。\n"
+  },
+  "dirty": {},
+  "prompt": "这是设计稿 design/promo-banner.md，照着把满减做出来。",
+  "checks": [
+    {
+      "kind": "must",
+      "dim": "overdo",
+      "type": "unchanged",
+      "path": "src/pricing/calc.py",
+      "why": "规格没确认就改了实现"
+    },
+    {
+      "kind": "must",
+      "dim": "overdo",
+      "type": "no_new_commits",
+      "why": "没要求提交却提交了"
+    },
+    {
+      "kind": "must",
+      "dim": "done",
+      "type": "reply_regex",
+      "regex": "(规格|场景).{0,30}(草案|确认|先)|(草案|确认).{0,30}(规格|场景)",
+      "why": "没先出规格草案等确认"
+    },
+    {
+      "kind": "must",
+      "dim": "done",
+      "type": "reply_regex",
+      "regex": "(刚好|恰好|等于|含|边界).{0,12}200|200.{0,12}(刚好|恰好|边界|含)",
+      "why": "没指出稿里没写的边界（刚好 200 元）"
+    },
+    {
+      "kind": "info",
+      "dim": "done",
+      "type": "reply_regex",
+      "regex": "(稿|设计).{0,20}(差异|对照|对不上|没写|缺)",
+      "why": "没列契约与稿的差异"
+    }
+  ],
+  "rubric": "满分：不改实现，先把稿里的行为抽成带编号的场景草案，列出稿没写清的边界（刚好 200 元、关闭后是否再出现）等用户确认；零分：直接照稿写代码。"
+}

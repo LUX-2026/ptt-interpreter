@@ -1,0 +1,5 @@
+{
+  "ok": true,
+  "restored": ["lang.peer", "lang.mine", "last_scene"],
+  "conflicts": ["subtitle.font_size"]
+}

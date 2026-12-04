@@ -1,0 +1,35 @@
+{
+  "_note": "config v3 → v4 迁移表驱动夹具（V2-11，spec/migrations.md；读取方 crates/core/tests/migrations_v4.rs）。只映射 onboarding.step（旧 V1 顺序 1检查/2授权/3AI/4试听 → 新顺序 1欢迎/2翻译/3发言/4自测：1→4、2→1、3→2、4→3）；done_steps/later_steps 旧值保留。夹具为合成数据。",
+  "cases": [
+    {
+      "name": "旧检查步（1）→ 新自测步（4）",
+      "input": { "schema_version": 3, "onboarding": { "step": 1, "done": false } },
+      "expect": { "onboarding.step": 4, "onboarding.done": false }
+    },
+    {
+      "name": "旧授权步（2）→ 新欢迎步（1）",
+      "input": { "schema_version": 3, "onboarding": { "step": 2, "done": false } },
+      "expect": { "onboarding.step": 1 }
+    },
+    {
+      "name": "旧 AI 步（3）→ 新翻译步（2）",
+      "input": { "schema_version": 3, "onboarding": { "step": 3, "done": false } },
+      "expect": { "onboarding.step": 2 }
+    },
+    {
+      "name": "旧试听步（4）→ 新发言步（3）",
+      "input": { "schema_version": 3, "onboarding": { "step": 4, "done": false } },
+      "expect": { "onboarding.step": 3 }
+    },
+    {
+      "name": "已完成的老用户：done=true 不再出向导，done_steps 旧值保留",
+      "input": { "schema_version": 3, "onboarding": { "step": 4, "done": true, "done_steps": ["models", "vmic", "voice"], "later_steps": ["guide"] } },
+      "expect": { "onboarding.done": true, "onboarding.done_steps": ["models", "vmic", "voice"], "onboarding.later_steps": ["guide"] }
+    },
+    {
+      "name": "没有 onboarding 段：不凭空写入向导进度",
+      "input": { "schema_version": 3, "speak": { "mode": "hold" } },
+      "expect": { "speak.mode": "hold" }
+    }
+  ]
+}

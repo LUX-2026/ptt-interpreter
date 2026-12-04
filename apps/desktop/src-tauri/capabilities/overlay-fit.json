@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "overlay-fit",
+  "description": "字幕窗：菜单/提示出现时临时撑高并恢复（UI设计 §22.5）的改尺寸/位置权限；手柄条拖动移动窗口（N-180，allow-start-dragging）与右下 grip 缩放（allow-start-resize-dragging）。仅 overlay 窗口；读尺寸/显示器已含在 core:default",
+  "windows": ["overlay"],
+  "permissions": ["core:window:allow-set-size", "core:window:allow-set-position", "core:window:allow-start-dragging", "core:window:allow-start-resize-dragging"]
+}

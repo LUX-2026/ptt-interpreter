@@ -1,0 +1,464 @@
+{
+ "_doc": "07 §A0 共享夹具：前端 pill.test.ts 与 Rust tray::pill 测试读同一文件。inputs 为 PillInputs 的子集（缺项取 07 §A0 括号内默认）；text_key/short_key 为 05 文案键（wait/booting 的 {n}/{total} 取 inputs.preparing）；sub/action 无则 null。",
+ "cases": [
+  {
+   "name": "1 stopped",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok",
+    "stopped": true,
+    "muted": true
+   },
+   "expect": {
+    "k": "stopped",
+    "sub": null,
+    "text_key": "status.pill.not_sending.stopped",
+    "short_key": "status.pill.short.stopped",
+    "tone": "mute",
+    "dashed": false,
+    "action": "resume"
+   }
+  },
+  {
+   "name": "2 mute_user",
+   "inputs": {
+    "micReady": false,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok",
+    "muted": true
+   },
+   "expect": {
+    "k": "mute_user",
+    "sub": null,
+    "text_key": "status.pill.not_sending.muted",
+    "short_key": "status.pill.short.mute_user",
+    "tone": "mute",
+    "dashed": false,
+    "action": "unmute"
+   }
+  },
+  {
+   "name": "3a no_input 麦克风没就绪",
+   "inputs": {
+    "micReady": false,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok"
+   },
+   "expect": {
+    "k": "no_input",
+    "sub": null,
+    "text_key": "status.pill.not_sending.no_input",
+    "short_key": "status.pill.short.no_input",
+    "tone": "bad",
+    "dashed": false,
+    "action": "pick_mic"
+   }
+  },
+  {
+   "name": "3b no_input 权限被拒",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "denied",
+    "driver": "ok",
+    "llm": "ok"
+   },
+   "expect": {
+    "k": "no_input",
+    "sub": null,
+    "text_key": "status.pill.not_sending.no_input",
+    "short_key": "status.pill.short.no_input",
+    "tone": "bad",
+    "dashed": false,
+    "action": "open_mic_perm"
+   }
+  },
+  {
+   "name": "4 cannot_send/no_driver",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "missing",
+    "llm": "down",
+    "speakMode": "hold"
+   },
+   "expect": {
+    "k": "cannot_send",
+    "sub": "no_driver",
+    "text_key": "status.pill.not_sending.no_driver",
+    "short_key": "status.pill.short.cannot_send",
+    "tone": "bad",
+    "dashed": false,
+    "action": "install_driver"
+   }
+  },
+  {
+   "name": "5 cannot_send/translate_down",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "down",
+    "speakMode": "auto"
+   },
+   "expect": {
+    "k": "cannot_send",
+    "sub": "translate_down",
+    "text_key": "status.pill.not_sending.tr_down",
+    "short_key": "status.pill.short.cannot_send",
+    "tone": "bad",
+    "dashed": false,
+    "action": "open_translate"
+   }
+  },
+  {
+   "name": "5b llm=down 但 speakMode=off 不算无法送出",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "down",
+    "speakMode": "off"
+   },
+   "expect": {
+    "k": "standby",
+    "sub": null,
+    "text_key": "status.pill.standby",
+    "short_key": "status.pill.short.standby",
+    "tone": "mute",
+    "dashed": true,
+    "action": null
+   }
+  },
+  {
+   "name": "6 lang_pending",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok",
+    "langPending": true,
+    "speakMode": "auto",
+    "confirmPending": true
+   },
+   "expect": {
+    "k": "lang_pending",
+    "sub": null,
+    "text_key": "status.pill.not_sending.await_lang",
+    "short_key": "status.pill.short.lang_pending",
+    "tone": "warn",
+    "dashed": false,
+    "action": null
+   }
+  },
+  {
+   "name": "7a await_send confirmPending",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok",
+    "confirmPending": true
+   },
+   "expect": {
+    "k": "await_send",
+    "sub": null,
+    "text_key": "status.pill.not_sending.await_send",
+    "short_key": "status.pill.short.await_send",
+    "tone": "mute",
+    "dashed": false,
+    "action": null
+   }
+  },
+  {
+   "name": "7b await_send undoOpen",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok",
+    "undoOpen": true
+   },
+   "expect": {
+    "k": "await_send",
+    "sub": null,
+    "text_key": "status.pill.not_sending.await_send",
+    "short_key": "status.pill.short.await_send",
+    "tone": "mute",
+    "dashed": false,
+    "action": null
+   }
+  },
+  {
+   "name": "7c await_send phase=holding",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok",
+    "phase": "holding"
+   },
+   "expect": {
+    "k": "await_send",
+    "sub": null,
+    "text_key": "status.pill.not_sending.await_send",
+    "short_key": "status.pill.short.await_send",
+    "tone": "mute",
+    "dashed": false,
+    "action": null
+   }
+  },
+  {
+   "name": "8 tr",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok",
+    "phase": "outputting",
+    "speakMode": "hold"
+   },
+   "expect": {
+    "k": "tr",
+    "sub": null,
+    "text_key": "status.pill.sending_tr",
+    "short_key": "status.pill.short.tr",
+    "tone": "tr",
+    "dashed": false,
+    "action": null
+   }
+  },
+  {
+   "name": "9 translating",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok",
+    "phase": "translating",
+    "speakMode": "hold"
+   },
+   "expect": {
+    "k": "translating",
+    "sub": null,
+    "text_key": "status.pill.not_sending.translating",
+    "short_key": "status.pill.short.translating",
+    "tone": "mute",
+    "dashed": false,
+    "action": null
+   }
+  },
+  {
+   "name": "10a wait/booting",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok",
+    "preparing": {
+     "done": 2,
+     "total": 5
+    }
+   },
+   "expect": {
+    "k": "wait",
+    "sub": "booting",
+    "text_key": "status.pill.preparing",
+    "short_key": "status.pill.short.wait",
+    "tone": "mute",
+    "dashed": false,
+    "action": null
+   }
+  },
+  {
+   "name": "10b wait/wake",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok",
+    "waking": true
+   },
+   "expect": {
+    "k": "wait",
+    "sub": "wake",
+    "text_key": "status.pill.resuming",
+    "short_key": "status.pill.short.wait",
+    "tone": "mute",
+    "dashed": false,
+    "action": null
+   }
+  },
+  {
+   "name": "11a standby 无声音",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok",
+    "passthrough": "on",
+    "voicedRecent": false
+   },
+   "expect": {
+    "k": "standby",
+    "sub": null,
+    "text_key": "status.pill.standby",
+    "short_key": "status.pill.short.standby",
+    "tone": "mute",
+    "dashed": true,
+    "action": null
+   }
+  },
+  {
+   "name": "11b standby 无 audio_levels 数据（缺项）",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok",
+    "passthrough": "on"
+   },
+   "expect": {
+    "k": "standby",
+    "sub": null,
+    "text_key": "status.pill.standby",
+    "short_key": "status.pill.short.standby",
+    "tone": "mute",
+    "dashed": true,
+    "action": null
+   }
+  },
+  {
+   "name": "12 orig",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok",
+    "voicedRecent": true,
+    "passthrough": "on"
+   },
+   "expect": {
+    "k": "orig",
+    "sub": null,
+    "text_key": "status.pill.sending_orig",
+    "short_key": "status.pill.short.orig",
+    "tone": "ok",
+    "dashed": false,
+    "action": null
+   }
+  },
+  {
+   "name": "缺判① 正在说话 phase=capturing 不单列行",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok",
+    "phase": "capturing",
+    "voicedRecent": true,
+    "passthrough": "on"
+   },
+   "expect": {
+    "k": "orig",
+    "sub": null,
+    "text_key": "status.pill.sending_orig",
+    "short_key": "status.pill.short.orig",
+    "tone": "ok",
+    "dashed": false,
+    "action": null
+   }
+  },
+  {
+   "name": "缺判①b phase=locked 无声 → 待命",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok",
+    "phase": "locked",
+    "passthrough": "on"
+   },
+   "expect": {
+    "k": "standby",
+    "sub": null,
+    "text_key": "status.pill.standby",
+    "short_key": "status.pill.short.standby",
+    "tone": "mute",
+    "dashed": true,
+    "action": null
+   }
+  },
+  {
+   "name": "缺判② 有声但总闸关 → 待命（绝不 orig）",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok",
+    "voicedRecent": true,
+    "passthrough": "off"
+   },
+   "expect": {
+    "k": "standby",
+    "sub": null,
+    "text_key": "status.pill.standby",
+    "short_key": "status.pill.short.standby",
+    "tone": "mute",
+    "dashed": true,
+    "action": null
+   }
+  },
+  {
+   "name": "缺判②b 有声但总闸未知 → 待命",
+   "inputs": {
+    "micReady": true,
+    "micPerm": "granted",
+    "driver": "ok",
+    "llm": "ok",
+    "voicedRecent": true,
+    "passthrough": "unknown"
+   },
+   "expect": {
+    "k": "standby",
+    "sub": null,
+    "text_key": "status.pill.standby",
+    "short_key": "status.pill.short.standby",
+    "tone": "mute",
+    "dashed": true,
+    "action": null
+   }
+  },
+  {
+   "name": "缺项最保守：全部缺省 → 没收到声音",
+   "inputs": {},
+   "expect": {
+    "k": "no_input",
+    "sub": null,
+    "text_key": "status.pill.not_sending.no_input",
+    "short_key": "status.pill.short.no_input",
+    "tone": "bad",
+    "dashed": false,
+    "action": "pick_mic"
+   }
+  },
+  {
+   "name": "缺项最保守：只有 micReady → 待命，不猜成正送出",
+   "inputs": {
+    "micReady": true
+   },
+   "expect": {
+    "k": "standby",
+    "sub": null,
+    "text_key": "status.pill.standby",
+    "short_key": "status.pill.short.standby",
+    "tone": "mute",
+    "dashed": true,
+    "action": null
+   }
+  }
+ ]
+}

@@ -1,0 +1,251 @@
+<script lang="ts">
+  // 快捷面板 · 说组（票 16 / 票 47 / 快捷面板 §4.3）：
+  // 发言方式是互斥三态分段控件，唯一真值是 `speak.mode`（off / hold / auto），与字幕窗底栏、设置页同一份值；
+  // 不再用「一直说」布尔掩盖 hold，也不允许两态同时成立。
+  import '../../styles/panel.css';
+  import { t } from '$lib/i18n';
+  import { rovingKeydown } from '$lib/a11y/roving';
+  import Group from '$lib/panel/Group.svelte';
+  import SchemePicker from '$lib/link/SchemePicker.svelte';
+  import type { CloudStatusDto } from '$lib/bindings';
+  import { modeOf, type LinkConfigView, type Provider, type Scheme } from '$lib/link/scheme';
+
+  export type SpeakMode = 'off' | 'hold' | 'auto';
+
+  let {
+    mode,
+    holdKeys = '',
+    toggleKeys = '',
+    vmicMissing,
+    onSetMode,
+    onInstall,
+    link = null,
+    linkConsent = { gemini: false, doubao: false },
+    cloudStatus = null,
+    onRetryCloudStatus = undefined,
+    config = null,
+    onSetLinkScheme,
+    onSetLinkProvider,
+    onSetLinkMode,
+    onConfirmLinkConsent,
+    onConfigureLink,
+    sessionRunning = false,
+    onOpenPhrases,
+    roomBlocked = false,
+  }: {
+    mode: SpeakMode;
+    /** 按住说话当前键位（只读提示）。 */
+    holdKeys?: string;
+    /** 一直说当前键位（只读提示）。 */
+    toggleKeys?: string;
+    /** 同传箱麦克风没装（`tray_state.banner.kind === "vmic"`）。 */
+    vmicMissing: boolean;
+    /** 切换发言方式（写 `speak.mode`）。 */
+    onSetMode: (mode: SpeakMode) => void;
+    /** 打开安装器（去安装）。 */
+    onInstall: () => void;
+    /** 双同传方案（票 05）：null = 不渲染方案控件。 */
+    link?: LinkConfigView | null;
+    linkConsent?: Record<Provider, boolean>;
+    cloudStatus?: CloudStatusDto | null;
+    /** 票 13：`cloud_status` unknown 时就地重试。 */
+    onRetryCloudStatus?: () => void;
+    /** 票 76：只读 `link.cloud.*` 模型名，内联「现在用」。 */
+    config?: Record<string, unknown> | null;
+    onSetLinkScheme?: (next: Scheme) => void;
+    onSetLinkProvider?: (next: Provider) => void;
+    onSetLinkMode?: (next: string) => void;
+    onConfirmLinkConsent?: (provider: Provider, scheme: Scheme | null) => void;
+    onConfigureLink?: () => void;
+    /** 会话进行中（票 10）：方案类控件（`link.*`）照常可切，写「切换在下一句生效」；只有 `perf.*` 仍需重开应用。 */
+    sessionRunning?: boolean;
+    /** 票 76：打开常用语列表（⌃⌥1–6 与托盘子菜单不变）。 */
+    onOpenPhrases?: () => void;
+    /** 同室收音（ADR-0023 / 票 A4）：听源 room/both 时三态整组不可用，只留只读事实与出路。 */
+    roomBlocked?: boolean;
+  } = $props();
+
+  const MODES = [
+    { id: 'off', label: 'panel.speak.mode_off' },
+    { id: 'hold', label: 'panel.speak.mode_hold' },
+    { id: 'auto', label: 'panel.speak.mode_auto' },
+  ] as const;
+
+  // 票 10：三态是互斥 radiogroup，←/→ 循环、Home/End 到首尾；只有选中项在 Tab 序列里。
+  function onModeKeydown(e: KeyboardEvent): void {
+    rovingKeydown(e, 'horizontal', (i) => {
+      const next = MODES[i];
+      if (next) onSetMode(next.id);
+    });
+  }
+</script>
+
+<Group id="speak" title={t('panel.speak.title')}>
+  <div class="controls" class:muted={roomBlocked} inert={roomBlocked}>
+    <div
+      class="modes"
+      data-testid="panel-speak-mode"
+      role="radiogroup"
+      aria-label={t('panel.speak.title')}
+      tabindex="-1"
+      onkeydown={onModeKeydown}
+    >
+      {#each MODES as item (item.id)}
+        <button
+          type="button"
+          class="mode"
+          class:on={mode === item.id}
+          role="radio"
+          aria-checked={mode === item.id}
+          tabindex={mode === item.id ? 0 : -1}
+          disabled={roomBlocked}
+          data-testid={`panel-speak-${item.id}`}
+          onclick={() => onSetMode(item.id)}
+          >{t(item.label)}</button
+        >
+      {/each}
+    </div>
+    {#if link}
+      <SchemePicker
+        direction="speak"
+        scheme={link.speakScheme}
+        provider={link.provider}
+        mode={modeOf(link)}
+        consented={linkConsent}
+        anyCloudActive={link.listenScheme === 'cloud' || link.speakScheme === 'cloud'}
+        status={cloudStatus}
+        {config}
+        onScheme={(next) => {
+          // 面板 compact 只有本地 / 云端二选一，不会产生 text；出现也只当本地处理。
+          if (next !== 'text') onSetLinkScheme?.(next);
+        }}
+        onProvider={(next) => onSetLinkProvider?.(next)}
+        onMode={(next) => onSetLinkMode?.(next)}
+        onConfirm={(provider, scheme) => onConfirmLinkConsent?.(provider, scheme)}
+        onConfigure={() => onConfigureLink?.()}
+        onRetryStatus={onRetryCloudStatus}
+        {sessionRunning}
+        compact
+      />
+    {/if}
+    <div class="row">
+      <span class="tail">
+        {#if mode === 'hold' && holdKeys}
+          <kbd class="key">{holdKeys}</kbd>
+        {:else if mode === 'auto' && toggleKeys}
+          <kbd class="key">{toggleKeys}</kbd>
+        {/if}
+      </span>
+    </div>
+
+    {#if vmicMissing && mode === 'auto'}
+      <div class="guide" data-testid="panel-speak-guide-install">
+        <p class="hint">{t('panel.speak.install_step')}</p>
+        <button type="button" class="link panel-link" data-testid="panel-speak-install" onclick={onInstall}>
+          {t('panel.speak.install_action')}
+        </button>
+      </div>
+    {/if}
+  </div>
+
+  {#if roomBlocked}
+    <!-- 同室收音（ADR-0023）：只读事实 + 出路，不写命令式；热键按下由后端给同一句 toast。 -->
+    <p class="room-note" data-testid="panel-speak-room-blocked">
+      <span>{t('listen.source.speak_blocked')}</span>
+      <span class="room-outlet">{t('listen.source.speak_blocked_outlet')}</span>
+    </p>
+  {/if}
+
+  {#if onOpenPhrases}
+    <button type="button" class="link phrases panel-link" data-testid="panel-speak-phrases" onclick={onOpenPhrases}>
+      {t('panel.phrases')}
+    </button>
+  {/if}
+</Group>
+
+<style>
+  .controls.muted {
+    opacity: 0.38;
+    pointer-events: none;
+  }
+  .room-note {
+    margin: 6px 0 0;
+    color: var(--ink-2);
+    font-size: var(--fs-small);
+  }
+  .room-outlet {
+    margin-left: 8px;
+    color: var(--ink-3);
+  }
+  /* A · Console：轨道是凹陷的 canvas 槽，选中项浮到 raised；反转原来的「选中更暗」。 */
+  .modes {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--canvas);
+  }
+  .mode {
+    flex: 1 1 0;
+    /* 票 15：发言方式三态是面板可点行，命中高度 ≥ 令牌 §四 28。 */
+    min-height: 28px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--fs-small);
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color var(--dur) var(--ease),
+      color var(--dur) var(--ease),
+      box-shadow var(--dur) var(--ease);
+  }
+  .mode:hover {
+    color: var(--ink);
+  }
+  .mode:active {
+    background: var(--surface-2);
+  }
+  .mode.on {
+    background: var(--surface-2);
+    color: var(--ink);
+    box-shadow: var(--shadow-card);
+  }
+  .mode:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    min-height: 20px;
+  }
+  .tail {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .key {
+    padding: 1px 5px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    color: var(--ink-2);
+    font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+    font-size: var(--fs-small);
+  }
+  .hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--fs-small);
+  }
+  /* 命中区与皮肤在 styles/panel.css 的 .panel-link（票 18）；这里只留本组布局差异。 */
+  .link {
+    align-self: flex-start;
+  }
+</style>

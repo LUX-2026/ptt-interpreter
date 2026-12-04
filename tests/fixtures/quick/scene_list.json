@@ -1,0 +1,41 @@
+{
+  "builtin": [
+    {
+      "id": "builtin.subtitle_only",
+      "name": "只看字幕",
+      "builtin": true,
+      "values": { "listen": { "enabled": true, "output": "subtitle" }, "speak": { "trigger": "off" } }
+    },
+    {
+      "id": "builtin.fast",
+      "name": "快速发言",
+      "builtin": true,
+      "values": {
+        "listen": { "enabled": true, "output": "subtitle" },
+        "speak": { "trigger": "hold", "confirm": false, "output": "voice" }
+      }
+    }
+  ],
+  "user": [
+    {
+      "id": "s18c2a7f0e41",
+      "name": "线上大会",
+      "builtin": false,
+      "pinned": true,
+      "hotkey": "Ctrl+Alt+Digit1",
+      "values": {
+        "lang": { "peer": "en", "mine": "zh" },
+        "subtitle": { "font_size": 24, "show": "trans" },
+        "llm": { "tasks": { "translate": { "fallback": null } } }
+      }
+    },
+    {
+      "id": "s18c2a7f1b02",
+      "name": "面对面访谈",
+      "builtin": false,
+      "pinned": false,
+      "values": {}
+    }
+  ],
+  "state": { "current_id": "s18c2a7f0e41", "dirty": true }
+}
