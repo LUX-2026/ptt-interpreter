@@ -1,8 +1,6 @@
 {
   "schema": 1,
   "allowed_roots": [
-    ".harness/",
-    ".scratch/",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
     "docs/",
@@ -197,12 +195,9 @@
     "changelog": "CHANGELOG.md",
     "design": "docs/design/",
     "archive": null,
-    "scratch": ".scratch/"
+    "scratch": null
   },
-  "install_paths": {
-    "harness-dir": ".harness/",
-    "personal-dir": ".harness/personal/"
-  },
+  "install_paths": {},
   "policy": {
     "max_documents": 30,
     "max_total_lines": 3200,
@@ -240,7 +235,6 @@
     ],
     "install_path_keys": ["harness-dir", "personal-dir"],
     "process_path_prefixes": [
-      ".scratch/",
       "docs/agents/",
       "docs/product/",
       "docs/adr/",

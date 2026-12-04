@@ -5,9 +5,9 @@
 ## 规则
 
 - 源文件（`harness/core/**`、`harness/packs/**`、`harness/doc-templates/**`、`harness/entry/**`、`harness/capabilities.json`、`harness/adapters.json`）只写占位符 `{role:角色名}`；安装到目标仓时才渲染成实际路径。角色未启用渲染成「（本仓未启用：角色名）」，不留默认路径。
-- 优先级：命令行 `--role` / `--path` > `docs/manifest.json` 的 `agent_roles` / `install_paths` > 已有 `.harness/paths.json` > 仓库已有结构 > 基于 `doc-roles.json` 的提议。提议只有显式 `--accept-proposals`（或 `quickstart --yes`）才接受；永远不回落到默认路径。
-- 有 `docs/manifest.json` 时角色落点只能来自清单或命令行：清单里 `null` 或未列出的角色一律不启用，plan 不为它们新建文档；清单可给 `allowed_roots`，所有落点必须在允许根内。
-- `.harness/paths.json` 是路径记录（schema 1）：`roles`、`symbols`（第三方产物符号键）、`source`（cli/manifest/existing/proposal/config）、`kind`、`manifest`、`allowed_roots`、`policy_roots`。只收仓库相对路径，拒绝绝对路径、`~`、盘符和 `..`。
+- 优先级：命令行 `--role` / `--path` > 已有记录里 `source=cli` 且落点在本机私有目录（以 `.` 开头的顶层目录或安装目录内） > `docs/manifest.json` 的 `agent_roles` / `install_paths` > 其他已有记录 > 仓库已有结构 > 基于 `doc-roles.json` 的提议。已入库的角色以清单为准，本机记录不能覆盖；提议只有显式 `--accept-proposals`（或 `quickstart --yes`）才接受；永远不回落到默认路径。
+- 有 `docs/manifest.json` 时角色落点只能来自清单或命令行：清单里 `null` 或未列出的角色一律不启用，plan 不为它们新建文档；清单可给 `allowed_roots`，所有落点必须在允许根内。本机私有目录（`.personal/` 等以 `.` 开头）不受允许根约束，但 `.git/`、`.github/`、`.claude/` 等工具目录一律拒绝。
+- `.harness/paths.json` 是路径记录（schema 1）：`roles`、`symbols`（第三方产物符号键）、`source`（cli/manifest/local/existing/proposal/config）、`kind`、`manifest`、`allowed_roots`、`policy_roots`。只收仓库相对路径，拒绝绝对路径、`~`、盘符和 `..`。
 - `plan` 必须先读到 paths.json；缺失或仍有未接受提议时报错，并打印可直接运行的 `resolve` 命令。`apply` 第一步写 paths.json，之后只允许写已记录的角色/符号键路径、`.harness/`、清单允许的 `spec/` 与 `.scratch/`、工具适配器；计划里的 paths 与仓内记录漂移时拒绝执行。
 - 第三方产物的初始化按符号键（如 `issue-tracker`）查 paths.json：未解析时 `caps` 标「未定」并给出 `resolve --path` 命令，不推荐安装该来源；来源只支持固定路径且不在本仓文档政策内时标「不兼容本仓文档政策」。
 - `caps --snapshot` 记录装前文件清单与哈希；`caps --policy-diff` 只读对比，列出新增/修改/删除并标出政策外项（扫描包含 `.claude/` 与 `.scratch/`），有政策外新增/修改时退出 1。

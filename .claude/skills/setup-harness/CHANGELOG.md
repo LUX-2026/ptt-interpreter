@@ -10,6 +10,10 @@
 - `--role` 显式指定的落点（如 `.personal/scratch/`）在 local 模式下不再被重映射；以 `.` 开头的顶层目录（`.personal/` 等）不受文档政策 `allowed_roots` 约束；个人规则目录已存在但缺 `README.md` 时补写入口。
 - 升级已安装的仓时，标记块内容变化会走正常的安装件更新与本地改动保护，不会覆盖手改。
 - 幂等修正：新建的 `*.local.md` 自带指向段（重复 plan 不再重复追加）；`quickstart` 首次落盘的 `paths.json` 直接应用 local 模式的角色重映射（不再在下一次 plan 里被改写到 `<安装目录>/local/`）。
+- 本地安装的正确性修复：安装后的引擎按脚本自身位置识别仓根与安装目录（从仓外目录调用、自定义目录都作用于本仓）；`--harness-dir` 只接受仓内相对路径，拒绝 `..`、绝对路径、`.git/`/`.github/`/`.claude/` 与 shell 元字符，apply 会再校验一次；规则正文、README、模板与检查项里的命令全部改写成实际目录，且 `vendor/.harness` 这类目录名不会叠加前缀。
+- 本机入口的生命周期修正：重复 plan 会保留 `lock.local_md` 记录；卸载与 local→repo 切换都会移除 `HARNESS:LOCAL` 段并删掉新建且未改过的文件；用户手动删掉的入口不再被强行补回；单边标记、重复段与 CRLF 文件按同一规则处理。
+- 优先级修正：`source=cli` 的旧记录只在本机私有落点（`.` 开头的顶层目录或安装目录内）优先于 `docs/manifest.json`，会入库的角色仍以清单为准；`.git/` 等工具目录不能作为文档落点。
+- `quickstart` 保留显式 `--entry`，向 `plan` 传递 `--harness-dir`，plan 失败时撤销本次预写的 `paths.json`；插件钩子支持 `HARNESS_DIR` 与 `.personal/harness`。
 
 ## v2.7.0（2026-12-04）
 

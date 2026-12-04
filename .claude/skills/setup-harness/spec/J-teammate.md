@@ -15,4 +15,4 @@
 
 ## 未决
 
-1. `.harness/` 是否必须提交：没有定论，安装方式给了两个答案。仓库模式（`--entry repo`，默认）提交 `.harness/` 与 AGENTS.md 标记块，队友 clone 即得，代价是升级产生 diff；本地模式（`--entry local`）只写 `.harness/ENTRY.md`，不改任何跟踪文件，代价是队友各自安装。公共/开源仓、非 owner 的共享者倾向本地模式；`.harness/` 已被 gitignore 时新装默认 local。
+1. `.harness/` 是否必须提交：默认**不提交**。新装一律 local（`--entry local` 是默认，入口只写 `<安装目录>/ENTRY.md`，仓根只新建或追加 `AGENTS.local.md` / `CLAUDE.local.md`，两者都不入库），代价是队友各自安装。仓库模式（`--entry repo`）仍可显式选：提交 `.harness/` 与 AGENTS.md 标记块，队友 clone 即得，代价是升级产生 diff、CI 能直接跑 `gate`。团队仓要共享规则时选 repo；公共/开源仓、非 owner 的共享者、私人内容不上仓库时选 local。
