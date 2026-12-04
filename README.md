@@ -109,9 +109,34 @@ bash scripts/make-signing-cert.sh        # 默认只预览
 bash scripts/make-signing-cert.sh --apply  # 写入登录钥匙串（需你本人操作）
 ```
 
-应用为自签名、未做 Apple 公证，首次打开需在「系统设置 → 隐私与安全性」点「仍要打开」，或右键应用选择「打开」。换机器或换证书后，麦克风与系统音频授权需要重新授予。
+应用为本地签名、未做 Apple 公证，首次打开需要手动放行，详见下文[「首次启动（Gatekeeper）」](#首次启动gatekeeper)。换机器或换证书后，麦克风与系统音频授权需要重新授予。
 
 需要一条命令完成「门禁 → 构建 → 产物校验 → 发布清单/SBOM」时使用 `bash scripts/release.sh`；它会额外要求同提交的 e2e L1/L2 报告，完整发布流程见 CONTRIBUTING。
+
+## 首次启动（Gatekeeper）
+
+应用是本地签名（ad-hoc 或自签证书）、未做 Apple 公证：没有 Apple Developer ID，不购买开发者证书，也不上架分发，原因见 [docs/constraints.md](docs/constraints.md) 的 C7 与 [docs/pitfalls.md](docs/pitfalls.md) 第 10 条。因此从 DMG 安装后第一次打开会被 Gatekeeper 拦下，提示应用「无法打开」或「已损坏」。
+
+任选一种方式放行：
+
+1. 双击后前往「系统设置 → 隐私与安全性」，在页面底部点「仍要打开」，再用 Touch ID 或密码确认。
+2. 在「访达」中按住 Control 点按（或右键）应用图标，选「打开」，在弹窗里再点一次「打开」。
+3. 终端用户可清除隔离属性后直接打开：
+
+   ```bash
+   xattr -d com.apple.quarantine "/Applications/同传箱.app"
+   open "/Applications/同传箱.app"
+   ```
+
+每次重新下载 DMG 覆盖安装（升级）后，新包都会重新带上隔离属性，需要再做一次上面的放行；系统不会沿用上一次的选择。
+
+可检查签名状态：
+
+```bash
+codesign -dv --verbose=4 "/Applications/同传箱.app"
+```
+
+输出里的 `Signature=adhoc`（或本机自签证书名）与 `TeamIdentifier=not set` 说明这是本地签名；`Identifier=com.local.tongchuanxiang` 应与应用一致。放行后仍需在「系统设置 → 隐私与安全性」授予麦克风与「屏幕与系统音频录制」权限，否则旁听与发言链路无法工作。
 
 ## 界面截图
 
