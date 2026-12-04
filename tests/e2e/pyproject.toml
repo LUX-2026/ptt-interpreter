@@ -19,7 +19,7 @@ dependencies = [
 # L3 真实设备：sounddevice 需要系统 PortAudio（wheel 自带）；pyobjc-Quartz 只在 --real-input（CGEvent）时用。
 device = [
   "sounddevice>=0.5,<0.6",                 # MIT，向指定设备播放/录制
-  "pyobjc-framework-Quartz>=10,<13; sys_platform == 'darwin'",  # MIT，CGEvent / 窗口/空闲时间查询
+  "pyobjc-framework-Quartz>=10,<14; sys_platform == 'darwin'",  # MIT，CGEvent / 窗口/空闲时间查询
   "pyobjc-framework-AVFoundation>=10,<13; sys_platform == 'darwin'",  # MIT，读麦克风授权状态（doctor 只读）
 ]
 # 本地离线转写（与 scripts/py/transcribe_ref.py 同模型）；L1 不需要。
