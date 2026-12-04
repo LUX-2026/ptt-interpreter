@@ -1702,10 +1702,13 @@ async fn e2e_wiring_cloud_panic_stop_without_speak_runtime_resumes_listen_voice(
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     let before = r.hp_writer.samples.load(Ordering::SeqCst);
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert_eq!(
-        r.hp_writer.samples.load(Ordering::SeqCst),
-        before,
-        "全停后云译音应停写"
+    // issue #34：不比较某个墙钟时刻的精确样本数（在飞的一块可能因调度晚到），只要求全停后的
+    // 尾音泄漏不超过 150 ms 的音频时长——真的没停会随等待时间线性增长并超限。
+    let after = r.hp_writer.samples.load(Ordering::SeqCst);
+    assert!(
+        after <= before + CollectWriter::TAIL_LEAK_SAMPLES,
+        "全停后云译音应停写（150 ms 内）：基线 {before}，当前 {after}，多写 {} ms",
+        (after.saturating_sub(before)) / 24
     );
     feed.push(line(
         json!({"serverContent": {"inputTranscription": {"text": "Second"}}}),
@@ -3846,7 +3849,12 @@ async fn e2e_wiring_cloud_ptt_pauses_and_resumes_listen_voice() {
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     let paused_at = samples();
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-    assert_eq!(samples(), paused_at, "云端按住期间旁听译音不得继续写入耳机");
+    // issue #34：按住后只允许 ≤150 ms 的尾音泄漏（在飞的一块可能晚到）；持续的写入会超限。
+    assert!(
+        samples() <= paused_at + CollectWriter::TAIL_LEAK_SAMPLES,
+        "云端按住期间旁听译音不得继续写入耳机（多写 {} ms）",
+        samples().saturating_sub(paused_at) / 24
+    );
 
     // 2) 松手（无确认句）→ 恢复：新到达的译音重新出声。
     //    生产尾音宽限 250ms：采集真正停下之前译音仍按让路丢弃，等它过去再喂下一句。
@@ -3882,7 +3890,11 @@ async fn e2e_wiring_cloud_ptt_pauses_and_resumes_listen_voice() {
     ));
     speak_feed.push(line(json!({"serverContent": {"turnComplete": true}})));
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert_eq!(samples(), held_at, "按住期间旁听译音必须保持让路");
+    assert!(
+        samples() <= held_at + CollectWriter::TAIL_LEAK_SAMPLES,
+        "按住期间旁听译音必须保持让路（多写 {} ms）",
+        samples().saturating_sub(held_at) / 24
+    );
 
     // 松手 → 确认面板；等待期间继续让路。
     assert!(r.mock.hotkey.release(HK_HOLD, 0));
@@ -3903,7 +3915,11 @@ async fn e2e_wiring_cloud_ptt_pauses_and_resumes_listen_voice() {
     listen_feed.push(audio_step(&vec![1_000_i16; 24_000]));
     listen_feed.push(line(json!({"serverContent": {"turnComplete": true}})));
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-    assert_eq!(samples(), held_at, "确认面板等待期间旁听译音必须保持让路");
+    assert!(
+        samples() <= held_at + CollectWriter::TAIL_LEAK_SAMPLES,
+        "确认面板等待期间旁听译音必须保持让路（多写 {} ms）",
+        samples().saturating_sub(held_at) / 24
+    );
 
     // 放弃确认 → 恢复：新到达的译音重新出声。
     let rt = r.root.speak.as_ref().expect("发言运行时");

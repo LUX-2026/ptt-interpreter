@@ -38,20 +38,10 @@ async fn both_legs_hearing_the_same_sentence_show_it_once() {
     // 同一句话先由系统腿听到、再由房间腿听到：房间副本必须静默摘除（不翻译、不定稿、不落库）。
     let rig = both_rig(Some("uid-both"), &["Same sentence.", "Same sentence."]);
     rig.state.session_start().expect("session_start");
+    // 等 actor 侧房间腿真正 Running（不是只等设备层），避免迟到的云端接管把房间麦停掉。
     assert!(
-        wait_until(5, || rig.caps.capture.is_active()
-            && rig.caps.room_mic.is_active())
-        .await,
-        "both 两条腿都应启动"
-    );
-    // N-1293：房间腿就绪后 `tray_state.room_leg` 必须是 active（听源行据此撤销降级）。
-    assert!(
-        wait_until(5, || matches!(
-            rig.sink.room_legs().last(),
-            Some(Some(s)) if s.state == crate::quick::RoomLegState::Active
-        ))
-        .await,
-        "房间腿就绪后应为 active；实际 {:?}",
+        rig.wait_room_ready().await,
+        "both 两条腿都应启动，房间腿应为 active；实际 {:?}",
         rig.sink.room_legs()
     );
     let audio = tone_stream(1, 1000, 1200);
@@ -95,10 +85,9 @@ async fn late_system_line_is_suppressed_after_the_room_line_was_shown() {
     let rig = both_rig(Some("uid-both"), &["Same sentence.", "Same sentence."]);
     rig.state.session_start().expect("session_start");
     assert!(
-        wait_until(5, || rig.caps.capture.is_active()
-            && rig.caps.room_mic.is_active())
-        .await,
-        "both 两条腿都应启动"
+        rig.wait_room_ready().await,
+        "both 两条腿都应启动，房间腿应为 active；实际 {:?}",
+        rig.sink.room_legs()
     );
     let audio = tone_stream(1, 1000, 1200);
     rig.play_room(&audio).await;
@@ -154,10 +143,9 @@ async fn late_system_line_replaces_a_room_line_not_yet_shown() {
     });
     rig.state.session_start().expect("session_start");
     assert!(
-        wait_until(5, || rig.caps.capture.is_active()
-            && rig.caps.room_mic.is_active())
-        .await,
-        "both 两条腿都应启动"
+        rig.wait_room_ready().await,
+        "both 两条腿都应启动，房间腿应为 active；实际 {:?}",
+        rig.sink.room_legs()
     );
     let audio = tone_stream(1, 1000, 1200);
     rig.play_room(&audio).await;
@@ -249,19 +237,8 @@ async fn both_room_noise_under_the_adaptive_gate_never_reaches_asr() {
     });
     rig.state.session_start().expect("session_start");
     assert!(
-        wait_until(5, || rig.caps.capture.is_active()
-            && rig.caps.room_mic.is_active())
-        .await,
-        "both 两条腿都应启动"
-    );
-    // N-1293：房间腿就绪后 `tray_state.room_leg` 必须是 active（听源行据此撤销降级）。
-    assert!(
-        wait_until(5, || matches!(
-            rig.sink.room_legs().last(),
-            Some(Some(s)) if s.state == crate::quick::RoomLegState::Active
-        ))
-        .await,
-        "房间腿就绪后应为 active；实际 {:?}",
+        rig.wait_room_ready().await,
+        "both 两条腿都应启动，房间腿应为 active；实际 {:?}",
         rig.sink.room_legs()
     );
     // 5s 稳态底噪（RMS 0.003）：自适应门限（热身 0.004 → 2×0.003=0.006）把它整段置零。
@@ -404,10 +381,9 @@ async fn both_cloud_engaged_blocks_running_room_leg_frames_and_resumes_on_local(
     rig.cloud.bind(cloud.clone());
     rig.state.session_start().expect("session_start");
     assert!(
-        wait_until(5, || rig.caps.capture.is_active()
-            && rig.caps.room_mic.is_active())
-        .await,
-        "本地 both 启动应打开双采集"
+        rig.wait_room_ready().await,
+        "本地 both 启动应打开双采集且房间腿就绪；实际 {:?}",
+        rig.sink.room_legs()
     );
 
     // 云端接管期间推房间帧：不得识别、不得出本地字幕、不得落库。

@@ -50,6 +50,9 @@ pub struct CollectWriter {
     pub dead: AtomicBool,
     recording: AtomicBool,
     chunks: Mutex<Vec<(std::time::Instant, Vec<i16>)>>,
+    /// 生产者送入的每一块：（送入时刻，名义时长 ms）。与 `chunks`（写入端）配对计算写入滞后。
+    /// 只记被采集端真正收下的块；送帧线程自身的调度抖动会同时推后送入与写入，做差时抵消。
+    pushes: Mutex<Vec<(std::time::Instant, u64)>>,
     /// 空闲底噪（G52，−80 dBFS ≈ ±5）写入的样本数：不计入 `samples`/录音（那些只统计真实声音）。
     pub floor_samples: AtomicUsize,
     /// 写端统计注入（G53）：模拟设备渲染回调（每次读 `stats` 推进 5 次；`stalled` 置位则回调不再推进、`cb_age_ms` 报 900）。
@@ -61,7 +64,13 @@ pub struct CollectWriter {
 impl CollectWriter {
     pub fn start_recording(&self) {
         self.chunks.lock().unwrap().clear();
+        self.pushes.lock().unwrap().clear();
         self.recording.store(true, Ordering::SeqCst);
+    }
+
+    /// 记下生产者送入一块音频的时刻与名义时长（由送帧线程在 `push_frame` 被收下后调用）。
+    pub fn note_push(&self, at: std::time::Instant, dur_ms: u64) {
+        self.pushes.lock().unwrap().push((at, dur_ms));
     }
 
     /// 期望区间内“到达写入端的数据时长 / 区间总时长”（只看写没写，不看内容）。
@@ -132,6 +141,11 @@ impl CollectWriter {
     /// 这是“人耳听得出托音”的门槛。两者是不同问题：前者决定怎么画时间线，后者决定要不要判红。
     pub const STALL_GAP_MS: u64 = 150;
 
+    /// 暂停/全停后允许继续写出的最大尾音（24k 单声道采样数），即 [`Self::STALL_GAP_MS`]。
+    /// 用“音频时长上限”而不是“某个墙钟时刻的精确样本数”比较：在飞的一块可能因调度晚到，
+    /// 但只要总泄漏不超过 150 ms 就仍属正常收尾；真的没停会随等待时间线性增长并超限。
+    pub const TAIL_LEAK_SAMPLES: usize = Self::STALL_GAP_MS as usize * 24;
+
     /// A-02/E-19：统计写端**全部**空档，不设上限（与 [`Self::sub_block_gaps`] 相反，后者只看 <100ms 的抖动）。
     /// 返回（达到/超过 [`Self::STALL_GAP_MS`] 的断流次数，最长空档 ms）。150ms、2s 的托音都必须被它数出来。
     pub fn write_stalls(&self, t0: std::time::Instant) -> (usize, u64) {
@@ -177,7 +191,77 @@ impl CollectWriter {
         (count, worst)
     }
 
-    /// 测试专用：在指定时刻放一块 24k s16 数据，用来构造确定性的“连续/断流”样本检验检测口径本身。
+    /// issue #34：按**生产者送入时刻**衡量写端滞后，而不是拿“写入时长”去比“墙钟时间”。
+    ///
+    /// 对每个期望连续有声区间，按时间顺序走一遍“送入 / 写入”事件：
+    /// - `per_block`：某块音频被完整写入的时刻 − 该块被送入的时刻，取最大值；
+    /// - `cumulative`：任一时刻“已送入但还没写出”的音频时长（积压），取最大值。
+    ///
+    /// 送帧线程被调度晚一次会同时推后送入与写入，两个量都不受影响；写端真的卡住
+    /// （送入在继续、写入停了）时积压会直线上升。返回（per_block_ms，cumulative_ms）。
+    pub fn write_lags(&self, t0: std::time::Instant, spans: &[(u64, u64)]) -> (u64, u64) {
+        let pushes = self.pushes.lock().unwrap().clone();
+        let chunks = self.chunks.lock().unwrap().clone();
+        let (mut max_lag, mut max_backlog) = (0u64, 0u64);
+        for &(a, b) in spans {
+            // (本地毫秒, 是否写入, 时长 ms, 绝对时刻)；同一毫秒先处理写入。
+            let mut events: Vec<(u64, bool, u64, std::time::Instant)> = Vec::new();
+            for (at, dur) in &pushes {
+                let ms = at.saturating_duration_since(t0).as_millis() as u64;
+                if ms >= a && ms < b {
+                    events.push((ms, false, *dur, *at));
+                }
+            }
+            for (at, pcm) in &chunks {
+                let ms = at.saturating_duration_since(t0).as_millis() as u64;
+                if ms >= a && ms < b {
+                    events.push((ms, true, pcm.len() as u64 / 24, *at));
+                }
+            }
+            events.sort_by_key(|(ms, is_write, _, _)| (*ms, *is_write));
+            let mut written = 0u64;
+            let mut pushed = 0u64;
+            // 尚未写完的送入块：（该块结束时的累计音频位置 ms，送入时刻）。
+            let mut pending: std::collections::VecDeque<(u64, std::time::Instant)> =
+                std::collections::VecDeque::new();
+            for (_, is_write, dur, at) in events {
+                if is_write {
+                    written += dur;
+                    while let Some(&(end, pushed_at)) = pending.front() {
+                        if end > written {
+                            break;
+                        }
+                        pending.pop_front();
+                        let lag = at.saturating_duration_since(pushed_at).as_millis() as u64;
+                        max_lag = max_lag.max(lag);
+                    }
+                } else {
+                    pushed += dur;
+                    pending.push_back((pushed, at));
+                }
+                max_backlog = max_backlog.max(pushed.saturating_sub(written));
+            }
+        }
+        (max_lag, max_backlog)
+    }
+
+    /// 只按**音频位置**拼接写入端收到的真实声音（忽略块到达的墙钟间隔），且只取 `spans`
+    /// （期望原声连续有声的区间）内的块。
+    ///
+    /// 闭环连续性分析要看“有没有丢/断”，而不是“送帧线程这次晚没晚”；把块按内容首尾相接，
+    /// 生产者调度抖动就不会被误判成静音缺口。翻译/键入等设计内暂停不在区间内，拼接时也不会
+    /// 混进它们写入的静音。真正的写端卡顿由 [`Self::write_lags`] 判红。
+    pub fn audio_timeline(&self, t0: std::time::Instant, spans: &[(u64, u64)]) -> Vec<f32> {
+        let chunks = self.chunks.lock().unwrap();
+        let mut out = Vec::new();
+        for (at, pcm) in chunks.iter() {
+            let ms = at.saturating_duration_since(t0).as_millis() as u64;
+            if spans.iter().any(|(a, b)| ms >= *a && ms < *b) {
+                out.extend(pcm.iter().map(|s| f32::from(*s) / f32::from(i16::MAX)));
+            }
+        }
+        out
+    }
     pub fn record_chunk_at(&self, at: std::time::Instant, pcm: Vec<i16>) {
         self.chunks.lock().unwrap().push((at, pcm));
     }
