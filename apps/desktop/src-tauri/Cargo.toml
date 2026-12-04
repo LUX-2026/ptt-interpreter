@@ -74,7 +74,7 @@ fastrand = "2"
 # 同网络看字幕的访问令牌（票 08，ADR-0022）：操作系统随机源，≥256 bit，只进内存。
 # C16：rust-lang/getrandom，MIT OR Apache-2.0，Rust 标准库系事实标准；已在 Cargo.lock（tauri 等的传递依赖 0.2.17），版本不变。
 # 不用 fastrand（非密码学安全，无法保证 ≥128 bit 熵）；标准库没有 CSPRNG。
-getrandom = "0.2"
+getrandom = "0.4"
 # 遗留孤儿进程的查询/终止（名称+启动时间；跨平台，无需 cfg）与模型目录剩余磁盘。
 # C16：GuillaumeGomez/sysinfo，MIT，极活跃，下载量极大（W1 联网加入）。
 sysinfo = { version = "0.37", default-features = false, features = ["system", "disk", "network"] }
