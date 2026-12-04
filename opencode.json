@@ -11,10 +11,21 @@
       "models": {}
     }
   },
+  "mcp": {
+    "codegraph": {
+      "type": "local",
+      "command": ["codegraph", "serve", "--mcp", "--no-telemetry"],
+      "timeout": 60000,
+      "enabled": true
+    }
+  },
   "agent": {
     "triage": {
       "mode": "primary",
       "description": "只读分诊：读代码、定位问题、产出结论，不改文件",
+      "tools": {
+        "codegraph_*": true
+      },
       "permission": {
         "edit": "deny",
         "webfetch": "deny",
