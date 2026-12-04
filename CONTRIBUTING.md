@@ -287,7 +287,7 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 6. 如使用 AI 工具辅助，请在 PR 描述中声明所用工具、AI 参与的部分以及你如何验证结果。
 7. 维护者可能会 squash 合并；合并后删除主题分支。
 
-提交即表示你同意按 [Apache-2.0](LICENSE) 分发你的贡献（inbound = outbound）。参与本项目即表示同意遵守 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+提交即表示你同意按 [PolyForm Noncommercial 1.0.0](LICENSE) 分发你的贡献（inbound = outbound），并同意版权人可另行授予商业许可。参与本项目即表示同意遵守 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 
 新增依赖前请说明用途、许可与维护状态，并确认在 `deny.toml` 允许的许可范围内。
 

@@ -115,7 +115,9 @@ bash scripts/make-signing-cert.sh --apply  # 写入登录钥匙串（需你本�
 
 ## 界面截图
 
-> 截图将在发布前统一补充。为避免泄露会议内容与个人信息，仓库暂不放置未经审核的截图。
+![字幕窗运行中（演示数据）](docs/images/subtitles.png)
+
+字幕窗在听链路运行时的样子：对方的话实时翻译成字幕，自己说的话翻译后发出。截图用合成演示数据渲染，不含真实会议内容。
 
 ## 排查问题
 
@@ -141,4 +143,4 @@ bash scripts/doctor.sh
 
 ## 许可证
 
-[Apache-2.0](LICENSE)。第三方组件、模型与音频的许可见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) 与 [NOTICE](NOTICE)。
+[PolyForm Noncommercial 1.0.0](LICENSE)：源码公开，仅限非商业使用；商业使用需另行取得版权人许可。第三方组件、模型与音频的许可见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) 与 [NOTICE](NOTICE)。

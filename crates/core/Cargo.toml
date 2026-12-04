@@ -3,6 +3,7 @@ name = "ptt-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 rust-version.workspace = true
 description = "业务内核：状态机、会话编排、上下文、热词、配置、事件总线。只依赖 trait，不依赖具体平台与模型实现。"
 

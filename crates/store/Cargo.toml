@@ -3,6 +3,7 @@ name = "ptt-store"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 rust-version.workspace = true
 description = "会话库（rusqlite）、配置读写与迁移。"
 

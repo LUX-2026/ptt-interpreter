@@ -3,6 +3,7 @@ name = "ptt-langid"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 rust-version.workspace = true
 description = "逐句语种判定（lingua-rs，限定 zh/en）。"
 

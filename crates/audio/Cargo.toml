@@ -3,6 +3,7 @@ name = "ptt-audio"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 rust-version.workspace = true
 description = "音频算法：重采样、环形缓冲、抖动缓冲、降噪、冷却防回灌（纯算法，无设备 IO）。"
 

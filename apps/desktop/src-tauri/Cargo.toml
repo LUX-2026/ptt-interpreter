@@ -3,6 +3,7 @@ name = "ptt-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 rust-version.workspace = true
 description = "Tauri 入口（薄层）：命令/事件注册（tauri-specta）、窗口管理、平台工厂；业务逻辑不在此处"
 build = "build.rs"

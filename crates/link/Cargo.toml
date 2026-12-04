@@ -3,6 +3,7 @@ name = "ptt-link"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 rust-version.workspace = true
 description = "云端同传客户端（ADR-0020）：Gemini Live 双模式协议、ADC/API Key 认证、转写装配、重连与限流。不依赖平台 API。"
 

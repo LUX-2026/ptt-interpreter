@@ -3,6 +3,7 @@ name = "ptt-capability"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 rust-version.workspace = true
 description = "硬件检测、首启自测、档位决策、能力报告数据。"
 

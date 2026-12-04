@@ -28,4 +28,4 @@
 
 ## 未决
 
-1. `docs/manifest.json` 由谁维护、用什么命令生成？当前只读取，不作为本次安装的产物。
+1. 已定：`docs/manifest.json` 由任何贡献者通过 PR 维护，受 `docs-approved` 标签门禁约束；skill 只读取它，不生成、不改写。

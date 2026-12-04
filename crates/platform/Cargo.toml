@@ -3,6 +3,7 @@ name = "ptt-platform"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 rust-version.workspace = true
 description = "平台抽象层：trait、错误类型、能力结构（不含任何系统 API）；feature mock 提供内存实现"
 

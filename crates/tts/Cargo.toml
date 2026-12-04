@@ -3,6 +3,7 @@ name = "ptt-tts"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 rust-version.workspace = true
 description = "TtsProvider trait，Kokoro 固定音色与系统 TTS 适配。"
 

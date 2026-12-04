@@ -3,6 +3,7 @@ name = "ptt-models"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 rust-version.workspace = true
 description = "模型清单、sha256 校验、镜像下载与修复。"
 

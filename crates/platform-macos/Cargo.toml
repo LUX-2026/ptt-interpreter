@@ -3,6 +3,7 @@ name = "ptt-platform-macos"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 rust-version.workspace = true
 description = "v1 平台实现（CoreAudio tap、NSPanel 等）。唯一允许使用 macOS API 的 crate。"
 
