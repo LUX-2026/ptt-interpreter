@@ -19,7 +19,8 @@ concurrency:
 jobs:
   build:
     name: Build DMG (lite, ad-hoc signed)
-    runs-on: macos-15
+    # The system-mt Swift helper needs the macOS 26 SDK.
+    runs-on: macos-26
     timeout-minutes: 120
     env:
       PTT_RELEASE_VERSION: ${{ github.event.inputs.version || '' }}
