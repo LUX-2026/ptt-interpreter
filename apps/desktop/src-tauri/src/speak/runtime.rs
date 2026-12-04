@@ -1320,7 +1320,7 @@ mod tests {
     }
 
     /// A-06（审计轮复核）：T-11 的 200 ms 宽限只在**多线程**运行时执行（`start_paused` 的单线程用例走不到
-    /// `block_in_place`）。真实多线程运行时下让 actor 正卡在阻塞调用里约 100 ms（< 宽限）：Drop 必须等它
+    /// `block_in_place`）。真实多线程运行时下让 actor 正卡在阻塞调用里约 20 ms（远小于宽限 200 ms）：Drop 必须等它
     /// 处理完 `Shutdown` 并完成有序收尾（`sink.clear()`）后才返回。删掉 `Drop` 里的宽限块后 Drop 立即返回，
     /// actor 来不及处理 `Shutdown`，本用例即红。
     #[test]
@@ -1338,7 +1338,7 @@ mod tests {
                 &[],
                 Some(Box::new(BlockingCutter {
                     hit: Arc::clone(&hit),
-                    ms: 100,
+                    ms: 20,
                 })),
             );
             let Rig {

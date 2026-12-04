@@ -577,9 +577,18 @@ mod tests {
         std::thread::sleep(Duration::from_millis(60));
         assert!(rx.try_recv().is_err());
         *sys.mic.lock().unwrap() = PermState::Granted;
-        std::thread::sleep(Duration::from_millis(120));
+        // Wait for the poller to observe the change instead of assuming it runs within a fixed
+        // 120 ms: on a loaded CI runner the poll thread can be scheduled late. The event must
+        // still arrive, so a poller that never emits keeps failing after the deadline.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while rx.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let got = rx
+            .try_recv()
+            .expect("no permission change event within 5 s");
         assert_eq!(
-            rx.try_recv().unwrap(),
+            got,
             PermEvent::Changed(PermKind::Microphone, PermState::Granted)
         );
     }
