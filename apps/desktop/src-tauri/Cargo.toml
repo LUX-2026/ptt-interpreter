@@ -77,7 +77,7 @@ fastrand = "2"
 getrandom = "0.2"
 # 遗留孤儿进程的查询/终止（名称+启动时间；跨平台，无需 cfg）与模型目录剩余磁盘。
 # C16：GuillaumeGomez/sysinfo，MIT，极活跃，下载量极大（W1 联网加入）。
-sysinfo = { version = "0.37", default-features = false, features = ["system", "disk", "network"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network"] }
 # 诊断包打 zip（一个文件发给开发者）。C16：zip-rs/zip2，MIT，极活跃；已在 Cargo.lock（sherpa-onnx-sys 的传递依赖），
 # 这里只开 deflate-flate2（flate2 同在 lock，纯 Rust 后端），不启加密/lzma/bzip2 等。
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
