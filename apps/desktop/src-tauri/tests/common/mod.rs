@@ -81,6 +81,19 @@ impl CollectWriter {
         }
     }
 
+    /// 期望区间内实际写入的音频时长（毫秒，24k 单声道折算，只统计到达时刻落在区间内的块）。
+    /// 与 [`Self::written_ratio`] 同口径，但不除以墙钟时长，供调用方按“实际送入的时长”做分母。
+    pub fn written_ms_in(&self, t0: std::time::Instant, spans: &[(u64, u64)]) -> u64 {
+        let mut got = 0u64;
+        for (at, pcm) in self.chunks.lock().unwrap().iter() {
+            let ms = at.saturating_duration_since(t0).as_millis() as u64;
+            if spans.iter().any(|(a, b)| ms >= *a && ms < *b) {
+                got += pcm.len() as u64 / 24;
+            }
+        }
+        got
+    }
+
     /// 小于此值的空档视为送帧调度抖动（不是真的没写），见 [`Self::timeline`]。
     pub const JITTER_GAP_MS: usize = 100;
 
