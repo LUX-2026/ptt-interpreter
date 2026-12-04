@@ -1,0 +1,2418 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ptt-config-v1",
+  "title": "App config",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "preset",
+    "listen",
+    "speak",
+    "devices",
+    "hotkeys",
+    "lang",
+    "translate",
+    "voice",
+    "perf",
+    "subtitle",
+    "hotwords",
+    "downloads",
+    "privacy",
+    "llm"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 5
+    },
+    "preset": {
+      "enum": [
+        "subtitle_only",
+        "listen_voice",
+        "careful",
+        "fast",
+        "custom"
+      ],
+      "default": "careful",
+      "description": "4 个预设 + custom；用户改任意开关即变 custom。预设只覆盖 listen.enabled/listen.voice/speak.trigger/speak.confirm/speak.output，不改 llm.* 与 hotkeys.*；预设表见 spec/ipc.md「配置导入导出与预设」与 ptt_core::preset"
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "运行总开关。关着 = 不采集、不翻译、不显示、不产生任何外联请求；开着才工作。它是「一键全停」的闸，不是「先开才能用」的门禁，因此默认 true。关运行不改写 listen.enabled / speak.* / subtitle.enabled / minutes.enabled 等消费者开关的持久值，重新打开后原样恢复。运行关着时：设备组仍可修改；按按住说话/一直说热键**不自动开运行**，就地提示「运行已关闭 · 打开面板 › 运行」，不采集、不送出。运行开着但所有消费者开关都关时不采集、显示「待命」（沿用「在听」消费者并集口径）"
+        }
+      }
+    },
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "idle_stop_min": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 15,
+          "description": "记录中判断「人不在场」的键鼠空闲阈值（分钟，按墙钟计时；默认 15）。与屏幕锁定同为停止记录的系统事实，触发时停止记录并给一次回执、不自动删除内容，人回来不自动续录（见 spec/state-machine/01-states-chains.md 长会话增补与 docs/design/DESIGN.md）"
+        }
+      }
+    },
+    "listen": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "翻译字幕（手动意愿 intent）。默认 false：未显式打开翻译字幕前不采集、不发起云翻译，默认落在「什么都没发生」。运行开且本开关关、listen.voice 与字幕窗消费（总结/记录）也都没开时，实际不采集，界面显示「待命」。`listen.voice` 或及时总结打开时强制按开处理，但不改写本键；强制期间用户手动改本键视为更新意愿，依赖全关后按最新意愿回落"
+        },
+        "voice": {
+          "type": "boolean",
+          "default": false,
+          "description": "听译文（旁听朗读）。默认 false。与 `listen.enabled`（翻译字幕）是两个独立布尔，**不再有** old `listen.output` 的「仅字幕 / 字幕+朗读 / 仅朗读」三态；「仅朗读」组合不存在：打开本开关时翻译字幕按强制打开处理（显示与翻译照跑），关闭本开关不影响翻译字幕。旧配置的 `listen.output` 读时映射见 spec/migrations.md §3"
+        },
+        "context_turns": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20,
+          "default": 4,
+          "description": "别名：权威为 llm.tasks.translate.ctx_turns，冲突时 llm 优先。默认 4（C 档 3）"
+        },
+        "draft_asr": {
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
+          "default": "auto",
+          "description": "草稿字幕(流式识别通道)：auto=按档(A/B 开，C 关)；草稿只显示原文，句尾由整句识别定稿覆盖"
+        },
+        "stable_prefix": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "译文只追加不回改：长句在稳定前缀(LocalAgreement，连续两次识别一致)处分块翻译，已上屏部分不回改；定稿时一次性替换"
+            },
+            "min_chars": {
+              "type": "integer",
+              "minimum": 8,
+              "maximum": 60,
+              "default": 20,
+              "description": "原文超过该字数才分块翻译"
+            },
+            "agree_n": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 4,
+              "default": 2,
+              "description": "稳定前缀所需连续一致次数"
+            }
+          }
+        },
+        "vad": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "threshold": {
+              "type": "number",
+              "minimum": 0.2,
+              "maximum": 0.9,
+              "default": 0.5
+            },
+            "min_silence_s": {
+              "type": "number",
+              "minimum": 0.2,
+              "maximum": 1.0,
+              "default": 0.4,
+              "description": "句尾静音阈值，经 0.3/0.4/0.5/0.7 扫描后锁定；只决定何时进入“待确认句尾”，真正切段还要再等 end_grace_ms"
+            },
+            "end_grace_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000,
+              "default": 400,
+              "description": "句尾宽限：静音达到 min_silence_s 后再等这么久，期间重新出现语音则取消切分、同段继续（真实会议 0.4–0.8s 句中停顿不再误切）。0=旧行为"
+            },
+            "max_speech_s": {
+              "type": "number",
+              "minimum": 5,
+              "maximum": 30,
+              "default": 15,
+              "description": "超长句强制切，切在最近静音/词边界"
+            },
+            "speech_pad_s": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 0.5,
+              "default": 0.3,
+              "description": "语音段两侧保留的余量（秒）；起点侧要盖住 VAD 触发滞后，太小会吃掉首字（实测：0.1 每句少 1–2 字，0.3 全对）"
+            }
+          }
+        },
+        "punctuation": {
+          "type": "boolean",
+          "default": true,
+          "description": "识别后标点还原（sherpa-onnx ct-transformer）：原文已含句末标点时自动跳过模型；模型缺失/失败降级原文。英文不恢复大小写，译文由翻译提示词容错。关闭仅用于排错"
+        },
+        "merge_gap_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000,
+          "default": 1000,
+          "description": "短段合并：段尾无句末标点、同说话人且下一段在音频时间线「本段终点 + 本值」内开始时，合并为一个翻译单元（字幕与音频仍按段；合并后只显示一行）。窗口按音频推进判定，越过即释放；0=关闭"
+        },
+        "early_split": {
+          "type": "boolean",
+          "default": true,
+          "description": "连续长讲时，max_speech 前 5s 起若草稿出现句末终止符则提前切句"
+        },
+        "use_itn": {
+          "type": "boolean",
+          "default": true,
+          "description": "SenseVoice 逆文本归一化（ITN）；在识别引擎创建/重建时读取。已实测 itn=true 仍不补标点，故标点由 listen.punctuation 模型补"
+        }
+      }
+    },
+    "link": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "双同传方案：旁听与发言各自可选本地 / 云端实时，默认本地；云端必须显式选择。新增键全部缺省即本地腿旧行为，靠 schema default 补齐、不写迁移（spec/migrations.md §3）。云端失败默认回本地并明确提示（link.cloud.fallback_local），不静默换源。",
+      "properties": {
+        "listen": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "scheme": {
+              "enum": ["local", "text", "cloud"],
+              "default": "local",
+              "description": "旁听方向翻译方式：local = 纯本地（音频与文字都不出网）；text = 云端文字（音频不出本机，识别后的文字发给云端）；cloud = 云端音到音。三种方式的配置各自一份、全局共用；切换只写本方向 scheme，不改另一方向，也不改配置内容。运行中修改的生效边界见 spec/state-machine/05-link-phases.md。"
+            },
+            "source": {
+              "enum": ["system", "room", "both"],
+              "default": "system",
+              "description": "听源：system = 只听系统声音（现有 tap，默认，缺省即此值）；room = 只听 `link.listen.room_mic` 指定的房间麦克风；both = 系统声音 + 房间麦克风两路合流去重。room/both 下麦克风由旁听占用，发言（按住/切一下/一直说/关闭态热键）一律不可用并说明原因，不做发言与同室收音并发。运行中修改在下一个句边界生效，不打断在途句；改为 room/both 时正在进行的连续发言立即停止。系统默认输入不因听源切换而改变。"
+            },
+            "room_mic": {
+              "type": ["string", "null"],
+              "default": null,
+              "description": "房间麦克风的输入设备 UID（唯一引用，不做名称回落；与发言侧 `devices.mic_uid` 无关、不混用）。null/空 = 未选，room/both 下如实提示「还没选房间麦克风」且不回落系统默认输入。UID 失效/设备拔出/无权限时如实报错，不自动切到默认输入。"
+            },
+            "apps": {
+              "type": "array",
+              "items": { "type": "string" },
+              "default": [],
+              "description": "按应用采集系统声音（票 A6）：只采集这些应用（bundle id，如 `us.zoom.xos`）的声音；空数组 = 全部应用（本应用自身始终排除）。只影响系统声音腿（`both` 下房间腿不变），不做按窗口选择、不做逐应用音量。列表里的应用不在运行/没在出声时跳过，选择保留；运行中修改在下一个句边界生效，在途句按原范围完成。"
+            }
+          }
+        },
+        "speak": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "scheme": {
+              "enum": ["local", "text", "cloud"],
+              "default": "local",
+              "description": "发言方向翻译方式：local = 纯本地；text = 云端文字；cloud = 云端音到音（独立反向会话，云端译音进虚拟麦克风）。与旁听方向互相独立、不串；切换只写本方向 scheme，不改配置内容。"
+            }
+          }
+        },
+        "cloud": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "provider": {
+              "enum": ["gemini", "doubao"],
+              "default": "gemini",
+              "description": "云端实时供应商。Gemini 是主线（本机 ADC 可实测）；豆包当前无 Key，仅实现与夹具，真机验收挂起。换 provider 必须重新做首次告知（consent 按 provider 记账）：任方向已选云端时，在设置页/设置搜索切到未同意的 provider 会先弹告知卡，拒绝则不写入（选择回退）；已同意后写入 provider + consent 同一次生效。"
+            },
+            "fallback_local": {
+              "type": "boolean",
+              "default": true,
+              "description": "云端失败时是否自动回本地：true = 句边界回本地并明确提示（默认）；false = 提示并停在句边界，等用户处理。两种情况都不静默换源、不在句中切。"
+            },
+            "consent": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "首次告知是否已确认，按 provider 分别记账；换 provider 必须重新告知（音频会离开本机）。默认全部 false。",
+              "properties": {
+                "gemini": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "已向用户一次性告知「会议音频将发送给 Google Gemini」。"
+                },
+                "doubao": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "已向用户一次性告知「会议音频将发送给豆包」。"
+                }
+              }
+            },
+            "gemini": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Gemini Live 接入参数（已实测接入）。translate / live 两模式共用认证、转写解析、译音与重连层。",
+              "properties": {
+                "mode": {
+                  "enum": ["translate", "live"],
+                  "default": "translate",
+                  "description": "translate = 翻译专用模型（默认，实测已通，不能注入术语）；live = 通用 Gemini Live，用 system instruction 翻译，可注入术语/会议背景，但质量与延迟尚无实测数据，暂不推荐。"
+                },
+                "model": {
+                  "type": "string",
+                  "default": "",
+                  "description": "模型名。空 = translate 模式用默认翻译模型；live 模式必须显式给（模型名不写死在契约里，按官方当前列表确认）。设置页云端组有对应输入框（显示=真值），live 且为空时就地写「通用模式需要填写模型」。"
+                },
+                "auth": {
+                  "enum": ["adc", "api_key"],
+                  "default": "adc",
+                  "description": "认证方式。adc = 本机 gcloud application-default 登录（实测唯一可用，需自行刷新 1h token）；api_key = 项目开放 API Key 时使用。"
+                },
+                "project": {
+                  "type": "string",
+                  "default": "",
+                  "description": "Vertex 项目 ID；auth=adc 时必须显式给（空则云端方案不可用并提示去设置）。"
+                },
+                "location": {
+                  "type": "string",
+                  "default": "global",
+                  "description": "区域。当前版本两家模式都只支持 `global`（`LiveConfig::validate` 只认它）；设置页是单选项下拉，非 global 的旧值照实显示为「不支持」并允许一键改回，`cloud_status` 返回 `location_unsupported` 说明原因，不静默失败。"
+                },
+                "target_language": {
+                  "type": "string",
+                  "default": "",
+                  "description": "目标语言 BCP-47。空 = 跟随既有 lang.* 方向（旁听取 lang.mine，发言取 lang.peer）。"
+                },
+                "echo_target_language": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "是否让服务复读目标语言。默认 false：true 易把自家译音再识别回来造成自激。"
+                },
+                "api_key": {
+                  "type": "string",
+                  "default": "",
+                  "description": "仅 auth=api_key 时使用；落盘 0600，不进日志/诊断包/导出。"
+                },
+                "session_resumption": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "断线续接（官方支持）：重连后不从头、不丢上下文；豆包无此能力（见 spec/ipc/19-link-schemes.md 相位表）。"
+                }
+              }
+            },
+            "doubao": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "豆包 AST 2.0（第二批，当前无 Key，真机验收挂起；凭据走 HTTP 头：`X-Api-Key` 或 `X-Api-App-Id` + `X-Api-Access-Key`，不是 URL query；任何日志/错误串必须脱敏）。",
+              "properties": {
+                "api_key": {
+                  "type": "string",
+                  "default": "",
+                  "description": "凭据三选一；落盘 0600，不进日志/诊断包/导出。"
+                },
+                "app_key": {
+                  "type": "string",
+                  "default": "",
+                  "description": "凭据三选一；落盘 0600，不进日志/诊断包/导出。"
+                },
+                "access_key": {
+                  "type": "string",
+                  "default": "",
+                  "description": "凭据三选一；落盘 0600，不进日志/诊断包/导出。"
+                },
+                "voice": {
+                  "type": "string",
+                  "default": "",
+                  "description": "固定音色。空 = 服务端默认会克隆说话人音色（隐私事实）：界面必须显式选择固定音色或一次性告知，不得让人误以为「只是翻译」；可选 `zh_female_vv_uranus_bigtts`（女）或 `zh_male_jingqiangkanye_emo_mars_bigtts`（男）。"
+                },
+                "mode": {
+                  "enum": ["s2s", "s2t"],
+                  "default": "s2s",
+                  "description": "s2s = 语音到语音（译音）；s2t = 语音到文本（只出字幕）。"
+                }
+              }
+            },
+            "keepalive_ms": {
+              "type": ["integer", "null"],
+              "minimum": 1000,
+              "maximum": 120000,
+              "default": null,
+              "description": "高级：保活间隔（毫秒）。接到 `CloudRuntime` 的 WebSocket Ping 周期；判定半开连接的时间 = 2 × 该值（不设则 15 秒 × 2 = 30 秒）。仅 Gemini（豆包无心跳，设置页在豆包下不显示该行）；运行中修改会热重建云腿，不要求重开应用。"
+            }
+          }
+        }
+      }
+    },
+    "lan_captions": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "局域网字幕页：同一网络下的手机用浏览器看双语字幕。只传文本、默认关、仅本机局域网可达；访问令牌每次开启生成、不落盘。",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "用户显式开启后才起本地服务（默认关）。持久偏好：应用下次启动时若为 true，则随运行自动恢复服务；关闭开关/退出应用即停、页面失效。"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535,
+          "default": 0,
+          "description": "本地服务端口。0 = 自动选空闲端口；指定端口被占用时如实报失败（状态 failed，不自动换端口）。仅服务绑定用，不对外展示为技术名词。"
+        }
+      }
+    },
+    "speak": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "trigger": {
+          "enum": [
+            "off",
+            "hold",
+            "toggle",
+            "live"
+          ],
+          "default": "hold",
+          "description": "模式 A 的按键触发方式（hold|toggle）。off、live 均为旧值：off 读作 speak.mode=off（加载期迁移写入 speak.mode=off），live 等价于 speak.mode=auto（模式以 speak.mode 为准，见 audio-pipeline §15）；有效模式为 auto/off 时本键保留但不生效；v1 无独立界面入口，兼容保留"
+        },
+        "confirm": {
+          "type": "boolean",
+          "default": true,
+          "description": "发送前确认：本地腿译文先停在 AwaitConfirm；云端发言腿同样暂存译音并按同一确认面板放行。trigger=live 时按既有口径无确认窗口，本键不生效"
+        },
+        "confirm_timeout_s": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 3,
+          "maximum": 60,
+          "default": null,
+          "description": "待确认不再倒计时（句子保留到用户发送/放弃或说下一句）。本键仅兼容保留，代码已不读取"
+        },
+        "output": {
+          "enum": [
+            "subtitle",
+            "voice",
+            "both"
+          ],
+          "default": "voice",
+          "description": "发言输出（subtitle/voice/both）；v1 无独立界面入口，兼容保留"
+        },
+        "max_record_s": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 120,
+          "default": 90,
+          "description": "历史键位：录音无时长上限，本键不再触发自动结束；保留仅作历史/迁移兼容"
+        },
+        "voice": {
+          "type": "string",
+          "default": "fixed",
+          "description": "历史意图键，保留兼容：v1 只有「固定音色」一种意图，真实出声来源由 voice.engine / voice.zh_engine / voice.en_engine 决定。`fixed` 仅表示「不用克隆音色」，不再等于只用 Kokoro"
+        },
+        "context_turns": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20,
+          "default": 4,
+          "description": "别名：权威为 llm.tasks.translate.ctx_turns，冲突时 llm 优先。默认 4（C 档 3）；上限 20，LLM 首 token 预算见 prompts-and-clustering；v1 无独立界面入口，兼容保留"
+        },
+        "self_monitor": {
+          "type": "boolean",
+          "default": true,
+          "description": "自听监听：把发出的译文语音同时从 devices.tts_out（耳机）播放，让你确认对方听到的内容；默认开。仅当实际播放目标（devices.tts_out_uid/devices.tts_out，未指定时跟随系统默认）是耳机类时可开启并生效；外放/无可用输出时设置页置灰并写一行原因，set_config 把「关→开」拒绝为 E_DEVICE_SAME（detail=self_monitor:output_speaker|output_unavailable）。配置遗留为 true 但实际输出是外放时，GatedOutput 不写监听口（避免自激）"
+        },
+        "mode": {
+          "enum": [
+            "off",
+            "hold",
+            "auto"
+          ],
+          "default": "off",
+          "description": "发言工作模式（规则见 audio-pipeline §15）：off=不翻译，只直通原声（全新安装默认；无论 speak.trigger 取何值一律不翻译）；hold=模式 A「直说＋按键翻译」（直说英文走原声直通；按住/轻点说中文→翻译→确认→译音；触发方式取 speak.trigger 的 hold|toggle）；auto=模式 B「全自动翻译」（会话中自动连续监听，说中文或英文都以当前 Kokoro 音色英文发出，已是目标语言的句子不调用翻译；直通强制暂停）。有效模式：mode=auto 或旧值 speak.trigger=live 视为 auto；经 speak_mode_set 切换（会话中即时生效），也可经 set_config 修改"
+        },
+        "auto_confirm_s": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 5,
+          "default": 0,
+          "description": "模式 B 的发出前确认窗口秒数：0=关闭（默认）；0.5–5=每句译文先在既有确认面板停留该秒数，期间可取消/编辑，不取消自动发出（已是目标语言的句子同样走窗口）；(0,0.5) 按关闭处理；模式 A 不用"
+        },
+        "passthrough": {
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
+          "default": "auto",
+          "description": "原声直通（规则见 audio-pipeline §14）：auto=未按发言键且无译音在合成/播放时物理麦原声直通进虚拟麦，按发言键/译音时自动切为译音，检测到外放/自环风险自动暂停；on=强制开启（忽略风险自动暂停，仍与译音互斥）；off=永不直通；trigger=live 与演练时强制暂停；直通生效时麦克风整个会话常开（会议中菜单栏有麦克风指示）"
+        },
+        "live_auto_ack": {
+          "type": "boolean",
+          "default": false,
+          "description": "trigger=live 且 confirm=false（连续监听并自动发送）时，用户是否已在二次确认弹窗勾选\"我了解\"；false 时该组合被阻止保存"
+        },
+        "cue_sound": {
+          "type": "boolean",
+          "default": false,
+          "description": "按键开始/结束提示音，只走耳机输出、不进虚拟麦，见 功能设计 §14；v1 无独立界面入口，兼容保留"
+        },
+        "tap_to_lock": {
+          "type": "boolean",
+          "default": false,
+          "description": "按下<250ms 松开→锁定录音，再按结束；默认 false（关闭「轻点锁定」，短按按丢弃处理）。开启时与「短按丢弃」互斥：不足 200ms 松开一律当没发生（S1，规则见 spec/state-machine/01）；v1 无独立界面入口，兼容保留"
+        },
+        "undo_window_ms": {
+          "enum": [
+            0,
+            800,
+            1200,
+            2000
+          ],
+          "default": 1200,
+          "description": "撤回窗口：仅常用语直发在 confirm=false 时使用，输出闸门关闭的时长，与合成并行；0=关。按住自动发送/常用语现翻不提供撤回。v1 无独立界面入口，兼容保留"
+        },
+        "auto_send_guard": {
+          "type": "boolean",
+          "default": true,
+          "description": "强制确认总开关（默认开）：关 → 五条规则全部不强制；开 → 由 speak.guard.* 逐条决定（五条默认全开）"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "强制确认五条规则的逐条开关（主窗口 §4.4）。仅在 speak.auto_send_guard 为 true 时生效；任一条关只抑制该条",
+          "properties": {
+            "number": {
+              "type": "boolean",
+              "default": true,
+              "description": "数字可能不一致（原文/译文数值对不上）时强制确认"
+            },
+            "length_ratio": {
+              "type": "boolean",
+              "default": true,
+              "description": "译文与原文长度比异常（<0.4 或 >3.0）时强制确认"
+            },
+            "low_confidence": {
+              "type": "boolean",
+              "default": true,
+              "description": "识别置信度低时强制确认"
+            },
+            "cross_talk": {
+              "type": "boolean",
+              "default": true,
+              "description": "疑似对方声音串入麦克风时强制确认"
+            },
+            "lang_mismatch": {
+              "type": "boolean",
+              "default": true,
+              "description": "语种可能设反（这句判为对方语言）时强制确认"
+            }
+          }
+        },
+        "correction_prefix": {
+          "type": "boolean",
+          "default": true,
+          "description": "被打断后下一句自动加更正前缀；v1 无独立界面入口，兼容保留"
+        },
+        "disclosure": {
+          "enum": [
+            "ask",
+            "auto",
+            "off"
+          ],
+          "default": "ask",
+          "description": "开场预告语；不构成法律意见，是否披露由用户按公司/会议规定自行决定；v1 无独立界面入口，兼容保留"
+        },
+        "disclosure_text": {
+          "type": "string",
+          "default": "",
+          "description": "空=按目标语言用内置模板；v1 无独立界面入口，兼容保留"
+        },
+        "phrases": {
+          "type": "array",
+          "maxItems": 12,
+          "default": [],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "default": ""
+              },
+              "label": {
+                "type": "string",
+                "default": "",
+                "maxLength": 20
+              },
+              "text": {
+                "type": "string",
+                "default": "",
+                "maxLength": 200
+              },
+              "lang": {
+                "type": "string",
+                "default": "auto"
+              }
+            }
+          },
+          "description": "快捷短语（最多 12 条；预翻译缓存，命中即直发；text≤200 字、label≤20 字；缓存按语言对/模型/PROMPT_VERSION 失效；热键 ⌃⌥1…6 对应前 6 条）"
+        },
+        "chunked_send": {
+          "type": "boolean",
+          "default": true,
+          "description": "句级合成流水线：译音首块合成好就开始播放，后续块边合成边续播（audio-pipeline §7.9）；关 = 整句合成完才播。v1 无独立界面入口，兼容保留"
+        },
+        "incremental_asr": {
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "description": "发言增量识别（audio-pipeline §2f）：按住期间在 ≥0.7s 的停顿处把已说完的部分切出来后台识别，松键后只识别最后一小段再合并（识别可见延迟 = 尾段而非整段）；任一段失败/可疑自动回退整句识别。auto = A/B 档开、C 档（8GB/省内存共享）关；on/off 直接取"
+        },
+        "backtranslate": {
+          "type": "boolean",
+          "default": false,
+          "description": "确认面板回译核对（多一次 LLM 调用，文本外发）；v1 无独立界面入口，兼容保留"
+        },
+        "max_rate": {
+          "type": "number",
+          "default": 1.15,
+          "minimum": 1.0,
+          "maximum": 1.5,
+          "description": "译文语速上限；v1 无独立界面入口，兼容保留（实际语速上限取 voice.catchup.max_rate）"
+        }
+      }
+    },
+    "devices": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mic": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "description": "null=系统默认输入"
+        },
+        "tts_out": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "description": "旁听朗读/自听监听的输出设备名（null=跟随系统默认）；tts_out_uid 优先，UID 失效时按名称回落；指定的设备不可用时**暂停朗读并提示，不自动切到系统默认输出**（避免译文突然外放），禁止与采集/虚拟麦相同"
+        },
+        "virtual_mic": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": "BlackHole 2ch"
+        },
+        "allow_same_device_with_cooldown": {
+          "type": "boolean",
+          "default": false
+        },
+        "auto_default_input": {
+          "type": "boolean",
+          "default": false,
+          "description": "可选：开始发言时把系统默认输入切到同传箱麦克风，发言停止/应用退出/听源切到 room|both/关闭本开关时还原原来那支麦克风（默认关，关闭时完全不读写系统默认输入）。只在听源=system 且发言方向可用时生效；用户自己把默认输入改成别的设备则放弃接管、不再强行切回；启动时若默认输入仍指向同传箱麦克风且记着原麦则自动还原，绝不把同传箱麦克风记成原麦"
+        },
+        "mic_prefer_builtin": {
+          "type": "boolean",
+          "default": false,
+          "description": "蓝牙耳机作输出时强制用内置麦克风，避免 HFP 降采样"
+        },
+        "mic_uid": {
+          "type": "string",
+          "default": "",
+          "description": "设备 UID（稳定标识，优先于名称）"
+        },
+        "sys_out_uid": {
+          "type": "string",
+          "default": "",
+          "description": "设备 UID（稳定标识，优先于名称）"
+        },
+        "tts_out_uid": {
+          "type": "string",
+          "default": "",
+          "description": "朗读输出设备 UID（稳定标识，优先于 devices.tts_out）；空=跟随系统默认"
+        },
+        "virtual_mic_uid": {
+          "type": "string",
+          "default": "",
+          "description": "设备 UID（稳定标识，优先于名称）"
+        }
+      }
+    },
+    "hotkeys": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hold": {
+          "type": "string",
+          "default": "Ctrl+Alt+Return",
+          "description": "必须含修饰键；见 docs/design/DESIGN.md §16"
+        },
+        "toggle": {
+          "type": "string",
+          "default": "Ctrl+Alt+T"
+        },
+        "send": {
+          "type": "string",
+          "default": "Enter"
+        },
+        "discard": {
+          "type": "string",
+          "default": "Escape"
+        },
+        "toggle_overlay": {
+          "type": "string",
+          "default": "Ctrl+Alt+S"
+        },
+        "pause_listen": {
+          "type": "string",
+          "default": "Ctrl+Alt+P"
+        },
+        "unlock_overlay": {
+          "type": "string",
+          "default": "Ctrl+Alt+L"
+        },
+        "confirm_send": {
+          "type": "string",
+          "default": "Ctrl+Alt+Y",
+          "description": "确认期间临时全局键"
+        },
+        "confirm_discard": {
+          "type": "string",
+          "default": "Ctrl+Alt+N"
+        },
+        "confirm_retranslate": {
+          "type": "string",
+          "default": "Ctrl+Alt+R"
+        },
+        "replay": {
+          "type": "string",
+          "default": "Ctrl+Alt+Z",
+          "description": "重播上一句译音（⌃⌥R 已用于重新翻译）"
+        },
+        "panic": {
+          "type": "string",
+          "default": "Ctrl+Alt+X",
+          "description": "一键全停：停朗读/清队列/关输出闸门"
+        },
+        "read_latest": {
+          "type": "string",
+          "default": "Ctrl+Alt+V",
+          "description": "朗读最新一句字幕（读屏用）"
+        },
+        "scene_next": {
+          "type": "string",
+          "default": "Ctrl+Alt+G",
+          "description": "循环切换场景/预设：用户场景在前，内置 4 预设在后；切换后字幕浮层确认角标（1.5 秒）显示当前名称。默认 ⌃⌥G 与按住键 ⌃⌥Return、取消键 ⌃⌥C 不冲突；与保留/已用键冲突时保存前报 E_HOTKEY_CONFLICT 并保留旧键"
+        },
+        "speak_mode": {
+          "type": "string",
+          "default": "Ctrl+Alt+M",
+          "description": "一键切换发言模式 A（直说＋按键翻译）⇄ B（全自动翻译），会话中即时生效（audio-pipeline §15）"
+        },
+        "focus_overlay": {
+          "type": "string",
+          "default": "Ctrl+Alt+F",
+          "description": "把键盘给字幕窗手柄条/控制簇（cmd.overlay.focus，Esc 归还；VoiceOver/键盘用户入口）"
+        },
+        "cancel": {
+          "type": "string",
+          "default": "Ctrl+Alt+C",
+          "description": "取消本次录音（仅录音/锁定录音期间临时注册，离开该状态即注销；不使用全局 Esc）"
+        },
+        "mute": {
+          "type": "string",
+          "default": "",
+          "description": "发言静音开/关（cmd.speak.mute_toggle）。默认空串=未设置（⌃⌥M 已是 speak_mode，不得挪用）；本键是唯一允许空串的热键，空串时热键注册表跳过、菜单不显示键位文字，其余热键空串仍拒绝"
+        },
+        "auto_open_run": {
+          "type": "boolean",
+          "default": false,
+          "description": "热键是否自动打开运行。false（默认）=运行关着时按按住说话/一直说热键**不自动开运行**，就地提示「运行已关闭」；true=视为用户明确意图，先置 run.enabled=true（正常配置写入并发 config://changed）再执行本次触发。运行关=一键全停，默认不得被热键静默解除"
+        }
+      }
+    },
+    "lang": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "peer": {
+          "type": "string",
+          "default": "en"
+        },
+        "mine": {
+          "type": "string",
+          "default": "zh"
+        },
+        "per_sentence": {
+          "type": "boolean",
+          "default": false,
+          "description": "按句判语种（行为见 audio-pipeline §2e）：每句识别后用语种统计模型（zh/en）判方向——已是目标语言原样发出、不调翻译；中英混说照常翻译；判不准按 lang.uncertain。开启时识别语种恒为 auto。默认仍 false（改默认需用户确认）。界面上「自动识别」的 canonical 表示就是本键=true；`lang.peer` 永远是真实语言码，不写 `auto`（引导与设置页同源）"
+        },
+        "uncertain": {
+          "enum": [
+            "ask",
+            "keep_source",
+            "drop"
+          ],
+          "default": "ask",
+          "description": "判不准语种时的处理（仅 lang.per_sentence=true 时生效）：ask=照常翻译并轻提示一次（lang_hint；“待选＋5 秒暂扣”未做）；keep_source=原样发出不翻译；drop=丢弃本句（只对话筒句，连续监听/键入发言不丢）"
+        },
+        "peer_common": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4,
+          "default": [],
+          "description": "对方常用语言（≤4 个语言代码）"
+        }
+      }
+    },
+    "translate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timeout_s": {
+          "type": "integer",
+          "default": 8,
+          "minimum": 3,
+          "maximum": 60,
+          "description": "别名：权威为 llm.tasks.translate.timeout_s，冲突时 llm 优先（core 在补齐默认值前把本键折入 llm）。整次请求超时；与 errors.md E_TR_TIMEOUT 一致"
+        },
+        "max_retries": {
+          "type": "integer",
+          "default": 2,
+          "minimum": 0,
+          "maximum": 5,
+          "description": "重试次数（暂无 llm.* 对应键，仍为权威）；退避 400/1200ms、抖动≤20%、Retry-After 上限 5s 见 core-api §4"
+        },
+        "unit_hint": {
+          "enum": [
+            "auto",
+            "sentence",
+            "clause"
+          ],
+          "default": "auto",
+          "description": "翻译单元提示：auto 按停顿/标点；clause 偏向短语级更早上屏"
+        },
+        "backlog": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "merge_short": {
+              "type": "boolean",
+              "default": true,
+              "description": "L3：积压时合并短句（<12字、间隔<1.5s、同说话人）一次翻译，编号返回，解析失败退回逐句"
+            },
+            "fast_model": {
+              "type": "string",
+              "default": "",
+              "description": "L4：积压降级用的快速模型（llm.backends 中的后端名:模型名；模型名须与该后端配置的 model 一致）。档位到 L4 时翻译调度改走它，回落后解除、回主模型；切换写结构化日志。空=不降级，沿用主模型"
+            },
+            "lag_hint_s": {
+              "type": "number",
+              "default": 6,
+              "minimum": 2,
+              "maximum": 30,
+              "description": "v1 已停用（需求对焦 Q65：字幕落后不提示）；键保留仅为兼容旧配置，读取后不生效"
+            }
+          }
+        }
+      },
+      "description": "翻译参数；后端/模型/密钥由 llm.* 任务级路由决定。旧键 provider/base_url/model/fallback 于 config v2 迁移到 llm.backends/llm.tasks.translate"
+    },
+    "voice": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "出声来源与音色。按译文目标语言分两个槽：中文槽 zh、英文槽 en；其它语种（ja/ko/yue）无本地槽，恒走系统声音。槽解析顺序：`voice.zh_engine`/`voice.en_engine`（非 auto 时）→ `voice.engine`（非 auto 时）→ auto 默认（zh→melo、en→vctk）。选中的来源不支持该语种时退回 system。**迁移**：旧配置没有 `voice.engine` 键时——若 `speak.voice==\"fixed\"`，视为用户显式选过 Kokoro，加载时写入 `voice.engine=\"kokoro\"` 并把当时解析出的 Kokoro 音色固化到 `voice.zh_kokoro_voice`/`voice.en_kokoro_voice`（旧行为不变）；否则写入 `voice.engine=\"auto\"`。新装默认 auto。详见 spec/audio-pipeline/02-synthesis-tts.md §7.8",
+      "properties": {
+        "engine": {
+          "type": "string",
+          "enum": ["auto", "melo", "vctk", "kokoro", "system"],
+          "default": "auto",
+          "description": "全局出声来源：auto=按译文目标语言选槽（zh→melo、en→vctk、其它→system）；显式值=两个槽都用它（该来源不支持的语种退回 system）。槽级键 zh_engine/en_engine 非 auto 时优先于本键"
+        },
+        "zh_engine": {
+          "type": "string",
+          "enum": ["auto", "melo", "vctk", "kokoro", "system"],
+          "default": "auto",
+          "description": "中文声音槽的来源；auto=跟随 voice.engine（其为 auto 时解析为 melo）。melo/kokoro 支持中文；vctk 只读英文，选中后中文句退回 system；system 用 macOS 中文声"
+        },
+        "en_engine": {
+          "type": "string",
+          "enum": ["auto", "melo", "vctk", "kokoro", "system"],
+          "default": "auto",
+          "description": "英文声音槽的来源；auto=跟随 voice.engine（其为 auto 时解析为 vctk）。melo（中英混读）/vctk/kokoro 均支持英文；system 用 macOS 英文声"
+        },
+        "vctk_sid": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 999,
+          "default": 259,
+          "description": "VCTK 英文说话人编号（语料 pNNN；默认 259 = p259，内部映射到 sherpa speaker id 32）。仅当某槽解析为 vctk 时生效。其它已验证男声：254（中音）、330（低沉）；p257 可懂度差，不列。"
+        },
+        "zh_kokoro_voice": {
+          "type": "string",
+          "default": "default",
+          "description": "中文槽的 Kokoro 音色 id（数字字符串 0–102；默认 82「沉稳男声」）。default/非法值：先回落到 voice.fixed_voice（旧配置兼容），仍无效则取 82。仅当中文槽解析为 kokoro 时生效"
+        },
+        "en_kokoro_voice": {
+          "type": "string",
+          "default": "default",
+          "description": "英文槽的 Kokoro 音色 id（数字字符串 0–102；默认 0「英文女声」）。default/非法值：先回落到 voice.fixed_voice（旧配置兼容），仍无效则取 0。仅当英文槽解析为 kokoro 时生效"
+        },
+        "fixed_voice": {
+          "type": "string",
+          "default": "default",
+          "description": "旧版单标量 Kokoro 音色 id（0–102）。新配置以 zh_kokoro_voice/en_kokoro_voice 为准；本键仅作迁移与导入兼容，并在槽键为 default/非法值时作为回落值。旧语义（按目标语言取 25/0、文本语言兜底）保留在 §7.8，仅在回落时适用。**仅 kokoro 生效**，其它来源忽略本键"
+        },
+        "speed": {
+          "type": "number",
+          "minimum": 0.7,
+          "maximum": 1.5,
+          "default": 1.0,
+          "description": "朗读/发言合成的基础语速（0.7–1.5）；旁听朗读在此基础上再乘追赶倍率（封顶 `voice.catchup.max_rate`）。旧键 `voice.listen_speed`（听译文倍速上限）已移除：加载时丢弃（见 `spec/migrations.md`）"
+        },
+        "catchup": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "朗读堆积处理：朗读永不阻塞字幕",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true
+            },
+            "max_rate": {
+              "type": "number",
+              "minimum": 1.0,
+              "maximum": 1.5,
+              "default": 1.3,
+              "description": "队列深度>1 时语速 1.1→max_rate 渐升，上限 1.3"
+            },
+            "skip_to_latest": {
+              "type": "boolean",
+              "default": true,
+              "description": "加速到上限仍堆积则只读最新一句，旧句保留字幕"
+            },
+            "tts_expire_s": {
+              "type": "integer",
+              "default": 12,
+              "minimum": 3,
+              "maximum": 60,
+              "description": "排队超过该秒数的朗读作废（字幕与翻译不受影响）"
+            },
+            "pause_after_s": {
+              "type": "integer",
+              "default": 30,
+              "minimum": 10,
+              "maximum": 300,
+              "description": "历史键位：L5 不再自动暂停朗读；自动暂停统一按「未念 >20 句暂停 / ≤1 句恢复」，本键不再生效，保留仅作兼容"
+            }
+          }
+        }
+      }
+    },
+    "perf": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "各档推荐值见 tier_defaults；forced 记录用户强制开启的项",
+      "properties": {
+        "tier_override": {
+          "enum": [
+            "auto",
+            "A",
+            "B",
+            "C"
+          ],
+          "default": "auto"
+        },
+        "diarization": {
+          "enum": [
+            "high",
+            "mid",
+            "low",
+            "off"
+          ],
+          "default": "high"
+        },
+        "denoise": {
+          "type": "boolean",
+          "default": false,
+          "description": "仅作用于\"我说\"麦克风链路；旁听(系统声音)永不降噪。默认关：降噪可能引入失真伤害识别，需实测有益才在对应档默认开"
+        },
+        "forced": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "draft_asr": {
+          "type": "boolean",
+          "default": true,
+          "description": "草稿通道(流式识别)总开关，auto 时由档位决定；受 listen.draft_asr 约束"
+        },
+        "idle_unload_min": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 120,
+          "default": 10,
+          "description": "空闲卸载分钟数，0=不卸载；再次使用重载并提示首句稍慢。当前读者：①8GB/C 档“省内存模式”（perf.asr_share 生效时）下的语音识别模型（spec/audio-pipeline/01 §2d）；②本地 TTS 来源（melo/vctk，以及已下载的 Kokoro）：到期且无在途合成时释放，下次合成立即重载并提示首句稍慢（spec/audio-pipeline/02-synthesis-tts.md）"
+        },
+        "asr_share": {
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
+          "default": "auto",
+          "description": "省内存模式（spec/audio-pipeline/01 §2d）：旁听与发言共用同一个识别器实例（互斥串行）+ 空闲卸载 + 按下发言键时后台预加载。auto=C 档开、其余关；on/off 直接取。读者：composition/root.rs tune_snapshot → composition/asr_hub.rs"
+        },
+        "accelerator": {
+          "enum": [
+            "cpu",
+            "coreml"
+          ],
+          "default": "cpu",
+          "description": "coreml 为实验性"
+        },
+        "threads": {
+          "type": [
+            "string",
+            "integer"
+          ],
+          "default": "auto",
+          "description": "识别推理线程：auto=按档位与核数（旁听 A=4 其余 2；发言 A/B=clamp(核数/2,2,4)、C=2，见 spec/audio-pipeline/01 §2b）；整数=两个角色都取该值（截到 1–4）"
+        },
+        "subtitle_refresh": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "medium"
+        },
+        "adaptive": {
+          "type": "boolean",
+          "default": true,
+          "description": "热/负载自适应降级阶梯"
+        },
+        "self_recognition": {
+          "type": "boolean",
+          "default": true,
+          "description": "「我」的本地识别：记录开且发言方式为「不翻译」时，旁路识别用户自己的话并以“我”入历史/纪要；关 = 记录开也不识别我的话（省 CPU）。读者：FeatureFlags.self_recognition → composition/self_rec.rs"
+        }
+      }
+    },
+    "tier_defaults": {
+      "type": "object",
+      "description": "只读推荐值表，由 capability 按实测写入；恢复推荐=复制该档到 perf",
+      "properties": {
+        "A": {
+          "type": "object",
+          "description": "可选覆盖项：由 capability 按实测写入；缺省表示该档不覆盖该项，沿用 perf.* 当前值",
+          "properties": {
+            "asr_share": {
+              "enum": [
+                "auto",
+                "on",
+                "off"
+              ],
+              "description": "省内存模式：由 capability 按实测写入；缺省表示该档不覆盖该项，沿用 perf.asr_share 当前值"
+            },
+            "idle_unload_min": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 120,
+              "description": "空闲卸载分钟数：由 capability 按实测写入；缺省表示该档不覆盖该项，沿用 perf.idle_unload_min 当前值"
+            }
+          }
+        },
+        "B": {
+          "type": "object",
+          "description": "可选覆盖项：由 capability 按实测写入；缺省表示该档不覆盖该项，沿用 perf.* 当前值",
+          "properties": {
+            "asr_share": {
+              "enum": [
+                "auto",
+                "on",
+                "off"
+              ],
+              "description": "省内存模式：由 capability 按实测写入；缺省表示该档不覆盖该项，沿用 perf.asr_share 当前值"
+            },
+            "idle_unload_min": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 120,
+              "description": "空闲卸载分钟数：由 capability 按实测写入；缺省表示该档不覆盖该项，沿用 perf.idle_unload_min 当前值"
+            }
+          }
+        },
+        "C": {
+          "type": "object",
+          "description": "可选覆盖项：由 capability 按实测写入；缺省表示该档不覆盖该项，沿用 perf.* 当前值",
+          "properties": {
+            "asr_share": {
+              "enum": [
+                "auto",
+                "on",
+                "off"
+              ],
+              "description": "省内存模式：由 capability 按实测写入；缺省表示该档不覆盖该项，沿用 perf.asr_share 当前值"
+            },
+            "idle_unload_min": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 120,
+              "description": "空闲卸载分钟数：由 capability 按实测写入；缺省表示该档不覆盖该项，沿用 perf.idle_unload_min 当前值"
+            }
+          }
+        }
+      },
+      "default": {
+        "A": {
+          "diarization": "high",
+          "denoise": false,
+          "draft_asr": true
+        },
+        "B": {
+          "diarization": "mid",
+          "denoise": false,
+          "draft_asr": true
+        },
+        "C": {
+          "diarization": "low",
+          "denoise": false,
+          "draft_asr": false
+        }
+      }
+    },
+    "subtitle": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "字幕窗显示（窗口可见性，不参与采集判定）。默认 true：字幕窗默认显示，不再是消费者开关；它不再决定是否采集/发起云翻译（那由 listen.enabled＝翻译字幕、listen.voice＝听译文、及时总结、记录决定）。用户「收起」后写回 false，重新打开写回 true，历史内容不丢。翻译字幕关着且没有历史时，字幕窗显示空态引导而不是空白窗"
+        },
+        "mode": {
+          "enum": [
+            "overlay",
+            "bar"
+          ],
+          "default": "overlay",
+          "description": "overlay=悬浮窗 | bar=顶部字幕条（全屏覆盖失败的降级一级）；再失败走 fallback_chain"
+        },
+        "show": {
+          "enum": [
+            "both",
+            "orig",
+            "trans"
+          ],
+          "default": "both"
+        },
+        "rhythm": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "字幕出字节奏：word=逐词流式（草稿持续顶屏、定稿原地替换），sentence=整句（草稿不上屏，只在定稿到达时整行出现，云端腿的中间 volatile 自然丢弃）。两个方向各用自己的设置；切换在下一句生效，当前句按进入时的节奏走完。默认 word＝既有行为。",
+          "properties": {
+            "listen": {
+              "enum": [
+                "word",
+                "sentence"
+              ],
+              "default": "word",
+              "description": "对方（旁听）字幕的出字节奏"
+            },
+            "speak": {
+              "enum": [
+                "word",
+                "sentence"
+              ],
+              "default": "word",
+              "description": "我方（发言）字幕的出字节奏"
+            }
+          }
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0.7,
+          "maximum": 1,
+          "default": 0.82
+        },
+        "font_size": {
+          "type": "integer",
+          "minimum": 12,
+          "maximum": 48,
+          "default": 20
+        },
+        "max_lines": {
+          "type": "integer",
+          "default": 2,
+          "minimum": 2,
+          "maximum": 4,
+          "description": "同屏译文行数，默认 2（进阶可调到 4，每行约 max_cpl 字）"
+        },
+        "pos": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "default": null
+        },
+        "font_size_raw": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 40,
+          "default": 13
+        },
+        "speaker_colors": {
+          "enum": [
+            "auto",
+            "off"
+          ],
+          "default": "auto"
+        },
+        "bar": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "height": {
+              "type": "integer",
+              "default": 44
+            },
+            "font": {
+              "type": "integer",
+              "default": 18
+            },
+            "show_raw": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        },
+        "max_cpl": {
+          "type": "integer",
+          "default": 26,
+          "minimum": 10,
+          "maximum": 60
+        },
+        "finalize_anim_ms": {
+          "type": "integer",
+          "default": 150,
+          "minimum": 0,
+          "maximum": 500
+        },
+        "trans_stream": {
+          "type": "boolean",
+          "default": true,
+          "description": "译文边翻译边显示（发言链路字幕行，state-machine 附：发言链路提速增补 2）；关 = 译文一次到。原文先上屏不受本键控制"
+        },
+        "page_lines": {
+          "type": "integer",
+          "default": 2,
+          "minimum": 1,
+          "maximum": 4
+        },
+        "read_cps_zh": {
+          "type": "integer",
+          "default": 9,
+          "minimum": 4,
+          "maximum": 20
+        },
+        "read_cps_en": {
+          "type": "integer",
+          "default": 17,
+          "minimum": 8,
+          "maximum": 30
+        },
+        "min_hold_s": {
+          "type": "number",
+          "default": 1.5,
+          "minimum": 0.5,
+          "maximum": 5
+        },
+        "max_hold_s": {
+          "type": "number",
+          "default": 7,
+          "minimum": 2,
+          "maximum": 20
+        },
+        "fade_after_s": {
+          "type": "integer",
+          "default": 8,
+          "minimum": 2,
+          "maximum": 60
+        },
+        "clear_after_s": {
+          "type": "integer",
+          "default": 20,
+          "minimum": 5,
+          "maximum": 120
+        },
+        "auto_fade": {
+          "type": "boolean",
+          "default": false,
+          "description": "长静留字不自动淡出（B-P2-05）：默认 false，未念行不参与淡出/清屏"
+        },
+        "speaker_style": {
+          "enum": [
+            "color",
+            "letter",
+            "color+letter"
+          ],
+          "default": "color+letter",
+          "description": "Okabe-Ito 色盲友好"
+        },
+        "blur": {
+          "type": "boolean",
+          "default": true
+        },
+        "bg_mode": {
+          "enum": [
+            "dark_translucent",
+            "solid",
+            "none"
+          ],
+          "default": "dark_translucent"
+        },
+        "screen_follow": {
+          "enum": [
+            "fixed",
+            "follow_cursor",
+            "follow_meeting"
+          ],
+          "default": "fixed"
+        },
+        "review_buffer": {
+          "type": "integer",
+          "default": 50,
+          "minimum": 10,
+          "maximum": 500
+        },
+        "review_exit_s": {
+          "type": "integer",
+          "default": 10,
+          "minimum": 3,
+          "maximum": 60
+        },
+        "auto_jump_s": {
+          "type": "integer",
+          "default": 15,
+          "minimum": 5,
+          "maximum": 120,
+          "description": "滞后超过该秒数自动跳到最新"
+        },
+        "anchor": {
+          "enum": [
+            "bottom",
+            "top"
+          ],
+          "default": "bottom"
+        },
+        "show_raw_lines": {
+          "type": "integer",
+          "default": 1,
+          "minimum": 0,
+          "maximum": 2,
+          "description": "原文行默认最多 1 行"
+        },
+        "lag_hint_s": {
+          "type": "integer",
+          "default": 6,
+          "minimum": 2,
+          "maximum": 30,
+          "description": "v1 已停用（需求对焦 Q65：字幕落后不提示）；键保留仅为兼容旧配置，读取后不生效"
+        },
+        "collapsed": {
+        "type": "boolean",
+        "default": false,
+        "description": "字幕窗胶囊形态（固定 360×36，不可缩放），持久化"
+      },
+      "size": {
+        "type": "object",
+        "additionalProperties": false,
+        "default": { "w": 720, "h": 240 },
+        "description": "字幕窗展开态尺寸（逻辑像素）；仅用户缩放才更新，胶囊态不写；最小 360×80",
+        "properties": {
+          "w": { "type": "integer", "minimum": 360, "maximum": 4000, "default": 720 },
+          "h": { "type": "integer", "minimum": 80, "maximum": 4000, "default": 240 }
+        }
+      },
+      "screen_sizes": {
+        "type": "object",
+        "default": {},
+        "description": "按屏幕记忆的字幕窗尺寸（键 = 显示器标识）：宽度决定字号，所以内置屏与外接屏各自记住的宽度/字号与高度都在这里。仅用户缩放才写；当前屏没有记忆时回退 subtitle.size。位置仍在 subtitle.pos",
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["w", "h"],
+          "properties": {
+            "w": { "type": "integer", "minimum": 360, "maximum": 4000 },
+            "h": { "type": "integer", "minimum": 80, "maximum": 4000 }
+          }
+        }
+      },
+      "hide_when_sharing": {
+          "type": "boolean",
+          "default": false,
+          "description": "检测到屏幕共享时自动隐藏字幕窗；共享检测为尽力而为、不保证；平台 caps.overlay_hidden_from_capture=true 时无需隐藏。macOS 运行期实际行为：开启时把字幕窗设为 NSWindowSharingNone（对系统截屏/部分会议软件的窗口共享有效，对 ScreenCaptureKit/OBS 不保证）；自动检测共享并隐藏仍未做"
+        }
+      }
+    },
+    "meeting_detect": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "会议检测骨架（UI设计 §23）：只读检测“已知会议软件在运行 + 默认麦克风被他人占用”，**默认关闭、只提示**，不读窗口标题/内容/摄像头/静音状态，不自动开始旁听、不自动静音。蓝牙耳机麦克风读不到占用，必漏判",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "总开关；关闭时不做任何检测（不调用探针）"
+        },
+        "mode": {
+          "enum": [
+            "notify"
+          ],
+          "default": "notify",
+          "description": "notify=只提示（唯一取值；自动开始/静音留 v1.1）"
+        }
+      }
+    },
+    "hotwords": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "peer": {
+          "type": "array",
+          "default": [],
+          "description": "兼容镜像：当前启用表按「对方说」合并后的词（运行时消费者只读它）。不设方向合计上限——容量按每张表 ≤200 条由术语表存储校验；旧兼容别名 hotwords_set 的 200 条在写入默认表时拒绝，不写进 schema maxItems。",
+          "items": {
+            "$ref": "#/$defs/hotword"
+          }
+        },
+        "mine": {
+          "type": "array",
+          "default": [],
+          "description": "兼容镜像：当前启用表按「我说」合并后的词（运行时消费者只读它）。不设方向合计上限——容量按每张表 ≤200 条由术语表存储校验；旧兼容别名 hotwords_set 的 200 条在写入默认表时拒绝，不写进 schema maxItems。",
+          "items": {
+            "$ref": "#/$defs/hotword"
+          }
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "pinyin": {
+          "type": "boolean",
+          "default": true,
+          "description": "热词拼音模糊匹配（识别后校正；crates/asr hotword 模块）：同音/近音的同长度替换，只对中文热词生效；关闭后只做整词精确匹配（性能开关）。容量按每张术语表 ≤200 条；识别侧不按条数截断，按总字符预算（默认 16384）校正，超出部分丢弃并记结构化日志（不含词条文本）"
+        }
+      }
+    },
+    "downloads": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mirrors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "modelscope",
+            "internal",
+            "huggingface",
+            "github"
+          ]
+        },
+        "timeout_s": {
+          "type": "integer",
+          "default": 5
+        },
+        "custom_mirrors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "url"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "maxLength": 40
+              },
+              "url": {
+                "type": "string",
+                "pattern": "^https://",
+                "description": "仅 https"
+              }
+            }
+          },
+          "default": [],
+          "description": "用户自加的下载镜像（仅 https）"
+        }
+      }
+    },
+    "privacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "save_history": {
+          "type": "boolean",
+          "default": true
+        },
+        "retention_days": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null,
+          "description": "历史保留天数：null=不自动清理（默认，不执行自动 sweep）；整数=N 天后删除到期历史"
+        },
+        "log_outbound": {
+          "type": "boolean",
+          "default": true,
+          "description": "在内存环形缓冲（最近 50 条，不落盘）记录发往翻译接口的原文，供\"隐私与数据\"页核验；关闭则不记录"
+        },
+        "audio_cache_mb": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 5000,
+          "default": 500,
+          "description": "会话音频磁盘缓存上限(MB)，超限删最旧；见 state-machine.md 并发与模型共享规则"
+        },
+        "audio_retention_hours": {
+          "type": "integer",
+          "default": 24,
+          "minimum": 1,
+          "maximum": 168,
+          "description": "落盘音频（积压补识别/崩溃恢复）保留小时数"
+        },
+        "log_max_mb": {
+          "type": "integer",
+          "default": 50,
+          "minimum": 5,
+          "maximum": 500
+        },
+        "log_keep_days": {
+          "type": "integer",
+          "default": 7,
+          "minimum": 1,
+          "maximum": 60
+        },
+        "no_save_session": {
+          "type": "boolean",
+          "default": false,
+          "description": "本场不保存历史"
+        }
+      }
+    },
+    "onboarding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "step": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6,
+          "default": 1,
+          "description": "首启四步的当前步：1 欢迎 / 2 权限 / 3 翻译服务 / 4 语言对（完成页不占步号）。旧值 >4 读时回落 1；schema 上限保留 6 以兼容历史配置"
+        },
+        "done": {
+          "type": "boolean",
+          "default": false,
+          "description": "四项地基（系统声音、麦克风、翻译服务、随包组件）全通=旁听可用；虚拟麦不参与；done-degraded 不写本键"
+        },
+        "ai_choice": {
+          "type": "string",
+          "enum": ["cloud", "local", "system_mt", "realtime", "later"],
+          "description": "向导里 AI 服务五选一：cloud=在线文字 AI / local=本机 AI / system_mt=系统翻译（无 Key、需已装语言包）/ realtime=云端同传（音到音，Gemini 或豆包）/ later=稍后配置（试听页用内置预置译文并标“演示”，首页常驻“去设置 AI”）"
+        },
+        "done_steps": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["models", "vmic", "voice", "guide", "rehearsal", "perms", "ai", "mode"] },
+          "default": [],
+          "description": "第二阶段已完成的可选步骤"
+        },
+        "later_steps": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["models", "vmic", "voice", "guide", "rehearsal", "perms", "ai", "mode"] },
+          "default": [],
+          "description": "第二阶段点了“稍后”的可选步骤，不阻塞旁听"
+        }
+      }
+    },
+    "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "判档阈值与启动探测结果；实测基准确值不在配置内，存 state.json（见 spec/migrations.md）",
+      "properties": {
+        "detected_tier": {
+          "enum": ["auto", "A", "B", "C"],
+          "default": "auto",
+          "description": "应用启动时探测一次芯片架构 + 物理内存得到的档位（应用自己写，设置页「高级·这台 Mac 的能力」只读展示，与 perf.tier_override 并列区分；auto=尚未探测）。只作状态展示与诊断，优先级低于 perf.tier_override；探测失败/系统读不到一律写 C（只降不升）。TTS 为内置 Kokoro，见 spec/audio-pipeline/02-synthesis-tts.md"
+        },
+        "tier_rules": {
+          "type": "object",
+          "default": {
+            "cpu_ok": 0.7,
+            "cpu_bad": 0.85,
+            "mem_a_gb": 16,
+            "mem_min_gb": 8,
+            "asr_rtf_ok": 0.5,
+            "asr_rtf_bad": 0.8,
+            "kokoro_slow_s": 2,
+            "llm_local_max_b_A": 4,
+            "llm_local_max_b_B": 8
+          }
+        }
+      }
+    },
+    "audio": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "音频管线参数，规则见 audio-pipeline.md",
+      "properties": {
+        "out_sample_rate": {
+          "enum": [
+            44100,
+            48000
+          ],
+          "default": 48000
+        },
+        "out_channels": {
+          "enum": [
+            1,
+            2
+          ],
+          "default": 2
+        },
+        "target_dbfs": {
+          "type": "number",
+          "minimum": -30,
+          "maximum": -12,
+          "default": -20,
+          "description": "TTS 输出 RMS 目标；内部调音键，不设界面控件（设置页不提供译音响度调节，音色与语速见「更多 · 朗读」）"
+        },
+        "peak_limit_dbfs": {
+          "type": "number",
+          "default": -1
+        },
+        "crossfade_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50,
+          "default": 10
+        },
+        "jitter_buffer_ms": {
+          "type": "integer",
+          "minimum": 40,
+          "maximum": 500,
+          "default": 120
+        },
+        "cooldown_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000,
+          "default": 400,
+          "description": "播放结束后继续静音采集的时长(防回灌)"
+        },
+        "mic_segment_max_s": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 30,
+          "default": 25,
+          "description": "说话链路单段送识别上限，超出在最近静音处切"
+        },
+        "lead_in_ms": {
+          "type": "integer",
+          "default": 200,
+          "minimum": 0,
+          "maximum": 1000,
+          "description": "合成前导：舒适噪声（-70dBFS，自拟初值）+ 语音前 50ms 淡入，避免会议软件吞首字"
+        },
+        "gate_floor_dbfs": {
+          "type": "integer",
+          "default": -80,
+          "minimum": -120,
+          "maximum": -60,
+          "description": "虚拟麦常开静噪底"
+        },
+        "replay_cache_n": {
+          "type": "integer",
+          "default": 5,
+          "minimum": 0,
+          "maximum": 20,
+          "description": "保留最近 N 句译音 PCM 供重播"
+        },
+        "pause_ms": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "comma": {
+              "type": "integer",
+              "default": 150,
+              "minimum": 0,
+              "maximum": 1000
+            },
+            "period": {
+              "type": "integer",
+              "default": 300,
+              "minimum": 0,
+              "maximum": 2000
+            },
+            "para": {
+              "type": "integer",
+              "default": 600,
+              "minimum": 0,
+              "maximum": 3000
+            }
+          }
+        },
+        "normalize_numbers": {
+          "type": "boolean",
+          "default": true,
+          "description": "数字/金额/日期归一化为可读写法"
+        }
+      }
+    },
+    "pipeline": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "背压与并发，规则见 audio-pipeline.md",
+      "properties": {
+        "asr_queue_max": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 3,
+          "description": "识别排队深度告警阈值；超出不丢音频，落盘后台补识别"
+        },
+        "translate_concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "default": 2
+        },
+        "translate_queue_max": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 20,
+          "default": 6,
+          "description": "翻译队列深度上限：同时最多发起这么多句翻译（在途执行 + 等并发许可），超出的句子按原文先上屏、FIFO 等待，完成一句补发起下一句；绝不丢句、不阻塞采集。队列深度同时喂给 L3/L4 积压阶梯"
+        },
+        "tts_queue_max": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 3,
+          "description": "live 朗读队列上限；core 经 StepCfg.tts_queue_max 读取（常量 TTS_QUEUE_MAX=3 仅作默认）"
+        }
+      }
+    },
+    "general": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "autostart": {
+          "type": "boolean",
+          "default": false,
+          "description": "登录时自动启动，仅菜单栏常驻，见 功能设计 §14.2"
+        }
+      }
+    },
+    "llm": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "backends": {
+          "type": "object",
+          "default": {
+            "deepseek": {
+              "kind": "deepseek",
+              "base_url": "https://api.deepseek.com/v1/",
+              "model": "deepseek-chat",
+              "api_key": ""
+            }
+          },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "openai_compat",
+                  "anthropic",
+                  "gemini",
+                  "deepseek",
+                  "bigmodel",
+                  "aliyun",
+                  "cohere",
+                  "ollama",
+                  "lmstudio",
+                  "system_mt"
+                ],
+                "default": "deepseek",
+                "description": "协议由 genai 原生适配；ollama/lmstudio 为本地后端；system_mt=macOS 系统翻译（无 Key、不联网、只支持已装/已支持的语言对，见 spec/translation-system-mt.md）"
+              },
+              "base_url": {
+                "type": "string",
+                "default": ""
+              },
+              "model": {
+                "type": "string",
+                "default": ""
+              },
+              "api_key": {
+                "type": "string",
+                "default": "",
+                "description": "仅云后端；用户在设置页填写，随配置文件本地存储（文件权限 0600）；配置导出/诊断包时剔除，日志与 Debug 一律脱敏；本地后端留空。旧键 api_key_ref（钥匙串引用）读取时丢弃"
+              }
+            }
+          },
+          "description": "后端表，键=后端名；本地后端 base_url 只允许回环地址（127.0.0.1/localhost/::1）"
+        },
+        "local": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "primary": {
+              "type": "string",
+              "default": "",
+              "description": "纯本地文字翻译的主后端（llm.backends 的键名，只能是 ollama / lmstudio / system_mt）；空 = 系统翻译。与云端文字路由 llm.tasks.translate 分开存储、互不覆盖"
+            },
+            "system_mt_fallback": {
+              "type": "boolean",
+              "default": true,
+              "description": "纯本地主后端不可用时自动改走系统翻译；只影响 link.<dir>.scheme=local 的方向，不改云端文字路由"
+            }
+          }
+        },
+        "tasks": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "translate": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "云端文字（link.<dir>.scheme=text）的翻译路由；纯本地见 llm.local.*，两份配置分开存储、互不覆盖",
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cloud",
+                    "local",
+                    "primary_fallback"
+                  ],
+                  "default": "cloud",
+                  "description": "cloud=仅云 | local=仅本地 | primary_fallback=主备"
+                },
+                "primary": {
+                  "type": "string",
+                  "default": "deepseek",
+                  "description": "llm.backends 的键名"
+                },
+                "fallback": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "default": null,
+                  "description": "备用后端键名；null=无"
+                },
+                "timeout_s": {
+                  "type": "integer",
+                  "default": 8,
+                  "minimum": 3,
+                  "maximum": 60,
+                  "description": "整次请求超时（权威键）；与 errors.md E_TR_TIMEOUT 一致；translate.timeout_s 为其别名，冲突时此处优先"
+                },
+                "ctx_turns": {
+                  "type": "integer",
+                  "default": 4,
+                  "minimum": 0,
+                  "maximum": 20,
+                  "description": "上下文=最近 N 句（权威键）；listen.context_turns / speak.context_turns 为其别名，冲突时此处优先"
+                },
+                "ctx_max_chars": {
+                  "type": "integer",
+                  "default": 400,
+                  "minimum": 100,
+                  "maximum": 4000,
+                  "description": "上下文总字符第二道闸（对齐 whisper_streaming 200 字符思路）：按轮数截断后从最旧一轮开始丢，直到上下文原文+译文总字符 ≤N；始终保留最近一轮"
+                },
+                "use_background": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "把会议背景注入翻译 prompt"
+                }
+              }
+            },
+            "minutes": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cloud",
+                    "local",
+                    "primary_fallback"
+                  ],
+                  "default": "cloud",
+                  "description": "cloud=仅云 | local=仅本地 | primary_fallback=主备"
+                },
+                "primary": {
+                  "type": "string",
+                  "default": "deepseek",
+                  "description": "llm.backends 的键名"
+                },
+                "fallback": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "default": null,
+                  "description": "备用后端键名；null=无"
+                },
+                "follow": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "跟随主服务：为真时本任务沿用 llm.tasks.translate 的方式与主/备后端，忽略本任务的 mode/primary/fallback"
+                },
+                "timeout_s": {
+                  "type": "integer",
+                  "default": 30,
+                  "minimum": 5,
+                  "maximum": 180,
+                  "description": "纪要单轮整次请求超时；与翻译分开（`llm.tasks.translate.timeout_s`），纪要输出较长；对应 `GenaiTranslator` 的请求超时"
+                },
+                "enabled": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "纪要总开关，默认关"
+                },
+                "interval_min": {
+                  "type": "integer",
+                  "default": 5,
+                  "minimum": 3,
+                  "maximum": 15
+                },
+                "lang": {
+                  "type": "string",
+                  "default": "follow_subtitle",
+                  "description": "纪要输出语言。follow_subtitle=跟随字幕目标语言，并按本次送入纪要的文本自动判主导语种（zh/en）：加权样本≥20 且主导占比≥0.6 才采用，样本不足或中英各半回退字幕目标语言；显式语言代码优先，永不自动改写"
+                }
+              }
+            },
+            "background": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cloud",
+                    "local",
+                    "primary_fallback"
+                  ],
+                  "default": "cloud",
+                  "description": "cloud=仅云 | local=仅本地 | primary_fallback=主备"
+                },
+                "primary": {
+                  "type": "string",
+                  "default": "deepseek",
+                  "description": "llm.backends 的键名"
+                },
+                "fallback": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "default": null,
+                  "description": "备用后端键名；null=无"
+                },
+                "follow": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "跟随主服务：为真时本任务沿用 llm.tasks.translate 的方式与主/备后端，忽略本任务的 mode/primary/fallback"
+                },
+                "timeout_s": {
+                  "type": "integer",
+                  "default": 30,
+                  "minimum": 5,
+                  "maximum": 180,
+                  "description": "自动会议背景单次请求超时；与翻译分开（`llm.tasks.translate.timeout_s`）；对应 `GenaiTranslator` 的请求超时"
+                },
+                "enabled": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "max_chars": {
+                  "type": "integer",
+                  "default": 300,
+                  "minimum": 80,
+                  "maximum": 1000,
+                  "description": "自动段+固定段合计上限（字）；统一口径：固定 ≤80 + 自动 ≤220 = 300"
+                },
+                "pinned": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "固定后自动段不再被模型更新"
+                }
+              }
+            }
+          }
+        },
+        "budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "daily_cap": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "default": null,
+              "description": "日上限（元，按 pricing.json 估算）；null=不限"
+            },
+            "monthly_cap": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "default": null
+            },
+            "on_cap": {
+              "enum": [
+                "continue",
+                "source_only",
+                "stop"
+              ],
+              "default": "continue",
+              "description": "到上限：continue=降级阶梯后继续并提示 | source_only=仅原文字幕 | stop=停翻"
+            },
+            "warn_ratio": {
+              "type": "number",
+              "default": 0.8,
+              "minimum": 0.5,
+              "maximum": 1
+            }
+          }
+        },
+        "never_cloud_fallback": {
+          "type": "boolean",
+          "default": false,
+          "description": "为真时本地后端故障不得回落云（保证文本不外发）"
+        },
+        "fallback": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "system_mt": {
+              "type": "boolean",
+              "default": true,
+              "description": "云端文字（llm.tasks.translate）的自动兜底开关：所选翻译后端不可用（未配置/连续失败）且系统翻译语言包已装时，自动改走系统翻译；发生兜底时界面必须标明「系统翻译」。false=不自动兜底（仍会把原文保留并正常报错）。只影响兜底，不改变主后端选择；纯本地方向的同名开关见 llm.local.system_mt_fallback（两份配置互不覆盖）；规则见 spec/translation-system-mt.md"
+            }
+          },
+          "description": "翻译兜底策略（与 llm.never_cloud_fallback 互不替代：后者管本地→云，本项管任意后端→系统翻译）"
+        }
+      },
+      "description": "任务级 LLM 路由"
+    },
+    "minutes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_new_chars": {
+          "type": "integer",
+          "default": 300,
+          "minimum": 50,
+          "maximum": 2000,
+          "description": "周期触发所需新增字数"
+        },
+        "early_silence_s": {
+          "type": "integer",
+          "default": 20,
+          "minimum": 5,
+          "maximum": 120,
+          "description": "静音超过该秒数且累计≥early_min_chars 提前触发"
+        },
+        "early_min_chars": {
+          "type": "integer",
+          "default": 150,
+          "minimum": 30,
+          "maximum": 1000
+        },
+        "session_token_cap": {
+          "type": "integer",
+          "default": 200000,
+          "minimum": 20000,
+          "maximum": 2000000,
+          "description": "单场输入累计 token 上限，超出降频到 15 分钟"
+        },
+        "lang_mismatch_n": {
+          "type": "integer",
+          "default": 3,
+          "minimum": 2,
+          "maximum": 10,
+          "description": "连续 N 段语种不符只提示不切换"
+        },
+        "freeze_after": {
+          "type": "integer",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 10,
+          "description": "closed 条目连续 N 周期未引用即冻结"
+        },
+        "sim_threshold": {
+          "type": "number",
+          "default": 0.6,
+          "minimum": 0.3,
+          "maximum": 0.95,
+          "description": "3-gram Jaccard 去重阈值"
+        }
+      },
+      "description": "纪要增量算法参数，开关与间隔在 llm.tasks.minutes"
+    },
+    "background": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "versions_keep": {
+          "type": "integer",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 10,
+          "description": "背景保留最近版本数"
+        },
+        "fixed": {
+          "type": "string",
+          "default": "",
+          "description": "固定段（用户手写）"
+        },
+        "fixed_max_chars": {
+          "type": "integer",
+          "default": 80,
+          "minimum": 0,
+          "maximum": 200,
+          "description": "固定段上限 80 字"
+        },
+        "auto_max_chars": {
+          "type": "integer",
+          "default": 220,
+          "minimum": 0,
+          "maximum": 800,
+          "description": "自动段上限 220 字（固定 80 + 自动 220 = 合计 300）"
+        }
+      },
+      "description": "会议背景：固定段（用户写）+自动段（模型维护）"
+    },
+    "cost": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "show_usage": {
+          "type": "boolean",
+          "default": true,
+          "description": "状态栏显示本场用量"
+        },
+        "pricing_file": {
+          "type": "string",
+          "default": "pricing.json"
+        }
+      },
+      "description": "用量显示；预算上限见 llm.budget"
+    },
+    "power": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "prevent_idle_sleep": {
+          "type": "boolean",
+          "default": true,
+          "description": "会议进行中持有 PowerAssertion 防空闲睡眠"
+        }
+      }
+    },
+    "duplex": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "yield_after_ms": {
+          "type": "integer",
+          "default": 1200,
+          "minimum": 300,
+          "maximum": 5000
+        },
+        "on_interrupt": {
+          "enum": [
+            "finish_sentence",
+            "stop_at_chunk",
+            "ignore"
+          ],
+          "default": "stop_at_chunk",
+          "description": "对方插话时的让步（finish_sentence/stop_at_chunk/ignore）；v1 无独立界面入口，兼容保留"
+        }
+      },
+      "description": "双向并发：对方插话时的让步"
+    },
+    "scenes": {
+      "type": "array",
+      "maxItems": 12,
+      "default": [],
+      "description": "用户场景（命名的一组配置子集；内置预设是只读内置场景，不存这里）。values 与 config 同形，可直接当 JSON merge patch 套用；白名单由本 schema 强制：永不含 Key、llm.backends、llm.budget、never_cloud_fallback、privacy、hotkeys、devices、perf、subtitle.pos、热词/短语/背景。叶子约束须与对应 config 键一致（有一致性测试，且不得带 default，避免默认值回填进子集）。见 docs/design/DESIGN.md §3、spec/ipc.md「快捷操作体系」",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "values"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9_-]{1,32}$",
+            "not": { "enum": ["next", "save_current"] },
+            "description": "稳定标识，创建时生成；不得以 builtin. 开头，也不得是保留字 next / save_current（与热键名 scene_next、quick_run 的 id scene.save_current 冲突）"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20,
+            "description": "显示名，≤20 字，忽略大小写不可重名"
+          },
+          "pinned": {
+            "type": "boolean",
+            "description": "置顶（弹层/面板排序靠前）"
+          },
+          "hotkey": {
+            "type": ["string", "null"],
+            "maxLength": 40,
+            "description": "可选：一键套用该场景的全局热键，规范写法如 Ctrl+Alt+Digit1；null/缺省=不注册；与 hotkeys.* 一起过 hotkeys_check"
+          },
+          "created_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "创建时间（Unix 毫秒）"
+          },
+          "values": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "配置子集（五个分组：语言/听与说/声音/AI 路由/字幕外观）",
+            "properties": {
+              "lang": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "peer": { "type": "string", "maxLength": 16 },
+                  "mine": { "type": "string", "maxLength": 16 }
+                }
+              },
+              "listen": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": { "type": "boolean" },
+                  "voice": { "type": "boolean" }
+                }
+              },
+              "speak": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "trigger": { "enum": ["off", "hold", "toggle", "live"] },
+                  "confirm": { "type": "boolean" },
+                  "output": { "enum": ["subtitle", "voice", "both"] },
+                  "voice": { "type": "string", "maxLength": 16 }
+                }
+              },
+              "voice": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "fixed_voice": { "type": "string", "maxLength": 64 },
+                  "speed": { "type": "number", "minimum": 0.7, "maximum": 1.5 }
+                }
+              },
+              "llm": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "tasks": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "translate": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "只存后端键名引用，不含任何密钥；套用时引用不存在的后端会被跳过",
+                        "properties": {
+                          "mode": { "enum": ["cloud", "local", "primary_fallback"] },
+                          "primary": { "type": "string", "maxLength": 64 },
+                          "fallback": { "type": ["string", "null"], "maxLength": 64 }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "link": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "双同传方案与云端供应商选择（不含 consent.* 与凭据）",
+                "properties": {
+                  "listen": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "scheme": { "enum": ["local", "text", "cloud"] }
+                    }
+                  },
+                  "speak": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "scheme": { "enum": ["local", "text", "cloud"] }
+                    }
+                  },
+                  "cloud": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "provider": { "enum": ["gemini", "doubao"] }
+                    }
+                  }
+                }
+              },
+              "subtitle": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "mode": { "enum": ["overlay", "bar"] },
+                  "show": { "enum": ["both", "orig", "trans"] },
+                  "font_size": { "type": "integer", "minimum": 12, "maximum": 48 },
+                  "font_size_raw": { "type": "integer", "minimum": 10, "maximum": 40 },
+                  "opacity": { "type": "number", "minimum": 0.7, "maximum": 1 },
+                  "max_lines": { "type": "integer", "minimum": 2, "maximum": 4 },
+                  "speaker_style": { "enum": ["color", "letter", "color+letter"] }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "last_scene": {
+      "type": ["string", "null"],
+      "maxLength": 64,
+      "default": null,
+      "description": "上次套用的场景 id（用户场景 id 或 builtin.<预设 id>）；场景被删除时置 null。界面据此显示“当前场景/已改动”"
+    },
+    "scene_on_start": {
+      "type": "string",
+      "maxLength": 64,
+      "default": "",
+      "description": "会议开始时套用：\"\"=不套用（默认）；\"last\"=套回上次场景；否则为场景 id（含 builtin.*）。套用后在字幕状态栏提示一行并给 [撤销]"
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rehearsal_done": {
+          "type": "boolean",
+          "default": false,
+          "description": "已完成首次彩排/试听"
+        },
+        "subtitle_hint_shown": {
+          "type": "boolean",
+          "default": false,
+          "description": "用户已在首页确认过一次“字幕默认关闭”提示卡（点 [知道了]/[显示字幕] 才写入；只出现一次）"
+        },
+        "auto_caption_hint_seen": {
+          "type": "boolean",
+          "default": false,
+          "description": "首次因检测到系统声音而自动出字幕窗时的轻提示「检测到系统声音，正在翻译」是否已展示过（只展示一次，不重复）。不做会议检测"
+        },
+        "announce_subtitles": {
+          "type": "boolean",
+          "default": true,
+          "description": "屏幕阅读器（VoiceOver）礼貌播报定稿字幕；关闭后字幕区不再朗读（UI设计 §12）"
+        },
+        "window_frame": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "窗口位置/尺寸记忆。目前只有主窗口",
+          "properties": {
+            "main": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "default": null,
+              "description": "主窗口 {monitor_id, rel_x, rel_y, w, h}（位置同 subtitle.pos 结构，+ 逻辑像素尺寸）；缺屏回落沿用 overlay.rs 的夹紧逻辑，回落不覆盖记忆；无记忆为 null（默认 880×600）。读写经 ipc_window"
+            },
+            "settings": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "default": null,
+              "description": "设置窗口 {monitor_id, rel_x, rel_y, w, h}（无记忆为 null）"
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "hotword": {
+      "type": "object",
+      "required": [
+        "term"
+      ],
+      "properties": {
+        "term": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "target": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "note": {
+          "type": "string"
+        },
+        "on": {
+          "type": "boolean",
+          "default": true
+        },
+        "reading": {
+          "type": "string",
+          "description": "读法提示（如缩写的读音），空/缺省=无"
+        },
+        "misheard": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "「常被听成」：ASR 常见误听写法（词表四列）。仅支持热词的 provider 投递；不支持时投影阶段清空，不改用户数据。"
+        }
+      }
+    }
+  }
+}

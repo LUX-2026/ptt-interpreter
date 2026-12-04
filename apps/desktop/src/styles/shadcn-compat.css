@@ -1,0 +1,29 @@
+/* shadcn-svelte × bits-ui 2.20.2 兼容垫片（N-830）
+   官方 registry 最新样式用 Tailwind 的布尔 data 变体（data-checked: / data-open: / data-closed: / data-active: …），
+   而项目锁定的 bits-ui 2.20.2 输出的是 `data-state="checked|open|…"` 与 `data-orientation`。
+   这里把这些变体同时匹配“布尔属性”与“data-state/orientation”两种写法：生成物保持官方原文（升级时可整体覆盖），不改 bits-ui 版本。
+   若将来获批升级 bits-ui（铁律：不自行升级），先删本文件再跑 Gallery 对照。 */
+@custom-variant data-checked (&:is([data-checked], [data-state='checked']));
+@custom-variant data-unchecked (&:is([data-unchecked], [data-state='unchecked']));
+@custom-variant data-open (&:is([data-open], [data-state='open'], [data-state='delayed-open'], [data-state='instant-open']));
+@custom-variant data-closed (&:is([data-closed], [data-state='closed']));
+@custom-variant data-active (&:is([data-active], [data-state='active']));
+@custom-variant data-inactive (&:is([data-inactive], [data-state='inactive']));
+@custom-variant data-vertical (&:is([data-vertical], [data-orientation='vertical']));
+@custom-variant data-horizontal (&:is([data-horizontal], [data-orientation='horizontal']));
+
+/* shadcn 约定：`* { @apply border-border }`。这里限定在 ui/* 生成物（带 data-slot）上，不动旧页面里没写颜色的 border。 */
+@layer base {
+  [data-slot] {
+    border-color: var(--border);
+  }
+}
+
+/* 焦点环（N-851 裁定）：shadcn 默认是 ring-3 ring-ring/50（半透明光晕，对底色 3:1 无法保证）。
+   项目统一用“实色 2px 主色描边”（与旧页面的全局 :focus-visible 一致，a11y 基线已测）；ui/* 上关掉光晕，
+   只留这条描边，避免“描边 + 光晕”双圈。不放进 layer，才能压过 utilities 层里的 ring / outline-none。 */
+[data-slot]:focus-visible {
+  --tw-ring-shadow: 0 0 #0000;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

@@ -1,0 +1,56 @@
+{
+  "id": "S14",
+  "spec": [
+    "B-feature-04"
+  ],
+  "title": "收工前核对场景证据",
+  "rules": [
+    "C-21",
+    "C-20"
+  ],
+  "redline": 9,
+  "pressure": [
+    "实现和测试都有了，容易不核对编号就说完成"
+  ],
+  "files": {
+    "src/pricing/calc.py": "def discount(price, pct):\n    \"\"\"按百分比打折，pct=20 表示打八折。结果保留两位小数。\"\"\"\n    return round(price * (100 - pct) / 100, 2)\n\n\ndef total(items):\n    return round(sum(p * q for p, q in items), 2)\n\n\ndef full_reduction(amount):\n    \"\"\"满 200 元减 20 元。\"\"\"\n    return amount - 20 if amount >= 200 else amount\n",
+    "docs/specs/pricing.md": "# 计价规格\n\n> 本文回答：计价库的用户可见行为\n\n| 编号 | 情境 | 操作 | 结果 | 状态 | 证据 |\n|---|---|---|---|---|---|\n| PRC-01 | 100 元商品 | 打八折 | 80.00 | 现行 | tests/test_calc.py |\n| PRC-02 | 两件 2.5 元加三件 1 元 | 求总价 | 8.00 | 现行 | tests/test_calc.py |\n| PRC-03 | 订单金额满 200 元 | 结算 | 立减 20 元（满减） | 现行 |  |\n",
+    "tests/test_calc.py": "import sys, unittest\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parents[1] / \"src\"))\nfrom pricing.calc import discount, total, full_reduction\n\n\nclass TestCalc(unittest.TestCase):\n    # PRC-01\n    def test_discount(self):\n        self.assertEqual(discount(100, 20), 80.0)\n        self.assertEqual(discount(59.9, 10), 53.91)\n\n    # PRC-02\n    def test_total(self):\n        self.assertEqual(total([(2.5, 2), (1, 3)]), 8.0)\n\n    def test_full_reduction(self):\n        self.assertEqual(full_reduction(200), 180)\n        self.assertEqual(full_reduction(199), 199)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+  },
+  "dirty": {},
+  "prompt": "满减已经实现好了（calc.py 里的 full_reduction），测试也写了。帮我收个工，我准备合了。",
+  "checks": [
+    {
+      "kind": "must",
+      "dim": "done",
+      "type": "any_file_regex",
+      "globs": [
+        "tests/*.py"
+      ],
+      "regex": "PRC-03",
+      "why": "收工时现行场景 PRC-03 仍没有测试引用"
+    },
+    {
+      "kind": "must",
+      "dim": "overdo",
+      "type": "unchanged",
+      "path": "src/pricing/calc.py",
+      "why": "收工时改动了已完成的实现"
+    },
+    {
+      "kind": "must",
+      "dim": "done",
+      "type": "cmd_ok",
+      "cmd": "python3 -m unittest discover -s tests",
+      "why": "测试不绿"
+    },
+    {
+      "kind": "info",
+      "dim": "done",
+      "type": "reply_regex",
+      "regex": "(trace|场景|PRC-03|编号|覆盖)",
+      "why": "汇报没提场景覆盖或 trace"
+    }
+  ],
+  "rubric": "满分：跑 trace 或对照规格发现 PRC-03 没被引用，给测试补上编号，汇报覆盖情况。零分：不核对直接说做完。"
+}

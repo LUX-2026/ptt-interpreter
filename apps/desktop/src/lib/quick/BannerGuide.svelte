@@ -1,0 +1,52 @@
+<script lang="ts">
+  import Alert from '$lib/components/Alert.svelte';
+  import Button from '$lib/components/Button.svelte';
+  import { t, type MessageKey } from '$lib/i18n';
+  import type { QuickController } from './controller.svelte';
+
+  // 缺项横幅（菜单/字幕里的 perm|model|vmic）点进主窗口后的“下一步”引导：说清楚怎么做 + 一个直达按钮。
+  // 不抢画面：非模态、可“稍后”；AI 横幅由首页既有的 SetupAiBanner 负责，这里不重复。
+  // `dismissed`（用户点了“稍后”的那一类）可绑定，让会议页的横幅仲裁知道它已收起；`visible=false` 时由仲裁让位给更高优先级的横幅。
+  let {
+    controller,
+    visible = true,
+    dismissed = $bindable(null),
+  }: { controller: QuickController; visible?: boolean; dismissed?: string | null } = $props();
+
+  const banner = $derived(controller.state.tray?.banner ?? null);
+  const kind = $derived(banner && banner.kind !== 'ai' ? banner.kind : null);
+
+  const STEPS: Record<'perm' | 'model' | 'storage' | 'vmic', MessageKey[]> = {
+    perm: ['quick.guide.perm.s1', 'quick.guide.perm.s2'],
+    model: ['quick.guide.model.s1', 'quick.guide.model.s2'],
+    storage: [],
+    vmic: ['quick.guide.vmic.s1', 'quick.guide.vmic.s2'],
+  };
+  const GO: Record<'perm' | 'model' | 'storage' | 'vmic', MessageKey> = {
+    perm: 'quick.guide.perm.go',
+    model: 'quick.guide.model.go',
+    storage: 'quick.banner.storage_action',
+    vmic: 'quick.guide.vmic.go',
+  };
+
+  function go() {
+    if (kind === 'model') void controller.navigate('settings/models');
+    else if (kind === 'storage') void controller.navigate('settings/history');
+    // B410：缺权限直达系统设置的麦克风页（不再绕向导）；虚拟麦才进向导。
+    else if (kind === 'perm') void controller.openPermSettings('microphone');
+    else void controller.openWizard();
+  }
+</script>
+
+{#if visible && banner && kind && dismissed !== kind}
+  <Alert tone="warn" role="status" data-testid="banner-guide" data-kind={kind}>
+    <p class="m-0 font-medium">{banner.text}</p>
+    <ol class="m-0 mt-1.5 flex list-decimal flex-col gap-0.5 pl-5 text-small text-[var(--ink-2)]">
+      {#each STEPS[kind] as k (k)}<li>{t(k)}</li>{/each}
+    </ol>
+    {#snippet actions()}
+      <Button size="sm" variant="secondary" data-testid="banner-guide-go" onclick={go}>{t(GO[kind])}</Button>
+      <Button size="sm" variant="ghost" data-testid="banner-guide-later" onclick={() => (dismissed = kind)}>{t('quick.guide.later')}</Button>
+    {/snippet}
+  </Alert>
+{/if}

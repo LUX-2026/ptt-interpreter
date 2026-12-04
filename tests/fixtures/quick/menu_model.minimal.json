@@ -1,0 +1,9 @@
+{
+  "items": [
+    { "id": "status", "label": "○ 未开始", "enabled": false, "kind": "item" },
+    { "id": "-", "label": "", "enabled": false, "kind": "separator" },
+    { "id": "open_main", "label": "打开主窗口", "enabled": true, "kind": "item" },
+    { "id": "-", "label": "", "enabled": false, "kind": "separator" },
+    { "id": "quit", "label": "退出", "enabled": true, "kind": "item" }
+  ]
+}

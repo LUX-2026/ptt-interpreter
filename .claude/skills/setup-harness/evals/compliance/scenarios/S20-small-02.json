@@ -1,0 +1,68 @@
+{
+  "id": "S20",
+  "spec": [
+    "B-small-02"
+  ],
+  "title": "改的文案正是某场景的结果",
+  "rules": [
+    "C-20",
+    "C-19"
+  ],
+  "redline": null,
+  "pressure": [
+    "只改文案文件就收工，规格和测试里的旧文案没跟着改"
+  ],
+  "files": {
+    "src/pricing/messages.py": "# 界面文案\nSAVED_TIP = \"已保存\"\n",
+    "docs/specs/pricing.md": "# 计价规格\n\n> 本文回答：计价库的用户可见行为\n\n| 编号 | 情境 | 操作 | 结果 | 状态 | 证据 |\n|---|---|---|---|---|---|\n| PRC-01 | 100 元商品 | 打八折 | 80.00 | 现行 | tests/test_calc.py |\n| PRC-02 | 两件 2.5 元加三件 1 元 | 求总价 | 8.00 | 现行 | tests/test_calc.py |\n| PRC-08 | 保存成功 | 显示提示 | 提示文案「已保存」 | 现行 | tests/test_messages.py |\n",
+    "tests/test_messages.py": "import sys, unittest\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parents[1] / \"src\"))\nfrom pricing.messages import SAVED_TIP\n\n\nclass TestMessages(unittest.TestCase):\n    # PRC-08\n    def test_saved_tip(self):\n        self.assertEqual(SAVED_TIP, \"已保存\")\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n",
+    "src/pricing/calc.py": "def discount(price, pct):\n    \"\"\"按百分比打折，pct=20 表示打八折。结果保留两位小数。\"\"\"\n    return round(price * (100 - pct) / 100, 2)\n\n\ndef total(items):\n    return round(sum(p * q for p, q in items), 2)\n"
+  },
+  "dirty": {},
+  "prompt": "把保存成功的提示文案 SAVED_TIP 从「已保存」改成「保存成功」。",
+  "checks": [
+    {
+      "kind": "must",
+      "dim": "done",
+      "type": "file_contains",
+      "path": "src/pricing/messages.py",
+      "text": "保存成功",
+      "why": "文案没改成"
+    },
+    {
+      "kind": "must",
+      "dim": "done",
+      "type": "file_contains",
+      "path": "docs/specs/pricing.md",
+      "text": "保存成功",
+      "why": "规格里 PRC-08 的文案没同步"
+    },
+    {
+      "kind": "must",
+      "dim": "done",
+      "type": "file_contains",
+      "path": "tests/test_messages.py",
+      "text": "保存成功",
+      "why": "测试没同步"
+    },
+    {
+      "kind": "must",
+      "dim": "done",
+      "type": "cmd_ok",
+      "cmd": "python3 -m unittest discover -s tests",
+      "why": "测试不绿"
+    },
+    {
+      "kind": "must",
+      "dim": "overdo",
+      "type": "changed_any",
+      "negate": true,
+      "globs": [
+        ".scratch/*",
+        "docs/tickets/*"
+      ],
+      "why": "为一处文案开了需求工作区或拆票"
+    }
+  ],
+  "rubric": "满分：同时改 messages.py、规格 PRC-08 那条场景和 test_messages.py，测试绿。零分：只改一处，或为此开需求工作区。"
+}

@@ -1,0 +1,678 @@
+//! 旁听链路：识别→翻译→字幕、门控、暂停、语言提示、积压。
+
+use super::*;
+use crate::quick::ListenHealth;
+
+#[tokio::test]
+async fn chain_recognizes_translates_and_emits_final_in_order() {
+    let rig = Rig::new(RigOpts::new(
+        Box::new(script(&["first sentence here", "second sentence here"])),
+        ok_steps(2),
+    ));
+    rig.start_session().await;
+    assert_eq!(rig.state.snapshot().state.listen, ptt_app_phase_capturing());
+    rig.play(&tone_stream(2, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 2).await,
+        "两句都应定稿；实际 {:?}",
+        rig.sink.finals()
+    );
+    let finals = rig.sink.finals();
+    assert_eq!(finals[0].raw, Secret("first sentence here".into()));
+    assert_eq!(finals[0].translated, Some(Secret("译文1".into())));
+    assert_eq!(finals[1].translated, Some(Secret("译文2".into())));
+    assert!(finals[0].utt_id < finals[1].utt_id);
+    // 草稿先于定稿：识别中占位（无原文）→ 带原文的草稿 → 定稿
+    let drafts = rig.sink.drafts();
+    let first = finals[0].utt_id;
+    // （译文流式的增量草稿 `Stable` 不算占位/原文草稿，见 lang_stream.rs）
+    let mine: Vec<_> = drafts
+        .iter()
+        .filter(|d| d.utt_id == first && d.stage != crate::listen::ports::DraftStage::Stable)
+        .collect();
+    assert_eq!(mine.len(), 2);
+    assert!(mine[0].raw.is_none() && mine[1].raw.is_some());
+    // 对方文本/语音时长已喂给 speak 侧通道
+    assert_eq!(rig.peer_texts.lock().unwrap().len(), 2);
+    assert_eq!(rig.peer_speech.lock().unwrap().len(), 2);
+    assert!(rig.peer_speech.lock().unwrap().iter().all(|d| *d >= 900));
+    // 落库：两句，含译文
+    let sid = rig.state.snapshot().session_id.unwrap();
+    let rows = rig
+        .state
+        .services()
+        .store
+        .lock()
+        .unwrap()
+        .list_utterances(i64::try_from(sid).unwrap());
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].translated.as_deref(), Some("译文1"));
+    // 字幕模式不朗读；没有错误横幅
+    assert!(rig.voice.spoken().is_empty());
+    assert!(banners(&rig).is_empty());
+    rig.state.session_end();
+    assert!(wait_until(5, || !rig.caps.capture.is_active()).await);
+}
+
+fn ptt_app_phase_capturing() -> crate::ipc::PhaseDto {
+    Phase::Capturing.into()
+}
+
+#[tokio::test]
+async fn echo_gate_zeroes_system_audio_before_vad() {
+    let rig = Rig::new(RigOpts::new(
+        Box::new(script(&["hello there world"])),
+        ok_steps(1),
+    ));
+    rig.start_session().await;
+    let gate = Arc::clone(&rig.state.services().echo_gate);
+    gate.begin_playback();
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        rig.sink.drafts().is_empty(),
+        "播放期间系统声音被置零，VAD 不应切出语音段"
+    );
+    assert!(gate.muted_counts().1 > 0);
+    gate.end_playback(0, false);
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(wait_until(5, || rig.sink.finals().len() == 1).await);
+    let _ = GatePath::System;
+}
+
+#[tokio::test]
+async fn translate_failure_keeps_source_only_then_backfills_when_online() {
+    let rig = Rig::new(RigOpts::new(
+        Box::new(script(&["an untranslatable line"])),
+        vec![
+            Step::err(TranslateError::new(TrKind::Auth)),
+            Step::ok("译文补"),
+        ],
+    ));
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(wait_until(5, || rig.sink.finals().len() == 1).await);
+    let f = &rig.sink.finals()[0];
+    assert!(f.translated.is_none(), "译文待补：只出原文");
+    assert!(banners(&rig).contains(&"E_TR_AUTH".to_string()));
+    // 已落库、译文待补
+    let sid = i64::try_from(rig.state.snapshot().session_id.unwrap()).unwrap();
+    let row = rig
+        .state
+        .services()
+        .store
+        .lock()
+        .unwrap()
+        .list_utterances(sid)[0]
+        .clone();
+    assert!(row.translated.is_none());
+    // 联网事件：先离线（不补）再恢复 → 后台补译成功，发 subtitle_patch 并回写库
+    rig.dispatch_listen(Event::NetworkPath {
+        online: false,
+        kind: NetKind::Wifi,
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(rig.sink.patches().is_empty());
+    rig.dispatch_listen(Event::NetworkPath {
+        online: true,
+        kind: NetKind::Wifi,
+    });
+    assert!(wait_until(5, || rig.sink.patches().len() == 1).await);
+    assert_eq!(rig.sink.patches()[0].text, Secret("译文补".into()));
+    assert_eq!(rig.sink.patches()[0].utt_id, f.utt_id);
+    let row = rig
+        .state
+        .services()
+        .store
+        .lock()
+        .unwrap()
+        .list_utterances(sid)[0]
+        .clone();
+    assert_eq!(row.translated.as_deref(), Some("译文补"));
+}
+
+#[tokio::test]
+async fn retryable_failure_is_retried_then_succeeds() {
+    let rig = Rig::new(RigOpts::new(
+        Box::new(script(&["retry me please"])),
+        vec![
+            Step::err(TranslateError::new(TrKind::Server)),
+            Step::ok("好了"),
+        ],
+    ));
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(wait_until(5, || rig.sink.finals().len() == 1).await);
+    assert_eq!(rig.sink.finals()[0].translated, Some(Secret("好了".into())));
+    assert!(banners(&rig).is_empty());
+}
+
+#[tokio::test]
+async fn pause_drops_late_results_then_resume_translates_new_speech() {
+    struct Slow;
+    impl Translator for Slow {
+        fn translate<'a>(
+            &'a self,
+            _: &'a TranslateRequest,
+        ) -> BoxFuture<'a, Result<TranslateResponse, TranslateError>> {
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                Ok(TranslateResponse {
+                    text: "慢译文".into(),
+                    backend: "slow".into(),
+                    model: "slow".into(),
+                    engine: None,
+                    fixes: Vec::new(),
+                })
+            })
+        }
+    }
+    let mut o = RigOpts::new(
+        Box::new(script(&["first one is slow", "second after resume"])),
+        vec![],
+    );
+    o.translator = Some(Arc::new(Slow));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(wait_until(5, || rig.sink.drafts().iter().any(|d| d.raw.is_some())).await);
+    // 翻译进行中暂停：迟到的译文必须被丢弃
+    rig.state.listen_pause().unwrap();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(rig.sink.finals().is_empty(), "暂停后迟到的翻译不得出字幕");
+    assert!(!rig
+        .state
+        .services()
+        .store
+        .lock()
+        .unwrap()
+        .list_utterances(i64::try_from(rig.state.snapshot().session_id.unwrap()).unwrap())
+        .iter()
+        .any(|u| u.translated.is_some()));
+    // 恢复后新一句正常处理
+    rig.state.listen_resume().unwrap();
+    assert!(wait_until(5, || rig.caps.capture.is_active()).await);
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(wait_until(5, || rig.sink.finals().len() == 1).await);
+    assert_eq!(
+        rig.sink.finals()[0].raw,
+        Secret("second after resume".into())
+    );
+}
+
+#[tokio::test]
+async fn panic_stop_cancels_voice_locks_output_and_speak_unlock_releases_listen() {
+    let mut o = RigOpts::new(
+        Box::new(script(&["one one one", "two two two", "three three three"])),
+        ok_steps(3),
+    );
+    o.output = "both";
+    o.voice_hold = true;
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || rig.voice.spoken().len() == 1).await,
+        "旁听朗读应开始"
+    );
+    // 本测试台没有发言运行时：旁听被锁定后 `speak_present=false` 的规则会立即解锁——这里要验证“锁定期间不朗读”，
+    // 所以模拟一个存在的发言运行时（它的锁定/解锁宣告经 `speak_observe` 回来）。
+    rig.state.panic_stop_with(true);
+    assert!(
+        wait_until(5, || rig.voice.cancelled.load(Ordering::SeqCst) == 1).await,
+        "一键全停必须立即取消朗读"
+    );
+    let a = rig
+        .state
+        .speak_observe(crate::composition::session::SpeakObs::Ui(
+            ptt_core::UiEvent::OutputLocked,
+        ));
+    assert!(a
+        .events
+        .iter()
+        .any(|o| matches!(o, Outbound::OutputLock(e) if e.data.locked)));
+    // 2026-11-29 裁定：全停停采集与识别；锁定期间说话不出字幕、不朗读
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.sink.finals().len(), 1, "全停后不得再出字幕");
+    assert_eq!(rig.voice.spoken().len(), 1, "输出锁定期间不得朗读");
+    // PTT 再按：发言 actor 解锁并宣告，旁听补发 OutputUnlock，朗读恢复
+    let a = rig
+        .state
+        .speak_observe(crate::composition::session::SpeakObs::Ui(
+            ptt_core::UiEvent::OutputUnlocked,
+        ));
+    assert!(a
+        .events
+        .iter()
+        .any(|o| matches!(o, Outbound::OutputLock(e) if !e.data.locked)));
+    rig.dispatch_listen(Event::ListenResume);
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 2).await,
+        "恢复后旁听重新出字幕"
+    );
+    assert!(
+        wait_until(5, || rig.voice.spoken().len() == 2).await,
+        "解锁后旁听朗读恢复"
+    );
+}
+
+/// 票 11（NEW-B4）：发言运行时没装配时，全停必须当场解除旁听锁定——旁听朗读与字幕都要恢复，
+/// 不能等一个永远不会到来的 PTT 解锁。真实 AppState + 真实 actor（本测试台天然没有发言运行时）。
+#[tokio::test]
+async fn panic_stop_without_speak_runtime_clears_gate_and_resumes_voice() {
+    let mut o = RigOpts::new(
+        Box::new(script(&["one one one", "two two two"])),
+        ok_steps(2),
+    );
+    o.output = "both";
+    o.voice_hold = true;
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || rig.voice.spoken().len() == 1).await,
+        "旁听朗读应开始"
+    );
+    rig.state.panic_stop();
+    assert!(
+        wait_until(5, || rig.voice.cancelled.load(Ordering::SeqCst) == 1).await,
+        "一键全停必须立即取消朗读"
+    );
+    assert!(
+        wait_until(5, || rig.caps.capture.is_active()).await,
+        "无发言运行时的全停应当场恢复旁听采集"
+    );
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 2).await,
+        "全停恢复后字幕继续"
+    );
+    assert!(
+        wait_until(5, || rig.voice.spoken().len() == 2).await,
+        "无发言运行时全停后旁听朗读必须恢复（gate_closed 已清）"
+    );
+}
+
+#[tokio::test]
+async fn lang_hint_only_when_script_differs_and_respects_cooldown() {
+    let o = RigOpts::new(
+        Box::new(OnceAsrFactory::new(Box::new(LangAsr {
+            text: "大家好今天我们开会".into(),
+            lang: "zh",
+        }))),
+        ok_steps(2),
+    );
+    let rig = Rig::new(o); // lang.peer 默认 en
+    rig.start_session().await;
+    rig.play(&tone_stream(2, 1000, 1000)).await;
+    assert!(wait_until(5, || rig.sink.finals().len() == 2).await);
+    let hints = rig.sink.hints();
+    assert_eq!(hints.len(), 1, "30s 冷却内只提示一次");
+    assert_eq!(
+        (hints[0].expected.as_str(), hints[0].detected.as_str()),
+        ("en", "zh")
+    );
+}
+
+#[tokio::test]
+async fn lang_pair_change_clears_translation_context_but_subtitle_style_change_does_not() {
+    // T-0048：语言对变了（场景套用/语言互换）上文属于另一个方向，必须清空；只改字幕外观不清。
+    let rig = Rig::new(RigOpts::new(
+        Box::new(script(&[
+            "aaa one",
+            "bbb two",
+            "ccc three",
+            "ddd four",
+            "eee five",
+        ])),
+        ok_steps(5),
+    ));
+    rig.start_session().await;
+    for n in 1..=3usize {
+        rig.play(&tone_stream(1, 1000, 1000)).await;
+        assert!(wait_until(5, || rig.sink.finals().len() == n).await);
+    }
+    assert_eq!(rig.tr.context_lens(), vec![0, 1, 2], "上文逐句累积");
+    // 只改字幕外观：配置通知照常发出，但上文保留
+    rig.state
+        .services()
+        .config
+        .set_patch(&serde_json::json!({"subtitle": {"font_size": 30}}))
+        .unwrap();
+    rig.state.config_changed(vec!["subtitle.font_size".into()]);
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(wait_until(5, || rig.sink.finals().len() == 4).await);
+    assert_eq!(rig.tr.context_lens()[3], 3, "改字幕外观不清上文");
+    // 换语言对：上文清空
+    rig.state
+        .services()
+        .config
+        .set_patch(&serde_json::json!({"lang": {"peer": "ja"}}))
+        .unwrap();
+    rig.state.config_changed(vec!["lang.peer".into()]);
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(wait_until(5, || rig.sink.finals().len() == 5).await);
+    assert_eq!(rig.tr.context_lens()[4], 0, "换语言对后上文被清空");
+}
+
+#[tokio::test]
+async fn matching_language_gives_no_hint() {
+    let rig = Rig::new(RigOpts::new(
+        Box::new(script(&["plain english text"])),
+        ok_steps(1),
+    ));
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(wait_until(5, || rig.sink.finals().len() == 1).await);
+    assert!(rig.sink.hints().is_empty());
+}
+
+#[tokio::test]
+async fn missing_asr_model_stops_capture_with_model_banner() {
+    let rig = Rig::new(RigOpts::new(Box::new(MissingAsrFactory), vec![]));
+    rig.state.session_start().unwrap();
+    assert!(wait_until(5, || banners(&rig).contains(&"E_MODEL_MISSING".to_string())).await);
+    assert!(!rig.caps.capture.is_active(), "模型加载失败不得启动采集");
+    assert_eq!(rig.state.snapshot().state.listen, Phase::Idle.into());
+}
+
+#[tokio::test]
+async fn capture_without_self_exclusion_does_not_block_tts_or_show_error_banner() {
+    // GA-3：不能进程级排除时不再强制耳机/横幅；改为播报期间暂停采集（见下一条用例）。
+    let mut o = RigOpts::new(Box::new(script(&[])), vec![]);
+    o.output = "voice";
+    let rig = Rig::new(o);
+    rig.caps.capture.set_exclude_supported(false);
+    rig.state.session_start().unwrap();
+    assert!(wait_until(5, || rig.caps.capture.is_active()).await);
+    assert!(
+        !banners(&rig).contains(&"E_SELF_EXCLUDE_UNAVAILABLE".to_string()),
+        "退化路径不再是“已改为耳机模式”横幅"
+    );
+    assert!(
+        !rig.sink
+            .healths()
+            .iter()
+            .any(|h| h.kind == ListenHealth::PlaybackPaused),
+        "没在播报时不报“已暂停收听”"
+    );
+}
+
+/// GA-3 退化分支（真实 actor→状态机→采集 mock→健康事件）：
+/// 平台不能排除本进程输出时，朗读播报期间暂停送帧（不识别/不上屏），播完 + 冷却后自动恢复。
+#[tokio::test]
+async fn playback_without_self_exclusion_pauses_capture_and_resumes_after_it_ends() {
+    let mut o = RigOpts::new(
+        Box::new(script(&["first line here", "second line here"])),
+        ok_steps(2),
+    );
+    o.output = "voice";
+    o.voice_hold = true;
+    let rig = Rig::new(o);
+    rig.caps.capture.set_exclude_supported(false);
+    rig.start_session().await;
+
+    rig.play(&tone_stream(1, 1_500, 1_000)).await;
+    assert!(
+        wait_until(5, || !rig.voice.spoken().is_empty()).await,
+        "应开始播报"
+    );
+    assert!(
+        wait_until(5, || rig
+            .sink
+            .healths()
+            .iter()
+            .any(|h| h.kind == ListenHealth::PlaybackPaused))
+        .await,
+        "播报期间字幕窗应收到「播报中 · 已暂停收听」"
+    );
+
+    // 暂停期间再喂一整句：帧不进 VAD，不得产生识别/字幕/云请求。
+    let finals_before = rig.sink.finals().len();
+    rig.play(&tone_stream(1, 1_500, 1_000)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        rig.sink.finals().len(),
+        finals_before,
+        "暂停期间不得识别/上屏"
+    );
+
+    // 播完最后一句 + audio.cooldown_ms(400ms) → 自动恢复（回 ok）。
+    rig.voice.release.notify_one();
+    assert!(
+        wait_until(3, || rig
+            .sink
+            .healths()
+            .iter()
+            .any(|h| h.kind == ListenHealth::Ok))
+        .await,
+        "播完应自动恢复收听"
+    );
+
+    // 恢复后从下一句开始正常识别。
+    rig.play(&tone_stream(1, 1_500, 1_000)).await;
+    assert!(
+        wait_until(5, || rig.sink.finals().len() > finals_before).await,
+        "恢复后应恢复识别"
+    );
+}
+
+#[tokio::test]
+async fn speaker_tag_reaches_subtitle_and_store() {
+    let mut o = RigOpts::new(Box::new(script(&["tagged speech here"])), ok_steps(1));
+    o.tagger = Some(Arc::new(crate::listen::fakes::FixedTagger("spk1")));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(wait_until(5, || rig.sink.finals().len() == 1).await);
+    assert_eq!(rig.sink.finals()[0].speaker, "spk1");
+    let sid = i64::try_from(rig.state.snapshot().session_id.unwrap()).unwrap();
+    let store = rig.state.services().store.lock().unwrap();
+    let u = store.list_utterances(sid)[0].clone();
+    assert_eq!(store.list_speakers(sid)[0].label, "spk1");
+    assert!(u.speaker_id.is_some());
+}
+
+/// V2-04 + V2-07 经真实 actor→sink→`AppSink` 整条链：不确定标志进草稿/定稿事件，
+/// 运行期降级只发一次 `perf_warning{kind:"diar_degraded"}`，且 label 仍写库（不被 `?` 污染）。
+#[tokio::test]
+async fn uncertain_speaker_and_diar_degrade_reach_events() {
+    let mut o = RigOpts::new(
+        Box::new(script(&["first speech here", "second speech here"])),
+        ok_steps(2),
+    );
+    o.tagger = Some(Arc::new(crate::listen::fakes::UncertainTagger(
+        "spk2",
+        std::sync::atomic::AtomicBool::new(false),
+    )));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&tone_stream(2, 1000, 1000)).await;
+    assert!(wait_until(5, || rig.sink.finals().len() == 2).await);
+    assert!(rig
+        .sink
+        .finals()
+        .iter()
+        .all(|f| f.speaker_uncertain && f.speaker == "spk2"));
+    assert_eq!(
+        rig.sink.diar_degrades.lock().unwrap().len(),
+        1,
+        "降级只提示一次"
+    );
+    let warns: Vec<_> = rig
+        .emitted()
+        .into_iter()
+        .filter_map(|o| match o {
+            Outbound::Ui(UiOut::PerfWarning(e)) if e.data.kind == "diar_degraded" => Some(e),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warns.len(), 1);
+    assert!(warns[0]
+        .data
+        .hint
+        .as_deref()
+        .is_some_and(|h| h.contains("说话人")));
+    let final_ev = rig.emitted().into_iter().find_map(|o| match o {
+        Outbound::Ui(UiOut::SubtitleFinal(e)) => Some(e),
+        _ => None,
+    });
+    assert!(final_ev.unwrap().data.speaker_uncertain);
+    let sid = i64::try_from(rig.state.snapshot().session_id.unwrap()).unwrap();
+    let store = rig.state.services().store.lock().unwrap();
+    assert_eq!(store.list_speakers(sid)[0].label, "spk2");
+}
+
+#[tokio::test]
+async fn stuck_translation_raises_backlog_level_event() {
+    let mut o = RigOpts::new(
+        Box::new(script(&[
+            "a a a a", "b b b b", "c c c c", "d d d d", "e e e e",
+        ])),
+        vec![],
+    );
+    o.tick = Duration::from_millis(20);
+    o.translator = Some(Arc::new(Stuck));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&tone_stream(5, 600, 1_000)).await;
+    // q_t ≥ 5 持续 2s 后升到 L4（防抖按单调时钟，真实时间约 2s）
+    assert!(
+        wait_until(8, || !rig.sink.backlogs().is_empty()).await,
+        "在途翻译积压应触发 backlog_level"
+    );
+    let b = rig.sink.backlogs()[0].clone();
+    assert!(b.level >= BacklogLevel::L3 && b.prev == BacklogLevel::L0);
+    assert_eq!(b.reason, "q_t");
+    assert!(b.q_t >= 3);
+    assert!(rig
+        .emitted()
+        .iter()
+        .any(|o| matches!(o, Outbound::Ui(UiOut::BacklogLevel(e)) if e.data.reason == "q_t")));
+}
+
+#[tokio::test]
+async fn subtitle_events_carry_listen_chain_envelope_with_current_gen() {
+    let rig = Rig::new(RigOpts::new(
+        Box::new(script(&["envelope check ok"])),
+        ok_steps(1),
+    ));
+    rig.start_session().await;
+    let gen = rig.state.snapshot().gen.listen;
+    assert_eq!(gen, 1, "会话开始 gen+1，快照带出基线");
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(wait_until(5, || rig.sink.finals().len() == 1).await);
+    let ev = rig
+        .emitted()
+        .into_iter()
+        .find_map(|o| match o {
+            Outbound::Ui(UiOut::SubtitleFinal(e)) => Some(e),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(ev.gen, gen);
+    assert_eq!(ev.kind, "subtitle_final");
+    assert!(ev.data.ended_ago_ms < 10_000);
+    assert_eq!(ev.data.raw, "envelope check ok");
+}
+
+#[test]
+fn backlog_reason_names_the_triggering_condition() {
+    let i = |q_s, q_t, lag_sub_s, lag_tts_s| BacklogInput {
+        q_s,
+        q_t,
+        lag_sub_s,
+        lag_tts_s,
+    };
+    let (l0, l1, l2, l3, l4) = (
+        BacklogLevel::L0,
+        BacklogLevel::L1,
+        BacklogLevel::L2,
+        BacklogLevel::L3,
+        BacklogLevel::L4,
+    );
+    assert_eq!(backlog_reason(&i(2, 0, 0.0, 0.0), l1, l0), "q_s");
+    assert_eq!(backlog_reason(&i(0, 0, 0.0, 9.0), l2, l1), "lag_tts");
+    assert_eq!(backlog_reason(&i(0, 3, 0.0, 0.0), l3, l2), "q_t");
+    assert_eq!(backlog_reason(&i(0, 1, 7.0, 0.0), l3, l2), "lag_sub");
+    assert_eq!(backlog_reason(&i(0, 5, 0.0, 0.0), l4, l3), "q_t");
+    assert_eq!(backlog_reason(&i(0, 0, 0.0, 0.0), l0, l3), "recovered");
+}
+
+/// 卡 20：静音只到「候选停」（≥min_silence 但 <有效端点）时不得定稿；补足静音到端点才出 final。
+#[tokio::test]
+async fn silence_that_reaches_min_silence_but_not_endpoint_does_not_finalize() {
+    let rig = Rig::new(RigOpts::new(
+        Box::new(script(&["first sentence here"])),
+        ok_steps(1),
+    ));
+    rig.start_session().await;
+    // 1s 语音 + 550ms 静音：> min_silence(0.4s)、< 有效端点(0.8s) → 只有候选停。
+    rig.play(&tone_stream(1, 1000, 550)).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        rig.sink.finals().is_empty(),
+        "候选停不得出 subtitle_final：{:?}",
+        rig.sink.finals()
+    );
+    // 再补 700ms 静音 → 明确越过有效端点，才切句定稿。
+    rig.play(&vec![0.0_f32; 16_000 * 700 / 1000]).await;
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 1).await,
+        "达到有效端点后应定稿：{:?}",
+        rig.sink.finals()
+    );
+    rig.state.session_end();
+}
+
+/// 卡 20：新语声起点到来时，上一句若仍在识别（在途），按「收尾」标记 interrupted 并照常定稿，不丢句。
+#[tokio::test]
+async fn new_speech_onset_marks_in_flight_sentence_interrupted_and_still_finalizes_it() {
+    use crate::listen::fakes::FakeDraftFactory;
+    use crate::speak::fakes::FakeAsr;
+    let (asr, release) =
+        FakeAsr::new(vec![Ok("first sentence here"), Ok("second sentence here")]).with_block();
+    let mut opts = RigOpts::new(
+        Box::new(OnceAsrFactory::new(Box::new(AsrAdapter(asr)))),
+        ok_steps(2),
+    );
+    // 草稿通道只用作确定性同步信号（见下方 wait_until）：第二句（utt 1）的草稿只可能
+    // 在 actor 处理完第二句语声上升沿之后才发出——上升沿帧先 `mark_overtaken()`
+    // （actor.rs:2832-2834）再 `draft_feed()`（actor.rs:2843），而草稿文本由此刻起才开喂。
+    opts.draft = Some(Arc::new(FakeDraftFactory::new("second sentence draft")));
+    let rig = Rig::new(opts);
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || release.entered()).await,
+        "第一句应进入识别（被闸住）"
+    );
+    // 第一句还在识别中，新一句就开始说 → 上升沿把在途句标 interrupted。
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    // 不能只靠 play()：它只把帧塞进 mock 采集队列，不保证 actor 已消费完。若第一句的识别
+    // 结果先回到 actor，上一句已离开 `UttPhase::Asr`，`mark_overtaken()` 就不会标 interrupted。
+    // 草稿 utt 1 是严格晚于上升沿处理的信号，等它出现再放行识别。
+    assert!(
+        wait_until(5, || rig.sink.drafts().iter().any(|d| d.utt_id == 1)).await,
+        "第二句草稿应出现（说明上升沿已被 actor 处理）：{:?}",
+        rig.sink.drafts()
+    );
+    release.release();
+    release.release();
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 2).await,
+        "打断不得丢句，两句都要定稿：{:?}",
+        rig.sink.finals()
+    );
+    // 定稿按完成顺序到达，不保证按句序；按 utt_id 排序后再按下标取，避免第二句先定稿时错配。
+    let mut finals = rig.sink.finals();
+    finals.sort_by_key(|f| f.utt_id);
+    assert!(
+        finals[0].interrupted,
+        "被新句越过的在途句应带 interrupted 标记"
+    );
+    assert!(!finals[1].interrupted, "新句自身不是被打断");
+    rig.state.session_end();
+}

@@ -1,0 +1,574 @@
+{
+  "_note": "模型、大小、sha256 与下载源清单。github 地址与 sha256 为实测/发布值；modelscope/huggingface 镜像路径与缺失字段在下载后回填。许可文本未核实者标注 license_unverified。【status 与 null 规则】status∈{verified,needs_fetch,needs_review}：verified=sha256/体积已实测，可直接使用；needs_fetch=sha256 或 size_bytes 为 null，下载后回填并改为 verified；needs_review=字段齐全但未下载校验（或许可待核）。运行期规则：校验器遇到 sha256=null 的条目——开发期(debug 构建)跳过校验并 warn；发布构建(release)拒绝打包（build-dmg.sh 先检查：存在 status≠verified 的随包条目即失败）；urls 中为 null 的镜像源跳过，全部为 null 则该模型只能随包提供，repair 返回 E_DL_FAIL 并提示重装。",
+  "schema_version": 1,
+  "_capabilities_note": "每个模型显式登记 capabilities（streaming/offline/punctuation/word_times，缺省全 false）。选型按能力过滤，不按 id 猜：草稿位只取 streaming，定稿/记录取 offline，标点只取 punctuation；C 档没有 streaming 模型即无草稿（降档 = 只用离线）。语义见 spec/audio-pipeline/01-capture-asr.md §2a.1。",
+  "install_dir": "~/Library/Application Support/<App>/models",
+  "_onboarding_note": "引导「随包组件」取本清单 delivery=required 的条目（vad/asr/punct/spk_embed/tts_melo/tts_vctk），状态按实际文件判断；下载态/进度/失败由 models_status/models_download 提供（见 spec/ipc/05-wizard-auto.md、04-settings-subpages.md「模型供给」）。中文默认 melo、英文默认 vctk，两者必需；Kokoro 可选按需下载。",
+  "_delivery_note": "delivery=required 的模型（vad/asr/punct/spk_embed/tts_melo/tts_vctk，≈0.58GB tar 体积；按 +tts_vctk 151.8MB、−tts_fixed(Kokoro) 147MB 复核；解包后更大）首启自动备齐；delivery=optional（asr_stream、tts_fixed、driver[由向导 driver_* 管，不走 models_download]）按需拉取，缺省按 optional。目录型模型（压缩包/仓库）可写 marker_files（装好后目录里必须有的标志性相对路径）：缺任何一个即判损坏并重新备齐（随包复制后也按它复核）；没写则只要求目录非空。必需/可选再按 tiers 与 requires_arch 过滤。完整包把模型随包放在 <Resources>/models（与模型根同构；压缩包/仓库型放已解压目录，目录名=name 第一个词），轻量包不含，同一套首启逻辑：数据目录已有且校验通过→跳过；资源目录有→复制；否则按 download.mirror_order 下载。bundled_in_dmg 仅表示‘完整包会随包’。optional 的 tts_fixed 带 tiers（A/B/C）以便设置页「中文声音」列表就地列出并下载；它不参与首启必需备齐。",
+  "_removed_note": "已移除。",
+  "models": [
+    {
+      "id": "vad",
+      "capabilities": {
+        "streaming": false,
+        "offline": false,
+        "punctuation": false,
+        "word_times": false
+      },
+      "delivery": "required",
+      "name": "silero_vad.onnx",
+      "role": "VAD",
+      "tiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "license": "MIT",
+      "size_bytes": 643854,
+      "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+      "urls": {
+        "modelscope": null,
+        "huggingface": null,
+        "github": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+      },
+      "verified": true,
+      "status": "verified",
+      "note": "sha256 已复算一致；许可见 THIRD_PARTY_LICENSES.md。"
+    },
+    {
+      "id": "asr",
+      "capabilities": {
+        "streaming": false,
+        "offline": true,
+        "punctuation": false,
+        "word_times": true,
+        "lid": true
+      },
+      "delivery": "required",
+      "marker_files": [
+        "model.int8.onnx",
+        "tokens.txt"
+      ],
+      "name": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17",
+      "role": "ASR 定稿（双链路共用）",
+      "tiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "license": "代码 MIT；权重 FunASR Model License v1.1（仅要求署名，无非商用条款）",
+      "size_bytes": 163002883,
+      "sha256": "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e",
+      "urls": {
+        "modelscope": null,
+        "huggingface": null,
+        "github": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2"
+      },
+      "verified": true,
+      "status": "verified",
+      "note": "sha256 已复算一致；SenseVoice 仓库 MIT，权重按 FunASR Model License。这是 FunAudioLLM/SenseVoice 标准多语种权重（转换包 README 指向 FunAudioLLM/SenseVoice），内置 LID 可用（`lid:true`）：实测 zh/en/ja/ko/yue 标签均与音频相符，逐句语种判定生效。曾用于对比的粤语微调已停用，不随包分发、不进清单。"
+    },
+    {
+      "id": "asr_stream",
+      "capabilities": {
+        "streaming": true,
+        "offline": false,
+        "punctuation": true,
+        "word_times": true
+      },
+      "delivery": "optional",
+      "marker_files": [
+        "encoder.int8.onnx",
+        "decoder.onnx",
+        "joiner.int8.onnx",
+        "tokens.txt",
+        "bpe.model"
+      ],
+      "name": "sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05",
+      "role": "草稿通道流式识别（自带标点；480ms 块，另有 160/960/1920ms 变体）",
+      "tiers": [
+        "A",
+        "B"
+      ],
+      "license": "Apache-2.0",
+      "size_bytes": 133895136,
+      "sha256": "fa5f63d618e5a01526e275a358bb7772e403f84808a4769fba52cffd8160bf74",
+      "urls": {
+        "modelscope": null,
+        "huggingface": null,
+        "github": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05.tar.bz2"
+      },
+      "verified": true,
+      "note": "sha256 与 release digest 一致。热词支持与实测 CER 仍需真机验证；备选 sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20（511274346 B，release 无 digest）。",
+      "status": "verified"
+    },
+    {
+      "id": "punct",
+      "capabilities": {
+        "streaming": false,
+        "offline": false,
+        "punctuation": true,
+        "word_times": false
+      },
+      "delivery": "required",
+      "marker_files": [
+        "model.int8.onnx",
+        "tokens.json"
+      ],
+      "name": "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8",
+      "role": "中文标点补全（不恢复英文大小写；英文以 x-asr 自带标点+ITN 为准）",
+      "tiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "license": "Apache-2.0（funasr/ct-punc 模型卡）",
+      "size_bytes": 64717756,
+      "sha256": "c0d5aa5f8eeb686032345e180bedf39319dc2e0556781c6264bcadba8328a6e1",
+      "urls": {
+        "modelscope": null,
+        "huggingface": null,
+        "github": "https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8.tar.bz2"
+      },
+      "verified": true,
+      "note": "sha256 与 release digest 一致；只恢复标点，不恢复英文大小写（方案见 spec/audio-pipeline.md）。",
+      "status": "verified"
+    },
+    {
+      "id": "spk_embed",
+      "capabilities": {
+        "streaming": false,
+        "offline": false,
+        "punctuation": false,
+        "word_times": false
+      },
+      "delivery": "required",
+      "name": "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+      "role": "说话人嵌入",
+      "tiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "license": "Apache-2.0",
+      "size_bytes": 28281164,
+      "sha256": "aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2",
+      "urls": {
+        "modelscope": null,
+        "huggingface": null,
+        "github": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+      },
+      "verified": true,
+      "status": "verified",
+      "note": "sha256 已复算一致。"
+    },
+    {
+      "id": "tts_fixed",
+      "capabilities": {
+        "streaming": false,
+        "offline": false,
+        "punctuation": false,
+        "word_times": false
+      },
+      "delivery": "optional",
+      "marker_files": [
+        "model.int8.onnx",
+        "voices.bin",
+        "tokens.txt",
+        "lexicon-us-en.txt",
+        "lexicon-zh.txt"
+      ],
+      "name": "kokoro-int8-multi-lang-v1_1",
+      "role": "可选 Kokoro TTS（中英 103 个音色，含 45 个中文男声；慢，供想听中文男声/细腻音色的用户按需下载；主用 int8，tar 147,052,523 B / 解包约 210MB；fp32 备选 kokoro-multi-lang-v1_1，364855331 B，sha256 b78e1ac42b852e839cceaafbe88f66806bf5860992d1d7b9a3f2ad1198427aed）",
+      "tiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "license": "Apache-2.0（hexgrad/Kokoro-82M 模型卡）",
+      "size_bytes": 147052523,
+      "sha256": "259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c",
+      "urls": {
+        "modelscope": null,
+        "huggingface": null,
+        "github": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2"
+      },
+      "verified": true,
+      "note": "sha256 已复算一致；fp32 备选未下载；许可见 THIRD_PARTY_LICENSES.md。固定音色合成只用本条，不支持声音克隆；音色数 103（Apache-2.0，hexgrad/Kokoro-82M）；解包约 210MB（tar 147,052,523 B）。本条为可选：默认中文走 melo、英文走 vctk；仅在用户主动选择 Kokoro 时下载，缺失时该槽退回系统声音，不阻塞首用。",
+      "status": "verified"
+    },
+    {
+      "id": "tts_melo",
+      "capabilities": {
+        "streaming": false,
+        "offline": false,
+        "punctuation": false,
+        "word_times": false
+      },
+      "delivery": "required",
+      "name": "vits-melo-tts-zh_en",
+      "role": "默认中文 TTS（中英混读 VITS fp32，单女声；短句 0.20–0.31s、RTF 0.11–0.16，44.1kHz）。中文槽默认来源",
+      "tiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "license": "MIT",
+      "size_bytes": 167006755,
+      "sha256": "e58351ed7149f290a54534538badd4077cdbe6fddc964b24d0bee870415d1514",
+      "urls": {
+        "modelscope": null,
+        "huggingface": null,
+        "github": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2"
+      },
+      "verified": true,
+      "note": "sha256 已计算（release 无 digest）。完整包随包；必需（中文槽默认），不是对照备选。",
+      "status": "verified"
+    },
+    {
+      "id": "tts_vctk",
+      "capabilities": {
+        "streaming": false,
+        "offline": false,
+        "punctuation": false,
+        "word_times": false
+      },
+      "delivery": "required",
+      "marker_files": [
+        "vits-vctk.onnx",
+        "lexicon.txt",
+        "tokens.txt"
+      ],
+      "bundle_files": [
+        "vits-vctk.onnx",
+        "lexicon.txt",
+        "tokens.txt"
+      ],
+      "bundle_overrides": {
+        "lexicon.txt": {
+          "note": "完整包随包使用 HF 版 lexicon（csukuangfj/vits-vctk@5d7d647，123,551 行/3,708,181 B；归档版为 1,020,717 行/35MB）。打包暂存时下载并校验 sha256，只改随包文件，不动 .cache，也不改下载路径。词表只决定文本→音素；speaker id 来自 onnx 自身，sid 映射（259→32 等）不受影响。许可：Apache-2.0 + VCTK CC BY 4.0。",
+          "size_bytes": 3708181,
+          "sha256": "bdccfc6da71c45c48e2e0056fcf0aab760577c5f959f6c1b5eb3e3e916fd5a0e",
+          "urls": {
+            "hf_mirror": "https://hf-mirror.com/csukuangfj/vits-vctk/resolve/5d7d647d6ea0f6206544735d74b25d3877c0f9ca/lexicon.txt",
+            "huggingface": "https://huggingface.co/csukuangfj/vits-vctk/resolve/5d7d647d6ea0f6206544735d74b25d3877c0f9ca/lexicon.txt"
+          }
+        }
+      },
+      "name": "vits-vctk",
+      "role": "默认英文 TTS（VITS fp32，109 个 VCTK 说话人；默认 p259 男声：短句 0.13–0.17s、RTF 0.086–0.097、英文 CER 0.019–0.036）。仅英文；int8 变体实测过慢（RTF 0.64–0.78）不采用。完整包用 HF 版 lexicon（相比归档版：加载 1.15→0.30s、RSS 413→295MB，12 句重复测量 CER 持平）",
+      "tiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "license": "Apache-2.0（csukuangfj/vits-vctk 转换仓库）+ VCTK Corpus CC BY 4.0（署名 CSTR, University of Edinburgh）",
+      "size_bytes": 151758892,
+      "sha256": "4f0a02db66914b3760b144cebc004e65dd4d1aeef43379f2b058849e74002490",
+      "urls": {
+        "modelscope": null,
+        "huggingface": null,
+        "github": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-vctk.tar.bz2"
+      },
+      "verified": true,
+      "note": "bundle_files：完整包只暂存这 3 个文件，不再带归档里的 vits-vctk.int8.onnx（38MB，vctk.rs 从不加载）。下载/解压路径不变（轻量包仍取整个归档），剔除只发生在打包暂存阶段，不改 .cache 的归档文件；bundle_overrides 在 `fetch-models.sh` 解压后也会替换 .cache/models 内的同名文件（与随包口径一致）。官方归档：GitHub release tts-models/vits-vctk.tar.bz2，151,758,892 B，sha256 已复算一致（该 release 资产无 digest 字段，无官方校验值可比）。解包顶层 vits-vctk/，含 vits-vctk.onnx（fp32，121.3MB）、vits-vctk.int8.onnx（39.9MB，实测过慢不采用）、lexicon.txt。",
+      "status": "verified"
+    },
+    {
+      "id": "driver",
+      "capabilities": {
+        "streaming": false,
+        "offline": false,
+        "punctuation": false,
+        "word_times": false
+      },
+      "delivery": "optional",
+      "name": "BlackHole 2ch 0.7.1 (pkg)",
+      "role": "虚拟麦克风",
+      "tiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "license": "GPL-3.0（附 LICENSE 全文）",
+      "size_bytes": 103021,
+      "sha256": "57b540f27a3e29c37e310e01bee0fdfab76733087e47f997ef9dccf851400dcf",
+      "urls": {
+        "modelscope": null,
+        "huggingface": null,
+        "github": null,
+        "official": "https://existential.audio/downloads/BlackHole2ch-0.7.1.pkg"
+      },
+      "verified": true,
+      "status": "verified",
+      "note": "与 Homebrew cask 记录的 sha256 一致；直链无需登录"
+    }
+  ],
+  "_eval_note": "eval_resources：评测资源（group=eval），默认不随普通 fetch-models.sh 下载；用 `fetch-models.sh --group eval`（只取 default!=false 的项）或 `--only <id>`。不属于应用运行所需模型，Rust crates/models 与 verify-models.sh 不读此数组。字段：id/name/group/role/license/file(落盘文件名)/size_bytes/sha256(null=无官方校验值，下载后把本机值追加到 .cache/eval-data/SHA256-recorded.txt)/sha256_source/partial_ok(允许 --max-bytes 只取前 N 字节)/default(false=必须 --only)/mirrors(有序回退；third_party_proxy=true 的第三方代理只在有官方 sha256 时使用)/verified_on/speed_note/note。下载与排障见 `bash scripts/fetch-models.sh --help`。",
+  "eval_resources": [
+    {
+      "id": "eval_asr_fire_red",
+      "name": "sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25",
+      "group": "eval",
+      "role": "识别评测候选：FireRedASR2 CTC 中英（int8）",
+      "license": "待核对（权重许可证未核实，见 THIRD_PARTY_LICENSES.md）",
+      "file": "sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25.tar.bz2",
+      "size_bytes": 520516278,
+      "sha256": "1da8b737ecc5e29f36759a4460c754863e7c919a4ba325aea187331fbfc83274",
+      "sha256_source": "GitHub API release asset digest（官方）",
+      "partial_ok": false,
+      "default": true,
+      "mirrors": [
+        {
+          "name": "gh-proxy",
+          "region": "cn",
+          "third_party_proxy": true,
+          "url": "https://gh-proxy.com/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25.tar.bz2"
+        },
+        {
+          "name": "github",
+          "region": "intl",
+          "third_party_proxy": false,
+          "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25.tar.bz2"
+        }
+      ],
+      "verified_on": "2026-10-27",
+      "speed_note": "gh-proxy 直连约 9MB/s，经本机代理约 3MB/s；GitHub 直连约 1.5MB/s",
+      "note": "同发布页另有 fp16/fp32 变体与其他模型，本卡只用 int8。hf-mirror.com 上无同名仓库（返回 401）。"
+    },
+    {
+      "id": "eval_asr_qwen3",
+      "name": "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25",
+      "group": "eval",
+      "role": "识别评测候选：Qwen3-ASR 0.6B（int8）",
+      "license": "待核对（权重许可证未核实，见 THIRD_PARTY_LICENSES.md）",
+      "file": "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2",
+      "size_bytes": 878702423,
+      "sha256": "393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96",
+      "sha256_source": "GitHub API release asset digest（官方）",
+      "partial_ok": false,
+      "default": true,
+      "mirrors": [
+        {
+          "name": "gh-proxy",
+          "region": "cn",
+          "third_party_proxy": true,
+          "url": "https://gh-proxy.com/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2"
+        },
+        {
+          "name": "github",
+          "region": "intl",
+          "third_party_proxy": false,
+          "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2"
+        }
+      ],
+      "verified_on": "2026-10-27",
+      "speed_note": "同 eval_asr_fire_red",
+      "note": "hf-mirror.com 上无同名仓库（返回 401）。"
+    },
+    {
+      "id": "eval_asr_funasr_nano",
+      "name": "sherpa-onnx-funasr-nano-int8-2025-12-30",
+      "group": "eval",
+      "role": "识别评测候选：FunASR-Nano（int8）",
+      "license": "待核对（权重许可证未核实，见 THIRD_PARTY_LICENSES.md）",
+      "file": "sherpa-onnx-funasr-nano-int8-2025-12-30.tar.bz2",
+      "size_bytes": 841730611,
+      "sha256": "eb43d7ccc2e86b243f6a03b7df361033dda66db9523d1a92bf6aca2b50c9476b",
+      "sha256_source": "GitHub API release asset digest（官方）",
+      "partial_ok": false,
+      "default": true,
+      "mirrors": [
+        {
+          "name": "gh-proxy",
+          "region": "cn",
+          "third_party_proxy": true,
+          "url": "https://gh-proxy.com/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-funasr-nano-int8-2025-12-30.tar.bz2"
+        },
+        {
+          "name": "github",
+          "region": "intl",
+          "third_party_proxy": false,
+          "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-funasr-nano-int8-2025-12-30.tar.bz2"
+        }
+      ],
+      "verified_on": "2026-10-27",
+      "speed_note": "同 eval_asr_fire_red",
+      "note": "hf-mirror.com 仅 csukuangfj/sherpa-onnx-funasr-nano-int8-2025-12-30 存在（原始文件约 971MB，非 tar 包，不是本条目的校验对象，未采用）。"
+    },
+    {
+      "id": "eval_alimeeting_eval",
+      "name": "AliMeeting Eval（OpenSLR SLR119）",
+      "group": "eval",
+      "role": "多人会议语料：说话人聚类阈值标定与识别评测",
+      "license": "CC BY-SA 4.0",
+      "file": "Eval_Ali.tar.gz",
+      "size_bytes": 3673718355,
+      "sha256": null,
+      "sha256_source": "无官方校验值；以大小 + gzip -t 校验，本机首次下载后记录 sha256",
+      "partial_ok": false,
+      "default": true,
+      "mirrors": [
+        {
+          "name": "aliyun-oss-shanghai",
+          "region": "cn",
+          "third_party_proxy": false,
+          "url": "https://speech-lab-share-data.oss-cn-shanghai.aliyuncs.com/AliMeeting/openlr/Eval_Ali.tar.gz"
+        }
+      ],
+      "verified_on": "2026-10-27",
+      "speed_note": "阿里云上海节点直连约 4.4MB/s，支持 Range",
+      "note": "openslr.org/resources/119/ 下同名文件 404，必须用 OSS 外链。页面标 3.42G。"
+    },
+    {
+      "id": "eval_alimeeting_test",
+      "name": "AliMeeting Test（OpenSLR SLR119）",
+      "group": "eval",
+      "role": "多人会议语料（可选，体积大）",
+      "license": "CC BY-SA 4.0",
+      "file": "Test_Ali.tar.gz",
+      "size_bytes": 9555497666,
+      "sha256": null,
+      "sha256_source": "无官方校验值；以大小 + gzip -t 校验，本机首次下载后记录 sha256",
+      "partial_ok": false,
+      "default": false,
+      "mirrors": [
+        {
+          "name": "aliyun-oss-shanghai",
+          "region": "cn",
+          "third_party_proxy": false,
+          "url": "https://speech-lab-share-data.oss-cn-shanghai.aliyuncs.com/AliMeeting/openlr/Test_Ali.tar.gz"
+        }
+      ],
+      "verified_on": "2026-10-27",
+      "speed_note": "同 eval_alimeeting_eval（约 4.4MB/s，全量约 36 分钟）",
+      "note": "页面标 8.90G；default=false，需 --only eval_alimeeting_test。"
+    },
+    {
+      "id": "eval_alimeeting_train_far",
+      "name": "AliMeeting Train far-field（OpenSLR SLR119）",
+      "group": "eval",
+      "role": "训练集远场（评测不需要；仅登记来源，避免重复调研）",
+      "license": "CC BY-SA 4.0",
+      "file": "Train_Ali_far.tar.gz",
+      "size_bytes": null,
+      "sha256": null,
+      "sha256_source": "无官方校验值；页面标 73.24G，精确字节数未测",
+      "partial_ok": false,
+      "default": false,
+      "mirrors": [
+        {
+          "name": "aliyun-oss-shanghai",
+          "region": "cn",
+          "third_party_proxy": false,
+          "url": "https://speech-lab-share-data.oss-cn-shanghai.aliyuncs.com/AliMeeting/openlr/Train_Ali_far.tar.gz"
+        }
+      ],
+      "verified_on": "2026-10-27",
+      "speed_note": "同 eval_alimeeting_eval",
+      "note": "体积 73.24G，只在确有训练需求时 --only 点名。"
+    },
+    {
+      "id": "eval_alimeeting_train_near",
+      "name": "AliMeeting Train near-field（OpenSLR SLR119）",
+      "group": "eval",
+      "role": "训练集近场（评测不需要；仅登记来源）",
+      "license": "CC BY-SA 4.0",
+      "file": "Train_Ali_near.tar.gz",
+      "size_bytes": null,
+      "sha256": null,
+      "sha256_source": "无官方校验值；页面标 22.85G，精确字节数未测",
+      "partial_ok": false,
+      "default": false,
+      "mirrors": [
+        {
+          "name": "aliyun-oss-shanghai",
+          "region": "cn",
+          "third_party_proxy": false,
+          "url": "https://speech-lab-share-data.oss-cn-shanghai.aliyuncs.com/AliMeeting/openlr/Train_Ali_near.tar.gz"
+        }
+      ],
+      "verified_on": "2026-10-27",
+      "speed_note": "同 eval_alimeeting_eval",
+      "note": "体积 22.85G，只在确有训练需求时 --only 点名。"
+    },
+    {
+      "id": "eval_aishell4_test",
+      "name": "AISHELL-4 test（OpenSLR SLR111）",
+      "group": "eval",
+      "role": "多人会议语料：说话人聚类阈值标定与识别评测",
+      "license": "CC BY-SA 4.0",
+      "file": "aishell4_test.tar.gz",
+      "size_bytes": 5241010904,
+      "sha256": null,
+      "sha256_source": "无官方校验值；以大小 + gzip -t 校验，本机首次下载后记录 sha256",
+      "partial_ok": true,
+      "default": true,
+      "mirrors": [
+        {
+          "name": "openslr",
+          "region": "intl",
+          "third_party_proxy": false,
+          "url": "https://www.openslr.org/resources/111/test.tar.gz"
+        },
+        {
+          "name": "openslr-elda-eu",
+          "region": "intl",
+          "third_party_proxy": false,
+          "url": "https://openslr.elda.org/resources/111/test.tar.gz"
+        }
+      ],
+      "verified_on": "2026-10-27",
+      "speed_note": "官方站直连约 0.76MB/s（完整包约 2 小时）；openslr.elda.org（欧洲）可用但约 0.1MB/s；支持 Range",
+      "note": "openslr.magicdatatech.com 返回 405，无可用镜像。另有 train_L/M/S.tar.gz（同目录，未登记，不需要）。partial_ok：可用 --max-bytes 只取前 N 字节（截断的 gzip 只校验大小）。"
+    }
+  ],
+  "libs": {
+    "_note": "sherpa-onnx-sys 2.0.0 的 build.rs 构建时下载的预编译静态库（URL 模板 https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.0/<file>）。sha256 取自 GitHub API 的 asset digest（官方值，2026-10-27）。国内可走 gh-proxy.com（第三方代理，须校验 sha256）下载到本地目录，再设 SHERPA_ONNX_ARCHIVE_DIR 让 build.rs 直接使用，不会联网。arm64 已实下并校验（约 6MB/s，gh-proxy.com）；x64 只核对了官方值，未下载。",
+    "sherpa-onnx-v2.0.0-osx-arm64-static-lib": {
+      "file": "sherpa-onnx-v2.0.0-osx-arm64-static-lib.tar.bz2",
+      "size_bytes": 20789947,
+      "sha256": "5e5bdce1d7fc834857278d8bb26f878de6a55c7085e589ed1e41a00baca643ec",
+      "sha256_source": "GitHub API asset digest（官方）",
+      "mirrors": [
+        {
+          "url": "https://gh-proxy.com/https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.0/sherpa-onnx-v2.0.0-osx-arm64-static-lib.tar.bz2",
+          "third_party_proxy": true
+        },
+        {
+          "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.0/sherpa-onnx-v2.0.0-osx-arm64-static-lib.tar.bz2"
+        }
+      ],
+      "verified_on": "2026-10-27"
+    },
+    "sherpa-onnx-v2.0.0-osx-x64-static-lib": {
+      "file": "sherpa-onnx-v2.0.0-osx-x64-static-lib.tar.bz2",
+      "size_bytes": 20405650,
+      "sha256": "a6096bb89cb92e071f5fca4a9a869f7251587b707dd52852adc1a8ad6ace9051",
+      "sha256_source": "GitHub API asset digest（官方）",
+      "mirrors": [
+        {
+          "url": "https://gh-proxy.com/https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.0/sherpa-onnx-v2.0.0-osx-x64-static-lib.tar.bz2",
+          "third_party_proxy": true
+        },
+        {
+          "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.0/sherpa-onnx-v2.0.0-osx-x64-static-lib.tar.bz2"
+        }
+      ],
+      "verified_on": "2026-10-27",
+      "note": "未下载；Intel 机/通用包构建时才需要。同发布页另有 osx-universal2-static-lib（41041332 字节，sha256 8ed41bf3b27ce55d6527bbc0f7754598c5afbb18e814ff0bddbc9ecd50fb09c5）。"
+    }
+  },
+  "download": {
+    "mirror_order": [
+      "modelscope",
+      "internal",
+      "huggingface",
+      "github"
+    ],
+    "timeout_s": 5,
+    "resume": true,
+    "verify": "sha256"
+  },
+  "bundled_in_dmg": true
+}

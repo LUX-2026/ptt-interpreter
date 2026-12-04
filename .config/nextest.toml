@@ -1,0 +1,20 @@
+# nextest 配置。default profile 不设过滤，行为与未建此文件时一致（全量）。
+# 测试分类约定见 CONTRIBUTING.md「测试与检查」：
+#   fast = 单元测试（kind(lib)：src/ 内联与 src/**/tests.rs，纯逻辑/无大文件）
+#   slow = 集成测试（kind(test)：crates/*/tests/*.rs，本地 HTTP、下载、解压、并发等）
+# 用法：
+#   日常：cargo nextest run -p ptt-models --profile fast      （等价 -E 'kind(lib)'）
+#   全量：cargo nextest run -p ptt-models                      （default，含 slow）
+#   仅慢：cargo nextest run -p ptt-models --profile slow
+
+[profile.fast]
+default-filter = "kind(lib)"
+
+[profile.slow]
+default-filter = "kind(test)"
+
+# 端到端（N-973/N-975）：scripts/e2e.sh 的 L2 用 --profile e2e 输出 junit（<target>/nextest/e2e/junit.xml），由 tests/e2e/ptt_e2e/aggregate.py 汇总进报告。
+[profile.e2e]
+
+[profile.e2e.junit]
+path = "junit.xml"

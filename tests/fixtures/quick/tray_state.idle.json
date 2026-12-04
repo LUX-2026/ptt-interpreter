@@ -1,0 +1,58 @@
+{
+  "status": { "id": "idle", "glyph": "○", "label": "未开始", "tone": "neutral" },
+  "meeting_active": false,
+  "listen": "off",
+  "speak": { "phase": "idle", "muted": false },
+  "output_locked": false,
+  "on_air": false,
+  "offline": false,
+  "ai_unconfigured": true,
+  "banner": {
+    "kind": "ai",
+    "text": "还没设置 AI 翻译，现在只显示原文",
+    "action": { "label": "去设置", "cmd": "cmd.window.settings" }
+  },
+  "toggles": {
+    "overlay_visible": true,
+    "listen_voice": false,
+    "speak_confirm": true,
+    "rehearsal": false
+  },
+  "lang": { "peer": "en", "mine": "zh" },
+  "preset": { "id": "careful", "degraded": false },
+  "scene": { "current_id": null, "dirty": false },
+  "scenes": [
+    { "id": "builtin.subtitle_only", "name": "只看字幕", "builtin": true },
+    { "id": "builtin.listen_voice", "name": "听+朗读", "builtin": true },
+    { "id": "builtin.careful", "name": "稳妥发言", "builtin": true },
+    { "id": "builtin.fast", "name": "快速发言", "builtin": true }
+  ],
+  "phrases": [],
+  "can_replay": false,
+  "onboarding": { "done": false, "remaining": 3 },
+  "health": "ok",
+  "hotkeys": {
+    "cancel": "⌃⌥C",
+    "confirm_discard": "⌃⌥N",
+    "confirm_retranslate": "⌃⌥R",
+    "confirm_send": "⌃⌥Y",
+    "hold": "⌃⌥Return",
+    "pause_listen": "⌃⌥P",
+    "panic": "⌃⌥X",
+    "replay": "⌃⌥Z",
+    "read_latest": "⌃⌥V",
+    "scene_next": "⌃⌥G",
+    "speak_mode": "⌃⌥M",
+    "toggle": "⌃⌥T",
+    "toggle_overlay": "⌃⌥S",
+    "unlock_overlay": "⌃⌥L",
+    "confirm_discard": "⌃⌥N",
+    "phrase_1": "⌃⌥1",
+    "phrase_2": "⌃⌥2",
+    "phrase_3": "⌃⌥3",
+    "phrase_4": "⌃⌥4",
+    "phrase_5": "⌃⌥5",
+    "phrase_6": "⌃⌥6"
+  },
+  "speak_mode": "hold"
+}

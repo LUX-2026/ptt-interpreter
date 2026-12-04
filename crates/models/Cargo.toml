@@ -1,0 +1,29 @@
+[package]
+name = "ptt-models"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+rust-version.workspace = true
+description = "模型清单、sha256 校验、镜像下载与修复。"
+
+[dependencies]
+bzip2 = "0.6.1"
+fs4 = "1.1.0"
+# HF 文件路径逐段 percent 编码。C16：servo/rust-url 的 percent-encoding，MIT/Apache-2.0，已在 Cargo.lock（url 的传递依赖）。
+percent-encoding = "2.3"
+serde_json = "1.0.154"
+tar = "0.4.46"
+thiserror.workspace = true
+futures-util = "0.3.34"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
+serde = { version = "1.0.229", features = ["derive"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "macros", "time", "fs", "io-util", "net", "sync"] }
+tokio-util = "0.7"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

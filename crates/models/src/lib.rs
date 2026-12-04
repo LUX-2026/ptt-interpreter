@@ -1,0 +1,24 @@
+//! 模型清单、sha256 校验、镜像下载与修复（T-0004）。
+//!
+//! - [`manifest`]：解析 `spec/models-manifest.json`，按镜像顺序给出候选源。
+//! - [`download`]：可续传 HTTP 下载（移植自 Handy download.rs，已去 Tauri/hf-hub）。
+//! - [`store`]：安装目录管理——状态、确保安装（多镜像回退+重试）、修复。
+
+pub mod download;
+pub mod error;
+pub mod extract;
+pub mod manifest;
+pub mod store;
+pub mod verify;
+
+// 测试共用 fixture 与本地 HTTP 服务器只有一份（tests/common），lib 内单元测试与 tests/ 集成测试共用。
+#[cfg(test)]
+extern crate self as ptt_models;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+pub use download::{DownloadConfig, DownloadOutcome, DownloadProgress};
+pub use error::ModelError;
+pub use manifest::{Capabilities, Capability, Delivery, Manifest, ModelEntry, ModelStatus};
+pub use store::{DiskSpace, EnsureOpts, ModelState, ModelStore, StoreConfig};

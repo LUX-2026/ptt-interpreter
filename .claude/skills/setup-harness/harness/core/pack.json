@@ -1,0 +1,23 @@
+{
+  "title": "核心",
+  "answer": "红线、情境分流、新行为路径、规格与测试证据、协作底线与规则体系本身",
+  "when": "推荐所有仓安装；装哪些仍由安装时确认",
+  "default": true,
+  "depends": [],
+  "roles": [
+    "repo-rules",
+    "personal",
+    "scratch",
+    "frictions",
+    "traps",
+    "backlog",
+    "specs"
+  ],
+  "must": [
+    "redlines.md",
+    "rules/情境分流.md",
+    "rules/主链-需求到复盘.md",
+    "rules/开工先读什么.md",
+    "rules/项目规则放哪.md"
+  ]
+}

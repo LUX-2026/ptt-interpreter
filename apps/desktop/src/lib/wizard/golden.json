@@ -1,0 +1,55 @@
+{
+  "_comment": "向导状态机双端金样例：前端 machine.ts 与 Rust wizard_steps.rs 都读本文件并断言。初始：只看字幕、档位 A、需要虚拟麦克风。事件语法：set_usage:<用法>、check_finished:<passed|failed|os_unsupported>、use_conservative、perm_authorize、perms_updated:<true|false>、choose_ai:<cloud|local|later>、edit_key:<已填>:<指纹>、test_connection、ai_test_result:<pass|auth|connect>、start_preview、next、back。失败的事件不改状态（last=err）。期望摘要：step/ai/key/tested/preview/done/clicks/last。改状态转移时两端与本文件必须同改。",
+  "cases": [
+    {
+      "name": "cloud_happy_path",
+      "events": ["check_finished:passed", "next", "perm_authorize", "perms_updated:true", "next", "edit_key:true:1", "test_connection", "ai_test_result:pass", "next", "start_preview", "next"],
+      "expect": "step=preview ai=cloud key=true tested=true preview=true done=true clicks=7 last=ok"
+    },
+    {
+      "name": "key_changed_to_another_nonempty_key_voids_pass",
+      "events": ["check_finished:passed", "next", "perm_authorize", "perms_updated:true", "next", "edit_key:true:1", "ai_test_result:pass", "edit_key:true:2", "next"],
+      "expect": "step=ai ai=cloud key=true tested=false preview=false done=false clicks=3 last=err"
+    },
+    {
+      "name": "provider_changed_with_same_key_voids_pass",
+      "events": ["check_finished:passed", "next", "perm_authorize", "perms_updated:true", "next", "edit_key:true:5", "ai_test_result:pass", "edit_key:true:9"],
+      "expect": "step=ai ai=cloud key=true tested=false preview=false done=false clicks=3 last=ok"
+    },
+    {
+      "name": "same_fingerprint_keeps_pass",
+      "events": ["check_finished:passed", "next", "perm_authorize", "perms_updated:true", "next", "edit_key:true:1", "ai_test_result:pass", "edit_key:true:1"],
+      "expect": "step=ai ai=cloud key=true tested=true preview=false done=false clicks=3 last=ok"
+    },
+    {
+      "name": "clearing_key_voids_pass",
+      "events": ["check_finished:passed", "next", "perm_authorize", "perms_updated:true", "next", "edit_key:true:1", "ai_test_result:pass", "edit_key:false:0"],
+      "expect": "step=ai ai=cloud key=false tested=false preview=false done=false clicks=3 last=ok"
+    },
+    {
+      "name": "choosing_another_ai_voids_pass",
+      "events": ["check_finished:passed", "next", "perm_authorize", "perms_updated:true", "next", "edit_key:true:1", "ai_test_result:pass", "choose_ai:local"],
+      "expect": "step=ai ai=local key=true tested=false preview=false done=false clicks=4 last=ok"
+    },
+    {
+      "name": "back_then_forward_keeps_preview_flag",
+      "events": ["check_finished:passed", "next", "perm_authorize", "perms_updated:true", "next", "edit_key:true:1", "ai_test_result:pass", "next", "start_preview", "back", "next"],
+      "expect": "step=preview ai=cloud key=true tested=true preview=true done=false clicks=7 last=ok"
+    },
+    {
+      "name": "later_ai_path_needs_no_key",
+      "events": ["check_finished:passed", "next", "perm_authorize", "perms_updated:true", "next", "choose_ai:later", "next", "start_preview"],
+      "expect": "step=preview ai=later key=false tested=false preview=true done=false clicks=6 last=ok"
+    },
+    {
+      "name": "preview_action_on_check_step_is_rejected",
+      "events": ["check_finished:passed", "start_preview"],
+      "expect": "step=check ai=cloud key=false tested=false preview=false done=false clicks=0 last=err"
+    },
+    {
+      "name": "cannot_advance_before_check_finishes",
+      "events": ["next"],
+      "expect": "step=check ai=cloud key=false tested=false preview=false done=false clicks=0 last=err"
+    }
+  ]
+}

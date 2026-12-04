@@ -1,0 +1,27 @@
+[package]
+name = "ptt-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+rust-version.workspace = true
+description = "会话库（rusqlite）、配置读写与迁移。"
+
+[dependencies]
+ptt-core = { path = "../core" }
+ptt-platform = { path = "../platform" }
+# C16：rusqlite（MIT，成熟活跃，bundled 自带 SQLite，不依赖系统库）+ rusqlite_migration（MIT/Apache，迁移执行，管 user_version）。
+# 版本须成对：rusqlite_migration 2.7 要求 rusqlite 0.41（links=sqlite3 只允许一份）。
+# 0.41 起 bundled 的 libsqlite3-sys 升到 0.39（SQLite 3.54），修 RUSTSEC-2026-0459（CVE-2026-119375）。
+rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite_migration = "2.7.0"
+serde_json = "1.0.154"
+thiserror = { workspace = true }
+# 日志门面（只写固定标签，不写句子文本）：搜索出错不再静默返回空（P3-v1-07-3）。C16：tokio-rs 官方、MIT、已在 Cargo.lock。
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
