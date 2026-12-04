@@ -131,16 +131,43 @@ jobs:
           tool: cargo-nextest,cargo-deny
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Cache speech models and audio fixtures
+        id: assets
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/models
+            tests/fixtures/synthetic
+          key: assets-${{ runner.os }}-${{ hashFiles('spec/models-manifest.json', 'scripts/py/gen_fixtures.py') }}
+      - name: Fetch speech models (required set + Kokoro for fixtures)
+        # Tests that need the real models (selftest, replay) skip or fail without them. The script verifies sha256.
+        run: |
+          bash scripts/fetch-models.sh
+          bash scripts/fetch-models.sh --only tts_fixed
+      - name: Generate audio fixtures
+        if: steps.assets.outputs.cache-hit != 'true'
+        run: |
+          brew install uv
+          bash scripts/gen-fixtures.sh
       - name: Tests
         run: >-
           cargo nextest run --workspace --no-fail-fast -E
-          'not (binary(e2e_replay) | test(/e2e_wiring_selftest_auto_pass/) | test(/e2e_wiring_selftest_fix_net_retry/) | test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link))'
+          'not (test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link))'
       - name: Tests (real-time bounds, run alone)
-        # These assert wall-clock bounds (drop grace, audio gaps, write cut-off, pause settle windows). They pass when
-        # the CPU is not shared with thousands of other tests, so run them serially after the main run.
+        id: realtime
+        # These assert millisecond wall-clock bounds (drop grace, audio gaps, write cut-off after pause). They pass
+        # on a developer Mac but miss by a frame on a shared macOS VM even when run alone, so they cannot gate a merge
+        # here. They still run and report on every CI run; the release gate requires them green locally (L2, same commit).
+        continue-on-error: true
         run: >-
-          cargo nextest run -p ptt-app --no-fail-fast --test-threads 1 -E
-          'test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link)'
+          cargo nextest run -p ptt-app -p ptt-platform-macos --no-fail-fast --test-threads 1 -E
+          'test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link) | test(/system_mt::tests::timeout_kills_and_restarts_helper/)'
+      - name: Flag real-time test failures
+        if: steps.realtime.outcome == 'failure'
+        run: |
+          echo "::warning title=Real-time tests failed on the runner::Not gating, but run them locally: scripts/e2e.sh --level l2"
+          echo "### Real-time-bound tests failed (non-gating)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Run \`bash scripts/e2e.sh --level l2\` locally on the release commit; the release gate requires it." >> "$GITHUB_STEP_SUMMARY"
       - run: cargo deny check licenses
       - name: IPC bindings drift
         env:
