@@ -581,15 +581,12 @@ mod tests {
         // 120 ms: on a loaded CI runner the poll thread can be scheduled late. The event must
         // still arrive, so a poller that never emits keeps failing after the deadline.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let got = loop {
-            match rx.try_recv() {
-                Ok(ev) => break ev,
-                Err(_) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(e) => panic!("no permission change event within 5 s: {e:?}"),
-            }
-        };
+        while rx.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let got = rx
+            .try_recv()
+            .expect("no permission change event within 5 s");
         assert_eq!(
             got,
             PermEvent::Changed(PermKind::Microphone, PermState::Granted)
