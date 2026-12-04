@@ -534,8 +534,8 @@ pub fn collect_blocking<R: tauri::Runtime>(
     let cfg = svc.config.get();
     let p = crate::platform::services();
     let inventory = crate::platform::audio_inventory();
-    let now = chrono::Local::now();
-    let now_ms = now.timestamp_millis();
+    let now = jiff::Zoned::now();
+    let now_ms = now.timestamp().as_millisecond();
 
     let (models_ok, models_finding, models_sec) = model_findings_and_section(state);
     let inputs = preflight::collect(
@@ -613,7 +613,7 @@ pub fn collect_blocking<R: tauri::Runtime>(
         errors_section(state),
     ];
     Ok(Collected {
-        generated_at: now.format("%Y-%m-%d %H:%M:%S %:z").to_string(),
+        generated_at: fmt_generated_at(&now),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         findings,
         sections,
@@ -673,7 +673,7 @@ pub async fn export_diagnostics(
     let downloads = app.path().download_dir().ok();
     let c = collect(app, state.inner().clone()).await?;
     let pkg = assemble(c);
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let stamp = fmt_file_stamp(&jiff::Zoned::now());
     let (dir, fallback) = pick_export_dir(downloads, &data_dir);
     let version = env!("CARGO_PKG_VERSION");
     // 下载夹写失败（权限被拒等）再回落一次到数据目录，不让导出白费。
@@ -898,8 +898,49 @@ pub async fn diag_metrics(state: State<'_, AppState>) -> Res<DiagMetricsDto> {
     Ok(metrics)
 }
 
+/// `generated_at` field of the diagnostic package, e.g. `2026-12-04 15:33:58 +08:00`.
+fn fmt_generated_at(t: &jiff::Zoned) -> String {
+    t.strftime("%Y-%m-%d %H:%M:%S %:z").to_string()
+}
+
+/// Timestamp used in the exported file name, e.g. `20261204-153358`.
+fn fmt_file_stamp(t: &jiff::Zoned) -> String {
+    t.strftime("%Y%m%d-%H%M%S").to_string()
+}
+
 #[cfg(test)]
 mod tests {
+    fn zoned_at(secs: i64, offset_hours: i8) -> jiff::Zoned {
+        jiff::Timestamp::from_second(secs)
+            .expect("valid timestamp")
+            .to_zoned(jiff::tz::TimeZone::fixed(jiff::tz::offset(offset_hours)))
+    }
+
+    #[test]
+    fn generated_at_keeps_the_chrono_era_format_east_and_west() {
+        // 2026-12-04 07:33:58 UTC
+        assert_eq!(
+            fmt_generated_at(&zoned_at(1_796_369_638, 8)),
+            "2026-12-04 15:33:58 +08:00"
+        );
+        assert_eq!(
+            fmt_generated_at(&zoned_at(1_796_369_638, -5)),
+            "2026-12-04 02:33:58 -05:00"
+        );
+        assert_eq!(
+            fmt_generated_at(&zoned_at(1_796_369_638, 0)),
+            "2026-12-04 07:33:58 +00:00"
+        );
+    }
+
+    #[test]
+    fn file_stamp_is_compact_local_time() {
+        assert_eq!(
+            fmt_file_stamp(&zoned_at(1_796_369_638, 8)),
+            "20261204-153358"
+        );
+    }
+
     use super::*;
     use crate::preflight::{PreflightItem, PreflightReport};
 

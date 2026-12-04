@@ -34,7 +34,7 @@ jobs:
           # The macOS Rust job is expensive: always run it outside PRs, and on PRs only when Rust-relevant paths changed.
           if [ "$EVENT" != "pull_request" ]; then echo "rust=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           CHANGED="$(git diff --name-only "$BASE_SHA" HEAD)"
-          if grep -qE '^(crates/|apps/desktop/src-tauri/|spec/|migrations/|scripts/|Cargo\.|rust-toolchain|deny\.toml|clippy\.toml|rustfmt\.toml|\.github/workflows/ci\.yml)' <<< "$CHANGED"; then
+          if grep -qE '^(crates/|apps/desktop/src-tauri/|spec/|migrations/|scripts/|Cargo\.|rust-toolchain|deny\.toml|clippy\.toml|rustfmt\.toml|\.github/workflows/ci\.yml|\.github/actions/)' <<< "$CHANGED"; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else
             echo "rust=false" >> "$GITHUB_OUTPUT"
@@ -89,85 +89,22 @@ jobs:
       - name: Metrics, thresholds and report unit tests
         run: PYTHONPATH=tests/e2e .cache/e2e-venv/bin/python -m pytest tests/e2e/l1 -q --rootdir=tests/e2e -c tests/e2e/pyproject.toml
 
-  rust:
-    name: Rust (macOS)
+  # The Rust work runs as three parallel jobs (they used to run one after another in a single ~26 minute job).
+  # Public repositories get standard macOS runners for free, so parallelism costs no minutes.
+  rust-lint:
+    name: Rust lint and contracts (macOS)
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     # macOS 26 SDK: the system-mt Swift helper uses its Translation APIs.
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install jq and a sqlite3 CLI with FTS5
-        # The runner's built-in sqlite3 lacks FTS5, which spec/db.sql needs (keg-only, so put it first on PATH).
-        run: |
-          brew install jq sqlite
-          echo "$(brew --prefix sqlite)/bin" >> "$GITHUB_PATH"
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: ./.github/actions/rust-env
         with:
-          version: 11.15.1
-          run_install: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-          cache-dependency-path: apps/desktop/pnpm-lock.yaml
-      - name: Build frontend (the Tauri crate embeds it)
-        run: |
-          pnpm -C apps/desktop install --frozen-lockfile
-          pnpm -C apps/desktop build
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-        with:
-          cache: true
-      - name: Reset cached sherpa-onnx-sys build
-        # rust-cache restores the sys crate's build script as fresh and target/sherpa-onnx-prebuilt with an empty lib/
-        # (its .a files are pruned), so nothing re-extracts the archive and linking fails. Drop both to force a rebuild.
-        run: |
-          rm -rf target/sherpa-onnx-prebuilt
-          [ -d target ] && find target -type d \( -path '*/build/sherpa-onnx-sys-*' -o -path '*/.fingerprint/sherpa-onnx-sys-*' \) -prune -exec rm -rf {} + || true
-      - run: bash scripts/fetch-sherpa-libs.sh
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
-        with:
-          tool: cargo-nextest,cargo-deny
+          cache-key: rust-lint
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Cache speech models and audio fixtures
-        id: assets
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .cache/models
-            tests/fixtures/synthetic
-          key: assets-${{ runner.os }}-${{ hashFiles('spec/models-manifest.json', 'scripts/py/gen_fixtures.py') }}
-      - name: Fetch speech models (required set + Kokoro for fixtures)
-        # Tests that need the real models (selftest, replay) skip or fail without them. The script verifies sha256.
-        run: |
-          bash scripts/fetch-models.sh
-          bash scripts/fetch-models.sh --only tts_fixed
-      - name: Generate audio fixtures
-        if: steps.assets.outputs.cache-hit != 'true'
-        run: |
-          brew install uv
-          bash scripts/gen-fixtures.sh
-      - name: Tests
-        run: >-
-          cargo nextest run --workspace --no-fail-fast -E
-          'not (test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link))'
-      - name: Tests (real-time bounds, run alone)
-        id: realtime
-        # These assert millisecond wall-clock bounds (drop grace, audio gaps, write cut-off after pause). They pass
-        # on a developer Mac but miss by a frame on a shared macOS VM even when run alone, so they cannot gate a merge
-        # here. They still run and report on every CI run; the release gate requires them green locally (L2, same commit).
-        continue-on-error: true
-        run: >-
-          cargo nextest run -p ptt-app -p ptt-platform-macos --no-fail-fast --test-threads 1 -E
-          'test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link) | test(/system_mt::tests::timeout_kills_and_restarts_helper/)'
-      - name: Flag real-time test failures
-        if: steps.realtime.outcome == 'failure'
-        run: |
-          echo "::warning title=Real-time tests failed on the runner::Not gating, but run them locally: scripts/e2e.sh --level l2"
-          echo "### Real-time-bound tests failed (non-gating)" >> "$GITHUB_STEP_SUMMARY"
-          echo "Run \`bash scripts/e2e.sh --level l2\` locally on the release commit; the release gate requires it." >> "$GITHUB_STEP_SUMMARY"
       - run: cargo deny check licenses
       - name: IPC bindings drift
         env:
@@ -180,14 +117,63 @@ jobs:
       - run: bash scripts/check-discarded-results.sh
       - run: bash scripts/check-shell-var-encoding.sh
 
+  rust-test:
+    name: Rust tests (macOS)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rust-env
+        with:
+          cache-key: rust-test
+          tools: cargo-nextest
+      - uses: ./.github/actions/speech-assets
+      - name: Tests
+        run: >-
+          cargo nextest run --workspace --no-fail-fast -E
+          'not (test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link))'
+
+  rust-realtime:
+    name: Rust real-time bounds, run alone (macOS, non-gating)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rust-env
+        with:
+          # Same key as rust-test: both build the test profile, so one cache serves both.
+          cache-key: rust-test
+          tools: cargo-nextest
+      - uses: ./.github/actions/speech-assets
+      - name: Tests (real-time bounds, run alone)
+        id: realtime
+        # These assert millisecond wall-clock bounds (drop grace, audio gaps, write cut-off after pause). They pass
+        # on a developer Mac but can miss by a frame on a shared macOS VM even when run alone, so they cannot gate a
+        # merge here. They still run and report on every CI run; the release gate requires them green locally (L2,
+        # same commit). This job is not in `CI OK`'s needs.
+        continue-on-error: true
+        run: >-
+          cargo nextest run -p ptt-app -p ptt-platform-macos --no-fail-fast --test-threads 1 -E
+          'test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link) | test(/system_mt::tests::timeout_kills_and_restarts_helper/)'
+      - name: Flag real-time test failures
+        if: steps.realtime.outcome == 'failure'
+        run: |
+          echo "::warning title=Real-time tests failed on the runner::Not gating, but run them locally: scripts/e2e.sh --level l2"
+          echo "### Real-time-bound tests failed (non-gating)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Run \`bash scripts/e2e.sh --level l2\` locally on the release commit; the release gate requires it." >> "$GITHUB_STEP_SUMMARY"
+
   ci-ok:
     name: CI OK
     if: always()
-    needs: [changes, static, frontend, e2e-l1, rust]
+    needs: [changes, static, frontend, e2e-l1, rust-lint, rust-test]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Require every needed job to pass (skipped Rust job is fine)
+      - name: Require every needed job to pass (skipped Rust jobs are fine)
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |

@@ -19,6 +19,7 @@
 | genai | MIT OR Apache-2.0 | 多服务商 LLM 协议适配 |
 | sherpa-onnx（Rust 绑定与运行时） | Apache-2.0 | 本地语音推理 |
 | rusqlite | MIT | 会话库 |
+| jiff | MIT OR Unlicense | Local timezone offset and build timestamp (replaces chrono, see RUSTSEC-2026-0543) |
 | rubato / rtrb / signalsmith-stretch | MIT OR Apache-2.0 / MIT | 重采样、实时环形缓冲、变速不变调 |
 | objc2 / objc2-core-audio / objc2-foundation | MIT / Apache-2.0 / Zlib | macOS 平台实现 |
 | global-hotkey / cpal（按锁文件版本） | MIT OR Apache-2.0 | 全局热键、音频设备 |
