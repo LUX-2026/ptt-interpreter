@@ -85,7 +85,8 @@ jobs:
             not touch spec/.
 
             Reply in Chinese, with exactly four sections:
-            1) 结论：bug 还是 enhancement；建议状态（needs-info / ready-for-agent / ready-for-human / wontfix）
+            1) 结论：bug 还是 enhancement；建议状态。只有 bug、且 spec/ 已覆盖该行为时，
+               才建议 ready-for-agent；enhancement 或需要改契约的建议 ready-for-human
             2) 代码证据：文件:行，说明问题在哪
             3) 复现判断：能否从给出的步骤复现，依据是什么；不能则说明缺什么
             4) 下一步：应改哪个 seam，需要补哪个测试

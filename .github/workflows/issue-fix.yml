@@ -22,6 +22,7 @@ jobs:
   fix:
     if: |
       github.event.label.name == 'ready-for-agent' &&
+      contains(github.event.issue.labels.*.name, 'bug') &&
       github.event.issue.pull_request == null
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -71,8 +72,11 @@ jobs:
             Then follow .claude/skills/tdd/SKILL.md: write the failing test at the agreed
             seam before changing code.
 
-            If the fix touches IPC, a config key, an error code, or a state machine, change
-            spec/ first and include the code and generated artifacts in the same commit.
+            Do not invent a new contract. If the expected behaviour is already defined in
+            spec/, write the failing test from that definition and fix the code to match it.
+            If the fix would change IPC, a config key, an error code, or a state machine,
+            or if spec/ itself looks wrong or incomplete, stop: comment on the issue and
+            propose the spec change instead of opening a PR.
 
             Work only on a new branch. Never touch main, never merge, never force-push.
 
