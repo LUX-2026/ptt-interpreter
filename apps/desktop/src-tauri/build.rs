@@ -19,7 +19,7 @@ fn main() {
         build_info_logic::sha_or_unknown(sha.as_deref())
     );
 
-    let now_secs = chrono::Utc::now().timestamp();
+    let now_secs = jiff::Timestamp::now().as_second();
     let source_date_epoch = std::env::var("SOURCE_DATE_EPOCH").ok();
     println!(
         "cargo:rustc-env=PTT_BUILT_AT={}",

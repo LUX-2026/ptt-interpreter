@@ -457,6 +457,7 @@ mod tests {
         struct Order {
             log: Arc<Mutex<Vec<usize>>>,
             first_started: Arc<AtomicBool>,
+            release: Arc<AtomicBool>,
         }
         impl ListenAsr for Order {
             fn transcribe(&mut self, p: &[f32], _: u32) -> Result<AsrOut, AsrError> {
@@ -464,7 +465,14 @@ mod tests {
                 if p.len() == 1 {
                     // 第一个旁听句：占着识别器一会儿（模拟长句），期间另一个旁听句与发言句都来排队
                     self.first_started.store(true, Ordering::SeqCst);
-                    std::thread::sleep(Duration::from_millis(150));
+                    // Hold until the test releases it (not a fixed sleep: a slow runner must not
+                    // let the hold expire before the speak call has queued).
+                    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                    while !self.release.load(Ordering::SeqCst)
+                        && std::time::Instant::now() < deadline
+                    {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
                 }
                 Ok(AsrOut {
                     text: "x".into(),
@@ -472,19 +480,21 @@ mod tests {
                 })
             }
         }
-        struct F(Arc<Mutex<Vec<usize>>>, Arc<AtomicBool>);
+        struct F(Arc<Mutex<Vec<usize>>>, Arc<AtomicBool>, Arc<AtomicBool>);
         impl AsrFactory for F {
             fn create(&self) -> Result<Box<dyn ListenAsr>, AsrError> {
                 Ok(Box::new(Order {
                     log: Arc::clone(&self.0),
                     first_started: Arc::clone(&self.1),
+                    release: Arc::clone(&self.2),
                 }))
             }
         }
         let log = Arc::new(Mutex::new(Vec::new()));
         let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
         let h = AsrHub::new(
-            Arc::new(F(log.clone(), started.clone())),
+            Arc::new(F(log.clone(), started.clone(), release.clone())),
             tune_with(true, 10),
         );
         let mut l1 = h.listen_factory().create().unwrap();
@@ -498,6 +508,14 @@ mod tests {
         let t2 = std::thread::spawn(move || l2.transcribe(&[0.1; 2], 16_000).unwrap());
         std::thread::sleep(Duration::from_millis(30));
         let t3 = std::thread::spawn(move || s.transcribe(&[0.1; 3], 16_000).unwrap());
+        // Release the first sentence only once the speak call is really queued on the engine.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while h.shared.speak_waiting.load(Ordering::SeqCst) == 0
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        release.store(true, Ordering::SeqCst);
         for t in [t1, t2] {
             t.join().unwrap();
         }

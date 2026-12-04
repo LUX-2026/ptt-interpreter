@@ -2,8 +2,6 @@
 //!
 //! 这里只做字符串归一化与时间格式化，不读环境/文件；缺省与兜底由调用方传入。
 
-use chrono::SecondsFormat;
-
 /// git sha：缺失、空串或只有空白时回落 `"unknown"`；否则去掉首尾空白。
 pub fn sha_or_unknown(raw: Option<&str>) -> String {
     let trimmed = raw.map(str::trim).unwrap_or("");
@@ -20,9 +18,11 @@ pub fn built_at(source_date_epoch: Option<&str>, now_secs: i64) -> String {
     let secs = source_date_epoch
         .and_then(|s| s.trim().parse::<i64>().ok())
         .unwrap_or(now_secs);
-    chrono::DateTime::from_timestamp(secs, 0)
-        .unwrap_or_default()
-        .to_rfc3339_opts(SecondsFormat::Secs, true)
+    // Out-of-range seconds fall back to the Unix epoch, matching the previous chrono default.
+    jiff::Timestamp::from_second(secs)
+        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
 }
 
 #[cfg(test)]

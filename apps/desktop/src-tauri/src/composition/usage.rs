@@ -33,8 +33,7 @@ fn task_of(t: Task) -> UsageTask {
 
 /// 本地时区相对 UTC 的偏移（分钟）。
 pub fn local_tz_offset_min() -> i32 {
-    use chrono::Offset;
-    chrono::Local::now().offset().fix().local_minus_utc() / 60
+    jiff::Zoned::now().offset().seconds() / 60
 }
 
 /// `UsageSink` 的 Store 适配：每次调用写一行 `usage`（失败只丢这一行，不影响翻译）。
@@ -254,6 +253,24 @@ pub fn usage_snapshot(
 
 #[cfg(test)]
 mod tests {
+    /// The offset must agree with the system `date +%z` (east positive), including under a `TZ` override.
+    #[test]
+    fn local_tz_offset_matches_system_date() {
+        let out = std::process::Command::new("date")
+            .arg("+%z")
+            .output()
+            .expect("date runs");
+        let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let sign = if raw.starts_with('-') { -1 } else { 1 };
+        let hh: i32 = raw[1..3].parse().expect("hours");
+        let mm: i32 = raw[3..5].parse().expect("minutes");
+        assert_eq!(
+            local_tz_offset_min(),
+            sign * (hh * 60 + mm),
+            "date said {raw}"
+        );
+    }
+
     use super::*;
     use ptt_store::model::{NewSession, Tier};
     use ptt_store::MemoryStore;
