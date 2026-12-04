@@ -37,6 +37,8 @@ runs:
         # Only main writes the cache. PR runs read main's cache but never store their own copy, so the
         # 10 GB repository quota is not eaten by per-PR duplicates that no other PR can read anyway.
         cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+        # Save even when a test fails, so one flaky red run on main does not leave every later PR with a cold cache.
+        cache-on-failure: true
     - name: Reset cached sherpa-onnx-sys build
       # rust-cache restores the sys crate's build script as fresh and target/sherpa-onnx-prebuilt with an empty lib/
       # (its .a files are pruned), so nothing re-extracts the archive and linking fails. Drop both to force a rebuild.
