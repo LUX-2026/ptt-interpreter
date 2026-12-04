@@ -1,0 +1,57 @@
+# Which pull-request changes may skip the macOS Rust CI jobs (rust-lint, rust-test, rust-realtime).
+# Read by scripts/ci-rust-needed.sh. A PR skips those jobs only when EVERY changed file matches a docs_only
+# pattern; any other path runs them. If unsure whether something belongs here, leave it out: a missing entry
+# costs one extra run, a wrong entry silently skips a check.
+
+# Extended regexes, matched against the repo-relative path from its start.
+docs_only:
+  - pattern: '[A-Za-z0-9_.-]+\.md$'
+    reason: top-level markdown (README, CHANGELOG, CONTRIBUTING, ...)
+  - pattern: 'LICENSE$'
+    reason: license text
+  - pattern: 'NOTICE$'
+    reason: license notice
+  - pattern: 'docs/images/'
+    reason: screenshots
+  - pattern: 'docs/plans/'
+    reason: planning notes
+  - pattern: 'docs/product/'
+    reason: product notes
+  - pattern: 'docs/pitfalls\.md$'
+    reason: pitfalls list
+  - pattern: 'docs/manifest\.json$'
+    reason: docs manifest, checked by its own workflow
+  - pattern: 'docs/architecture\.md$'
+    reason: architecture notes
+  - pattern: 'docs/constraints\.md$'
+    reason: constraints summary
+  - pattern: '\.github/ISSUE_TEMPLATE/'
+    reason: issue templates
+  - pattern: '\.github/PULL_REQUEST_TEMPLATE'
+    reason: PR template
+  - pattern: '\.github/CODEOWNERS$'
+    reason: review routing
+  - pattern: '\.github/dependabot\.yml$'
+    reason: Dependabot config
+
+# Git pathspecs. scripts/ci-rust-needed.sh fails if a docs_only pattern matches any tracked file under these,
+# so an over-broad pattern is caught instead of silently skipping a check.
+never_skip:
+  - path: docs/design/
+    reason: scripts/check-config-truth.sh reads it
+  - path: spec/
+    reason: include_str! and the contract scripts read it
+  - path: apps/desktop/
+    reason: the Tauri crate embeds the frontend; ipc.ts and legend.ts are include_str!'d
+  - path: assets/
+    reason: include_str! (LAN captions page)
+  - path: tests/
+    reason: fixtures are read by Rust tests
+  - path: scripts/
+    reason: run by the Rust jobs
+  - path: crates/
+    reason: the Rust sources
+  - path: Cargo.toml
+    reason: workspace manifest
+  - path: Cargo.lock
+    reason: dependency lock

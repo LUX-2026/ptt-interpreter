@@ -31,19 +31,10 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          # The macOS Rust jobs are expensive: always run them outside PRs. On PRs, skip them only when EVERY changed
-          # file matches a pattern in .github/ci-docs-only-paths.txt. Any other path, a missing or empty list, or an
-          # empty diff runs them, so the failure mode is an extra run, never a skipped check.
+          # The macOS Rust jobs are expensive: always run them outside PRs. On PRs, skip them only when every changed
+          # file is docs-only per .github/ci-paths.yml; any doubt runs them (see scripts/ci-rust-needed.sh).
           if [ "$EVENT" != "pull_request" ]; then echo "rust=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          CHANGED="$(git diff --name-only --no-renames "$BASE_SHA" HEAD)"
-          echo "changed files:"; echo "$CHANGED"
-          PATTERNS="$(grep -vE '^[[:space:]]*(#|$)' .github/ci-docs-only-paths.txt | paste -sd'|' - || true)"
-          OTHER="$(grep -vE "^($PATTERNS)" <<< "$CHANGED" || true)"
-          if [ -z "$PATTERNS" ] || [ -z "$CHANGED" ] || [ -n "$OTHER" ]; then
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "rust=false" >> "$GITHUB_OUTPUT"
-          fi
+          bash scripts/ci-rust-needed.sh "$BASE_SHA" >> "$GITHUB_OUTPUT"
 
   static:
     name: Static checks
