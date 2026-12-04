@@ -151,8 +151,8 @@
         "C"
       ],
       "license": "Apache-2.0",
-      "size_bytes": 28281164,
-      "sha256": "aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2",
+      "size_bytes": 28281165,
+      "sha256": "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b",
       "urls": {
         "modelscope": null,
         "huggingface": null,
@@ -160,7 +160,7 @@
       },
       "verified": true,
       "status": "verified",
-      "note": "sha256 已复算一致。"
+      "note": "上游发布页资产于 2026-11-19 被替换（28281164→28281165 字节），已按 GitHub 资产摘要与实下文件复算重钉；旧 sha256 aa3cfc16… 已失效。"
     },
     {
       "id": "tts_fixed",
