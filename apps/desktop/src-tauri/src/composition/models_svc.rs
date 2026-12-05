@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use ptt_models::roots::ModelRoots;
 use ptt_models::store::DiskSpace;
 use ptt_models::verify::verify_file;
 use ptt_models::{
@@ -158,15 +159,16 @@ pub fn manifest_broken_of(json: &str) -> bool {
     Manifest::parse(json).is_err()
 }
 
-/// 构造本进程用的供给服务：清单内嵌，安装目录 = `listen::engines::model_root`（与旁听/TTS 读模型同一处）。
-pub fn for_app(data_dir: Option<&Path>) -> ModelSupply {
+/// 构造本进程用的供给服务：清单内嵌，安装目录 = 注入的 [`ModelRoots`] 解析结果
+/// （与旁听/TTS/自测读模型同一处）。
+pub fn for_roots(roots: &ModelRoots) -> ModelSupply {
     let manifest = Manifest::parse(crate::ipc_models::MANIFEST_JSON).unwrap_or_else(|_| {
         tracing::error!(target: "ptt::app", "embedded models manifest invalid");
         Manifest::empty()
     });
     ModelSupply::new(
         manifest,
-        crate::listen::engines::model_root(data_dir),
+        roots.resolve().to_path_buf(),
         std::env::consts::ARCH,
         Arc::new(SysDisk),
     )

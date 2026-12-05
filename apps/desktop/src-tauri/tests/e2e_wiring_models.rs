@@ -868,7 +868,14 @@ async fn e2e_subtitle_listen_rejects_invalid_chain_empty_text_and_zero_id() {
 #[tokio::test]
 async fn e2e_voice_preview_rejects_unavailable_model_and_invalid_args() {
     use tauri::Manager;
-    let r = rig(Opts::default()).await;
+    // 夹具的模型根统一注入（默认与生产同源，开发机会看到 `.cache/models`）；
+    // 本用例要测“模型缺失”，显式给一个空根。
+    let models = tempfile::tempdir().unwrap();
+    let r = rig(Opts {
+        model_root: Some(models.path().to_path_buf()),
+        ..Opts::default()
+    })
+    .await;
     let app = tauri::test::mock_app();
     app.manage(r.root.state.clone());
 

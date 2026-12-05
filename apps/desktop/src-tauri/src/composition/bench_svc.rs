@@ -192,7 +192,7 @@ const SYNTH_TIMEOUT: Duration = Duration::from_secs(8);
 const PROBE_TEXT: &str = "今天的会议我们先过一下议程。";
 
 pub struct AppProbes {
-    data_dir: Option<PathBuf>,
+    model_roots: ptt_models::roots::ModelRoots,
     tts: Option<Arc<TtsHub>>,
     cancel: Arc<AtomicBool>,
     asr: Option<Box<dyn ListenAsr>>,
@@ -201,12 +201,12 @@ pub struct AppProbes {
 
 impl AppProbes {
     pub fn new(
-        data_dir: Option<PathBuf>,
+        model_roots: ptt_models::roots::ModelRoots,
         tts: Option<Arc<TtsHub>>,
         cancel: Arc<AtomicBool>,
     ) -> Self {
         Self {
-            data_dir,
+            model_roots,
             tts,
             cancel,
             asr: None,
@@ -220,7 +220,7 @@ impl AppProbes {
 
     fn ensure_asr(&mut self) -> bool {
         if self.asr.is_none() {
-            let (f, _) = crate::listen::engines::default_factories(self.data_dir.as_deref());
+            let (f, _) = crate::listen::engines::default_factories(&self.model_roots);
             self.asr = f.create().ok();
         }
         self.asr.is_some()
@@ -228,7 +228,7 @@ impl AppProbes {
 
     fn ensure_emb(&mut self) -> bool {
         if self.emb.is_none() {
-            self.emb = crate::listen::engines::embedding_extractor(self.data_dir.as_deref());
+            self.emb = crate::listen::engines::embedding_extractor(&self.model_roots);
         }
         self.emb.is_some()
     }

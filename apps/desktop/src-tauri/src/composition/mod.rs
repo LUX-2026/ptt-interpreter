@@ -23,6 +23,7 @@ pub mod llm;
 pub mod mic_wiring;
 pub mod minutes_svc;
 pub mod mode_wiring;
+pub mod model_roots;
 pub mod models_svc;
 pub mod outbound;
 pub mod pass_wiring;
@@ -47,13 +48,14 @@ pub mod tts_wiring;
 pub mod ui_state_svc;
 pub mod usage;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use ptt_core::diagnostics::ErrorCounts;
 use ptt_core::interpreter::Direction;
 use ptt_core::session::recovery::HeartbeatTicker;
+use ptt_models::roots::ModelRoots;
 use ptt_store::{MemoryStore, ReadOnlyReason, Store};
 
 use self::config_svc::ConfigService;
@@ -173,6 +175,8 @@ pub struct Services {
     pub minutes: OnceLock<Arc<minutes_svc::MinutesHub>>,
     /// 纪要术语板（票 18）：纪要运行时写、旁听 actor 读；同一实例，按 `session_id` 隔离。
     pub terms: Arc<crate::listen::terms::TermsBoard>,
+    /// 模型根（组合根构造一次并注入；供给、自测、设备状态、preflight、横幅、bench、卸载共用这一份）。
+    pub model_roots: ModelRoots,
     /// 模型供给（备齐必需模型、可选模型按需下载、随包复制；`models_*` 命令与向导共用，波 5 P1）。
     pub models: Arc<models_svc::ModelSupply>,
     /// 界面记忆状态（`state.json.ui`，`ui_state_get/set`，V2-1A G05；不进 config、不进导出）。
@@ -202,11 +206,23 @@ impl Services {
         data_dir: Option<PathBuf>,
         log_dir: Option<PathBuf>,
     ) -> Self {
+        let roots = model_roots::for_app(data_dir.as_deref());
+        Self::with_model_roots(roots, config, store, data_dir, log_dir)
+    }
+
+    /// 用组合根已构造好的模型根装配（测试也用它注入固定根）。
+    pub fn with_model_roots(
+        model_roots: ModelRoots,
+        config: ConfigService,
+        store: Box<dyn Store + Send>,
+        data_dir: Option<PathBuf>,
+        log_dir: Option<PathBuf>,
+    ) -> Self {
         let quick = quick_svc::QuickService::new(data_dir.as_ref().map(|d| d.join("state.json")));
         let ui_state =
             ui_state_svc::UiStateService::open(data_dir.as_ref().map(|d| d.join("state.json")));
         let bench = bench_svc::BenchService::open(data_dir.as_ref().map(|d| d.join("state.json")));
-        let models = Arc::new(models_svc::for_app(data_dir.as_deref()));
+        let models = Arc::new(models_svc::for_roots(&model_roots));
         let self_monitor_desired = config.get().get_bool("speak.self_monitor").unwrap_or(true);
         Self {
             config,
@@ -251,6 +267,7 @@ impl Services {
             history_edits: history_svc::HistoryEditLog::default(),
             minutes: OnceLock::new(),
             terms: Arc::new(crate::listen::terms::TermsBoard::default()),
+            model_roots,
             models,
             ui_state,
             bench,
@@ -264,11 +281,53 @@ impl Services {
         self.pipeline = p;
         self
     }
+
+    /// 本次查询唯一使用的模型目录（`dev_override` 优先；见 [`ModelRoots::resolve`]）。
+    pub fn model_root(&self) -> &Path {
+        self.model_roots.resolve()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 注入的模型根同时驱动 `model_root()` 与供给安装目录，不再各自解析。
+    #[test]
+    fn injected_model_roots_drive_accessor_and_supply() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = Services::with_model_roots(
+            ModelRoots::new(dir.path()),
+            ConfigService::memory(),
+            Box::new(MemoryStore::new()),
+            None,
+            None,
+        );
+        assert_eq!(svc.model_root(), dir.path());
+        assert_eq!(svc.models.install_dir(), dir.path());
+    }
+
+    /// `dev_override` 置位时只查覆盖目录（用户根存在也不回退）。
+    #[test]
+    fn dev_override_is_the_only_root_for_accessor_and_supply() {
+        let user = tempfile::tempdir().unwrap();
+        let dev = tempfile::tempdir().unwrap();
+        let roots = ModelRoots {
+            user_root: user.path().to_path_buf(),
+            bundled_root: None,
+            pack: ptt_models::roots::Pack::Minimal,
+            dev_override: Some(dev.path().to_path_buf()),
+        };
+        let svc = Services::with_model_roots(
+            roots,
+            ConfigService::memory(),
+            Box::new(MemoryStore::new()),
+            None,
+            None,
+        );
+        assert_eq!(svc.model_root(), dev.path());
+        assert_eq!(svc.models.install_dir(), dev.path());
+    }
 
     #[test]
     fn cloud_degraded_is_per_direction_and_recovers_independently() {

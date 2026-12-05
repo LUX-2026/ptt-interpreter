@@ -1441,7 +1441,7 @@ fn collect_env(model_root: &std::path::Path) -> SelfCheckEnv {
 pub async fn run_self_check(state: State<'_, AppState>) -> Res<Vec<SelfCheckItem>> {
     let cfg = state.services().config.get();
     // 宿主权限探测内部 block_on，放到阻塞线程。
-    let model_root = crate::listen::engines::model_root(state.services().data_dir.as_deref());
+    let model_root = state.services().model_root().to_path_buf();
     let env = tauri::async_runtime::spawn_blocking(move || collect_env(&model_root))
         .await
         .map_err(|e| AppError::internal(format!("self_check_join:{e}")))?;

@@ -9,9 +9,9 @@
 //! 局限（见 git 历史）：模型检查只看“模型根目录是否为空”（精确校验需模型库的命令接线，尚未接入 app 层）；
 //! 点击落点目前只到“设置”首页，细分落点待前端消费 `quick://open`。**真机未验证**。
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
+use ptt_models::roots::ModelRoots;
 use ptt_platform::{PermKind, PermState, PermissionManager, VirtualMicProvider, VmicState};
 
 use crate::composition::Services;
@@ -131,7 +131,7 @@ pub fn models_missing(root: &std::path::Path) -> bool {
 pub struct SystemBannerProbe {
     pub perms: Arc<dyn PermissionManager>,
     pub vmic: Arc<dyn VirtualMicProvider>,
-    pub model_root: PathBuf,
+    pub model_roots: ModelRoots,
 }
 
 impl SystemBannerProbe {
@@ -143,7 +143,7 @@ impl SystemBannerProbe {
                 self.perms.state(PermKind::Microphone),
                 PermState::Denied | PermState::NotDetermined | PermState::NeedsSystemSettings
             ),
-            models_missing: models_missing(&self.model_root),
+            models_missing: models_missing(self.model_roots.resolve()),
             manifest_broken: crate::composition::models_svc::manifest_broken_of(
                 crate::ipc_models::MANIFEST_JSON,
             ),
@@ -240,13 +240,17 @@ mod tests {
         }
     }
 
-    fn probe(dir: PathBuf) -> (SystemBannerProbe, mock::MockHandles) {
+    fn probe(dir: std::path::PathBuf) -> (SystemBannerProbe, mock::MockHandles) {
+        probe_roots(ModelRoots::new(dir))
+    }
+
+    fn probe_roots(roots: ModelRoots) -> (SystemBannerProbe, mock::MockHandles) {
         let (svc, h) = mock::build();
         (
             SystemBannerProbe {
                 perms: svc.perms.clone(),
                 vmic: svc.vmic.clone(),
-                model_root: dir,
+                model_roots: roots,
             },
             h,
         )
@@ -274,6 +278,32 @@ mod tests {
         // 只看字幕的用户（没用发言）不报
         assert_eq!(kind(&p.inputs(true, false)), None);
         h.vmic.set_state(VmicState::Installing);
+        assert_eq!(kind(&p.inputs(true, true)), None);
+    }
+
+    /// `dev_override` 置位时只查覆盖目录；用户根有内容也不回退。
+    #[test]
+    fn quick_banner_models_missing_reads_only_the_injected_root() {
+        let user = tempfile::tempdir().unwrap();
+        std::fs::write(user.path().join("sense-voice.onnx"), b"x").unwrap();
+        let dev = tempfile::tempdir().unwrap();
+        let roots = ModelRoots {
+            user_root: user.path().to_path_buf(),
+            bundled_root: None,
+            pack: ptt_models::roots::Pack::Minimal,
+            dev_override: Some(dev.path().to_path_buf()),
+        };
+        let (p, h) = probe_roots(roots);
+        h.perms.set_state(PermKind::Microphone, PermState::Granted);
+        h.vmic.set_state(VmicState::Present {
+            device_id: ptt_platform::DeviceId("bh".into()),
+        });
+        assert_eq!(
+            kind(&p.inputs(true, true)),
+            Some(BannerKind::Model),
+            "覆盖目录为空时不得回退用户根"
+        );
+        std::fs::write(dev.path().join("sense-voice.onnx"), b"x").unwrap();
         assert_eq!(kind(&p.inputs(true, true)), None);
     }
 

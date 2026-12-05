@@ -11,7 +11,7 @@ use crate::preflight::{self, Loop, PreflightLoopback, PreflightReport};
 #[specta::specta]
 pub async fn preflight_run(state: State<'_, AppState>) -> Res<PreflightReport> {
     let cfg = state.services().config.get();
-    let model_root = crate::listen::engines::model_root(state.services().data_dir.as_deref());
+    let model_root = state.services().model_root().to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
         let p = crate::platform::services();
         let inputs = preflight::collect(
