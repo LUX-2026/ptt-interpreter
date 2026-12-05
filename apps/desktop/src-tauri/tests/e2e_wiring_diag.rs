@@ -96,3 +96,37 @@ async fn e2e_wiring_diagnostics_export_is_useful_and_leaks_nothing() {
         "包/计划节不得出现绝对路径：\n{section}"
     );
 }
+
+/// 20b：诊断走 `plan_svc::effective`，最小包的持久化计划决定 `pack_plan` 的计划名与槽。
+#[tokio::test]
+async fn e2e_diag_pack_plan_follows_persisted_minimal_plan() {
+    let r = rig(Opts {
+        patch: json!({ "models": { "plan": "minimal" } }),
+        ..Opts::default()
+    })
+    .await;
+    let app = tauri::test::mock_app();
+    let state = r.root.state.clone();
+    let collected = {
+        let handle = app.handle().clone();
+        tokio::task::spawn_blocking(move || {
+            ptt_app::ipc_diag::collect_blocking(&handle, &state, "unavailable")
+        })
+        .await
+        .unwrap()
+        .unwrap()
+    };
+    let plan = collected.pack_plan.expect("应有 pack_plan");
+    assert_eq!(plan.plan, ptt_app::dto::PlanNameDto::Minimal);
+    let slots: Vec<&str> = plan.slots.iter().map(|s| s.slot.as_str()).collect();
+    assert_eq!(slots.len(), 4, "最小计划应为 4 槽：{slots:?}");
+    for must in ["vad", "asr", "punct", "speaker"] {
+        assert!(slots.contains(&must), "最小计划缺 {must}：{slots:?}");
+    }
+    for absent in ["asr_stream", "tts_zh", "tts_en"] {
+        assert!(
+            !slots.contains(&absent),
+            "最小计划不应含 {absent}：{slots:?}"
+        );
+    }
+}

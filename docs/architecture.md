@@ -140,7 +140,7 @@ core → platform（只用 trait 与 PlatformServices）
 ### 诊断报告：安装包与模型来源（验收 41）
 | 环 | 位置 |
 |---|---|
-| 入口 / 装配 / 实现 / 断言 | 关于页 `pack_plan_get`（`AboutPage.svelte` → `SubpageServices.packPlan`）、`export_diagnostics` 的 `pack_plan` 与摘要「安装包与模型计划」一节（`DiagExportBox.svelte`）、`health_check` 的 `pack_plan`；`ipc_diag::collect_blocking` 从 `Services.model_roots` + 内嵌清单构造，`collect_commands!` 注册 `pack_plan_get`；`pack_plan_facts` 调 `ptt_models::plan::build_plan`，来源取 `ModelRoots::sealed_member`，就绪按成员各自的根探测，只输出清单 id 与固定枚举；`ipc_diag::tests::pack_plan_*`、`tests/e2e_wiring_diag.rs`、`PackPlanFacts` 与关于页组件测试 |
+| 入口 / 装配 / 实现 / 断言 | 关于页 `pack_plan_get`（`AboutPage.svelte` → `SubpageServices.packPlan`）、`export_diagnostics` 的 `pack_plan` 与摘要「安装包与模型计划」一节（`DiagExportBox.svelte`）、`health_check` 的 `pack_plan`；`ipc_diag::collect_blocking` 从 `Services.model_roots` + 内嵌清单构造，`collect_commands!` 注册 `pack_plan_get`；`pack_plan_facts` 按 `plan_svc::effective(models.plan/models.slots)` 的选择调 `ptt_models::plan::build_plan`，来源取 `ModelRoots::sealed_member`，就绪按成员各自的根探测，只输出清单 id 与固定枚举；`ipc_diag::tests::pack_plan_*`、`tests/e2e_wiring_diag.rs`、`PackPlanFacts` 与关于页组件测试 |
 
 ## 契约与真值
 

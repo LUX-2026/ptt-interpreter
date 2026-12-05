@@ -22,13 +22,14 @@ use specta::Type;
 use tauri::{AppHandle, Manager, State};
 
 use crate::composition::diag_svc::{assemble, pick_export_dir, write_zip, Collected};
+use crate::composition::plan_svc;
 use crate::composition::privacy_svc::{build_diagnostics, DiagContext, DIAG_DIR};
 use crate::dto::{
     DiagnosticsExport, HealthFinding, HealthReport, PackPlanDto, PackPlanSlotDto, PackTypeDto,
     PlanNameDto, PlanSlotOriginDto, PlanSlotStatusDto,
 };
 use crate::ipc::{AppState, Res};
-use crate::ipc_models::{model_rows_for_roots, probe_model, DeliveryDto, ModelStatusDto};
+use crate::ipc_models::{model_rows_for_roots, probe_model, ModelStatusDto};
 use crate::preflight::{self, PreflightReport};
 use crate::selftest::explain;
 use crate::windows::WindowKind;
@@ -219,14 +220,28 @@ pub(crate) fn pack_plan_section(facts: &PackPlanDto) -> Section {
     sec
 }
 
+/// 当前持久化计划的选择（与 `ipc_models::current_plan` 同口径）：只读 config，不写回。
+fn current_selection(config: &Config, manifest: &Manifest, roots: &ModelRoots) -> PlanSelection {
+    plan_svc::effective(config, manifest, roots.pack).selection()
+}
+
+/// 当前计划的成员（诊断哈希校验的“必需项”集合）；计划不可解析时为空。
+fn selection_members(manifest: &Manifest, selection: &PlanSelection) -> BTreeSet<String> {
+    member_ids(manifest, selection)
+        .map(|ids| ids.into_iter().collect())
+        .unwrap_or_default()
+}
+
 /// 从装配好的服务读取当前包/计划（关于页与诊断共用）。
 fn pack_plan_now(state: &AppState) -> PackPlanDto {
     let svc = state.services();
-    let tier = crate::ipc_auto::effective_tier(&svc.config.get(), svc.bench.cached().as_ref());
+    let cfg = svc.config.get();
+    let tier = crate::ipc_auto::effective_tier(&cfg, svc.bench.cached().as_ref());
+    let selection = current_selection(&cfg, svc.models.manifest(), &svc.model_roots);
     pack_plan_facts(
         &svc.model_roots,
         svc.models.manifest(),
-        &PlanSelection::Profile(PlanName::Recommended),
+        &selection,
         svc.models.arch(),
         tier.as_deref(),
         None,
@@ -379,21 +394,25 @@ fn model_findings_and_section(
     Finding,
     Section,
     BTreeMap<String, ModelStatusDto>,
+    PlanSelection,
 ) {
     let svc = state.services();
     let supply = svc.models.clone();
     let roots = &svc.model_roots;
     let manifest = supply.manifest();
+    let cfg = svc.config.get();
+    let selection = current_selection(&cfg, manifest, roots);
+    let plan_members = selection_members(manifest, &selection);
     let rows = model_rows_for_roots(roots, manifest, supply.arch(), false, None);
     let mut sec = Section::new("语音模型");
-    let mut bad: Vec<String> = Vec::new();
-    let mut required = 0usize;
+    let mut bad: Vec<(String, bool)> = Vec::new();
     let mut statuses = BTreeMap::new();
     for r in &rows {
-        // 必需模型再做哈希校验（“齐全且校验通过”）；随包成员由签名保证，不做哈希。
-        // 可选模型只做廉价探测。
+        // 必需项以当前持久化计划为准（与 `ipc_models::current_plan` 同口径）；计划成员再做哈希校验，
+        // 计划外模型只做廉价探测。随包成员由签名保证，不做哈希。
+        let in_plan = plan_members.contains(&r.id);
         let mut status = r.status;
-        if r.delivery == DeliveryDto::Required && status == ModelStatusDto::Ready {
+        if in_plan && status == ModelStatusDto::Ready {
             if let Ok(e) = manifest.get(&r.id) {
                 status = probe_model(
                     roots.resolve_member(manifest, &r.id),
@@ -409,50 +428,84 @@ fn model_findings_and_section(
             ModelStatusDto::Missing => "缺失",
             ModelStatusDto::Corrupt => "文件损坏（校验未通过）",
         };
-        let kind = if r.delivery == DeliveryDto::Required {
-            required += 1;
-            "必需"
-        } else {
-            "可选"
-        };
+        let kind = if in_plan { "计划内" } else { "计划外" };
         sec.row(&r.id, format!("{kind}，{word}"));
-        if r.delivery == DeliveryDto::Required && status != ModelStatusDto::Ready {
-            bad.push(format!("{}（{word}）", r.id));
+        if in_plan && status != ModelStatusDto::Ready {
+            bad.push((
+                format!("{}（{word}）", r.id),
+                manifest.get(&r.id).is_ok_and(|e| e.core),
+            ));
         }
     }
-    if required == 0 {
+    // 计划成员没出现在展示清单（架构/档位不展示）时也要计入，不能因为看不到就报齐全。
+    for id in &plan_members {
+        if !statuses.contains_key(id) {
+            bad.push((
+                format!("{id}（无法探测）"),
+                manifest.get(id).is_ok_and(|e| e.core),
+            ));
+        }
+    }
+    let listen_ok = crate::ipc_models::required_models_ok(&cfg, roots);
+    if plan_members.is_empty() {
         return (
-            None,
+            listen_ok,
             Finding::new(
                 "models",
                 Level::Unknown,
                 "语音模型",
-                "读不到模型清单。",
+                "读不到模型清单或当前计划无效。",
                 None,
             ),
             sec,
             statuses,
+            selection,
         );
     }
-    let ok = bad.is_empty();
-    let f = if ok {
+    let core_bad: Vec<&str> = bad
+        .iter()
+        .filter(|(_, core)| *core)
+        .map(|(s, _)| s.as_str())
+        .collect();
+    let other_bad: Vec<&str> = bad
+        .iter()
+        .filter(|(_, core)| !*core)
+        .map(|(s, _)| s.as_str())
+        .collect();
+    let f = if listen_ok.is_none() {
         Finding::new(
             "models",
-            Level::Ok,
+            Level::Unknown,
             "语音模型",
-            "必需模型齐全，校验通过。",
+            "无法判断当前计划是否可用。",
             None,
         )
-    } else {
+    } else if !core_bad.is_empty() {
         Finding::new(
             "models",
             Level::Bad,
             "语音模型",
-            &format!("必需模型不完整：{}。", bad.join("、")),
+            &format!("核心模型不完整：{}。", core_bad.join("、")),
             Some("到 设置 → 语音模型 补齐；或重新安装应用。"),
         )
+    } else if !other_bad.is_empty() {
+        Finding::new(
+            "models",
+            Level::Warn,
+            "语音模型",
+            &format!("当前计划内非核心模型不完整：{}。", other_bad.join("、")),
+            Some("到 设置 → 语音模型 补齐。"),
+        )
+    } else {
+        Finding::new(
+            "models",
+            Level::Ok,
+            "语音模型",
+            "当前计划内模型齐全，校验通过。",
+            None,
+        )
     };
-    (Some(ok), f, sec, statuses)
+    (listen_ok, f, sec, statuses, selection)
 }
 
 fn window_rows<R: tauri::Runtime>(app: &AppHandle<R>, cfg: &Config) -> (Section, Vec<Finding>) {
@@ -758,7 +811,8 @@ pub fn collect_blocking<R: tauri::Runtime>(
     let now = jiff::Zoned::now();
     let now_ms = now.timestamp().as_millisecond();
 
-    let (models_ok, models_finding, models_sec, model_statuses) = model_findings_and_section(state);
+    let (models_ok, models_finding, models_sec, model_statuses, selection) =
+        model_findings_and_section(state);
     let inputs = preflight::collect(
         p,
         p.caps.system_audio_perm_precheck,
@@ -789,7 +843,7 @@ pub fn collect_blocking<R: tauri::Runtime>(
     let pack_plan = pack_plan_facts(
         &svc.model_roots,
         svc.models.manifest(),
-        &PlanSelection::Profile(PlanName::Recommended),
+        &selection,
         svc.models.arch(),
         tier.as_deref(),
         Some(&model_statuses),
@@ -1526,6 +1580,103 @@ mod tests {
                 .map(|s| s.slot.as_str())
                 .collect::<Vec<_>>(),
             vec!["vad", "asr"]
+        );
+    }
+
+    // 20b：最小包的持久化计划由 `models.plan` 决定；计划名与槽不能再固定 recommended。
+    #[test]
+    fn persisted_minimal_plan_drives_pack_plan_facts() {
+        let cfg = crate::composition::config_svc::ConfigService::memory();
+        cfg.set_patch(&serde_json::json!({"models": {"plan": "minimal"}}))
+            .expect("写计划");
+        let user = tempfile::tempdir().expect("user");
+        for name in ["vad.onnx", "asr.onnx", "asr_stream.onnx"] {
+            write_model(user.path(), name);
+        }
+        let roots = ptt_models::roots::ModelRoots::new(user.path());
+        let manifest = pack_manifest();
+        let selection = current_selection(&cfg.get(), &manifest, &roots);
+        let facts = pack_plan_facts(&roots, &manifest, &selection, "aarch64", Some("A"), None);
+        assert_eq!(facts.pack, PackTypeDto::Minimal);
+        assert_eq!(facts.plan, PlanNameDto::Minimal);
+        assert_eq!(
+            facts
+                .slots
+                .iter()
+                .map(|s| s.slot.as_str())
+                .collect::<Vec<_>>(),
+            vec!["vad", "asr"]
+        );
+    }
+
+    // 20b：自定义计划同样从 config 读槽；计划名报 custom。
+    #[test]
+    fn persisted_custom_plan_drives_slots() {
+        let cfg = crate::composition::config_svc::ConfigService::memory();
+        cfg.set_patch(&serde_json::json!({
+            "models": {"plan": "custom", "slots": {"vad": "vad", "asr": "asr"}}
+        }))
+        .expect("写自定义计划");
+        let user = tempfile::tempdir().expect("user");
+        for name in ["vad.onnx", "asr.onnx"] {
+            write_model(user.path(), name);
+        }
+        let roots = ptt_models::roots::ModelRoots::new(user.path());
+        let manifest = pack_manifest();
+        let selection = current_selection(&cfg.get(), &manifest, &roots);
+        let facts = pack_plan_facts(&roots, &manifest, &selection, "aarch64", Some("A"), None);
+        assert_eq!(facts.plan, PlanNameDto::Custom);
+        assert_eq!(
+            facts
+                .slots
+                .iter()
+                .map(|s| s.slot.as_str())
+                .collect::<Vec<_>>(),
+            vec!["vad", "asr"]
+        );
+    }
+
+    // 20b：推荐包即使配置写了 minimal，也固定解析 recommended。
+    #[test]
+    fn recommended_pack_stays_recommended_regardless_of_stored_plan() {
+        let res = recommended_resource_dir();
+        let bundled = res.path().join(ptt_models::roots::BUNDLE_SUBDIR);
+        for name in ["vad.onnx", "asr.onnx", "asr_stream.onnx"] {
+            write_model(&bundled, name);
+        }
+        let user = tempfile::tempdir().expect("user");
+        let roots = ptt_models::roots::ModelRoots::with_resource_dir(user.path(), Some(res.path()));
+        let cfg = crate::composition::config_svc::ConfigService::memory();
+        cfg.set_patch(&serde_json::json!({"models": {"plan": "minimal"}}))
+            .expect("写计划");
+        let manifest = pack_manifest();
+        let selection = current_selection(&cfg.get(), &manifest, &roots);
+        let facts = pack_plan_facts(&roots, &manifest, &selection, "aarch64", Some("A"), None);
+        assert_eq!(facts.pack, PackTypeDto::Recommended);
+        assert_eq!(facts.plan, PlanNameDto::Recommended);
+        assert_eq!(facts.slots.len(), 3);
+        assert!(facts
+            .slots
+            .iter()
+            .all(|s| s.origin == PlanSlotOriginDto::Bundled));
+    }
+
+    // 20b：诊断的“必需项”= 当前计划成员（哈希只做这些），不是清单里的全部 required。
+    #[test]
+    fn diagnostics_hash_set_is_the_persisted_plan_members() {
+        let cfg = crate::composition::config_svc::ConfigService::memory();
+        cfg.set_patch(&serde_json::json!({"models": {"plan": "minimal"}}))
+            .expect("写计划");
+        let user = tempfile::tempdir().expect("user");
+        let roots = ptt_models::roots::ModelRoots::new(user.path());
+        let manifest = pack_manifest();
+        let selection = current_selection(&cfg.get(), &manifest, &roots);
+        let members = selection_members(&manifest, &selection);
+        assert!(members.contains("vad"));
+        assert!(members.contains("asr"));
+        assert!(
+            !members.contains("asr_stream"),
+            "最小计划不含流式识别，不应进入哈希校验集"
         );
     }
 
