@@ -613,7 +613,8 @@
             "string",
             "null"
           ],
-          "default": "BlackHole 2ch"
+          "default": "BlackHole 2ch",
+          "description": "虚拟麦目标设备名（BlackHole 2ch / BlackHole 16ch 或用户安装的其它虚拟声卡名）。uid 非空时优先 uid；uid 为空才按本名称兜底（大小写不敏感）。BlackHole 只是推荐默认，不是硬编码目标"
         },
         "allow_same_device_with_cooldown": {
           "type": "boolean",
@@ -647,7 +648,7 @@
         "virtual_mic_uid": {
           "type": "string",
           "default": "",
-          "description": "设备 UID（稳定标识，优先于名称）"
+          "description": "虚拟麦目标设备 UID（稳定标识，优先于名称）。配置了 uid 但设备清单中不存在时按「不可用」处理，不得按同名设备冒充就绪，也不回落到名称；空=按 devices.virtual_mic 名称兜底"
         }
       }
     },

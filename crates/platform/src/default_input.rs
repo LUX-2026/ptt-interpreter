@@ -140,27 +140,13 @@ pub fn resolve_saved(saved: &SavedDefaultInput, devices: &[AudioDevice]) -> Opti
         .map(|d| d.id.clone())
 }
 
-/// 在设备清单里解析同传箱麦克风：UID 优先，其次名称（大小写不敏感），最后按 BlackHole 特征。
+/// 在设备清单里解析同传箱麦克风：UID 非空时只按 UID（不存在即 None，不按名称冒充）；UID 为空时按名称（大小写不敏感），都为空时按 BlackHole 特征。
 pub fn virtual_device(inv: &[AudioDevice], uid: &str, name: &str) -> Option<DeviceId> {
-    if !uid.is_empty() {
-        if let Some(d) = inv.iter().find(|d| d.is_input && d.uid == uid) {
-            return Some(d.id.clone());
-        }
-    }
-    if !name.is_empty() {
-        if let Some(d) = inv
-            .iter()
-            .find(|d| d.is_input && d.name.eq_ignore_ascii_case(name))
-        {
-            return Some(d.id.clone());
-        }
-    }
-    inv.iter()
-        .find(|d| {
-            d.is_input
-                && d.transport == crate::Transport::Virtual
-                && d.name.to_lowercase().contains("blackhole")
-        })
+    let target = crate::vmic_guide::VirtualMicTarget {
+        uid: uid.into(),
+        name: name.into(),
+    };
+    crate::vmic_guide::find_target(&target, inv, crate::vmic_guide::DeviceSide::Input)
         .map(|d| d.id.clone())
 }
 
@@ -282,6 +268,8 @@ mod tests {
             virtual_device(&devices, "", "blackhole 2CH"),
             Some(vmic().id)
         );
+        // uid 配置了但不存在：不按同名设备冒充。
+        assert_eq!(virtual_device(&devices, "uid-gone", "blackhole 2CH"), None);
         assert_eq!(virtual_device(&devices, "", ""), Some(vmic().id));
         assert_eq!(virtual_device(&[real()], "", ""), None);
     }

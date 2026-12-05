@@ -8,10 +8,17 @@ use crate::vmic_logic::{check_output_format, StreamFmt, BLACKHOLE_DRIVER_PATH};
 use objc2_core_audio::*;
 use objc2_core_audio_types::*;
 use objc2_core_foundation::{CFRetained, CFString};
-use ptt_platform::{AudioDevice, DeviceId, PResult, PlatformError, Transport};
+use ptt_platform::{AudioDevice, DeviceId, OutFormat, PResult, PlatformError, Transport};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut, NonNull};
 use std::sync::Arc;
+
+/// BlackHole 官方安装器可能留下的驱动（2ch 是推荐目标；16ch/64ch 也算“驱动在盘”）。
+const BLACKHOLE_DRIVER_PATHS: [&str; 3] = [
+    BLACKHOLE_DRIVER_PATH,
+    "/Library/Audio/Plug-Ins/HAL/BlackHole16ch.driver",
+    "/Library/Audio/Plug-Ins/HAL/BlackHole64ch.driver",
+];
 
 fn device_name(dev: AudioObjectID) -> PResult<String> {
     let mut s: *mut CFString = null_mut();
@@ -114,7 +121,9 @@ impl DeviceTable for MacDeviceTable {
     }
 
     fn driver_on_disk(&self) -> bool {
-        std::path::Path::new(BLACKHOLE_DRIVER_PATH).exists()
+        BLACKHOLE_DRIVER_PATHS
+            .iter()
+            .any(|p| std::path::Path::new(p).exists())
     }
 
     fn running_somewhere(&self, id: &DeviceId) -> PResult<bool> {
@@ -183,8 +192,8 @@ fn mono_ms() -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-/// 读取设备输出流格式并校验（交错 f32、2 声道）；返回采样率。
-fn read_output_format(dev: AudioObjectID) -> PResult<u32> {
+/// 读取设备输出流格式并校验（交错 f32、至少 2 声道）；返回采样率与声道数。
+fn read_output_format(dev: AudioObjectID) -> PResult<OutFormat> {
     let mut asbd = AudioStreamBasicDescription {
         mSampleRate: 0.0,
         mFormatID: 0,
@@ -258,13 +267,13 @@ unsafe extern "C-unwind" fn out_proc(
     }
 }
 
-/// 向 BlackHole 2ch 输出的流；drop 时停止并销毁 IOProc。
+/// 向虚拟麦设备输出的流；drop 时停止并销毁 IOProc。
 pub struct VmicOutput {
     dev: AudioObjectID,
     proc_id: AudioDeviceIOProcID,
     writer: Arc<VmicWriter>,
     ctx: *const VmicWriter,
-    rate: u32,
+    format: OutFormat,
     /// 格式检查节流（P2-27）：`check_format_unchanged` 每写都调，TTL 内不重复问系统。
     check_gate: std::sync::Mutex<CheckGate>,
 }
@@ -277,8 +286,11 @@ impl VmicOutput {
             .0
             .parse()
             .map_err(|_| PlatformError::DeviceNotFound(device.0.clone()))?;
-        let rate = read_output_format(dev)?; // 校验格式并取采样率，用于重采样
-        let writer = Arc::new(VmicWriter::new(rate, 2));
+        let format = read_output_format(dev)?; // 校验格式并取采样率/声道数，用于重采样与写入
+        let writer = Arc::new(VmicWriter::new(
+            format.sample_rate,
+            usize::from(format.channels),
+        ));
         let ctx = Arc::into_raw(writer.clone());
         let mut proc_id: AudioDeviceIOProcID = None;
         let st = unsafe {
@@ -304,7 +316,7 @@ impl VmicOutput {
             proc_id,
             writer,
             ctx,
-            rate,
+            format,
             check_gate: std::sync::Mutex::new(CheckGate::new(FORMAT_CHECK_TTL_MS)),
         })
     }
@@ -323,10 +335,10 @@ impl VmicOutput {
             return Ok(());
         }
         let result = match read_output_format(self.dev) {
-            Ok(r) if r == self.rate => Ok(()),
+            Ok(r) if r == self.format => Ok(()),
             Ok(r) => Err(PlatformError::Os(format!(
-                "vmic sample rate changed {} -> {r}; reopen required",
-                self.rate
+                "vmic format changed {}ch@{} -> {}ch@{}; reopen required",
+                self.format.channels, self.format.sample_rate, r.channels, r.sample_rate
             ))),
             Err(e) => Err(e),
         };

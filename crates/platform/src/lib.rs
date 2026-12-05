@@ -17,6 +17,7 @@ pub mod power_logic;
 mod traits;
 mod types;
 pub mod unsupported;
+pub mod vmic_guide;
 
 pub use channel::*;
 pub use default_input::{
