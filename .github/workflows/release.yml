@@ -13,11 +13,11 @@ on:
         description: "Version without the leading v (leave empty to use apps/desktop/src-tauri/tauri.conf.json)"
         required: false
       full:
-        description: "Also build the full package (bundles models; slow, large)"
+        description: "Also build the recommended package (bundles models; slow, large)"
         type: boolean
         default: false
   schedule:
-    # Weekly dry run: Monday 05:23 UTC. Builds lite + full and never publishes.
+    # Weekly dry run: Monday 05:23 UTC. Builds minimal + recommended and never publishes.
     - cron: "23 5 * * 1"
 
 permissions:
@@ -59,14 +59,14 @@ jobs:
           echo "version $version (source: $version_source)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [[ "$version" == *-* ]]; then echo "prerelease=true" >> "$GITHUB_OUTPUT"; else echo "prerelease=false" >> "$GITHUB_OUTPUT"; fi
-          # lite always; full for stable tags, scheduled/keyless dry runs, or when asked in a manual run
+          # minimal always; recommended for stable tags, scheduled/keyless dry runs, or when asked in a manual run
           if [[ "$GITHUB_EVENT_NAME" == push && "$version" != *-* ]] \
             || [[ "$INPUT_FULL" == true ]] \
             || [[ "$GITHUB_EVENT_NAME" == schedule ]] \
             || [[ "$version_source" == "tauri.conf.json" ]]; then
-            echo 'packs=["lite","full"]' >> "$GITHUB_OUTPUT"
+            echo 'packs=["minimal","recommended"]' >> "$GITHUB_OUTPUT"
           else
-            echo 'packs=["lite"]' >> "$GITHUB_OUTPUT"
+            echo 'packs=["minimal"]' >> "$GITHUB_OUTPUT"
           fi
       - name: Version matches Cargo, Tauri, package.json and CHANGELOG
         run: bash scripts/check-release-version.sh "${{ steps.v.outputs.version }}"
@@ -111,20 +111,17 @@ jobs:
           [ -d target ] && find target -type d \( -path '*/build/sherpa-onnx-sys-*' -o -path '*/.fingerprint/sherpa-onnx-sys-*' \) -prune -exec rm -rf {} + || true
       - run: bash scripts/fetch-sherpa-libs.sh
       - name: Fetch bundled models
-        if: matrix.pack == 'full'
+        if: matrix.pack == 'recommended'
         run: bash scripts/fetch-models.sh
       - name: Build DMG
         run: |
-          flags=("--${{ matrix.pack }}" --adhoc --arch universal)
-          if [ "${{ matrix.pack }}" = full ]; then flags+=(--allow-e2e-stale --allow-yellow); fi
+          flags=(--pack "${{ matrix.pack }}" --adhoc --arch universal)
+          if [ "${{ matrix.pack }}" = recommended ]; then flags+=(--allow-e2e-stale --allow-yellow); fi
           bash scripts/build-dmg.sh "${flags[@]}"
-      - name: Name the installer
-        run: |
-          mv dist/TongChuanXiang.dmg "dist/TongChuanXiang-${PTT_RELEASE_VERSION}-${{ matrix.pack }}-universal.dmg"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dmg-${{ matrix.pack }}
-          path: dist/TongChuanXiang-*.dmg
+          path: dist/${{ matrix.pack }}/TongChuanXiang-*.dmg
           if-no-files-found: error
 
   attest:

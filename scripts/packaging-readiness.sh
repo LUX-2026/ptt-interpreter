@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 打包前统一就绪检查：逐项列出“全量安装包（build-dmg.sh --full）”所需资源是否在本机备齐且可校验，给出 绿/黄/红 与“谁来做”。
+# 打包前统一就绪检查：逐项列出“推荐包（build-dmg.sh --pack recommended）”所需资源是否在本机备齐且可校验，给出 绿/黄/红 与“谁来做”。
 # 用法：bash scripts/packaging-readiness.sh [--json] [--arch universal|aarch64|x86_64] [--adhoc] [--no-fix] [--no-cache] [--help]
 #   --json      输出 JSON：{"summary":{"red":N,"yellow":N,"green":N,"optional":N},"items":[{group,item,level,key,who,detail,next}...]}（供 build-dmg.sh 读取；optional=黄项里“可选模型未装”的条数）
 #   --arch      目标架构，默认 universal（决定要不要 x64 静态库）
@@ -9,7 +9,7 @@
 # 检查项（每项本地复算 size/sha256，不信清单状态字）：
 #   模型：清单 models[] 全部（含 driver=BlackHole pkg）——status、本地文件/目录、size、sha256、是否已解压、是否随包
 #   sherpa-onnx 静态库（.cache/sherpa-libs，arm64 与 x64）；tauri-nspanel（可选增强，不阻塞出包，N-100/N-154）；签名证书；
-#   随包许可文本（assets/licenses/ 下 Apache-2.0、VCTK CC BY 4.0、MeloTTS MIT 与来源说明，轻量包/完整包都随包）。
+#   随包许可文本（assets/licenses/ 下 Apache-2.0、VCTK CC BY 4.0、MeloTTS MIT 与来源说明，最小包/推荐包都随包）。
 # 签名证书判定顺序（第一个命中即绿）：① 环境变量 PTT_SIGN_SHA1；② $PTT_SIGN_STATE_DIR/cert-sha1.txt（默认 .secrets/signing）首行；
 #   ③ 钥匙串里唯一的同名证书（CERT_NAME=TongChuanXiang Local Sign，须是有效的代码签名身份）；③ 命中时回写 cert-sha1.txt 走快路径，
 #   同名多于一份判黄并提示清理。
@@ -196,7 +196,7 @@ for s in $lib_need; do
   else add 静态库 "sherpa-onnx $s" R missing 我 "$lp 缺失或 size/sha256 不符" "bash scripts/fetch-sherpa-libs.sh --arch ${s#osx-}"; fi
 done
 
-# ------------------------------------------------------------------ 2b. 随包许可文本（轻量包与完整包都随包）
+# ------------------------------------------------------------------ 2b. 随包许可文本（最小包与推荐包都随包）
 lic_missing=""
 for f in Apache-2.0.txt Silero-MIT.txt FunASR-Model-License-1.1.txt VCTK-CC-BY-4.0.txt MeloTTS-MIT.txt README.md; do
   [ -s "$PWD/assets/licenses/$f" ] || lic_missing="$lic_missing $f"
@@ -247,11 +247,11 @@ else
   done < "$ROWS"
   say ""
   say "合计：红 ${nR}，黄 ${nY}，绿 ${nG}。"
-  [ "$nYO" -gt 0 ] && say "其中可选模型未装/未校验 ${nYO} 项：不随完整包，应用内按需下载，不影响“可以打包”的结论。"
+  [ "$nYO" -gt 0 ] && say "其中可选模型未装/未校验 ${nYO} 项：不随推荐包，应用内按需下载，不影响“可以打包”的结论。"
   if [ "$nR" -gt 0 ]; then say "有红项：先按“下一步”补齐（多数是 agent 可做的联网/生成步骤），再重跑本脚本。"
   elif [ "$nYB" -gt 0 ]; then say "无红项；黄项需用户操作或明确放行（build-dmg.sh 对应开关：--allow-needs-review / --allow-yellow）。"
-  elif [ "$nYO" -gt 0 ]; then say "无可阻断项，可以 bash scripts/build-dmg.sh --full（可选模型未装，由应用内按需下载）。"
-  else say "全绿，可以 bash scripts/build-dmg.sh --full。"; fi
+  elif [ "$nYO" -gt 0 ]; then say "无可阻断项，可以 bash scripts/build-dmg.sh --pack recommended（可选模型未装，由应用内按需下载）。"
+  else say "全绿，可以 bash scripts/build-dmg.sh --pack recommended。"; fi
 fi
 # 只有红项、或除 optional_download 外的黄项会阻断出包；可选模型未装不改变结论
 if [ "$nR" -gt 0 ]; then exit 1; elif [ "$nYB" -gt 0 ]; then exit 3; fi

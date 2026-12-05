@@ -430,7 +430,7 @@ run_notices() {
 
   local tmp="$out.tmp.$$"
   mkdir -p "$(dirname "$out")" || { warn "无法创建输出目录 $(dirname "$out")"; return 1; }
-  # 整段先写入 $tmp，失败分支再删除它；不是对同一文件的并发读写。
+  # 整段先写入 ${tmp}，失败分支再删除它；不是对同一文件的并发读写。
   # shellcheck disable=SC2094
   {
     cat <<'HTML'
