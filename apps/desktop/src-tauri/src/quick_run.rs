@@ -286,7 +286,7 @@ fn cloud_text_configured(cfg: &Config) -> bool {
 /// 翻译是否已配置（托盘「未设置 AI 翻译」横幅）：按两方向当前 scheme 取各自的主后端，
 /// 与 `SchemeTranslator` 的分派同源——`local` 看 `llm.local.primary`，`text` 看
 /// `llm.tasks.translate.primary`，`cloud`（音到音）不依赖本地翻译服务。
-fn ai_configured(cfg: &Config) -> bool {
+pub(crate) fn ai_configured(cfg: &Config) -> bool {
     // 双方向都走云端实时：本地翻译服务不是必设项，不能判成「翻译未配置」。
     let (listen_cloud, speak_cloud) = cloud_schemes(cfg);
     if listen_cloud && speak_cloud {

@@ -707,17 +707,19 @@ describe('权限步（票 36）', () => {
     expect(screen.getByTestId('wizard-next')).toBeEnabled();
   });
 
-  it('模型缺失：就地出现一行提示（无进度、无体积），不阻塞下一步', async () => {
+  it('模型缺失：就地出现选择块（无进度、无体积、不自动下载），不阻塞下一步', async () => {
     const statusSpy = vi.fn(async () => [modelRow('missing')]);
+    const download = vi.fn(async () => [modelRow('missing')]);
     const { s } = fakeServices();
-    // 进入本步会自动起一次后台补下（§六）：补下返回的清单仍是缺失，块保持可见。
-    mount(s, modelsSupplyOf(statusSpy, vi.fn(async () => [modelRow('missing')])));
+    // 进入本步只读清单，不自动开始下载（最小包在用户确认前零网络，工单 07）。
+    mount(s, modelsSupplyOf(statusSpy, download));
     await start();
     const card = await screen.findByTestId('wizard-model');
-    expect(card).toHaveAttribute('data-state', 'idle');
+    expect(card).toHaveAttribute('data-state', 'choose');
     expect(card).toHaveTextContent('语音模型');
-    expect(card).toHaveTextContent('后台准备，不用等。');
+    expect(card).toHaveTextContent('选择要准备的语音模型');
     expect(card.textContent).not.toContain('%');
+    expect(download).not.toHaveBeenCalled();
     expect(screen.getByTestId('wizard-next')).toBeEnabled();
   });
 

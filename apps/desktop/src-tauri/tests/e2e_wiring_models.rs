@@ -44,7 +44,7 @@ async fn e2e_wiring_missing_required_model_shows_banner_and_next_step_then_works
         })),
         model_root: Some(dir.path().to_path_buf()),
         grant_mic: true,
-        patch: json!({"onboarding": {"done": true}}),
+        patch: json!({"onboarding": {"guided": true, "done": true, "pending": ["models"]}}),
         ..Opts::default()
     })
     .await;
@@ -79,9 +79,19 @@ async fn e2e_wiring_missing_required_model_shows_banner_and_next_step_then_works
     assert!(!r.mock.capture.is_active(), "模型没加载就不应开采集");
     assert_eq!(banner_kind(), Some(ptt_app::quick::BannerKind::Model));
 
-    // 用户在设置里补齐模型：写入文件、权限事件触发重新探测 → 横幅撤掉；再点“开始旁听”即可
+    // 用户在设置里补齐模型：写入文件、模型批次完成重算 pending（生产由 refresh_entry 写回）→ 横幅撤掉
     std::fs::write(dir.path().join("sense-voice.onnx"), b"x").unwrap();
     present.store(true, Ordering::SeqCst);
+    r.root
+        .state
+        .services()
+        .config
+        .set_patch(&json!({"onboarding": {"pending": []}}))
+        .unwrap();
+    // 触发一次权限事件让横幅重新探测（生产里模型批次完成也会走 refresh_entry）。
+    r.mock
+        .perms
+        .set_state(PermKind::Microphone, PermState::Denied);
     r.mock
         .perms
         .set_state(PermKind::Microphone, PermState::Granted);
@@ -135,7 +145,7 @@ async fn e2e_wiring_light_package_without_asr_stream_still_starts_listening() {
         })),
         model_root: Some(dir.path().to_path_buf()),
         grant_mic: true,
-        patch: json!({"onboarding": {"done": true}}),
+        patch: json!({"onboarding": {"guided": true, "done": true}}),
         ..Opts::default()
     })
     .await;
@@ -157,7 +167,7 @@ async fn e2e_wiring_light_package_without_asr_stream_still_starts_listening() {
         })),
         model_root: Some(dir.path().to_path_buf()),
         grant_mic: true,
-        patch: json!({"onboarding": {"done": true}}),
+        patch: json!({"onboarding": {"guided": true, "done": true}}),
         ..Opts::default()
     })
     .await;
@@ -292,6 +302,8 @@ async fn e2e_wiring_first_launch_without_key_or_models_still_starts_and_explains
             ai_choice: Some("later".into()),
             done_steps: vec![],
             later_steps: vec![],
+            guided: None,
+            pending: None,
         })
         .unwrap();
     assert!(r.root.state.services().config.onboarding_done());
@@ -459,6 +471,7 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
     skip!("overlay_handle_state", "AppHandle<Wry>；逻辑在 overlay_rt 的 OverlayCore/OverlayRuntime 单测（overlay_rt/tests.rs）");
     skip!("close_window", "AppHandle<Wry>");
     skip!("quick_open_main", "AppHandle<Wry>");
+    skip!("licenses_open", "AppHandle<Wry>：需要真实资源目录并打开系统查看器；缺失判定见 ipc_settings 单测");
     skip!("scene_save", "AppHandle<Wry>；同一执行器由 quick_run 覆盖");
     skip!("scene_update", "AppHandle<Wry>");
     skip!("scene_delete", "AppHandle<Wry>");
@@ -555,6 +568,7 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
         ptt_app::ipc_wizard::models_disk_check(app.state(), Vec::new()).await
     );
     call!("models_status", ptt_app::ipc_models::models_status(app.state()).await);
+    call!("pack_status", ptt_app::ipc_models::pack_status(app.state()));
     call!(
         "models_verify",
         ptt_app::ipc_models::models_verify(app.state(), None).await

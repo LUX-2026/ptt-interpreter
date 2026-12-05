@@ -42,6 +42,7 @@
     keyFailReason,
     localGapOf,
     localProbeView,
+    modelBlock,
     permFollowUp,
     permFoundation,
     reachedStep,
@@ -50,6 +51,8 @@
     KEY_MIN_LEN,
     type Foundations,
     type LocalProbeView,
+    type ModelBlockKind,
+    type PackType,
     type WizardStepNo,
     WIZARD_TOTAL_STEPS,
   } from '$lib/wizard/flow';
@@ -63,6 +66,7 @@
     PermEntry,
     PermKind,
     PermState,
+    PackStatus,
     RealtimeAuth,
     RealtimeProvider,
     RealtimeSaved,
@@ -80,9 +84,14 @@
     modelsSupply = idleModelsServices,
   }: { services?: WizardServices; modelsSupply?: ModelsServices } = $props();
 
-  // 模型供给：必需模型打开即自动备齐（已有则跳过），进度在权限步；失败可重试/换源（A-WIZ-06）。
+  // 模型供给：只读现状，不自动下载；包型分流与下载都要用户显式确认（工单 07）。
   // svelte-ignore state_referenced_locally
   const mctl = new ModelsController(modelsSupply, friendlyMessage);
+
+  /** 后端 `pack_status`；null = 还没读到/未接线，按未知处理（不猜包型、不自动下载）。 */
+  let packStatus = $state<PackStatus | null>(null);
+  /** 本步选了「稍后」：不挡下一步，仍保留下载入口。 */
+  let modelLater = $state(false);
 
   let step = $state<WizardStepNo>(1);
   /** 「已走 N/4」：本次实际到达的最远步。 */
@@ -178,6 +187,43 @@
             : 'idle',
   );
   const modelReady = $derived(modelState === 'ready' && mctl.loadError === null);
+
+  /** 推荐包缺必需成员（非核心）→ 只报“安装包不完整”，不给下载入口。 */
+  const recommendedIncomplete = $derived(
+    packStatus?.pack === 'recommended' && mctl.rows.some((r) => r.delivery === 'required' && r.status !== 'ready'),
+  );
+  /** 最小包 + 用户目录已有可用核心产物 + 还没选过组合：先给「找到已下载的模型」。 */
+  const foundExisting = $derived(
+    packStatus?.pack === 'minimal' &&
+      packStatus.plan === 'recommended' &&
+      mctl.rows.some((r) => r.source === 'installed' && r.core && r.status === 'ready'),
+  );
+  /** 第 2 步模型块分支：包型判据来自后端，不在这里猜。 */
+  const modelBlockKind = $derived<ModelBlockKind>(
+    packStatus === null
+      ? mctl.loadError !== null
+        ? 'unreadable'
+        : modelReady
+          ? 'hidden'
+          : modelState === 'failed'
+            ? 'failed'
+            : 'choose'
+      : modelBlock({
+          pack: packStatus.pack as PackType,
+          coreReady: packStatus.coreReady,
+          incomplete: recommendedIncomplete,
+          busy: mctl.busy,
+          failed: mctl.required.failed.length,
+          later: modelLater,
+          found: foundExisting,
+        }),
+  );
+  /** 失败逐条原因（模型名 + 白话原因），不显示“完成”。 */
+  const modelFailures = $derived(
+    mctl.rows
+      .filter((r) => r.status === 'corrupt' || r.job?.state === 'failed')
+      .map((r) => ({ id: r.id, name: r.name, reason: r.job?.failure?.message ?? r.reason ?? t('wizard.model.failed_item_fallback') })),
+  );
 
   /** 当前所选本机后端（Ollama / LM Studio）。 */
   const localKind = $derived<'ollama' | 'lmstudio'>(trLocalProvider === 'lmstudio' ? 'lmstudio' : 'ollama');
@@ -385,6 +431,10 @@
       done_steps: doneSteps as Persisted['done_steps'],
       later_steps: laterSteps as Persisted['later_steps'],
       flow_finished: flowFinished,
+      // 到达完成页即写流程层 guided=true（即使模型未就绪）；中途保存省略该键，不抹掉已存值。
+      guided: flowFinished ? true : undefined,
+      // 完成页提交四项地基实况；后端据此派生 done（前端不直接决定 done）。
+      pending: flowFinished ? completion.missing : undefined,
     };
   }
 
@@ -466,10 +516,22 @@
     }
   }
 
+  /** 读一次包型/组合/核心就绪（只读，不联网）；读不到按未知处理。 */
+  async function refreshPack(): Promise<void> {
+    if (!services.packStatus) {
+      packStatus = null;
+      return;
+    }
+    try {
+      packStatus = await services.packStatus();
+    } catch {
+      packStatus = null;
+    }
+  }
+
   function startModels() {
-    void mctl.start().then(() => {
-      if (mctl.required.kind === 'idle') void modelsRun(() => mctl.downloadRequired());
-    });
+    // 只挂进度监听 + 读清单；自动下载已移除：最小包在用户确认前零网络（工单 07）。
+    void mctl.start();
   }
 
   async function modelsRun(fn: () => Promise<void>) {
@@ -478,6 +540,32 @@
     } catch (e) {
       notice = friendlyMessage(e);
     }
+  }
+
+  /** 最小包：用户显式选组合并开始下载；下载在后台，不挡后续步骤。 */
+  async function choosePlanAndDownload(plan: 'recommended' | 'minimal'): Promise<void> {
+    modelLater = false;
+    await modelsRun(async () => {
+      await modelsSupply.setPlan(plan);
+      await refreshPack();
+      await mctl.downloadRequired();
+    });
+  }
+
+  /** 「稍后」：记入 later_steps 后仍可下一步；阻断横幅由主界面常驻，核心就绪后自动消失。 */
+  async function modelLaterNow(): Promise<void> {
+    modelLater = true;
+    if (!laterSteps.includes('models')) laterSteps = [...laterSteps, 'models'];
+    await save(false);
+  }
+
+  /** 找到已下载的模型：确认后只写组合，不再下载。 */
+  async function useFoundModels(): Promise<void> {
+    await modelsRun(async () => {
+      await modelsSupply.setPlan('minimal');
+      await refreshPack();
+      await mctl.refresh();
+    });
   }
 
   // ───── 翻译服务 ─────
@@ -857,7 +945,7 @@
   async function persistCompletion(force = false): Promise<boolean> {
     if (devPreview) return true;
     const c = completion;
-    const signature = `${c.done}:${c.resume}:${doneSteps.join(',')}:${laterSteps.join(',')}`;
+    const signature = `${c.done}:${c.resume}:${c.missing.join(',')}:${doneSteps.join(',')}:${laterSteps.join(',')}`;
     if (!force && signature === lastCompletionSignature) return true;
     const at: WizardStepNo = c.done ? 4 : c.resume;
     const ok = await save(c.done, true, at);
@@ -978,7 +1066,7 @@
   $effect(() => {
     if (!onCompletion) return;
     // 读取地基签名作为依赖；persistCompletion 内部按签名去重。
-    const signature = `${completion.done}:${completion.resume}:${doneSteps.join(',')}:${laterSteps.join(',')}`;
+    const signature = `${completion.done}:${completion.resume}:${completion.missing.join(',')}:${doneSteps.join(',')}:${laterSteps.join(',')}`;
     void signature;
     void persistCompletion();
   });
@@ -1127,6 +1215,7 @@
     void refreshVmic();
     // 用户可能刚在设置页改好翻译 / 在终端登录 Google / 装好语言包：回来时重读配置，完成页重算（P1-4）。
     void refreshConfig(false);
+    void refreshPack();
     if (trChoice === 'realtime' && rtLoaded) void loadRealtime(false);
     if ((trChoice === 'system_mt' || translatePrimary(config) === 'system_mt') && !sysmtBusy) void loadSystemMt();
   };
@@ -1175,7 +1264,16 @@
       } catch (e) {
         notice = friendlyMessage(e);
       }
-      await save(false, false, 1);
+      // 重新引导必须同时清 guided/pending，否则下次启动不会再自动开向导（spec §6.10）。
+      try {
+        await services.saveProgress({
+          ...persistedNow(false, false, 1),
+          guided: false,
+          pending: [],
+        });
+      } catch (e) {
+        notice = friendlyMessage(e);
+      }
       goStep(1);
       return;
     }
@@ -1219,8 +1317,9 @@
         // 第 3/4 步与完成判定都以真实配置初始化（P1-2 / P1-3 / P1-6）。
         await refreshConfig(true);
         pending = (await services.openPending?.()) ?? null;
-        // 已完成的用户从设置/菜单重开：默认是「重看」，从欢迎页开始且不降级 done（P2-7）。
-        if (p?.done && !pending) {
+        // 已走过完成页的用户从设置/菜单重开：默认是「重看」，从欢迎页开始且不降级 done（P2-7）。
+        // 判据用流程层 guided；旧数据没有该键时回落到迁移后的 done。
+        if ((p?.guided === true || (p?.guided == null && p?.done === true)) && !pending) {
           reviewMode = true;
           step = 1;
           maxReached = 1;
@@ -1269,6 +1368,7 @@
       }
       await refreshPerms();
       await refreshVmic();
+      await refreshPack();
       startModels();
     })();
     unsubOpen = services.onOpen?.((r) => void applyRoute(r));
@@ -1360,6 +1460,7 @@
           {#if onCompletion}
             <StepFinish
               {view}
+              modelDownloading={mctl.busy}
               onAuthorize={(k) => void authorize(k)}
               onGoTranslate={() => void openTranslateSettings()}
               onLocalRecheck={() => void probeLocalNow()}
@@ -1386,7 +1487,9 @@
               {sysAudioRestart}
               {vmicInstalled}
               {vmicInstallerOpened}
-              {modelState}
+              modelBlock={modelBlockKind}
+              {modelFailures}
+              plan={packStatus?.plan ?? 'recommended'}
               onAuthorize={(k) => void authorize(k)}
               onRetry={() => void refreshPerms()}
               onRestartApp={() => void restartApp()}
@@ -1395,7 +1498,10 @@
               onModelDownload={() => void modelsRun(() => mctl.downloadRequired())}
               onModelRetry={() => void modelsRun(() => mctl.download(modelFailedIds()))}
               onModelMirror={() => void modelsRun(() => mctl.download(modelFailedIds(), true))}
-              onModelRecheck={() => void modelsRun(() => mctl.refresh())}
+              onModelRecheck={() => void modelsRun(async () => { await refreshPack(); await mctl.refresh(); })}
+              onModelLater={() => void modelLaterNow()}
+              onChoosePlan={(p) => void choosePlanAndDownload(p)}
+              onUseFound={() => void useFoundModels()}
             />
           {:else if step === 3}
             <StepTranslate

@@ -20,7 +20,7 @@ async fn e2e_model_roots_injected_root_drives_supply_banner_and_selftest() {
     let r = rig(Opts {
         model_root: Some(models.path().to_path_buf()),
         grant_mic: true,
-        patch: json!({"onboarding": {"done": true}}),
+        patch: json!({"onboarding": {"guided": true, "done": true, "pending": ["models"]}}),
         ..Opts::default()
     })
     .await;

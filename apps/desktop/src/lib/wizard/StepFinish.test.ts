@@ -22,6 +22,7 @@ const base: CompletionView = {
 };
 
 const actions = {
+  modelDownloading: false,
   onAuthorize: vi.fn(),
   onGoTranslate: vi.fn(),
   onLocalRecheck: vi.fn(),
@@ -35,8 +36,7 @@ const actions = {
   onRestartApp: vi.fn(),
 };
 
-describe('完成页「现在用」事实（2026-11-22）', () => {
-  it('已配置：运行事实卡显示服务商显示名', () => {
+describe('完成页「现在用」事实（2026-11-22）', () => {  it('已配置：运行事实卡显示服务商显示名', () => {
     render(StepFinish, { view: { ...base, translateProvider: 'DeepSeek' }, ...actions });
     expect(screen.getByTestId('wizard-current-translate')).toHaveTextContent('现在用：DeepSeek');
   });
@@ -130,6 +130,17 @@ describe('完成页模型清单不可识别（N-1175）', () => {
     expect(onModelRecheck).toHaveBeenCalledTimes(1);
     await fireEvent.click(screen.getByTestId('wizard-model-settings'));
     expect(onModelsSettings).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('完成页模型下载不串联（工单 07）', () => {
+  it('后台仍在下时显示「还在下载」，不把完成页变成阻塞', () => {
+    render(StepFinish, {
+      view: { ...base, ready: false, rows: ['models'] },
+      ...actions,
+      modelDownloading: true,
+    });
+    expect(screen.getByTestId('wizard-model-still-downloading')).toHaveTextContent('还在下载');
   });
 });
 

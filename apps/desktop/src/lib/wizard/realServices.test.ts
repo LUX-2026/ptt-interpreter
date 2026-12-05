@@ -35,6 +35,7 @@ function fakeApi(over: Partial<WizardApi> = {}): WizardApi {
     driverRepair: () => ok(drv('reboot_required')),
     driverLoopbackTest: () => ok({ result: 'level', peak_dbfs: -12, phase: 'ready' }),
     modelsDiskCheck: () => ok({ verdict: 'ok', need_bytes: 3, free_bytes: 10, short_by: null }),
+    packStatus: () => ok({ pack: 'minimal', plan: 'recommended', core_ready: false }),
     rehearsalSet: () => ok(null),
     quickOpenMain: () => ok(null),
     wizardOpenPending: () => ok(null),
@@ -529,6 +530,24 @@ describe('向导真实服务', () => {
         cloud: { provider: 'doubao', consent: { doubao: true }, doubao: { api_key: 'doubao-key' } },
       },
     });
+  });
+
+  it('packStatus 只认已知包型/组合；未知值按坏包处理（不自动下载）', async () => {
+    const s = createWizardServices(fakeApi(), fakeAi());
+    expect(await s.packStatus?.()).toEqual({ pack: 'minimal', plan: 'recommended', coreReady: false });
+    const weird = createWizardServices(
+      fakeApi({ packStatus: () => ok({ pack: '???', plan: '???', core_ready: 1 as never }) }),
+      fakeAi(),
+    );
+    expect(await weird.packStatus?.()).toEqual({ pack: 'broken', plan: 'recommended', coreReady: false });
+  });
+
+  it('loadPersisted 读回 guided/pending（流程层与地基层分开）', async () => {
+    const s = createWizardServices(
+      fakeApi(),
+      fakeAi({ getConfig: async () => ({ onboarding: { step: 4, done: false, guided: true, pending: ['models'] } }) }),
+    );
+    expect(await s.loadPersisted?.()).toMatchObject({ guided: true, pending: ['models'] });
   });
 
   it('saveProgress / closeWindow 走真实命令；命令报错时抛出', async () => {

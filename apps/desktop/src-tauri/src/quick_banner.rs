@@ -21,15 +21,15 @@ use crate::tray::text;
 /// 探测结果（枚举/布尔，不含任何文本内容）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BannerInputs {
-    /// 向导已完成（没完成时由向导引导，不重复报）。
-    pub onboarded: bool,
+    /// 引导流程已走完（`onboarding.guided`）；流程进行中由向导引导，不叠加横幅。
+    pub guided: bool,
     /// 麦克风权限未授予（拒绝 / 还没问过）。
     pub mic_missing: bool,
-    /// 语音模型还没准备好。
+    /// 核心模型还没准备好（`core_ready=false`，不按目录非空判）。
     pub models_missing: bool,
     /// 虚拟麦克风驱动没装。
     pub vmic_missing: bool,
-    /// 内嵌模型清单解析失败（安装包损坏，X-15）：不受 `onboarded` 限制，优先级最高——此时模型页是空的、向导会空转。
+    /// 内嵌模型清单解析失败（安装包损坏，X-15）：不受 `guided` 限制，优先级最高——此时模型页是空的、向导会空转。
     pub manifest_broken: bool,
 }
 
@@ -92,7 +92,7 @@ pub fn derive_banner(i: &BannerInputs) -> Option<Banner> {
             "cmd.window.settings",
         ));
     }
-    if !i.onboarded {
+    if !i.guided {
         return None;
     }
     if i.mic_missing {
@@ -122,7 +122,7 @@ pub fn derive_banner(i: &BannerInputs) -> Option<Banner> {
     None
 }
 
-/// 模型根目录是否“没东西”（不存在或为空）。
+/// 模型根目录是否“没东西”（不存在或为空）。仅在拿不到模型计划时兜底。
 pub fn models_missing(root: &std::path::Path) -> bool {
     std::fs::read_dir(root).map_or(true, |mut d| d.next().is_none())
 }
@@ -136,9 +136,9 @@ pub struct SystemBannerProbe {
 
 impl SystemBannerProbe {
     /// `speak_intended`：用户确实用发言功能（见 [`speak_intended`]）；否则虚拟麦缺失不报。
-    pub fn inputs(&self, onboarded: bool, speak_intended: bool) -> BannerInputs {
+    pub fn inputs(&self, guided: bool, speak_intended: bool) -> BannerInputs {
         BannerInputs {
-            onboarded,
+            guided,
             mic_missing: matches!(
                 self.perms.state(PermKind::Microphone),
                 PermState::Denied | PermState::NotDetermined | PermState::NeedsSystemSettings
@@ -154,10 +154,16 @@ impl SystemBannerProbe {
 
     /// 重新探测并更新横幅（有变化时服务会触发 `tray_state` 发布与菜单重建）。会做少量阻塞 IO，别在 UI 线程调。
     pub fn refresh(&self, svc: &Services) -> bool {
-        let onboarded = svc.config.onboarding_done();
-        let speak = speak_intended(&svc.config.get());
-        svc.quick
-            .set_banner(derive_banner(&self.inputs(onboarded, speak)))
+        let guided = svc.config.onboarding_guided();
+        let cfg = svc.config.get();
+        let mut i = self.inputs(guided, speak_intended(&cfg));
+        // `pending` 由后端从 `core_ready` 重算写回；部分下载/部分失败仍留 `models`，横幅不得按目录非空提前消失。
+        i.models_missing = svc
+            .config
+            .onboarding_pending()
+            .iter()
+            .any(|p| p == "models");
+        svc.quick.set_banner(derive_banner(&i))
     }
 }
 
@@ -169,12 +175,38 @@ mod tests {
 
     fn all_missing() -> BannerInputs {
         BannerInputs {
-            onboarded: true,
+            guided: true,
             mic_missing: true,
             models_missing: true,
             vmic_missing: true,
             manifest_broken: false,
         }
+    }
+
+    /// 验收 32：模型横幅跟后端重算的 `pending`（源自 `core_ready`）走，不按目录非空提前消失。
+    #[test]
+    fn quick_banner_models_missing_follows_pending_until_core_ready() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, h) = probe(d.path().to_path_buf());
+        h.perms.set_state(PermKind::Microphone, PermState::Granted);
+        h.vmic.set_state(VmicState::Present {
+            device_id: ptt_platform::DeviceId("bh".into()),
+        });
+        let svc = Services::in_memory();
+        svc.config
+            .set_patch(&serde_json::json!({"onboarding": {"guided": true, "pending": ["models"]}}))
+            .unwrap();
+        assert!(p.refresh(&svc));
+        assert_eq!(svc.quick.banner().map(|b| b.kind), Some(BannerKind::Model));
+        // 目录里已有部分文件但 pending 未清 → 仍不可关；核心就绪后 pending 清空 → 横幅消失。
+        std::fs::write(d.path().join("partial.bin"), b"x").unwrap();
+        assert!(!p.refresh(&svc), "pending 未变不重复通知");
+        assert_eq!(svc.quick.banner().map(|b| b.kind), Some(BannerKind::Model));
+        svc.config
+            .set_patch(&serde_json::json!({"onboarding": {"pending": []}}))
+            .unwrap();
+        assert!(p.refresh(&svc));
+        assert!(svc.quick.banner().is_none());
     }
 
     /// X-15：内嵌清单损坏 → 最高优先级横幅，且向导没做完也要报；解析失败的判定来自真实 `Manifest::parse`。
@@ -187,7 +219,7 @@ mod tests {
             "{not json"
         ));
         let mut i = all_missing();
-        i.onboarded = false;
+        i.guided = false;
         i.manifest_broken = true;
         let b = derive_banner(&i).unwrap();
         assert_eq!(b.kind, BannerKind::Model);
@@ -215,7 +247,7 @@ mod tests {
     #[test]
     fn quick_banner_silent_until_wizard_done() {
         let mut i = all_missing();
-        i.onboarded = false;
+        i.guided = false;
         assert_eq!(kind(&i), None);
     }
 
@@ -227,7 +259,7 @@ mod tests {
             (2, "去安装", "cmd.window.vmic"),
         ] {
             let i = BannerInputs {
-                onboarded: true,
+                guided: true,
                 mic_missing: flag == 0,
                 models_missing: flag == 1,
                 vmic_missing: flag == 2,
@@ -386,7 +418,7 @@ mod tests {
         assert!(!p.refresh(&svc));
         assert!(svc.quick.banner().is_none());
         svc.config
-            .set_patch(&serde_json::json!({"onboarding": {"done": true}}))
+            .set_patch(&serde_json::json!({"onboarding": {"guided": true}}))
             .unwrap();
         // 向导完成但没用发言：虚拟麦缺失也不报
         assert!(!p.refresh(&svc));

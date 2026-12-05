@@ -75,9 +75,7 @@ cfg-fe-noreader ?link.cloud.doubao.access_key # 同上；前端由设置页「�
 # 检查不会因“豁免已过期”把它们逼成删除。接线（15/05/08）后连注释与两行一并删除。
 cfg-noreader ?link.speak.scheme # ADR-0020 卡 04b 验收：读者=卡 15（发言方向云端）；R5 同文件共现误判为有读者
 cfg-noreader ?link.cloud.provider # ADR-0020 卡 04b 验收：读者=卡 05（provider 模式选择）/卡 08；R5 同文件共现误判为有读者
-# 票 06（2026-12-06）：config v6 同批注册、尚无读者；三键的界面消费者归票 07（向导/推荐包横幅/虚拟麦确认），接线后同一次提交删除对应行。
-cfg-noreader onboarding.guided # 票 06 注册 config v6；读者=票 07 首启向导状态；接线后移除本行
-cfg-noreader devices.virtual_mic_ack # 票 06 注册 config v6；读者=票 07 虚拟麦首次确认；接线后移除本行
-cfg-noreader ui.pack_notice # 票 06 注册 config v6；读者=票 07 推荐包提示横幅；接线后移除本行
+# 票 06（2026-12-06）：config v6 同批注册；guided/pack_notice 已由票 07 接线并从本清单移除，剩 virtual_mic_ack 的界面消费者归票 21。
+cfg-noreader devices.virtual_mic_ack # 票 06 注册 config v6；读者=票 21 虚拟麦确认；接线后移除本行
 ev-nolistener confirm_queue # speak-inline 票 08：说话条退役后前端不再展示队列计数；字幕窗固定区只承载当前句确认（spec/字幕窗 无「还有 N 句待确认」），队列仍由核心状态机维护
 ev-nolistener playback # speak-inline 票 08：原 ON AIR 指示在说话条；退役后发言播放已由 tray_state.on_air（speak Phase::Outputting）表达。本事件只含发言链的打断/重播/试听，与听译文播报无关（听译文无 ON AIR，按 菜单栏图标.md §2.1 归「工作中」）。暂无前端消费者，未来做行内播放指示时再接线

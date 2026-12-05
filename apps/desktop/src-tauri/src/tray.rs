@@ -239,7 +239,8 @@ pub enum ReopenTrigger {
 pub struct WindowsState {
     pub main_visible: bool,
     pub wizard_visible: bool,
-    pub onboarded: bool,
+    /// 流程层 `onboarding.guided`：自动开向导与 Dock 激活只看它。
+    pub guided: bool,
 }
 
 /// 决定要打开/聚焦哪些窗口。只剩常驻浮层（主窗口与向导都不可见）时，Reopen/二次启动必须把主窗口找回来；
@@ -251,7 +252,7 @@ pub fn decide_reopen(trigger: ReopenTrigger, st: &WindowsState) -> Vec<WindowKin
         ReopenTrigger::TrayOpenMain => vec![WindowKind::Main],
         ReopenTrigger::TrayOpenWizard => vec![WindowKind::Wizard],
         ReopenTrigger::AppReopen | ReopenTrigger::SecondInstance => {
-            if !st.onboarded {
+            if !st.guided {
                 return vec![WindowKind::Wizard];
             }
             let mut v = Vec::new();
@@ -271,8 +272,8 @@ pub fn decide_reopen(trigger: ReopenTrigger, st: &WindowsState) -> Vec<WindowKin
 
 /// 启动时要打开的窗口：首次（向导未完成）一定可见；其余冷启动（登录项 / Dock / 应用图标）只常驻菜单栏，
 /// **绝不自动弹主窗口**（spec §1.2，N-1167）。托盘图标无论哪种情况都创建。
-pub fn startup_windows_for(onboarded: bool) -> Vec<WindowKind> {
-    crate::windows::startup_windows(onboarded)
+pub fn startup_windows_for(guided: bool) -> Vec<WindowKind> {
+    crate::windows::startup_windows(guided)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -554,19 +555,19 @@ mod tests {
         let hidden = WindowsState {
             main_visible: false,
             wizard_visible: false,
-            onboarded: true,
+            guided: true,
         };
         for t in [ReopenTrigger::AppReopen, ReopenTrigger::SecondInstance] {
             assert_eq!(decide_reopen(t, &hidden), [WindowKind::Main]);
             // 引导未完成：Dock 激活 / 二次启动只带出向导，绝不并行弹主窗口（引导是唯一模态）。
             let first_run = WindowsState {
-                onboarded: false,
+                guided: false,
                 ..hidden
             };
             assert_eq!(decide_reopen(t, &first_run), [WindowKind::Wizard]);
             let wizard_only = WindowsState {
                 wizard_visible: true,
-                onboarded: false,
+                guided: false,
                 ..hidden
             };
             assert_eq!(decide_reopen(t, &wizard_only), [WindowKind::Wizard]);
@@ -574,7 +575,7 @@ mod tests {
             let both = WindowsState {
                 main_visible: true,
                 wizard_visible: true,
-                onboarded: false,
+                guided: false,
             };
             assert_eq!(decide_reopen(t, &both), [WindowKind::Wizard]);
         }
@@ -601,14 +602,14 @@ mod tests {
     /// 因此“启动后不再出现悬浮球”在这里断言：窗口种类与各启动组合都不得出现 ball 窗口。
     #[test]
     fn tray_startup_window_list_has_no_ball() {
-        for onboarded in [false, true] {
-            let labels: Vec<&str> = startup_windows_for(onboarded)
+        for guided in [false, true] {
+            let labels: Vec<&str> = startup_windows_for(guided)
                 .into_iter()
                 .map(|k| k.spec().label)
                 .collect();
             assert!(
                 !labels.iter().any(|l| l.contains("ball")),
-                "启动窗口列表不得含悬浮球（onboarded={onboarded}）：{labels:?}"
+                "启动窗口列表不得含悬浮球（guided={guided}）：{labels:?}"
             );
         }
         // 窗口种类本身也不得再有球（即使某天它被改成非常驻）。

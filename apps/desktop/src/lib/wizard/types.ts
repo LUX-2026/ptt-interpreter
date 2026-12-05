@@ -102,8 +102,17 @@ export type StepStatus = 'pending' | 'done' | 'later' | 'hidden';
 import type { Persisted, SystemMtPrepareDto, SystemMtStatusDto } from '../bindings';
 export type { Persisted, SystemMtPrepareDto, SystemMtStatusDto };
 
+/** 包型 + 当前组合 + 核心就绪（后端 `pack_status`；前端不猜包型）。 */
+export interface PackStatus {
+  pack: 'recommended' | 'minimal' | 'broken';
+  plan: 'recommended' | 'minimal' | 'custom';
+  coreReady: boolean;
+}
+
 /** 向导需要的外部能力。app 层接线前默认实现全部抛“还没准备好”。 */
 export interface WizardServices {
+  /** 包型/组合/核心就绪（`pack_status`）；未接线时返回 null，按未知处理（不自动下载、不猜包型）。 */
+  packStatus?(): Promise<PackStatus>;
   /** 试听页能否真翻译（后端 `translate_test` 接线后为 true）；显式 false 时试听一律走“演示”，不冒充真实翻译。缺省视为可用。 */
   supportsLivePreview?: boolean;
   runCheck(): Promise<{ outcome: CheckOutcome; tier: Tier | null }>;

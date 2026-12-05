@@ -31,7 +31,7 @@ async fn e2e_wiring_missing_item_banners_point_at_their_own_page() {
     let dir = tempfile::tempdir().unwrap();
     let r = rig(Opts {
         model_root: Some(dir.path().to_path_buf()),
-        patch: json!({"onboarding": {"done": true}}),
+        patch: json!({"onboarding": {"guided": true, "done": true, "pending": ["models"]}}),
         ..Opts::default()
     })
     .await;

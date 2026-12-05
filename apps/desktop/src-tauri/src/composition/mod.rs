@@ -226,7 +226,7 @@ impl Services {
         let models = Arc::new(models_svc::for_roots(&model_roots));
         // 启动修复：丢弃悬空槽/偏好、回落到包默认计划；只读配置跳过写（spec §6.5 / §6.6）。
         if let Err(e) = plan_svc::repair_and_persist(&config, models.manifest(), model_roots.pack) {
-            tracing::warn!(target: "ptt::app", error = %e, "plan repair failed");
+            tracing::warn!(target: "ptt::app", err = %e, "plan repair failed");
         }
         let self_monitor_desired = config.get().get_bool("speak.self_monitor").unwrap_or(true);
         Self {

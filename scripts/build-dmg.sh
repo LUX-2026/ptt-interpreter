@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# 用法: bash scripts/build-dmg.sh [--lite|--full] [--arch universal|aarch64|x86_64] [--adhoc] [--install] [--allow-e2e-stale] [--dry-run] [--help]
+# 用法: bash scripts/build-dmg.sh [--lite|--full|--pack minimal|recommended] [--arch universal|aarch64|x86_64] [--adhoc] [--install] [--allow-e2e-stale] [--dry-run] [--help]
 #
 # 本机构建 → 固定自签证书签名 → 打 dmg（T-0022，个人自用；不做公证、不做分发）。
 #   --lite      轻量包（默认）：不含模型；模型由应用首启备齐。避免误打 3GB 包。
+#   --pack minimal|recommended  同 --lite|--full 的别名（双产物/文件名归工单 10）。
 #   --full      完整包：按清单（spec/models-manifest.json 的 profiles.recommended 槽值）暂存模型的解压后形态到
 #               .cache/bundle-staging/models（保留供复查，下次覆盖），随包进 Contents/Resources/models/
 #               （运行期约定：<resource_dir>/models/<原目录结构>，见 spec/packaging.md）。
@@ -85,6 +86,16 @@ while [ $# -gt 0 ]; do
     --full|--lite)
       want="${1#--}"
       if [ "$PACK_SET" = "1" ] && [ "$PACK" != "$want" ]; then usage_err "--full 与 --lite 只能二选一"; fi
+      PACK="$want"; PACK_SET=1 ;;
+    # 工单 07 先加别名；双产物与文件名重命名归工单 10 接管。
+    --pack)
+      shift; [ $# -gt 0 ] || usage_err "--pack 需要 minimal 或 recommended"
+      case "$1" in
+        minimal) want=lite ;;
+        recommended) want=full ;;
+        *) usage_err "--pack 只能是 minimal 或 recommended（双产物归 #10）" ;;
+      esac
+      if [ "$PACK_SET" = "1" ] && [ "$PACK" != "$want" ]; then usage_err "--pack 与 --full/--lite 只能二选一"; fi
       PACK="$want"; PACK_SET=1 ;;
     *) usage_err "未知参数：$1" ;;
   esac

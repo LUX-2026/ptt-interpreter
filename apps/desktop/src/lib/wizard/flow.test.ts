@@ -15,6 +15,7 @@ import {
   localGuideKey,
   localProbeView,
   mapLegacyOnboardingStep,
+  modelBlock,
   normalizeKeyInput,
   permFoundation,
   permFollowUp,
@@ -335,6 +336,27 @@ describe('请求之后的走向（WA-4 / WA-5）', () => {
     expect(permFollowUp('microphone', 'not_determined', 'not_determined')).toBe('retry');
     expect(permFollowUp('microphone', 'granted', 'granted')).toBe('done');
     expect(permFollowUp('system_audio', 'not_determined', 'granted')).toBe('restart');
+  });
+});
+
+describe('第 2 步模型块按包型分流（工单 07）', () => {
+  const base = { pack: 'minimal' as const, coreReady: false };
+  it('推荐包不出现组合选择/下载入口；成员不齐只报“安装包不完整”', () => {
+    expect(modelBlock({ ...base, pack: 'recommended', incomplete: false })).toBe('hidden');
+    expect(modelBlock({ ...base, pack: 'recommended', incomplete: true })).toBe('incomplete');
+  });
+
+  it('最小包未就绪才出现模型块：可选组合 → 下载中 → 失败 → 稍后', () => {
+    expect(modelBlock(base)).toBe('choose');
+    expect(modelBlock({ ...base, busy: true })).toBe('downloading');
+    expect(modelBlock({ ...base, failed: 2 })).toBe('failed');
+    expect(modelBlock({ ...base, later: true })).toBe('later');
+    expect(modelBlock({ ...base, found: true })).toBe('found');
+  });
+
+  it('核心就绪即隐藏；坏包只给重新安装', () => {
+    expect(modelBlock({ ...base, coreReady: true })).toBe('hidden');
+    expect(modelBlock({ ...base, pack: 'broken' })).toBe('unreadable');
   });
 });
 

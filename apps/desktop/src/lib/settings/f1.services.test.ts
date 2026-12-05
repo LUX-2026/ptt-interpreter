@@ -39,6 +39,7 @@ describe('normRow', () => {
       size_bytes: null,
       status: 'ready',
       note: '必需：a',
+      core: false,
       reason: null,
       ...base,
     });

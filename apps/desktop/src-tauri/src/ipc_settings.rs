@@ -615,6 +615,8 @@ pub fn onboarding_set(app: AppHandle, state: State<'_, AppState>, args: Persiste
     after_change(&app, &state, &old, &new);
     // F5：向导完成（done 由 false 变 true）或本次流程走完才起旁听常开（启动时因未完成而跳过）；已起则幂等。
     let fx = onboarding_effects(
+        old.get_bool("onboarding.guided").unwrap_or(false),
+        new.get_bool("onboarding.guided").unwrap_or(false),
         old.get_bool("onboarding.done").unwrap_or(false),
         new.get_bool("onboarding.done").unwrap_or(false),
         args.flow_finished,
@@ -633,7 +635,8 @@ pub fn onboarding_set(app: AppHandle, state: State<'_, AppState>, args: Persiste
 }
 
 /// 向导完成要触发的副作用（纯决策，可单测）：采集闸由关到开才触发，重复保存幂等。
-/// `done-degraded`（不写 done、本次流程走完）同样放行采集；主窗口只在 `done` 由 false→true 时补开。
+/// `done-degraded`（不写 done、本次流程走完）同样放行采集；主窗口只在 `guided` 由 false→true 时补开
+/// （完成页「稍后」也要进主界面，spec §6.10）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OnboardingEffects {
     pub listen_boot: bool,
@@ -641,6 +644,8 @@ pub struct OnboardingEffects {
 }
 
 pub fn onboarding_effects(
+    was_guided: bool,
+    now_guided: bool,
     was_done: bool,
     now_done: bool,
     flow_finished: bool,
@@ -649,7 +654,7 @@ pub fn onboarding_effects(
     let released_after = now_done || flow_finished;
     OnboardingEffects {
         listen_boot: !released_before && released_after,
-        open_main: !was_done && now_done,
+        open_main: !was_guided && now_guided,
     }
 }
 
@@ -1471,11 +1476,10 @@ pub async fn run_self_check(state: State<'_, AppState>) -> Res<Vec<SelfCheckItem
     // 宿主权限探测内部 block_on，放到阻塞线程。
     let model_roots = state.services().model_roots.clone();
     let cfg_for_models = cfg.clone();
-    let env = tauri::async_runtime::spawn_blocking(move || {
-        collect_env(&cfg_for_models, &model_roots)
-    })
-    .await
-    .map_err(|e| AppError::internal(format!("self_check_join:{e}")))?;
+    let env =
+        tauri::async_runtime::spawn_blocking(move || collect_env(&cfg_for_models, &model_roots))
+            .await
+            .map_err(|e| AppError::internal(format!("self_check_join:{e}")))?;
     Ok(privacy_svc::run_self_check(&cfg, &env)
         .into_iter()
         .map(Into::into)
@@ -3016,5 +3020,22 @@ mod model_list_tests {
         let out = llm_models_of(&cfg, "local", std::sync::Arc::new(|_| true)).await;
         assert_eq!(out.state, "unreachable");
         assert!(out.models.is_empty());
+    }
+
+    #[test]
+    fn onboarding_effects_open_main_follows_guided_and_listen_boot_follows_done() {
+        // 完成页点「稍后」：guided false→true、done 仍 false → 开主窗；本次流程走完放行采集。
+        let fx = onboarding_effects(false, true, false, false, true);
+        assert!(fx.open_main, "open_main 跟 guided 的 false→true");
+        assert!(fx.listen_boot, "flow_finished 放行本次采集");
+
+        // guided 不变、done 由 false→true（模型补齐）：只补起采集，不再重开主窗。
+        let fx = onboarding_effects(true, true, false, true, false);
+        assert!(!fx.open_main, "guided 未变化不重开主窗");
+        assert!(fx.listen_boot, "done false→true 补起采集");
+
+        // 向导中途保存：什么都没变，幂等。
+        let fx = onboarding_effects(false, false, false, false, false);
+        assert!(!fx.open_main && !fx.listen_boot);
     }
 }

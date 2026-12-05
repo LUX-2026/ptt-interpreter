@@ -10,6 +10,7 @@ import type {
   DiskCheckResult,
   DriverLoopback,
   DriverStatus,
+  PackStatusDto,
   PlatformCapsDto,
   SpeakModeStateData,
   TranslateTestResult,
@@ -28,6 +29,7 @@ import type {
   AiTestOutcome,
   CheckOutcome,
   DiskVerdict,
+  PackStatus,
   PermEntry,
   PermKind,
   PermState,
@@ -62,6 +64,7 @@ export interface WizardApi {
   driverRepair(): Promise<IpcResult<DriverStatus>>;
   driverLoopbackTest(): Promise<IpcResult<DriverLoopback>>;
   modelsDiskCheck(ids: string[]): Promise<IpcResult<DiskCheckResult>>;
+  packStatus(): Promise<IpcResult<PackStatusDto>>;
   rehearsalSet(active: boolean): Promise<IpcResult<null>>;
   quickOpenMain(route: string): Promise<IpcResult<null>>;
   wizardOpenPending(): Promise<IpcResult<string | null>>;
@@ -125,6 +128,7 @@ const realApi: WizardApi = {
   },
   driverLoopbackTest: () => commands.driverLoopbackTest(),
   modelsDiskCheck: (ids) => commands.modelsDiskCheck(ids),
+  packStatus: () => commands.packStatus(),
 };
 
 const VMIC_PHASES: readonly VmicPhase[] = [
@@ -141,6 +145,13 @@ const VMIC_PHASES: readonly VmicPhase[] = [
 const asVmicPhase = (s: string): VmicPhase => ((VMIC_PHASES as readonly string[]).includes(s) ? (s as VmicPhase) : 'explain');
 
 const asTier = (s: string | null): Tier | null => (s === 'A' || s === 'B' || s === 'C' ? s : null);
+
+/** 后端包型/组合只认已知值；不认识按坏包/推荐（不自动下载）处理，不猜。 */
+function asPackStatus(r: PackStatusDto): PackStatus {
+  const pack = r.pack === 'minimal' || r.pack === 'recommended' || r.pack === 'broken' ? r.pack : 'broken';
+  const plan = r.plan === 'minimal' || r.plan === 'custom' || r.plan === 'recommended' ? r.plan : 'recommended';
+  return { pack, plan, coreReady: r.core_ready === true };
+}
 
 function asDiskVerdict(r: DiskCheckResult): DiskVerdict {
   const need = r.need_bytes ?? 0;
@@ -442,6 +453,7 @@ export function createWizardServices(api: WizardApi = realApi, ai: AiServices = 
       unwrap(await api.uiStateSet({ wizard_close_hint_seen: true, hints_seen: [...hints] }));
     },
     diskCheck: async (ids: string[]) => asDiskVerdict(unwrap(await api.modelsDiskCheck(ids))),
+    packStatus: async () => asPackStatus(unwrap(await api.packStatus())),
     saveProgress: async (p) => {
       unwrap(await api.onboardingSet(p));
     },
@@ -456,6 +468,9 @@ export function createWizardServices(api: WizardApi = realApi, ai: AiServices = 
         ai_choice: (o.ai_choice ?? null) as Persisted['ai_choice'],
         done_steps: Array.isArray(o.done_steps) ? o.done_steps : [],
         later_steps: Array.isArray(o.later_steps) ? o.later_steps : [],
+        // 流程层与地基层分开读；缺失按未走过处理（首启）。
+        guided: o.guided === true,
+        pending: Array.isArray(o.pending) ? o.pending : [],
         // 只放行本次运行，不落盘；读回来的旧配置恒为 false。
         flow_finished: false,
       };

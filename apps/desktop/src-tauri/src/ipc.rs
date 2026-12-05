@@ -3510,6 +3510,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::ipc_wizard::driver_loopback_test,
             crate::ipc_wizard::models_disk_check,
             crate::ipc_models::models_status,
+            crate::ipc_models::pack_status,
             crate::ipc_models::models_verify,
             crate::ipc_models::models_repair,
             crate::ipc_models::models_download,
