@@ -26,7 +26,7 @@
 | objc2 / objc2-core-audio / objc2-foundation | MIT / Apache-2.0 / Zlib | macOS 平台实现 |
 | global-hotkey / cpal（按锁文件版本） | MIT OR Apache-2.0 | 全局热键、音频设备 |
 
-## 2. 随包语音模型
+## 2. 语音模型与虚拟驱动
 
 `spec/models-manifest.json` 是模型、大小、sha256 与下载源的唯一清单；本节必须与清单每个模型的 `license.id` / `license.notice` 逐字一致（`scripts/gen-licenses.sh --check-docs` 在 CI 校验）。随包许可正文与生成的 `third-party-notices.html` 见 [随包许可正文说明](assets/licenses/README.md)。
 

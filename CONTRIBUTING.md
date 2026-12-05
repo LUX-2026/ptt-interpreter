@@ -66,8 +66,8 @@ bash scripts/bootstrap.sh
 模型也可以在之后单独拉取：
 
 ```bash
-bash scripts/fetch-models.sh            # 必需模型
-bash scripts/fetch-models.sh --group all   # 含可选模型与默认评测资源
+bash scripts/fetch-models.sh            # 推荐包成员（core）
+bash scripts/fetch-models.sh --group all   # 含组合外模型与默认评测资源
 bash scripts/verify-models.sh
 ```
 
@@ -204,12 +204,12 @@ Svelte / TypeScript：
 ### 1. 准备模型
 
 ```bash
-bash scripts/fetch-models.sh          # 必需模型（最小包首启也会走同一套下载逻辑）
+bash scripts/fetch-models.sh          # 计划成员（最小包首启也会走同一套下载逻辑）
 bash scripts/fetch-models.sh --group all
 bash scripts/verify-models.sh         # 逐个复算 size / sha256
 ```
 
-模型清单是 `spec/models-manifest.json`。`profiles.recommended` 的成员缺失会阻塞推荐包；不在推荐计划内的可选模型缺失不会阻塞打包，应用会在需要时按需下载。
+模型清单是 `spec/models-manifest.json`。`profiles.recommended` 的成员缺失会阻塞推荐包；不在推荐计划内的组合外模型缺失不会阻塞打包，应用会在需要时按需下载。
 
 ### 2. 构建应用（不打 DMG）
 
@@ -225,7 +225,7 @@ pnpm -C apps/desktop tauri build
 # 最小包：不含模型，首启由应用下载
 bash scripts/build-dmg.sh --pack minimal
 
-# 推荐包：必需模型随包
+# 推荐包：计划成员随包
 bash scripts/build-dmg.sh --pack recommended
 
 # 不带 --pack：一次构建两个包

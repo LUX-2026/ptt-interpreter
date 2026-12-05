@@ -149,7 +149,7 @@ while IFS="$(printf '\t')" read -r id status dname size sha arch url markers sha
   else
     if [ "$member" -eq 0 ]; then
       if [ "$id" = driver ]; then
-        add 模型 "$id" Y optional_download "用户" "本机未装 BlackHole，且无缓存 pkg（首启向导引导安装，不阻断出包）" "可选：需要随包时联网获取官方 pkg 放到 ${MODELS_DIR}（见清单 driver 项）"
+        add 模型 "$id" Y optional_download "用户" "本机未装 BlackHole（首启向导引导官方安装，不阻断出包）" "可选：安装只走官方下载页，不随包、不缓存 pkg"
       else
         add 模型 "$id" Y optional_download "应用内" "可选模型未装：${f}（应用内按需下载，不随推荐包）" "可选：应用内设置页按需下载，或 bash scripts/fetch-models.sh $id 预装；不影响推荐包"
       fi
@@ -159,7 +159,7 @@ while IFS="$(printf '\t')" read -r id status dname size sha arch url markers sha
     continue
   fi
   if [ "$size" != "-" ] && [ "$lsize" != "$size" ]; then ok=0; detail="${detail}；size 本地 $lsize ≠ 清单 $size"; fi
-  if [ "$id" = "driver" ]; then ship="随 dmg 附带（未装 BlackHole 时）"; elif [ "$member" -eq 0 ]; then ship="应用内按需下载（不随推荐包）"; else ship="随包"; fi
+  if [ "$id" = "driver" ]; then ship="不随包（向导引导官方安装）"; elif [ "$member" -eq 0 ]; then ship="应用内按需下载（不随推荐包）"; else ship="随包"; fi
   if [ "$ok" = 0 ]; then
     if [ "$member" -eq 0 ]; then
       add 模型 "$id" Y optional_download "应用内" "可选模型本地校验不符（不随推荐包，不阻断出包）：${detail#；}" "可选：应用内重新下载，或 bash scripts/fetch-models.sh $id"
