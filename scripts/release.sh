@@ -104,10 +104,12 @@ fi
 # 随包许可文本：assets/licenses/ 下的文件（build-dmg.sh 预检与产物校验用同一份目录）
 LICENSES=()
 for f in "$PTT_ROOT/assets/licenses"/*; do
-  [ -f "$f" ] && LICENSES+=("$(basename "$f")")
+  [ -f "$f" ] || continue
+  case "$(basename "$f")" in .*) continue ;; esac
+  LICENSES+=("$(basename "$f")")
 done
 [ "${#LICENSES[@]}" -gt 0 ] || die "assets/licenses/ 下没有许可文本。下一步：从仓库恢复该目录。"
-[[ " ${LICENSES[*]} " == *" README.md "* ]] || warn "assets/licenses/ 下没有 README.md（来源说明）；build-dmg.sh 要求四份文件。"
+[[ " ${LICENSES[*]} " == *" README.md "* ]] || warn "assets/licenses/ 下没有 README.md（来源说明）；build-dmg.sh 要求许可正文齐全并生成 third-party-notices.html。"
 
 file_bytes() { stat -f %z "$1" 2>/dev/null || echo 0; }
 sha256_of() { shasum -a 256 "$1" | awk '{print $1}'; }
@@ -206,7 +208,11 @@ LIC_RES="$APP/Contents/Resources/licenses"
 for f in "${LICENSES[@]}"; do
   [ -s "$LIC_RES/$f" ] || die "产物缺少许可文本 Contents/Resources/licenses/${f}（或为空）。下一步：检查 assets/licenses/ 与 build-dmg.sh 的 bundle.resources 覆盖。"
 done
-say "  许可文本：${#LICENSES[@]} 份齐全（${LICENSES[*]}）"
+[ -s "$LIC_RES/third-party-notices.html" ] || die "产物缺少构建生成的 Contents/Resources/licenses/third-party-notices.html（或为空）。下一步：检查 build-dmg.sh 的 stage_licenses_real 是否运行了 gen-licenses.sh --notices。"
+if [ -n "$(find "$RELEASE_MNT" -iname '*.pkg' -print -quit)" ]; then
+  die "DMG 内含有系统安装包（.pkg）；本版本不再随包分发 BlackHole 安装包。下一步：检查 build-dmg.sh 的 staging 是否残留。"
+fi
+say "  许可文本：${#LICENSES[@]} 份齐全（${LICENSES[*]}）+ third-party-notices.html"
 
 PLIST="$APP/Contents/Info.plist"
 PLIST_VER="$(plutil -extract CFBundleShortVersionString raw -o - "$PLIST" 2>/dev/null || true)"

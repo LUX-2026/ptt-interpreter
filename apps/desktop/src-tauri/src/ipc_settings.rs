@@ -901,6 +901,31 @@ pub fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// 随包第三方许可文件名（构建由 `scripts/gen-licenses.sh --notices` 生成）。
+pub const LICENSES_NOTICES_FILE: &str = "third-party-notices.html";
+
+/// 在资源目录 `licenses/` 下定位 notices；找不到返回 `None`（纯函数，单测不依赖 Tauri）。
+pub fn find_licenses_notices(resource_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    let path = resource_dir?.join("licenses").join(LICENSES_NOTICES_FILE);
+    path.is_file().then_some(path)
+}
+
+/// 关于页「第三方许可」：用系统默认方式打开包内 notices。
+/// 只读本地资源文件，不新增网络请求；缺失时给白话下一步，而不是让按钮无反应。
+#[tauri::command]
+#[specta::specta]
+pub fn licenses_open(app: AppHandle) -> Res<()> {
+    let resource = tauri::Manager::path(&app).resource_dir().ok();
+    let notices = find_licenses_notices(resource.as_deref()).ok_or_else(|| {
+        AppErrorDto::rejected(
+            "licenses_missing",
+            "没找到第三方许可文件，请重新安装完整版本。",
+        )
+    })?;
+    crate::platform::open_path(&notices)
+        .map_err(|e| AppError::internal(format!("licenses_open:{e}")).into())
+}
+
 /// 「重启同传箱」（WA-5）：系统声音权限刚授权、虚拟麦刚装好时，重启本应用才生效。
 /// 前端在调用前先落盘（引导进度由 `onboarding_set` 保存）；Tauri 的 `restart()` 重新拉起应用并退出当前进程。
 #[tauri::command]
@@ -2538,6 +2563,21 @@ mod tests {
         std::fs::remove_file(&pkg).unwrap();
         std::fs::create_dir_all(&pkg).unwrap();
         assert_eq!(find_vmic_installer(&dirs), None);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn licenses_notices_is_found_in_resources_licenses_only() {
+        let base =
+            std::env::temp_dir().join(format!("ptt-licenses-{}-{}", std::process::id(), now_ms()));
+        let resources = base.join("Contents/Resources");
+        let licenses = resources.join("licenses");
+        std::fs::create_dir_all(&licenses).unwrap();
+        assert_eq!(find_licenses_notices(Some(&resources)), None);
+        assert_eq!(find_licenses_notices(None), None);
+        let notices = licenses.join(LICENSES_NOTICES_FILE);
+        std::fs::write(&notices, b"<html></html>").unwrap();
+        assert_eq!(find_licenses_notices(Some(&resources)), Some(notices));
         std::fs::remove_dir_all(&base).unwrap();
     }
 

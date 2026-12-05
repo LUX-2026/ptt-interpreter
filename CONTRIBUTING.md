@@ -36,7 +36,7 @@
 - Rust：版本由 `rust-toolchain.toml` 固定（当前 1.99.1），通过 [rustup](https://rustup.rs) 安装。
 - Node.js 24 与 pnpm：仓库提供 `.nvmrc`，`packageManager` 固定 pnpm 版本；推荐 `corepack enable`。
 - 基础工具：`jq`（契约检查）、`sqlite3`（macOS 自带）。
-- 可选：`cargo-nextest`（更快的测试）、`cargo-deny`（许可检查）、`uv`（e2e Python 环境）、BlackHole 2ch（发言写入会议）。
+- 可选：`cargo-nextest`（更快的测试）、`cargo-deny`（许可检查）、`cargo-about`（生成随包 `third-party-notices.html`）、`uv`（e2e Python 环境）、BlackHole 2ch（发言写入会议）。
 - 可选：`@playwright/test`（前端 Playwright 冒烟）。默认未安装，缺它时 `pnpm -C apps/desktop exec playwright test --grep @smoke` 不可用；安装：`bash scripts/enable-online-deps.sh --apply --only playwright`（先不带 `--apply` 预览）。冒烟用例的组织与运行方式见 [前端 Playwright 冒烟测试](apps/desktop/e2e/README.md)。
 
 Homebrew 示例：
@@ -61,7 +61,7 @@ bash scripts/bootstrap.sh
 
 - `--skip-models`：先不下载模型（只开发界面时可用）。
 - `--skip-frontend`：不安装前端依赖。
-- `--with-dev-tools`：安装 nextest / cargo-deny / typos 等辅助工具。
+- `--with-dev-tools`：安装 nextest / cargo-deny / cargo-about / typos 等辅助工具。
 
 模型也可以在之后单独拉取：
 

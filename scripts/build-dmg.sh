@@ -28,9 +28,9 @@
 #   --allow-e2e-stale  （仅 --full）显式跳过 e2e 发布门禁（同提交 L1+L2 通过 + 24 小时内 L3 通过，见 tests/e2e/README.md）；跳过会醒目提示。
 #               门禁引导期（从未有过真实 L3 记录）只警告不阻断；之后自动强制。--lite 不检查。所有构建结束后都会断言发布 .app 不含 e2e 钩子（scripts/check-e2e-hooks-absent.sh）。
 #   --dry-run   只打印将执行的步骤，不构建、不签名、不写 dist/、不安装。
-#   许可文本：assets/licenses/ 整目录随包进 Contents/Resources/licenses/（轻量包与完整包都带；vits-vctk 与 MeloTTS
-#              的许可/署名是分发条件）。同样经 tauri build --config 的临时 JSON（bundle.resources）叠加；构建后核对三份
-#              许可文本存在且非空。
+#   许可文本：assets/licenses/ 先复制到 staging，并在 staging 生成 third-party-notices.html，再整目录随包进
+#              Contents/Resources/licenses/（轻量包与完整包都带）。同样经 tauri build --config 的临时 JSON
+#              （bundle.resources）叠加；构建后核对每份许可正文与 notices 存在且非空。
 # 产物：dist/TongChuanXiang.dmg 与 dist/TongChuanXiang.dmg.sha256（dist/ 已被 git 忽略）。
 #   唯一产物就是 dist/TongChuanXiang.dmg（+ .sha256），文件名不带版本/架构（2026-11-25 用户裁定：只出一个 DMG）。
 #   scripts/release.sh 只做门禁/校验/release-manifest.json/SBOM，不再生成第二个文件名（规范名已废除）。
@@ -40,8 +40,10 @@
 #     证书由 scripts/make-signing-cert.sh 一次性创建。
 #   - bundle id 永不改：构建前核对 tauri.conf.json 的 identifier 必须是 com.local.tongchuanxiang。
 #   - Info.plist 必含 NSMicrophoneUsageDescription、NSAudioCaptureUsageDescription、NSLocalNetworkUsageDescription（构建后用 plutil 复核）。
-#   - BlackHole 已装（/Library/Audio/Plug-Ins/HAL/BlackHole2ch.driver 存在）则跳过；未装且本地缓存了 pkg
-#     就随 dmg 附上（校验 sha256），本脚本绝不自动安装驱动（需管理员，由首启向导或你手动安装）。
+#   - BlackHole 官方 pkg 不随 dmg：上游编译产物 All rights reserved，不得再分发。本脚本只做三态检测/引导，
+#     绝不把 pkg 拷进产物，也不自动安装驱动（由首启向导引导到官方下载页）。
+#   - 许可：assets/licenses/ 先复制到 staging，并在 staging 生成 third-party-notices.html（gen-licenses.sh --notices），
+#     再整体作为 bundle.resources 打进 Contents/Resources/licenses/；产物内断言每份正文与 notices 非空、无 *.pkg。
 #   - 签名由内到外逐个，不用 --deep；校验用 codesign --verify --deep --strict。
 # 失败时按提示的“下一步”处理：缺证书 → make-signing-cert.sh --apply；缺 rust target → rustup target add（需联网）；
 #   缺前端依赖 → pnpm -C apps/desktop install。环境变量 SHERPA_ONNX_ARCHIVE_DIR 会原样传给 cargo（离线缓存）。
@@ -100,7 +102,6 @@ DIST="$ROOT/dist"
 STAGE="$DIST/stage"
 DMG="$DIST/TongChuanXiang.dmg"
 ENTITLEMENTS="$TAURI_DIR/Entitlements.plist"
-BH_DRIVER="/Library/Audio/Plug-Ins/HAL/BlackHole2ch.driver"
 MODELS_SRC="${PTT_MODELS_DIR:-$ROOT/.cache/models}"            # 完整包随包的模型目录（原样）
 MODELS_MANIFEST="${PTT_MODELS_MANIFEST:-$ROOT/spec/models-manifest.json}"
 MODELS_RES_DIR="models"                                        # 包内 Contents/Resources/models/
@@ -108,11 +109,12 @@ STAGE_ROOT="${PTT_BUNDLE_STAGING:-$ROOT/.cache/bundle-staging}" # 完整包暂�
 MODELS_STAGE="$STAGE_ROOT/$MODELS_RES_DIR"                     # 实际随包的目录（暂存结果）
 OVERRIDE_CACHE="${PTT_BUNDLE_OVERRIDE_CACHE:-$STAGE_ROOT/.override-cache}" # bundle_overrides 的本地校验缓存
 MODELS_FILES=0
-LICENSES_DIR="$ROOT/assets/licenses"                           # 随包许可文本/署名（仓库内）
+LICENSES_SRC="$ROOT/assets/licenses"                           # 仓库内许可正文源
+LICENSES_STAGE="$STAGE_ROOT/licenses"                          # 构建时复制并生成 notices 的 staging
+LICENSES_DIR="$LICENSES_STAGE"                                 # bundle.resources 实际指向
 LICENSES_RES_DIR="licenses"                                    # 包内 Contents/Resources/licenses/
-LICENSE_FILES="Apache-2.0.txt VCTK-CC-BY-4.0.txt MeloTTS-MIT.txt README.md"
-BH_PKG="${PTT_BLACKHOLE_PKG:-$MODELS_SRC/BlackHole2ch-0.7.1.pkg}"
-BH_SHA256="$(jq -r '.models[] | select(.id=="driver") | .sha256 // empty' "$MODELS_MANIFEST" 2>/dev/null || true)"   # 读清单 driver 项（B215，不再硬编码）
+LICENSE_FILES="Apache-2.0.txt Silero-MIT.txt FunASR-Model-License-1.1.txt VCTK-CC-BY-4.0.txt MeloTTS-MIT.txt README.md"
+NOTICES_FILE="third-party-notices.html"
 
 # 预检失败：真实执行时终止；空跑时只提示并继续，让计划能完整打印。
 PRE_FAIL=0
@@ -302,6 +304,24 @@ EOF
   say "暂存完成：$MODELS_FILES 个文件，$(du -sh "$MODELS_STAGE" | cut -f1)（${MODELS_STAGE}；保留供复查，下次覆盖）"
 }
 
+# 许可 staging：复制 assets/licenses/ 的正文，并在同一目录生成 notices（不联网、不手写正文）。
+stage_licenses_real() {
+  local f
+  safe_rm_rf "$LICENSES_STAGE" "$STAGE_ROOT" || die "拒绝清理许可 staging $LICENSES_STAGE"
+  mkdir -p "$LICENSES_STAGE" || die "无法创建许可 staging $LICENSES_STAGE"
+  for f in "$LICENSES_SRC"/*; do
+    [ -f "$f" ] || continue
+    case "$(basename "$f")" in .*) continue ;; esac
+    cp -p "$f" "$LICENSES_STAGE/$(basename "$f")" || die "复制许可正文 $(basename "$f") 到 staging 失败。"
+  done
+  bash "$ROOT/scripts/gen-licenses.sh" --notices --output "$LICENSES_STAGE/$NOTICES_FILE" \
+    || die "生成 third-party-notices.html 失败（见上方原因）。下一步：确认 cargo-about 已安装、bash scripts/gen-licenses.sh --selftest 通过。"
+  [ -s "$LICENSES_STAGE/$NOTICES_FILE" ] || die "生成的 third-party-notices.html 为空。"
+  grep -q '第三方许可与署名' "$LICENSES_STAGE/$NOTICES_FILE" \
+    || die "third-party-notices.html 缺少标题「第三方许可与署名」，生成内容不完整。"
+  say "许可 staging：$(find "$LICENSES_STAGE" -type f | wc -l | tr -d ' ') 个文件（含 ${NOTICES_FILE}，${LICENSES_STAGE}）"
+}
+
 say "== 本机构建（目标 ${TRIPLE}）$( [ "$DRY_RUN" = "1" ] && printf '：空跑，不做任何改动' ) =="
 if [ "$PACK" = "full" ]; then say "包类型：完整包（--full，模型随包）"; else say "包类型：轻量包（--lite，不含模型）"; fi
 
@@ -325,10 +345,11 @@ CONF_ID="$(jq -r '.identifier // empty' "$TAURI_DIR/tauri.conf.json" 2>/dev/null
 [ -f "$TAURI_DIR/Info.plist" ] || pre_fail "缺少 $TAURI_DIR/Info.plist。"
 [ -f "$ENTITLEMENTS" ] || pre_fail "缺少 ${ENTITLEMENTS}。"
 
-# 随包许可文本（N-1126：vits-vctk 的 Apache-2.0 + VCTK CC BY 4.0 署名、MeloTTS 的 MIT 是分发条件）
+# 随包许可文本（分发条件：模型/语料正文 + 生成 notices 的源数据）
 for f in $LICENSE_FILES; do
-  [ -s "$LICENSES_DIR/$f" ] || pre_fail "缺少随包许可文本 assets/licenses/${f}（或为空）。下一步：从仓库恢复该文件，或核对 THIRD_PARTY_LICENSES.md 的来源链接。"
+  [ -s "$LICENSES_SRC/$f" ] || pre_fail "缺少随包许可文本 assets/licenses/${f}（或为空）。下一步：从仓库恢复该文件，或核对 THIRD_PARTY_LICENSES.md 的来源链接。"
 done
+cargo about --version >/dev/null 2>&1 || pre_fail "缺少 cargo-about，无法生成 third-party-notices.html。下一步：cargo install cargo-about（版本与 CI 一致），或先运行 bash scripts/bootstrap.sh --with-dev-tools。"
 
 # rust target（不自动 rustup target add：需联网，由你决定）
 if command -v rustup >/dev/null 2>&1; then
@@ -465,21 +486,7 @@ if [ -z "$SIGN_ID" ]; then
   [ "$ADHOC" = "1" ] && { SIGN_ID="-"; warn "使用 ad-hoc 签名：每次构建 cdhash 都变，麦克风/系统音频授权需要重新给（向导会提示）。"; }
 fi
 
-# BlackHole：已装则跳过
-BH_ATTACH=0
-if [ -d "$BH_DRIVER" ]; then
-  say "BlackHole 2ch 已安装，跳过。"
-elif [ -f "$BH_PKG" ]; then
-  got="$(shasum -a 256 "$BH_PKG" | awk '{print $1}')"
-  if [ "$got" = "$BH_SHA256" ]; then
-    BH_ATTACH=1
-    say "BlackHole 2ch 未安装；缓存 pkg 校验通过，将随 dmg 附上（本脚本不安装驱动，请在首启向导里安装，或手动双击 pkg）。"
-  else
-    warn "缓存的 BlackHole pkg sha256 不符（${got}），不附带。"
-  fi
-else
-  say "BlackHole 2ch 未安装，且本地无缓存 pkg（${BH_PKG}）。首启向导会引导安装；需要随包时先联网获取该 pkg（官方直链见 spec/models-manifest.json 的 driver 项）。"
-fi
+# BlackHole 官方 pkg 不随 dmg（上游 All rights reserved，不得再分发）；构建产物断言无 *.pkg。
 
 # 这些步骤的实际命令
 # 产物目录：读 CARGO_TARGET_DIR（B137）；相对路径按仓库根解析
@@ -522,13 +529,14 @@ EOF
     say "  合计：$tot_n 个文件，约 $(human_mb "$tot_b")（估算，实际以暂存结果为准；暂存目录 ${MODELS_STAGE}）"
     say ""
   fi
-  say "-- 将随包的许可文本（轻量包与完整包都带）：$LICENSES_DIR → 包内 Contents/Resources/$LICENSES_RES_DIR/"
+  say "-- 将随包的许可文本（轻量包与完整包都带）：$LICENSES_SRC → staging $LICENSES_STAGE → 包内 Contents/Resources/$LICENSES_RES_DIR/"
   for f in $LICENSE_FILES; do say "  $f"; done
+  say "  ${NOTICES_FILE}（构建时由 scripts/gen-licenses.sh --notices 生成）"
   say ""
   say "-- 将执行的步骤（空跑，不执行）："
   say "  1) cd $ROOT && $BUILD_CMD   # 产物目录：$APP_GLOB/$APP_DISPLAY_NAME.app"
   say "     覆盖配置（真实构建时写入临时 JSON 并经 --config 传入）：$OVERLAY_JSON"
-  say "     构建后复核产物 Contents/Resources/${LICENSES_RES_DIR}/ 下四份许可文本存在且非空"
+  say "     构建后复核产物 Contents/Resources/${LICENSES_RES_DIR}/ 下每份许可文本与 ${NOTICES_FILE} 存在且非空"
   say "  2) plutil 复核 Info.plist：CFBundleIdentifier=${BUNDLE_ID}、NSMicrophoneUsageDescription、NSAudioCaptureUsageDescription、NSLocalNetworkUsageDescription、LSUIElement"
   say "  3) 由内到外逐个签名（不用 --deep）：Frameworks/Resources 内的 .dylib/.so/可执行文件 → Contents/MacOS 内可执行文件 → .app"
   say "     codesign --force --timestamp=none --entitlements $ENTITLEMENTS -s ${SIGN_ID:-<固定证书 SHA-1>} <路径>"
@@ -542,6 +550,7 @@ fi
 # ---- 2. 构建
 cd "$ROOT"
 if [ "$PACK" = "full" ]; then stage_models_real; fi
+stage_licenses_real
 make_tmp_file OVERLAY_FILE   # 临时覆盖配置：退出（含失败/Ctrl-C）时由 common.sh 自动清理
 printf '%s\n' "$OVERLAY_JSON" > "$OVERLAY_FILE"
 say "-- 构建系统翻译 helper（Apple Translation 独立可执行）"
@@ -587,12 +596,16 @@ if [ "$PACK" = "full" ]; then
   say "随包模型：$got_files 个文件，$(du -sh "$RES" | cut -f1)"
 fi
 
-# 随包许可文本：Contents/Resources/licenses/ 下每份都必须存在且非空（bundle.resources 覆盖未生效会在这里暴露）
+# 随包许可文本与 notices：Contents/Resources/licenses/ 下每份都必须存在且非空（bundle.resources 覆盖未生效会在这里暴露）
 LIC_RES="$APP/Contents/Resources/$LICENSES_RES_DIR"
-for f in $LICENSE_FILES; do
-  [ -s "$LIC_RES/$f" ] || die "产物缺少随包许可文本 Contents/Resources/${LICENSES_RES_DIR}/${f}：检查 bundle.resources 覆盖配置是否生效。"
+for f in $LICENSE_FILES "$NOTICES_FILE"; do
+  [ -s "$LIC_RES/$f" ] || die "产物缺少随包许可文件 Contents/Resources/${LICENSES_RES_DIR}/${f}：检查 bundle.resources 覆盖配置与 notices 生成步骤。"
 done
-say "随包许可文本：$(find "$LIC_RES" -type f | wc -l | tr -d ' ') 个文件（Contents/Resources/${LICENSES_RES_DIR}/）"
+say "随包许可文本：$(find "$LIC_RES" -type f | wc -l | tr -d ' ') 个文件（Contents/Resources/${LICENSES_RES_DIR}/，含 ${NOTICES_FILE}）"
+# 验收 15：产物不得夹带 BlackHole 官方 pkg 或其它第三方安装包。
+if [ -n "$(find "$APP" -iname '*.pkg' -print -quit)" ]; then
+  die "产物内出现第三方安装包（*.pkg）；BlackHole 官方 pkg 不得再分发，检查 build-dmg staging 与 bundle.resources。"
+fi
 
 # 发布产物不得含 e2e 测试钩子（N-971；--features e2e-hooks 只用于 scripts/e2e-setup.sh 的测试构建）
 bash "$ROOT/scripts/check-e2e-hooks-absent.sh" "$APP" || die "发布产物含 e2e 钩子，拒绝继续。"
@@ -640,7 +653,9 @@ TMP_DMG="$DIST/.TongChuanXiang.tmp.$$.dmg"
 register_cleanup "$TMP_DMG" "$DIST"
 ditto "$APP" "$STAGE/$APP_DISPLAY_NAME.app"
 ln -s /Applications "$STAGE/Applications"
-if [ "$BH_ATTACH" = "1" ]; then cp "$BH_PKG" "$STAGE/BlackHole2ch-0.7.1.pkg"; fi
+if [ -n "$(find "$STAGE" -iname '*.pkg' -print -quit)" ]; then
+  die "DMG staging 出现第三方安装包（*.pkg）；BlackHole 官方 pkg 不得再分发。"
+fi
 hdiutil create -volname "$APP_DISPLAY_NAME" -srcfolder "$STAGE" -ov -format UDZO "$TMP_DMG" >/dev/null \
   || die "hdiutil 打 dmg 失败（磁盘空间不足？）。上一次的 $DMG 未被改动。"
 [ -s "$TMP_DMG" ] || die "生成的 dmg 为空。上一次的 $DMG 未被改动。"

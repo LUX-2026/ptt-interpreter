@@ -31,6 +31,7 @@ FAILED=""
   echo "==> shell 变量编码"; bash scripts/check-shell-var-encoding.sh
   echo "==> 设计一致性闸（v3 令牌存在 / 旧 v2 归零 / 组件裸 hex 归零 / HUD 皮肤拆分 / 字号基线）"; python3 scripts/check-tokens.py
   echo "==> 文档清单（唯一清单 / 预算 / 过程产物门禁）"; python3 scripts/check-docs-manifest.py
+  echo "==> 清单与第三方许可文档一致"; bash scripts/gen-licenses.sh --check-docs
 ) > "$TMP/static.log" 2>&1 &
 SIDE_PID=$!
 

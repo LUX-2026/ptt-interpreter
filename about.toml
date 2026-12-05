@@ -1,3 +1,9 @@
 # cargo-about 的许可白名单：与 deny.toml 的 licenses.allow 保持一致（bl-01/bl-02，2026-11-30）。
 # 缺一项 cargo-about 就会对对应包报 “failed to satisfy license requirements”，无法生成清单。
 accepted = ["MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0", "Unicode-3.0", "Zlib", "CC0-1.0", "bzip2-1.0.6", "CDLA-Permissive-2.0"]
+# 本 workspace 自有 crate 不是第三方，忽略其 PolyForm 许可；dev 依赖不随二进制分发，计入 notices 会误导。
+ignore-dev-dependencies = true
+no-clearly-defined = true
+
+[private]
+ignore = true

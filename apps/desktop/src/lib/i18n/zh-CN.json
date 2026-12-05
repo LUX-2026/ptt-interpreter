@@ -161,6 +161,7 @@
   "settings.sub.about.version_with_sha": "版本 {version} ({sha})",
   "settings.sub.about.privacy_audio": "会议里的声音只在这台电脑上处理，不上传。",
   "settings.sub.about.privacy_text": "翻译和生成总结时，只有文字会发给你选的翻译服务。",
+  "settings.sub.about.licenses": "第三方许可",
   "settings.v3.entry.aria": "进入{name}",
   "settings.v3.row.virtual_mic": "同传箱麦克风",
   "settings.v3.virtual_mic.missing": "还没装好",
