@@ -15,9 +15,8 @@
 #   同名多于一份判黄并提示清理。
 # 等级：绿=就绪；黄=本机资源已备但需用户操作/评审/批准（不是缺文件）；红=缺失或校验不符（我/agent 能补的就是红，补完变绿）。
 #   黄的 key：needs_review（许可/音质未评审；2026-11-06 用户裁定后当前三项 TTS 模型已改 verified，正常出包不出现）、user_review_text（默认音色机器转写待核对）、user_net_approval、user_signing、adhoc_signing。
-#   可选模型（清单 delivery=optional，如 Kokoro/tts_fixed、asr_stream、driver[BlackHole pkg]）缺失/未校验记黄 key=optional_download，
-#   但**不阻断出包**：完整包不随 optional（build-dmg.sh 只取 required），应用内按需下载。只有红项改变“可以打包”的结论。
-#   清单缺省 delivery 按 optional（与 Rust 侧 Delivery 缺省语义、build-dmg.sh 的 `delivery // "optional"` 一致）。
+#   可选模型（不在 `profiles.recommended` 内，如 Kokoro/tts_fixed、driver[BlackHole pkg]）缺失/未校验记黄 key=optional_download，
+#   但**不阻断出包**：推荐包只随 `profiles.recommended` 的 7 项，其余由应用内按需下载/向导处理。只有红项改变“可以打包”的结论。
 # 环境变量（仅供测试，与 build-dmg.sh 同名）：PTT_MODELS_DIR、PTT_MODELS_MANIFEST、PTT_BLACKHOLE_PKG、SHERPA_ONNX_ARCHIVE_DIR、PTT_SIGN_SHA1、PTT_SHA_CACHE。
 # sha256 快取（N-1045）：模型主权重动辄数 GB（全量约 17 秒）；按“路径 + size + mtime”命中时跳过哈希，任一变化即复算。
 #   缓存文件默认 .cache/packaging-readiness-sha.tsv；--no-cache 或 PTT_SHA_CACHE=/dev/null 可强制全量复算（校验入口保留）。
@@ -26,6 +25,8 @@ set -euo pipefail
 # signing-common 里已 source lib/common.sh（say/warn/临时文件等），并给出 CERT_NAME/SHA1_FILE/cert_sha1_in_keychain
 # shellcheck source=lib/signing-common.sh
 . "$(dirname "$0")/lib/signing-common.sh"
+# shellcheck source=lib/model-plan.sh
+. "$(dirname "$0")/lib/model-plan.sh"
 enter_root
 
 JSON=0; ARCH="universal"; ADHOC=0; FIX=1; CACHE=1
@@ -48,6 +49,8 @@ need_cmd shasum
 
 MODELS_DIR="${PTT_MODELS_DIR:-$PWD/.cache/models}"
 MANIFEST="${PTT_MODELS_MANIFEST:-$PWD/spec/models-manifest.json}"
+MODEL_PLAN_MANIFEST="$MANIFEST"
+MEMBERS="$(model_plan_members recommended)" || need_user "清单 ${MANIFEST} 的 recommended 计划解析失败"
 REAL_MANIFEST="$PWD/spec/models-manifest.json"     # .libs 段只在真实清单里
 SHERPA_DIR="${SHERPA_ONNX_ARCHIVE_DIR:-$PWD/.cache/sherpa-libs}"
 BH_PKG_OVERRIDE="${PTT_BLACKHOLE_PKG:-}"
@@ -105,10 +108,12 @@ flush_sha_cache() {
 }
 
 # ------------------------------------------------------------------ 1. 模型（清单 models[]）
-mrows="$(jq -r '.models[] | [.id, (.status // "-"), ((.name // "-") | split(" ")[0]), (.delivery // "optional"), ((.size_bytes // "-") | tostring), (.sha256 // "-"), (.requires_arch // "-"), ((.urls | [.modelscope, .official, .github, .huggingface] | map(select(. != null)) | .[0]) // "-"), ((.marker_files // []) | if length == 0 then "-" else join(",") end), (([(.sha256_note // "") | scan("speech_tokenizer/model.safetensors=([0-9a-f]{64})") | .[0]] | .[0]) // "-")] | @tsv' "$MANIFEST")" \
+mrows="$(jq -r '.models[] | [.id, (.status // "-"), ((.name // "-") | split(" ")[0]), ((.size_bytes // "-") | tostring), (.sha256 // "-"), (.requires_arch // "-"), ((.urls | [.modelscope, .official, .github, .huggingface] | map(select(. != null)) | .[0]) // "-"), ((.marker_files // []) | if length == 0 then "-" else join(",") end), (([(.sha256_note // "") | scan("speech_tokenizer/model.safetensors=([0-9a-f]{64})") | .[0]] | .[0]) // "-")] | @tsv' "$MANIFEST")" \
   || need_user "清单 $MANIFEST 解析失败。"
-while IFS="$(printf '\t')" read -r id status dname delivery size sha arch url markers sha2; do
+while IFS="$(printf '\t')" read -r id status dname size sha arch url markers sha2; do
   [ -n "$id" ] || continue
+  member=0
+  grep -qx "$id" <<< "$MEMBERS" && member=1
   detail=""; ok=1
   if [ "$arch" != "-" ] && [ "$arch" != "$NATIVE" ]; then
     add 模型 "$id" Y arch_mismatch "在 $arch 机器上核对" "仅 ${arch}，本机 ${NATIVE}，无法本地校验" "在 Apple 芯片机器上跑 bash scripts/verify-models.sh"
@@ -116,8 +121,8 @@ while IFS="$(printf '\t')" read -r id status dname delivery size sha arch url ma
   fi
   if [ "$id" = "driver" ] && [ -n "$BH_PKG_OVERRIDE" ]; then f="$BH_PKG_OVERRIDE"; else f="$MODELS_DIR/${url##*/}"; fi
   if [ "$url" = "-" ]; then
-    if [ "$delivery" = optional ]; then
-      add 模型 "$id" Y optional_download "应用内" "可选模型清单没有下载地址（不随完整包，不阻断出包）" "可选：补清单 urls 后应用内即可按需下载"
+    if [ "$member" -eq 0 ]; then
+      add 模型 "$id" Y optional_download "应用内" "可选模型清单没有下载地址（不随推荐包，不阻断出包）" "可选：补清单 urls 后应用内即可按需下载"
     else
       add 模型 "$id" R no_url 我 "清单没有任何下载地址" "补清单 urls 并 bash scripts/fetch-models.sh"
     fi
@@ -142,11 +147,11 @@ while IFS="$(printf '\t')" read -r id status dname delivery size sha arch url ma
     fi
     case "$f" in *.tar.bz2) dir_ready "$MODELS_DIR/$dname" "$markers" || { ok=0; detail="${detail}；归档未解压到 $dname"; } ;; esac
   else
-    if [ "$delivery" = optional ]; then
+    if [ "$member" -eq 0 ]; then
       if [ "$id" = driver ]; then
         add 模型 "$id" Y optional_download "用户" "本机未装 BlackHole，且无缓存 pkg（首启向导引导安装，不阻断出包）" "可选：需要随包时联网获取官方 pkg 放到 ${MODELS_DIR}（见清单 driver 项）"
       else
-        add 模型 "$id" Y optional_download "应用内" "可选模型未装：${f}（应用内按需下载，不随完整包）" "可选：应用内设置页按需下载，或 bash scripts/fetch-models.sh $id 预装；不影响完整包"
+        add 模型 "$id" Y optional_download "应用内" "可选模型未装：${f}（应用内按需下载，不随推荐包）" "可选：应用内设置页按需下载，或 bash scripts/fetch-models.sh $id 预装；不影响推荐包"
       fi
     else
       add 模型 "$id" R missing 我 "本地缺失：$f" "bash scripts/fetch-models.sh"
@@ -154,10 +159,10 @@ while IFS="$(printf '\t')" read -r id status dname delivery size sha arch url ma
     continue
   fi
   if [ "$size" != "-" ] && [ "$lsize" != "$size" ]; then ok=0; detail="${detail}；size 本地 $lsize ≠ 清单 $size"; fi
-  if [ "$id" = "driver" ]; then ship="随 dmg 附带（未装 BlackHole 时）"; elif [ "$delivery" = "optional" ]; then ship="应用内按需下载（不随完整包）"; else ship="随包"; fi
+  if [ "$id" = "driver" ]; then ship="随 dmg 附带（未装 BlackHole 时）"; elif [ "$member" -eq 0 ]; then ship="应用内按需下载（不随推荐包）"; else ship="随包"; fi
   if [ "$ok" = 0 ]; then
-    if [ "$delivery" = optional ]; then
-      add 模型 "$id" Y optional_download "应用内" "可选模型本地校验不符（不随完整包，不阻断出包）：${detail#；}" "可选：应用内重新下载，或 bash scripts/fetch-models.sh $id"
+    if [ "$member" -eq 0 ]; then
+      add 模型 "$id" Y optional_download "应用内" "可选模型本地校验不符（不随推荐包，不阻断出包）：${detail#；}" "可选：应用内重新下载，或 bash scripts/fetch-models.sh $id"
     else
       add 模型 "$id" R mismatch 我 "${detail#；}" "bash scripts/fetch-models.sh（补缺/重下不符项）；若是清单数值有误，核对上游后改 spec/models-manifest.json"
     fi
@@ -167,7 +172,7 @@ while IFS="$(printf '\t')" read -r id status dname delivery size sha arch url ma
   case "$status" in
     verified) add 模型 "$id" G - - "$info" ;;
     needs_review) add 模型 "$id" Y needs_review 用户 "${info}（本地校验通过，待许可/音质评审，评审前不得对外分发）" "评审后改 spec/models-manifest.json 的 status 为 verified；个人自用构建加 build-dmg.sh --allow-needs-review" ;;
-    *) if [ "$delivery" = optional ]; then add 模型 "$id" Y optional_download "应用内" "${info}（可选模型 status 不是 verified，不随完整包）" "可选：应用内下载时按 status 处理；确认后把清单 status 改为 verified"
+    *) if [ "$member" -eq 0 ]; then add 模型 "$id" Y optional_download "应用内" "${info}（可选模型 status 不是 verified，不随推荐包）" "可选：应用内下载时按 status 处理；确认后把清单 status 改为 verified"
        else add 模型 "$id" R status_not_verified 我 "${info}（status 不是 verified）" "核对后把清单 status 改为 verified，或按 status 补取"; fi ;;
   esac
 done <<EOF

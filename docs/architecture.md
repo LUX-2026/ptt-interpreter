@@ -136,6 +136,7 @@ core → platform（只用 trait 与 PlatformServices）
 | 音频管线 | `spec/audio-pipeline.md` + 分册 | 代码与测试对照 |
 | 数据库 | `spec/db.sql`、`spec/migrations.md` | 迁移测试 |
 | 模型清单 | `spec/models-manifest.json` | `scripts/fetch-models.sh`、`scripts/verify-models.sh` |
+| 模型计划（recommended/minimal） | `spec/models-manifest.json` 的 `profiles` + `crates/models/src/plan.rs` | `plan.rs` 单测、`scripts/check-model-plan.sh`、`scripts/lib/model-plan.sh` |
 | 前端 IPC 类型 | `apps/desktop/src/lib/bindings.ts`（生成物） | `scripts/gen-bindings.sh --check` |
 | 视觉令牌 | `docs/design/令牌.md`、`docs/design/DESIGN.md` | `scripts/check-tokens.py` |
 
