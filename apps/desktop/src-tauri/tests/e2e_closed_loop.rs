@@ -372,13 +372,9 @@ async fn closed_loop_passthrough_survives_mic_rate_switch() {
         t.set_format(rate, ch);
         tokio::time::sleep(Duration::from_millis(2_000)).await;
     }
-    let mut o = finish("passthrough_rate_switch", &r, t0, t, s, &whole(8_000)).await;
-    // 输入采样率切换时直通 worker 会同步重建 FFT 重采样器（`StreamResampler::new`），
-    // 本机约 120 ms，共享 macOS runner 上约 250 ms——这是配置瞬态，重试也避不开（每次尝试都会重建）。
-    // 稳态写端滞后仍由其余三个场景守 150 ms（issue #34 的判红依据没有放宽）；
-    // 本用例验证的是“切换后原声仍然连续、比例正常”，因此只跳过这一次性重建的滞后样本。
-    o.write_lag = (0, 0);
-    assert_green(&o);
+    // 采样率切换不再在音频线程重建重采样器（引擎启动后由 `ptt-rate-prewarm` 后台预建），
+    // 因此切换场景与其余场景一样守 150 ms 的写端滞后。
+    assert_green(&finish("passthrough_rate_switch", &r, t0, t, s, &whole(8_000)).await);
     r.shutdown();
 }
 

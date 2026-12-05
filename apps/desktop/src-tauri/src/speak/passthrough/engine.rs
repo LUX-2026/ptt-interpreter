@@ -7,6 +7,7 @@
 //! （`PassController::passing()` 为真时才写；译音在 `Translating` 之后才产生），写入端 `VmicWriter` 自身对 `push_pcm24k` 串行加锁。
 //! 直通帧不经 EchoGate、不进识别缓冲、不入历史（§14.4）。
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -24,6 +25,37 @@ const QUEUE: usize = 64;
 const FADE_MS: u32 = 10;
 /// 写入失败（设备中途丢失）后的重试退避。
 const BACKOFF: Duration = Duration::from_secs(2);
+/// 需要预建的常见输入采样率（顺序 = 预建顺序：最常用的先建）。
+///
+/// `StreamResampler::new` 会同步构建 rubato 的 FFT 计划：本机约 120 ms，共享 macOS runner 上约 250 ms。
+/// 输入设备切采样率（蓝牙耳机、外置声卡）时若在音频线程现建，虚拟麦会断流这么久；启动后在后台预建即可
+/// 让切换直接命中（§14.6 的 40 ms 预算）。
+const PREWARM_RATES: &[u32] = &[
+    48_000, 44_100, 16_000, 8_000, 32_000, 24_000, 22_050, 96_000, 88_200,
+];
+
+/// 后台预建 `StreamResampler`，建好一个交一个；`None` = 预热线程起不来（回退到同步构建）。
+fn spawn_prewarm(out_rate: u32) -> Option<Receiver<(u32, StreamResampler)>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("ptt-rate-prewarm".into())
+        .spawn(move || {
+            for &rate in PREWARM_RATES {
+                match StreamResampler::new(rate, out_rate, 10) {
+                    Ok(rs) => {
+                        if tx.send((rate, rs)).is_err() {
+                            break; // 引擎已退出
+                        }
+                    }
+                    Err(e) => {
+                        tracing::debug!(target: "ptt::app", rate, out_rate, error = %e, "passthrough: prewarm resampler failed");
+                    }
+                }
+            }
+        })
+        .ok()?;
+    Some(rx)
+}
 
 enum Job {
     Frame {
@@ -43,6 +75,13 @@ pub(crate) struct Worker {
     ctrl: Arc<PassController>,
     sink: Arc<dyn VirtualMicSink>,
     rs: Option<StreamResampler>,
+    /// 后台预建好的重采样器（按输入采样率索引）；切换设备时直接取用。
+    ready: HashMap<u32, StreamResampler>,
+    /// 预建通道；预热线程退出后 `try_recv` 只返回 `Disconnected`。
+    prewarm: Option<Receiver<(u32, StreamResampler)>>,
+    /// 测试用：命中预建件的次数。
+    #[cfg(test)]
+    pub(crate) prewarmed_hits: u32,
     /// 淡变位置 0..=1：0 静音，1 全开；增益 `sin(p·π/2)`（等功率）。
     p: f32,
     wrote: bool,
@@ -61,11 +100,16 @@ impl Worker {
         ctrl: Arc<PassController>,
         sink: Arc<dyn VirtualMicSink>,
         live: Arc<AtomicBool>,
+        prewarm: Option<Receiver<(u32, StreamResampler)>>,
     ) -> Self {
         Self {
             ctrl,
             sink,
             rs: None,
+            ready: HashMap::new(),
+            prewarm,
+            #[cfg(test)]
+            prewarmed_hits: 0,
             p: 0.0,
             wrote: false,
             backoff_until: None,
@@ -122,6 +166,7 @@ impl Worker {
     }
 
     pub(crate) fn frame(&mut self, samples: &[f32], rate: u32, channels: u16) {
+        self.take_prewarmed();
         self.last_frame = Some(Instant::now());
         let target_on = self.ctrl.passing();
         if !target_on && self.p <= 0.0 {
@@ -140,20 +185,36 @@ impl Worker {
             .as_ref()
             .is_none_or(|r| r.in_rate() != rate || r.out_rate() != fmt.sample_rate)
         {
-            self.rs = match StreamResampler::new(rate, fmt.sample_rate, 10) {
-                Ok(r) => Some(r),
-                Err(_) => {
-                    // 此前静默丢帧（整句没声音）：同一输入采样率只记一次。
-                    if self.bad_rate != Some(rate) {
-                        self.bad_rate = Some(rate);
-                        tracing::warn!(target: "ptt::app", rate, "passthrough: cannot resample mic rate, frames dropped");
+            // 优先用后台预建好的（切换设备不再在音频线程构建 FFT 计划）；未命中才同步建。
+            let prewarmed = self
+                .ready
+                .remove(&rate)
+                .filter(|r| r.out_rate() == fmt.sample_rate);
+            self.rs = match prewarmed {
+                Some(mut r) => {
+                    r.reset();
+                    #[cfg(test)]
+                    {
+                        self.prewarmed_hits += 1;
                     }
-                    None
+                    tracing::info!(target: "ptt::app", rate, "passthrough: mic stream rate (prewarmed)");
+                    Some(r)
                 }
+                None => match StreamResampler::new(rate, fmt.sample_rate, 10) {
+                    Ok(r) => {
+                        tracing::info!(target: "ptt::app", rate, "passthrough: mic stream rate");
+                        Some(r)
+                    }
+                    Err(_) => {
+                        // 此前静默丢帧（整句没声音）：同一输入采样率只记一次。
+                        if self.bad_rate != Some(rate) {
+                            self.bad_rate = Some(rate);
+                            tracing::warn!(target: "ptt::app", rate, "passthrough: cannot resample mic rate, frames dropped");
+                        }
+                        None
+                    }
+                },
             };
-            if self.rs.is_some() {
-                tracing::info!(target: "ptt::app", rate, "passthrough: mic stream rate");
-            }
         }
         let Some(rs) = self.rs.as_mut() else { return };
         self.out.clear();
@@ -177,6 +238,16 @@ impl Worker {
         self.handle_write(r);
         if !target_on && self.p <= 0.0 {
             self.settle();
+        }
+    }
+
+    /// 收下后台已建好的重采样器（非阻塞；预热线程结束后为空）。
+    fn take_prewarmed(&mut self) {
+        let Some(pr) = self.prewarm.as_ref() else {
+            return;
+        };
+        while let Ok((rate, rs)) = pr.try_recv() {
+            self.ready.insert(rate, rs);
         }
     }
 
@@ -212,7 +283,9 @@ impl PassEngine {
     pub fn new(ctrl: Arc<PassController>, sink: Arc<dyn VirtualMicSink>) -> Arc<Self> {
         let (tx, rx) = sync_channel(QUEUE);
         let live = Arc::new(AtomicBool::new(false));
-        let w = Worker::new(Arc::clone(&ctrl), sink, Arc::clone(&live));
+        // 后台预建常见输入采样率的重采样器；切换设备时不用在音频线程等 FFT 计划。
+        let prewarm = spawn_prewarm(sink.format().sample_rate);
+        let w = Worker::new(Arc::clone(&ctrl), sink, Arc::clone(&live), prewarm);
         let thread = std::thread::Builder::new()
             .name("ptt-passthrough".into())
             .spawn(move || w.run(&rx))
