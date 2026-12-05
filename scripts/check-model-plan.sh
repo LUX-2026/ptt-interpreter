@@ -50,6 +50,16 @@ else
   fi
 fi
 
+# 清单过渡字段 delivery 已退役（票 14）：不得回归。
+if grep -qF '"delivery"' spec/models-manifest.json; then
+  echo "✗ spec/models-manifest.json 不应再含 delivery 字段"
+  fail=1
+fi
+if grep -nF 'delivery' "${SCRIPTS[@]}" "$LIB"; then
+  echo "✗ 打包脚本不得消费已退役的 delivery 字段"
+  fail=1
+fi
+
 if [ "$fail" -eq 0 ]; then
   echo "check-model-plan: OK"
 fi
