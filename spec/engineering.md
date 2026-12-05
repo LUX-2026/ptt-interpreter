@@ -91,7 +91,7 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 | e2e | `tests/e2e/` | Python 度量库 + Rust 装配 + 真实设备（L1/L2/L3），本地手动运行，CI 不跑。 |
 | 真机 | 发布前人工清单 | 真实声卡、权限、Intel、BlackHole 等无法自动化的项。 |
 
-`scripts/check-platform-isolation.sh` 检查平台隔离与依赖方向，已并入 `scripts/check.sh`。
+`scripts/check-platform-isolation.sh` 检查平台隔离与依赖方向，已并入 `scripts/check.sh`。`scripts/check.sh` 默认按本次改动涉及的路径选组：纯文档改动不跑 Rust 与前端，纯前端改动不跑 Rust；`--all` 强制全跑。
 
 ## 8. 文档与许可
 

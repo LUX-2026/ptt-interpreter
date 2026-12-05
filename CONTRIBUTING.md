@@ -119,7 +119,7 @@ bash scripts/check-config-truth.sh
 bash scripts/check-contract-drift.sh   # 契约与代码双向漂移
 ```
 
-`scripts/check.sh` 会并行执行：Rust 格式、clippy、IPC 绑定漂移、许可检查，以及平台隔离、配置真值、丢弃结果、shell 变量编码、设计令牌、前端 check/test/build。首次没有前端依赖时可加 `--require-frontend` 让缺失直接失败。
+`scripts/check.sh` 会并行执行：Rust 格式、clippy、IPC 绑定漂移、许可检查，以及平台隔离、配置真值、丢弃结果、shell 变量编码、设计令牌、前端 check/test/build。默认按本次改动涉及的路径选组（纯文档改动不跑 Rust 与前端，纯前端改动不跑 Rust）；`--all` 强制全跑，首次没有前端依赖时可加 `--require-frontend` 让缺失直接失败。
 
 ### 多 worktree（并行开发）
 
