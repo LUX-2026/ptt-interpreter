@@ -91,7 +91,7 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 | e2e | `tests/e2e/` | Python 度量库 + Rust 装配 + 真实设备（L1/L2/L3），本地手动运行，CI 不跑。 |
 | 真机 | 发布前人工清单 | 真实声卡、权限、Intel、BlackHole 等无法自动化的项。 |
 
-`scripts/check-platform-isolation.sh` 检查平台隔离与依赖方向，已并入 `scripts/check.sh`。`scripts/check.sh` 默认按本次改动涉及的路径选组：纯文档改动不跑 Rust 与前端，纯前端改动不跑 Rust；`--all` 强制全跑。
+`scripts/check-platform-isolation.sh` 检查平台隔离与依赖方向，已并入 `scripts/check.sh`。`scripts/check.sh` 默认按本次改动涉及的路径选组：纯文档改动不跑 Rust 与前端，纯前端改动不跑 Rust；`--all` 强制全跑。选组规则只有一份，即 `.github/ci-paths.yml`（本地与 CI 共用；读不到就全跑）。
 
 ## 8. 文档与许可
 
@@ -103,7 +103,7 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 
 ## 9. CI/CD
 
-- GitHub Actions 在 `ubuntu-latest` 与 `macos-26` 上运行：Rust 格式、clippy、Rust 测试（跳过依赖本机模型、合成音频或系统翻译 helper 的用例）、前端 check/test/build、契约检查、平台隔离、配置真值、许可与密钥扫描。PR 上 Rust 与前端 job 按改动路径跳过（规则在 `.github/ci-paths.yml`，任何不确定都跑）；push、手动触发与发布流程始终全跑。
+- GitHub Actions 在 `ubuntu-latest` 与 `macos-26` 上运行：Rust 格式、clippy、Rust 测试（跳过依赖本机模型、合成音频或系统翻译 helper 的用例）、前端 check/test/build、契约检查、平台隔离、配置真值、许可与密钥扫描。PR 上 Rust、Rust 测试与前端 job 按改动路径跳过（规则只有一份 `.github/ci-paths.yml`，本地 `scripts/check.sh` 也读它；任何不确定都跑）：纯文档、agent 规则（`.claude/`、`.cursor/`）与纯前端配置（`.npmrc`、`.nvmrc`、`pnpm-workspace.yaml`）跳过整个 Rust 组；只改脚本、workflow 或 spec Markdown 时保留 Rust lint（它会执行这些脚本、读这些 Markdown），跳过 Rust 测试与实时界测试；push、手动触发与发布流程始终全跑。
 - CI 不跑需要真实音频设备或真实 Key 的 e2e；Rust 测试会通过 `speech-assets` 缓存/拉取语音模型与合成夹具；发布包仍由本机脚本构建。
 - 发布流程见 `spec/packaging.md` 与 `CONTRIBUTING.md`；`scripts/release.sh` 需要同提交的 e2e L1/L2 报告。
 
