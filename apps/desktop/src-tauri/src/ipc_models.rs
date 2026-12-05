@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use ptt_core::privacy::{self, CONFIRM_WORD};
 use ptt_models::manifest::{is_hf_directory, url_filename, Delivery, Manifest, ModelEntry};
-use ptt_models::plan::{build_plan as build_model_plan, member_ids, PlanName, PlanSelection};
+use ptt_models::plan::{build_plan as build_model_plan, member_ids};
 use ptt_models::roots::{ModelRoots, Pack};
 use ptt_models::verify::sha256_file;
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,7 @@ use specta::Type;
 use tauri::{AppHandle, Manager, State};
 
 use crate::composition::models_svc::{human_bytes, FailKind, JobSnap, ModelSupply, Notify, Source};
+use crate::composition::plan_svc::{self, EffectivePlan, PlanKind};
 use crate::composition::privacy_svc::{AUDIO_DIR, SESSION_DB_FILE};
 use crate::ipc::{AppErrorDto, AppState, Res};
 
@@ -114,6 +115,8 @@ pub struct ModelRowDto {
     pub status: ModelStatusDto,
     /// 用途归因：识别 / 合成 / 标点 / 说话人；设备状态行缺项时据此显示白话组件名。
     pub role: ModelRoleDto,
+    /// 是否为旁听核心（vad/asr）。核心没有删除入口，后端也拒绝删除。
+    pub core: bool,
     /// 一句话：干什么用的、缺了影响什么（以“必需：/可选：”开头）。
     pub note: String,
     pub delivery: DeliveryDto,
@@ -125,6 +128,64 @@ pub struct ModelRowDto {
     pub reason: Option<String>,
 }
 
+/// 组合里的一个槽（`models_set_plan` 的输入与 `PlanDto` 的输出）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PlanSlotDto {
+    /// `vad|asr|asr_stream|punct|speaker|tts_zh|tts_en`
+    pub slot: String,
+    pub model: String,
+}
+
+/// `models_set_plan` 的返回：落盘后的有效组合。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PlanDto {
+    /// `recommended|minimal|custom`
+    pub plan: String,
+    /// 规范槽顺序；`plan` 不是 custom 时也给出该预置计划的槽。
+    pub slots: Vec<PlanSlotDto>,
+}
+
+fn plan_dto(e: &EffectivePlan) -> PlanDto {
+    PlanDto {
+        plan: e.kind.as_str().to_string(),
+        slots: e
+            .slots
+            .iter()
+            .map(|(slot, model)| PlanSlotDto {
+                slot: slot.as_str().to_string(),
+                model: model.clone(),
+            })
+            .collect(),
+    }
+}
+
+impl From<plan_svc::PlanError> for AppErrorDto {
+    fn from(e: plan_svc::PlanError) -> Self {
+        match e {
+            plan_svc::PlanError::ReadOnly => AppErrorDto {
+                code: ptt_core::ErrorCode::Internal.as_str().to_string(),
+                user_message: "设置文件是只读的（可能来自更新版本），这次改动没有保存。"
+                    .to_string(),
+                buttons: Vec::new(),
+                retryable: false,
+                detail: Some("config_read_only".to_string()),
+            },
+            plan_svc::PlanError::NotApplicable => AppErrorDto::rejected(
+                "plan_not_applicable",
+                "这个安装包的模型随应用提供，不能更改组合。",
+            ),
+            plan_svc::PlanError::Invalid => AppErrorDto::rejected(
+                "plan_invalid",
+                "这个组合不完整或包含不可用的模型，请重新选择。",
+            ),
+            plan_svc::PlanError::CoreRequired => AppErrorDto::rejected(
+                "models_required",
+                "语音检测和主力识别是必需的模型，删掉后旁听会不能用，所以不能删除。",
+            ),
+            plan_svc::PlanError::Config(err) => err.into(),
+        }
+    }
+}
 /// 白话名与用途；未登记的模型回落到清单名。
 fn label(id: &str) -> Option<(&'static str, &'static str)> {
     Some(match id {
@@ -415,6 +476,7 @@ pub(crate) fn model_rows_for_roots(
                 size_bytes,
                 status,
                 role: ModelRoleDto::of_id(&e.id),
+                core: e.core,
                 note,
                 delivery: match e.delivery {
                     Delivery::Required => DeliveryDto::Required,
@@ -479,14 +541,28 @@ pub(crate) fn decorate(
             .is_ok_and(|e| tier.is_none_or(|t| e.tiers.iter().any(|x| x == t)))
     });
     for r in &mut rows {
-        if let Ok(e) = m.get(&r.id) {
-            r.source = match supply.source_of(e, r.status) {
-                Source::Installed => ModelSourceDto::Installed,
-                Source::Bundled => ModelSourceDto::Bundled,
-                Source::Download => ModelSourceDto::Download,
-            };
-        }
-        r.job = jobs.get(&r.id).map(job_dto);
+        let Ok(e) = m.get(&r.id) else { continue };
+        r.source = match supply.source_of(e, r.status) {
+            Source::Installed => ModelSourceDto::Installed,
+            Source::Bundled => ModelSourceDto::Bundled,
+            Source::Download => ModelSourceDto::Download,
+        };
+        // 重启后没有 job：有 `.part` 就是暂停态，行上显示已下载字节（spec §6.9）。
+        r.job = jobs.get(&r.id).map(job_dto).or_else(|| {
+            if r.status == ModelStatusDto::Ready {
+                return None;
+            }
+            let done = supply.partial_bytes(&r.id);
+            (done > 0).then(|| ModelJobDto {
+                state: "cancelled".to_string(),
+                #[allow(clippy::cast_precision_loss)]
+                done_bytes: done as f64,
+                #[allow(clippy::cast_precision_loss)]
+                total_bytes: e.size_bytes.unwrap_or(0) as f64,
+                mirror: None,
+                failure: None,
+            })
+        });
     }
     rows
 }
@@ -500,14 +576,20 @@ fn current_tier(state: &AppState) -> Option<String> {
 }
 
 /// 旁听必需的模型是否都在（供自检）。读不到清单或计划无效时不下结论（`None`）。
-pub(crate) fn required_models_ok(roots: &ModelRoots) -> Option<bool> {
-    Some(current_plan(roots)?.core_ready)
+pub(crate) fn required_models_ok(
+    config: &ptt_core::Config,
+    roots: &ModelRoots,
+) -> Option<bool> {
+    Some(current_plan(config, roots)?.core_ready)
 }
 
-/// 推荐计划里缺了哪些用途（去重、按槽顺序）。
+/// 当前计划里缺了哪些用途（去重、按槽顺序）。
 /// 与 [`required_models_ok`] 刻意分开：后者是「旁听起不起得来」（vad/asr），这里是设备状态「模型」行要显示的缺项归因。
-pub(crate) fn required_model_roles_missing(roots: &ModelRoots) -> Option<Vec<ModelRoleDto>> {
-    let plan = current_plan(roots)?;
+pub(crate) fn required_model_roles_missing(
+    config: &ptt_core::Config,
+    roots: &ModelRoots,
+) -> Option<Vec<ModelRoleDto>> {
+    let plan = current_plan(config, roots)?;
     let mut roles = Vec::new();
     for row in plan.rows.iter().filter(|r| r.supported && !r.ready) {
         let role = ModelRoleDto::of_id(&row.model_id);
@@ -518,10 +600,10 @@ pub(crate) fn required_model_roles_missing(roots: &ModelRoots) -> Option<Vec<Mod
     Some(roles)
 }
 
-/// 当前计划（推荐）在本机的解析结果：成员来自 `profiles.recommended`，就绪按成员各自的读取根探测。
-fn current_plan(roots: &ModelRoots) -> Option<ptt_models::Plan> {
+/// 当前持久化计划在本机的解析结果（含启动修复规则）；就绪按成员各自的读取根探测。
+fn current_plan(config: &ptt_core::Config, roots: &ModelRoots) -> Option<ptt_models::Plan> {
     let m = Manifest::parse(MANIFEST_JSON).ok()?;
-    let selection = PlanSelection::Profile(PlanName::Recommended);
+    let selection = plan_svc::effective(config, &m, roots.pack).selection();
     let ready: std::collections::BTreeSet<String> = member_ids(&m, &selection)
         .ok()?
         .into_iter()
@@ -718,7 +800,10 @@ pub(crate) async fn repair_required_models(
         return RepairOutcome::Failed;
     }
     let supply = Arc::clone(&state.services().models);
-    let wanted = supply.required_ids(current_tier(state).as_deref());
+    let cfg = state.services().config.get();
+    let selection =
+        plan_svc::effective(&cfg, supply.manifest(), state.services().model_roots.pack).selection();
+    let wanted = supply.plan_ids(&selection, current_tier(state).as_deref());
     let Ok(rows) = rows_blocking(state, false, None).await else {
         return RepairOutcome::Failed;
     };
@@ -760,7 +845,11 @@ pub async fn models_download(
 ) -> Res<Vec<ModelRowDto>> {
     let supply = Arc::clone(&state.services().models);
     let wanted = if ids.is_empty() {
-        supply.required_ids(current_tier(&state).as_deref())
+        let cfg = state.services().config.get();
+        let selection =
+            plan_svc::effective(&cfg, supply.manifest(), state.services().model_roots.pack)
+                .selection();
+        supply.plan_ids(&selection, current_tier(&state).as_deref())
     } else {
         for id in &ids {
             ensure_known(supply.manifest(), supply.arch(), id)?;
@@ -778,16 +867,16 @@ pub async fn models_cancel(state: State<'_, AppState>) -> Res<()> {
     Ok(())
 }
 
-/// 删除可选模型前的守卫（纯函数）：必需模型不能删；会议进行中不删（克隆/朗读可能正在用）；正在下载/复制的先取消。
+/// 删除模型前的守卫（纯函数）：核心模型不能删；会议进行中不删；正在下载/复制的先取消。
 pub(crate) fn guard_delete(
-    delivery: Delivery,
+    core: bool,
     session_running: bool,
     busy: bool,
 ) -> Result<(), AppErrorDto> {
-    if delivery == Delivery::Required {
+    if core {
         return Err(AppErrorDto::rejected(
             "models_required",
-            "这是必需的模型，删掉后旁听或朗读会不能用，所以不能删除。",
+            "语音检测和主力识别是必需的模型，删掉后旁听会不能用，所以不能删除。",
         ));
     }
     if session_running {
@@ -805,7 +894,8 @@ pub(crate) fn guard_delete(
     Ok(())
 }
 
-/// 删除一个可选模型。必需模型/会议中/下载中 → `rejected:*`。返回最新列表。
+/// 删除一个模型。核心模型/会议中/下载中 → `rejected:*`；只读配置 → `config_read_only`（在任何文件操作前）。
+/// 组合内成员先写新计划再删文件，删失败回写旧计划（spec §6.6）。
 #[tauri::command]
 #[specta::specta]
 pub async fn models_delete(
@@ -813,17 +903,40 @@ pub async fn models_delete(
     state: State<'_, AppState>,
     model: String,
 ) -> Res<Vec<ModelRowDto>> {
-    let supply = Arc::clone(&state.services().models);
+    let services = state.services();
+    let supply = Arc::clone(&services.models);
     ensure_known(supply.manifest(), supply.arch(), &model)?;
+
+    // 只读守卫必须最先：此时还没有暂停会话、也没有碰任何模型文件。
+    plan_svc::ensure_writable(&services.config)?;
     let ids = ModelSupply::expand_ids(std::slice::from_ref(&model));
     let running = state.cleanup_busy(); // D57：记录开∨翻译开才拒；仅字幕收听时自动暂停
+    let pack = services.model_roots.pack;
+    let cfg = services.config.get();
     for id in &ids {
-        let delivery = supply
-            .manifest()
-            .get(id)
-            .map_or(Delivery::Required, |e| e.delivery);
-        guard_delete(delivery, running, supply.is_busy(id))?;
+        let core = plan_svc::is_core_member(&cfg, supply.manifest(), pack, id);
+        guard_delete(core, running, supply.is_busy(id))?;
     }
+    let bundled = supply.bundled_available(&model);
+    let user_copy = supply.user_copy_exists(&model);
+    // 只有随包副本、没有用户副本也没有 `.part`：没有可删的文件，按“随包无删除入口”拒绝。
+    if bundled && !user_copy && supply.partial_bytes(&model) == 0 {
+        return Err(AppErrorDto::rejected(
+            "models_bundled",
+            "这个模型随应用提供，不能删除；如果要腾空间，请删除下载副本。",
+        ));
+    }
+    // 只删 `.part` 不是把模型移出计划：没有用户副本时不动组合，只释放暂存字节。
+    let prepared = if user_copy {
+        let p =
+            plan_svc::prepare_delete(&services.config, supply.manifest(), pack, &model, bundled)?;
+        // 先写新计划，再删文件；删文件失败再回写旧计划。
+        p.commit(&services.config)?;
+        Some(p)
+    } else {
+        None
+    };
+
     let _pause = state.cleanup_pause(&app);
     let s2 = Arc::clone(&supply);
     let r = tauri::async_runtime::spawn_blocking(move || {
@@ -833,12 +946,44 @@ pub async fn models_delete(
     .map_err(|_| ptt_core::AppError::internal("models_delete_join"))?;
     if let Err(e) = r {
         tracing::warn!(target: "ptt::app", code = e.code(), "models_delete failed");
+        if let Some(p) = &prepared {
+            if let Err(re) = p.rollback(&services.config) {
+                tracing::error!(target: "ptt::app", error = %re, "models_delete rollback failed");
+            }
+        }
         return Err(AppErrorDto::rejected(
             "delete_failed",
             "没能删除模型文件，请退出应用后到应用数据目录里手动删除。",
         ));
     }
     rows_blocking(&state, false, None).await
+}
+
+/// 应用组合（最小包）：`plan` 为 `recommended|minimal|custom`，`slots` 仅 custom 使用。
+/// 推荐包返回 `rejected:plan_not_applicable`；只读配置返回 `config_read_only`；非法组合返回 `rejected:plan_invalid`。
+#[tauri::command]
+#[specta::specta]
+pub async fn models_set_plan(
+    state: State<'_, AppState>,
+    plan: String,
+    slots: Option<Vec<PlanSlotDto>>,
+) -> Res<PlanDto> {
+    let kind = PlanKind::from_key(&plan)
+        .ok_or_else(|| AppErrorDto::rejected("plan_invalid", "没有这个组合。"))?;
+    let services = state.services();
+    let slots = slots.map(|list| {
+        list.into_iter()
+            .map(|s| (s.slot, s.model))
+            .collect::<Vec<_>>()
+    });
+    let e = plan_svc::set_plan(
+        &services.config,
+        services.models.manifest(),
+        services.model_roots.pack,
+        kind,
+        slots,
+    )?;
+    Ok(plan_dto(&e))
 }
 
 /// 修复一个模型：先校验；已就绪原样返回；缺失/损坏则重新备齐（随包复制或下载），进度走 `download_progress`。
@@ -1218,7 +1363,7 @@ mod tests {
             r#"{{
           "schema_version": 1, "install_dir": "x",
           "models": [
-            {{"id":"vad","name":"silero_vad.onnx","tiers":["A"],"size_bytes":3,"sha256":"{SHA_ABC}",
+            {{"id":"vad","name":"silero_vad.onnx","tiers":["A"],"size_bytes":3,"sha256":"{SHA_ABC}","core":true,
               "urls":{{"github":"https://h/x/silero_vad.onnx"}}}},
             {{"id":"asr","name":"sherpa-onnx-sense-voice-x","tiers":["A"],"size_bytes":9,
               "urls":{{"github":"https://h/x/sherpa-onnx-sense-voice-x.tar.bz2"}}}},
@@ -1341,6 +1486,41 @@ mod tests {
     }
 
     #[test]
+    fn decorate_shows_paused_partial_bytes_after_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let s = supply_for(manifest(), d.path());
+        std::fs::create_dir_all(d.path().join(".partial")).unwrap();
+        std::fs::write(d.path().join(".partial/vad.part"), b"12345").unwrap();
+        // 目录型模型的暂存：已校验的 stage 文件 + 下到一半的 dirpart 文件都算已下载。
+        std::fs::create_dir_all(d.path().join(".partial/tts_extra.stage")).unwrap();
+        std::fs::write(d.path().join(".partial/tts_extra.stage/w.bin"), b"1234567").unwrap();
+        std::fs::create_dir_all(d.path().join(".partial/tts_extra.dirpart")).unwrap();
+        std::fs::write(
+            d.path().join(".partial/tts_extra.dirpart/file%2Fname.part"),
+            b"123",
+        )
+        .unwrap();
+        let rows = model_rows(d.path(), s.manifest(), "aarch64", false, None);
+        let out = decorate(&s, rows, None);
+        let vad = out.iter().find(|r| r.id == "vad").unwrap();
+        let job = vad.job.as_ref().expect("有 .part 应显示暂停态");
+        assert_eq!(job.state, "cancelled");
+        assert_eq!(job.done_bytes, 5.0);
+        assert_eq!(job.total_bytes, vad.size_bytes.unwrap_or(0.0));
+        assert!(job.failure.is_none());
+        let dir = out.iter().find(|r| r.id == "tts_extra").unwrap();
+        let dir_job = dir.job.as_ref().expect("目录暂存也应显示暂停态");
+        assert_eq!(dir_job.done_bytes, 10.0);
+        assert!(vad.core, "vad 是核心模型");
+        assert!(
+            out.iter()
+                .find(|r| r.id == "tts_extra")
+                .is_some_and(|r| !r.core),
+            "普通模型不是核心"
+        );
+    }
+
+    #[test]
     fn job_dto_maps_phase_progress_mirror_and_failure() {
         use crate::composition::models_svc::{Failure, Phase};
         let j = JobSnap {
@@ -1411,7 +1591,11 @@ mod tests {
     fn required_roles_missing_dedupes_asr_and_keeps_manifest_order() {
         let d = tempfile::tempdir().unwrap();
         assert_eq!(
-            required_model_roles_missing(&ModelRoots::new(d.path())).unwrap(),
+            required_model_roles_missing(
+                &ptt_core::Config::default(),
+                &ModelRoots::new(d.path()),
+            )
+            .unwrap(),
             vec![
                 ModelRoleDto::Asr,
                 ModelRoleDto::Punct,
@@ -1426,18 +1610,18 @@ mod tests {
     fn delete_guard_protects_required_running_and_busy() {
         let tag = |r: Result<(), AppErrorDto>| r.err().and_then(|e| e.detail);
         assert_eq!(
-            tag(guard_delete(Delivery::Required, false, false)).as_deref(),
+            tag(guard_delete(true, false, false)).as_deref(),
             Some("rejected:models_required")
         );
         assert_eq!(
-            tag(guard_delete(Delivery::Optional, true, false)).as_deref(),
+            tag(guard_delete(false, true, false)).as_deref(),
             Some("rejected:session_running")
         );
         assert_eq!(
-            tag(guard_delete(Delivery::Optional, false, true)).as_deref(),
+            tag(guard_delete(false, false, true)).as_deref(),
             Some("rejected:models_busy")
         );
-        assert!(guard_delete(Delivery::Optional, false, false).is_ok());
+        assert!(guard_delete(false, false, false).is_ok());
     }
 
     #[test]
@@ -1588,7 +1772,10 @@ mod tests {
             );
         }
         assert!(rows.iter().all(|r| r.id != "driver"));
-        assert_eq!(required_models_ok(&ModelRoots::new(d.path())), Some(false));
+        assert_eq!(
+            required_models_ok(&ptt_core::Config::default(), &ModelRoots::new(d.path())),
+            Some(false)
+        );
     }
 
     #[test]

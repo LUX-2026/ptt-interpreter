@@ -29,6 +29,8 @@ export interface ModelRow {
   status: ModelStatus;
   /** 一句话用途（“必需：…”/“可选：…”）；旧后端没有时省略。 */
   note?: string;
+  /** 旁听核心（vad/asr）：没有删除入口，后端也拒绝删除。旧后端没有时按非核心处理。 */
+  core?: boolean;
   /** 必需（首启备齐）/ 可选（按需下载）；缺省按必需处理（旧数据）。 */
   delivery?: 'required' | 'optional';
   /** 已在数据目录 / 随包资源里有（复制即可）/ 需要下载。 */

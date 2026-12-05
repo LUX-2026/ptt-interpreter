@@ -28,6 +28,7 @@ pub mod models_svc;
 pub mod outbound;
 pub mod pass_wiring;
 pub mod pipeline;
+pub mod plan_svc;
 pub mod platform_events;
 pub mod privacy_svc;
 pub mod process;
@@ -223,6 +224,10 @@ impl Services {
             ui_state_svc::UiStateService::open(data_dir.as_ref().map(|d| d.join("state.json")));
         let bench = bench_svc::BenchService::open(data_dir.as_ref().map(|d| d.join("state.json")));
         let models = Arc::new(models_svc::for_roots(&model_roots));
+        // 启动修复：丢弃悬空槽/偏好、回落到包默认计划；只读配置跳过写（spec §6.5 / §6.6）。
+        if let Err(e) = plan_svc::repair_and_persist(&config, models.manifest(), model_roots.pack) {
+            tracing::warn!(target: "ptt::app", error = %e, "plan repair failed");
+        }
         let self_monitor_desired = config.get().get_bool("speak.self_monitor").unwrap_or(true);
         Self {
             config,

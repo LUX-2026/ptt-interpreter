@@ -522,7 +522,7 @@ mod tests {
         set(&mut s, &e, FeatureId::DraftAsr, true).unwrap();
         // 把档位拉到 C 后仍可强开，故不会出现在 invalid；直接构造未知项验证解析
         let ptt_core::config::LoadOutcome::Ok { config: cfg, .. } = Config::load_str(
-            r#"{"schema_version": 5, "perf": {"forced": ["nope", "draft_asr", "draft_asr"]}}"#,
+            r#"{"schema_version": 6, "perf": {"forced": ["nope", "draft_asr", "draft_asr"]}}"#,
         ) else {
             panic!("配置应能加载");
         };

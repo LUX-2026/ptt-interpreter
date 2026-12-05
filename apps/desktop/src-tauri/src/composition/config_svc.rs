@@ -454,6 +454,7 @@ mod tests {
 
     /// 装配断言（票 bl-03）：既有 `.bak` 备份（含 API Key，升级前可能是 0644）经真实 `ConfigService`
     /// 下一次保存（`set_patch`）后收紧为 0600；备份内容不变，密钥存储位置不变。
+    /// 备份体保留升级前的 v5 内容（本测试不加载它，只验证权限与内容不变）。
     #[cfg(unix)]
     #[test]
     fn preexisting_backup_is_tightened_to_owner_only_on_next_save() {

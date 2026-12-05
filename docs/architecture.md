@@ -113,18 +113,18 @@ core → platform（只用 trait 与 PlatformServices）
 - 纪要：消费定稿字幕，增量 diff-ops 更新，不重写整篇。
 - 历史：逐句定稿即写库；支持译文修正与同场替换，纪要/导出与历史同源。
 
-### 模型根解析接线
+### 模型根与组合接线
 
-模型根只由组合根构造一次，所有解析路径读同一份 `ModelRoots`（`ptt-models::roots`）：
+模型根只由组合根构造一次，所有解析路径读同一份 `ModelRoots`（`ptt-models::roots`）；组合（`models.plan/slots/preferences`）只由 `composition/plan_svc.rs` 解释成有效计划，页面、向导、自检与下载守卫都读这份计划。
 
 | 环 | 位置 |
 |---|---|
-| 入口 | `build_services`（生产，先读 `app.path().resource_dir()`）、集成测试夹具（注入固定根） |
-| 装配点 | `composition::model_roots::for_app` → `Services::model_roots`（构造时 `detect_pack` 读 `model-pack.json`）；`ModelRoots::resolve_member` 按成员取根 |
-| 真实实现 | 推荐包 vad/asr 就地读 `<Resources>/models`（sherpa 工厂经 `bundled_read_root`）；最小包/开发覆盖读用户根。草稿、说话人、TTS 四条路径、自测、设备状态、preflight、快捷横幅、卸载都读注入的 `ModelRoots`（其中草稿/说话人/TTS 仍取用户根，随包就地读尚未覆盖） |
-| 断言 | `crates/models/src/roots.rs`（包标记探测、成员解析、冷启动）；`composition/model_roots.rs`；`composition/models_svc.rs`（就地读/重装失败/诱饵）；`e2e_model_roots.rs` |
+| 入口 | `build_services`（生产，先读 `app.path().resource_dir()`；装配后调用 `plan_svc::repair_and_persist` 修复悬空槽/偏好，只读配置不写）、集成测试夹具 |
+| 装配点 | `composition::model_roots::for_app` → `Services::model_roots`（`detect_pack` 读 `model-pack.json`，`resolve_member` 按成员取根）；`plan_svc::effective`/`set_plan`/`prepare_delete`，配置存取经 `ConfigService` |
+| 真实实现 | 推荐包 vad/asr 就地读 `<Resources>/models`（sherpa 工厂经 `bundled_read_root`）；草稿、说话人、TTS 四条路径仍取用户根。`ipc_models`（status/download/delete/set_plan）、`ipc_settings` 自检、`ipc_preflight`、`selftest::real_env`、设置页模型页/向导/音色槽都读注入的根与有效计划 |
+| 断言 | `roots.rs`（包标记、成员解析、冷启动）、`plan_svc` 单测、`composition/model_roots.rs`、`models_svc.rs`（就地读/重装失败/诱饵）、`ipc_models` 删除/暂停行、`e2e_model_roots.rs`、`e2e_wiring_models.rs`、前端模型页测试 |
 
-`dev_override`（`PTT_MODELS_DIR` / `.cache/models`）置位时只读该目录，不回退 `user_root` / `bundled_root`；包探测照常但不产生 bundled 来源。
+`dev_override`（`PTT_MODELS_DIR` / `.cache/models`）置位时只读该目录，不回退 `user_root` / `bundled_root`；包探测照常但不产生 bundled 来源。删除计划内非核心成员时先写新 `custom` 计划再删文件；删除失败把旧计划写回（显式补偿，不跨存储做事务）。随包有副本的用户副本、或计划外追加模型，删除不影响计划。
 
 ### 第三方许可接线
 
@@ -149,6 +149,7 @@ core → platform（只用 trait 与 PlatformServices）
 | 模型清单 | `spec/models-manifest.json` | `scripts/fetch-models.sh`、`scripts/verify-models.sh` |
 | 模型计划（recommended/minimal） | `spec/models-manifest.json` 的 `profiles` + `crates/models/src/plan.rs` | `plan.rs` 单测、`scripts/check-model-plan.sh`、`scripts/lib/model-plan.sh` |
 | 模型许可与署名 | `spec/models-manifest.json` 的 `license` + `assets/licenses/` | `scripts/gen-licenses.sh --check`、`--check-docs` |
+| 模型计划持久化（plan/slots/preferences） | `spec/config.schema.json` 的 `models` + `composition/plan_svc.rs` | `plan_svc` 单测、配置迁移用例、`spec/ipc/04-settings-subpages.md` |
 | 前端 IPC 类型 | `apps/desktop/src/lib/bindings.ts`（生成物） | `scripts/gen-bindings.sh --check` |
 | 视觉令牌 | `docs/design/令牌.md`、`docs/design/DESIGN.md` | `scripts/check-tokens.py` |
 

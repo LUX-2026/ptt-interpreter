@@ -1,0 +1,21 @@
+{
+  "_note": "样例（票 06）：config v5→v6 增加组合持久化与首启两层状态。真实实现是 ptt_core::migrate::migrate_v5_to_v6；表驱动用例见 tests/fixtures/migrations/v6/cases.json。已有 onboarding.done=true → guided=true、pending=[]；models.plan/slots/preferences 缺省补齐；devices.virtual_mic_ack、ui.pack_notice 补默认；已有值不覆盖。",
+  "from": 5,
+  "to": 6,
+  "input": {
+    "schema_version": 5,
+    "onboarding": { "done": true, "step": 4 },
+    "models": { "plan": "custom", "slots": { "vad": "vad", "asr": "asr" } }
+  },
+  "output": {
+    "schema_version": 6,
+    "onboarding": { "done": true, "step": 4, "guided": true, "pending": [] },
+    "models": {
+      "plan": "custom",
+      "slots": { "vad": "vad", "asr": "asr" },
+      "preferences": {}
+    },
+    "devices": { "virtual_mic_ack": false },
+    "ui": { "pack_notice": null }
+  }
+}

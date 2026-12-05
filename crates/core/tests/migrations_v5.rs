@@ -35,7 +35,7 @@ fn migrate_v4_to_v5_fixture_cases() {
             panic!("{name}: 应成功加载");
         };
         assert_eq!(migrated_from, Some(4), "{name}");
-        assert_eq!(config.get_i64("schema_version"), Some(5), "{name}");
+        assert_eq!(config.get_i64("schema_version"), Some(6), "{name}");
         for path in c["absent"].as_array().cloned().unwrap_or_default() {
             let path = path.as_str().unwrap();
             assert!(leaf(&config, path).is_none(), "{name}: {path} 应被剔除");

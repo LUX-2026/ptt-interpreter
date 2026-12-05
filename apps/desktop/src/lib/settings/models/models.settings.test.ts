@@ -199,12 +199,19 @@ describe('settings 模型页面', () => {
     await waitFor(() => expect(onDelete).toHaveBeenCalledWith('o'));
   });
 
-  it('必需模型已就绪：没有 [删除]', () => {
-    render(ModelsPage, { rows: [{ ...row('a', 'ready'), delivery: 'required' }] });
+  it('核心模型已就绪：没有 [删除]；必需但非核心仍可删；随包不可删', () => {
+    const { unmount } = render(ModelsPage, { rows: [{ ...row('a', 'ready'), delivery: 'required', core: true }] });
     expect(screen.queryByTestId('md-delete-a')).toBeNull();
+    unmount();
+    const { unmount: u2 } = render(ModelsPage, { rows: [{ ...row('b', 'ready'), delivery: 'required', core: false }] });
+    expect(screen.getByTestId('md-delete-b')).toBeInTheDocument();
+    u2();
+    const { unmount: u3 } = render(ModelsPage, { rows: [{ ...row('c', 'ready'), core: false, source: 'bundled' }] });
+    expect(screen.queryByTestId('md-delete-c')).toBeNull();
+    u3();
   });
 
-  it('后端给的失败原因优先于通用文案；复制进度显示“已复制”；排队显示“排队中”；取消显示保留提示', () => {
+  it('后端给的失败原因优先于通用文案；复制进度显示“已复制”；排队显示“排队中”；取消显示保留提示', async () => {
     const msg = '磁盘空间不够，还差约 2.0 GB。请清理磁盘后点“重试”。';
     const { unmount } = render(ModelsPage, { rows: [row('a', 'missing')], failures: { a: { kind: 'disk_full', short_bytes: 2 * GB, message: msg } } });
     expect(screen.getByTestId('md-fail-a')).toHaveTextContent(msg);
@@ -215,9 +222,16 @@ describe('settings 模型页面', () => {
     const { unmount: u3 } = render(ModelsPage, { rows: [row('c', 'downloading', 400 * MB)], progress: { c: ev('c', 0, 400 * MB, 'queued') } });
     expect(screen.getByTestId('md-progress-c')).toHaveTextContent('排队中');
     u3();
-    const cancelled: ModelRow = { ...row('d', 'missing'), job: { state: 'cancelled', done_bytes: 0, total_bytes: 0, mirror: null, failure: null } };
-    render(ModelsPage, { rows: [cancelled] });
+    const cancelled: ModelRow = { ...row('d', 'missing'), job: { state: 'cancelled', done_bytes: 5 * MB, total_bytes: 400 * MB, mirror: null, failure: null } };
+    const onDelete = vi.fn().mockResolvedValue(undefined);
+    render(ModelsPage, { rows: [cancelled], onDelete });
     expect(screen.getByTestId('md-cancelled-d')).toHaveTextContent('下次接着下');
+    expect(screen.getByTestId('md-cancelled-d')).toHaveTextContent('已下载 5 MB');
+    // 暂停/部分下载的行也要能删掉 `.part` 释放字节（唯一会丢已下载字节的动作）。
+    expect(screen.getByTestId('md-delete-d')).toHaveTextContent('删除部分文件');
+    await fireEvent.click(screen.getByTestId('md-delete-d'));
+    await fireEvent.click(screen.getByTestId('md-delete-d'));
+    await waitFor(() => expect(onDelete).toHaveBeenCalledWith('d'));
   });
 
   it('全部就绪时提示；文案无错误码与术语表外词', () => {

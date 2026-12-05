@@ -18,7 +18,7 @@ pub async fn preflight_run(state: State<'_, AppState>) -> Res<PreflightReport> {
             p,
             p.caps.system_audio_perm_precheck,
             crate::platform::audio_inventory(),
-            crate::ipc_models::required_models_ok(&model_roots),
+            crate::ipc_models::required_models_ok(&cfg, &model_roots),
             preflight::last_loopback(),
         );
         preflight::evaluate(&inputs, &cfg)

@@ -16,6 +16,7 @@ const m = (
   size_bytes: null,
   status,
   role,
+  core: false,
   note: delivery === 'required' ? '必需：测试' : '可选：测试',
   delivery,
   source: 'installed',

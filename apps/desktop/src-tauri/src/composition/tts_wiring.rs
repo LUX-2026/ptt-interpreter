@@ -720,7 +720,7 @@ mod tests {
         );
         assert!(!hub.maybe_unload_idle());
         let ptt_core::config::LoadOutcome::Ok { config: cfg2, .. } =
-            Config::load_str(r#"{"schema_version": 5, "perf": {"idle_unload_min": 1}}"#)
+            Config::load_str(r#"{"schema_version": 6, "perf": {"idle_unload_min": 1}}"#)
         else {
             panic!("配置应能加载");
         };
@@ -833,19 +833,19 @@ mod tests {
 
         for (json, want) in [
             (
-                r#"{"schema_version":5,"listen":{"enabled":true,"voice":true}}"#,
+                r#"{"schema_version":6,"listen":{"enabled":true,"voice":true}}"#,
                 true,
             ),
             (
-                r#"{"schema_version":5,"listen":{"enabled":true,"voice":false}}"#,
+                r#"{"schema_version":6,"listen":{"enabled":true,"voice":false}}"#,
                 false,
             ),
             (
-                r#"{"schema_version":5,"listen":{"enabled":false,"voice":true}}"#,
+                r#"{"schema_version":6,"listen":{"enabled":false,"voice":true}}"#,
                 true,
             ),
             (
-                r#"{"schema_version":5,"listen":{"enabled":false,"voice":false}}"#,
+                r#"{"schema_version":6,"listen":{"enabled":false,"voice":false}}"#,
                 false,
             ),
         ] {

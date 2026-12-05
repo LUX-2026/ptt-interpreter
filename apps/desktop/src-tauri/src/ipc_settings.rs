@@ -1437,7 +1437,10 @@ pub(crate) fn do_erase(
     Ok(report)
 }
 
-fn collect_env(model_roots: &ptt_models::roots::ModelRoots) -> SelfCheckEnv {
+fn collect_env(
+    config: &ptt_core::Config,
+    model_roots: &ptt_models::roots::ModelRoots,
+) -> SelfCheckEnv {
     use crate::integration::check_perm;
     use ptt_platform::{PermKind, PermState};
     let probe = crate::platform::host_perm_probe();
@@ -1447,7 +1450,7 @@ fn collect_env(model_roots: &ptt_models::roots::ModelRoots) -> SelfCheckEnv {
         Some(_) => Probe::Bad,
     };
     // 模型：旁听必需的（语音检测+主力识别）按实际文件判断；读不到清单才报“未知”。
-    let models = match crate::ipc_models::required_models_ok(model_roots) {
+    let models = match crate::ipc_models::required_models_ok(config, model_roots) {
         Some(true) => Probe::Ok,
         Some(false) => Probe::Bad,
         None => Probe::Unknown,
@@ -1467,9 +1470,12 @@ pub async fn run_self_check(state: State<'_, AppState>) -> Res<Vec<SelfCheckItem
     let cfg = state.services().config.get();
     // 宿主权限探测内部 block_on，放到阻塞线程。
     let model_roots = state.services().model_roots.clone();
-    let env = tauri::async_runtime::spawn_blocking(move || collect_env(&model_roots))
-        .await
-        .map_err(|e| AppError::internal(format!("self_check_join:{e}")))?;
+    let cfg_for_models = cfg.clone();
+    let env = tauri::async_runtime::spawn_blocking(move || {
+        collect_env(&cfg_for_models, &model_roots)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("self_check_join:{e}")))?;
     Ok(privacy_svc::run_self_check(&cfg, &env)
         .into_iter()
         .map(Into::into)

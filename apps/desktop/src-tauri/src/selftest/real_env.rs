@@ -155,7 +155,11 @@ impl SelfTestEnv for RealEnv {
     }
 
     fn models(&self) -> ModelsFact {
-        match crate::ipc_models::required_models_ok(&self.state.services().model_roots) {
+        let cfg = self.state.services().config.get();
+        match crate::ipc_models::required_models_ok(
+            &cfg,
+            &self.state.services().model_roots,
+        ) {
             Some(true) => ModelsFact::Ready,
             Some(false) if self.state.services().models.any_active() => ModelsFact::Preparing,
             Some(false) => ModelsFact::Broken,
@@ -164,8 +168,12 @@ impl SelfTestEnv for RealEnv {
     }
 
     fn missing_model_roles(&self) -> Vec<crate::ipc_models::ModelRoleDto> {
-        crate::ipc_models::required_model_roles_missing(&self.state.services().model_roots)
-            .unwrap_or_default()
+        let cfg = self.state.services().config.get();
+        crate::ipc_models::required_model_roles_missing(
+            &cfg,
+            &self.state.services().model_roots,
+        )
+        .unwrap_or_default()
     }
 
     fn models_job_active(&self) -> bool {
