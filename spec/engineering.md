@@ -98,13 +98,13 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 - 根文档：`README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、`CHANGELOG.md`、`NOTICE`、`PRODUCT.md`。
 - 公开文档：`docs/constraints.md`（约束）、`docs/architecture.md`（架构）、`docs/pitfalls.md`（已知坑）、`docs/design/`（视觉真值）。
 - 契约：`spec/`，改契约先改 spec。
-- 许可：Apache-2.0；第三方组件、模型、音频与工具登记在 `THIRD_PARTY_LICENSES.md`，许可正文在 `assets/licenses/`。
+- 许可：PolyForm Noncommercial 1.0.0（源码公开，仅限非商业使用）；第三方组件、模型、音频与工具登记在 `THIRD_PARTY_LICENSES.md`，许可正文在 `assets/licenses/`。
 - 隐私：会议音频默认不出本机；只有翻译与云端实时同传的文本/音频按用户显式选择外发；密钥只存本地 `0600` 配置文件。
 
 ## 9. CI/CD
 
-- GitHub Actions 在 `macos-15` 上运行：Rust 格式、clippy、Rust 测试（跳过依赖本机模型、合成音频或系统翻译 helper 的用例）、前端 check/test/build、契约检查、平台隔离、配置真值、许可与密钥扫描。
-- CI 不下载模型、不跑需要真实音频设备的 e2e；发布包仍由本机脚本构建。
+- GitHub Actions 在 `ubuntu-latest` 与 `macos-26` 上运行：Rust 格式、clippy、Rust 测试（跳过依赖本机模型、合成音频或系统翻译 helper 的用例）、前端 check/test/build、契约检查、平台隔离、配置真值、许可与密钥扫描。
+- CI 不跑需要真实音频设备或真实 Key 的 e2e；Rust 测试会通过 `speech-assets` 缓存/拉取语音模型与合成夹具；发布包仍由本机脚本构建。
 - 发布流程见 `spec/packaging.md` 与 `CONTRIBUTING.md`；`scripts/release.sh` 需要同提交的 e2e L1/L2 报告。
 
 ## 10. AI 协作约定

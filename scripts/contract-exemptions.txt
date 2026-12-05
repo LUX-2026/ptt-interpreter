@@ -7,38 +7,10 @@
 # 维护规则（见 CONTRIBUTING.md「契约先行」）：只许“登记已知欠账”，不许用来掩盖新漂移；
 #   欠账被修复（接线/实现/改名）后，同一次提交必须删掉对应行——条目不再违规时检查会报“已过期”而失败。
 
-# ---- spec-cmd-nocode：spec 命令表有、代码未注册（按本段条目行计数，头数不再维护；原登记 24，批 0）
-spec-cmd-nocode context_get # spec 登记的计划/历史命令，代码未注册（批 0 初始化登记；实现或从 spec 删除后移除本行）
-spec-cmd-nocode edit_utterance # spec 登记的计划/历史命令，代码未注册（批 0 初始化登记；实现或从 spec 删除后移除本行）
-spec-cmd-nocode export_session # spec 登记的计划/历史命令，代码未注册（批 0 初始化登记；实现或从 spec 删除后移除本行）
-spec-cmd-nocode llm_compare # spec 登记的计划/历史命令，代码未注册（批 0 初始化登记；实现或从 spec 删除后移除本行）
-spec-cmd-nocode local_llm_pull # spec 登记的计划/历史命令，代码未注册（批 0 初始化登记；实现或从 spec 删除后移除本行）
-spec-cmd-nocode overlay_probe # spec 登记的计划/历史命令，代码未注册（批 0 初始化登记；实现或从 spec 删除后移除本行）
-spec-cmd-nocode play_test_tone # spec 登记的计划/历史命令，代码未注册（批 0 初始化登记；实现或从 spec 删除后移除本行）
-spec-cmd-nocode session_resume # spec 登记的计划/历史命令，代码未注册（批 0 初始化登记；实现或从 spec 删除后移除本行）
-spec-cmd-nocode subtitle_jump_latest # spec 登记的计划/历史命令，代码未注册（批 0 初始化登记；实现或从 spec 删除后移除本行）
-spec-cmd-nocode capability_get # 代码实际命令名为 capability_report（spec 旧名，待改 spec；批 0 登记）
-spec-cmd-nocode devices_list # 代码实际命令名为 audio_devices_list（spec 旧名，待改 spec；批 0 登记）
-spec-cmd-nocode diagnostics_run # 代码实际为 run_self_check/export_diagnostics（spec 旧名，待改 spec；批 0 登记）
-spec-cmd-nocode models_disk_free # 代码实际命令名为 models_disk_check（spec 旧名，待改 spec；批 0 登记）
-spec-cmd-nocode panel_hide # 契约先行：2026-11-11 菜单栏弹层 tray_popover 提为 v1，实现归 T-0054；代码接线后移除本行
-spec-cmd-nocode panel_toggle # 契约先行：2026-11-11 菜单栏弹层 tray_popover 提为 v1，实现归 T-0054；代码接线后移除本行
-spec-cmd-nocode tts_pause # 契约先行：2026-11-11 设计裁定落地（裁定总表 §二），代码未注册；实现后移除本行
-spec-cmd-nocode tts_resume # 契约先行：2026-11-11 设计裁定落地（裁定总表 §二），代码未注册；实现后移除本行
-spec-cmd-nocode tts_paused_get # 契约先行：2026-11-11 设计裁定落地（裁定总表 §二），代码未注册；实现后移除本行
+# ---- spec-cmd-nocode：spec 命令表有、代码未注册（当前 0 条；spec 已只登记代码实有的命令）
 
-# ---- spec-ev-nocode：spec 事件表有、代码无（按本段条目行计数，头数不再维护；原登记 11）
-spec-ev-nocode backfill_receipt # spec 登记的计划事件，代码未发（批 0 初始化登记；实现或从 spec 删除后移除本行）
+# ---- spec-ev-nocode：spec 事件表有、代码无（当前 0 条；spec 已只登记代码实有的事件）
 ev-nolistener bench_step # V2-8b 已发（真实基准逐步进度）；读者 = V2-11 向导末步 / V2-10b 设置·高级重新检测，前端落地后移除本行
-spec-ev-nocode capability_changed # spec 登记的计划事件，代码未发（批 0 初始化登记；实现或从 spec 删除后移除本行）
-spec-ev-nocode driver_state # spec 登记的计划事件，代码未发（批 0 初始化登记；实现或从 spec 删除后移除本行）
-spec-ev-nocode level # spec 登记的计划事件，代码未发（批 0 初始化登记；实现或从 spec 删除后移除本行）
-spec-ev-nocode onboarding_progress # spec 登记的计划事件，代码未发（批 0 初始化登记；实现或从 spec 删除后移除本行）
-spec-ev-nocode overlay_mode # spec 登记的计划事件，代码未发（批 0 初始化登记；实现或从 spec 删除后移除本行）
-spec-ev-nocode stage_timing # spec 登记的计划事件，代码未发（批 0 初始化登记；实现或从 spec 删除后移除本行）
-spec-ev-nocode translate_error # spec 登记的计划事件，代码未发（批 0 初始化登记；实现或从 spec 删除后移除本行）
-spec-ev-nocode panel_visibility # 契约先行：2026-11-11 菜单栏弹层 tray_popover 提为 v1，实现归 T-0054；代码发事件后移除本行
-spec-ev-nocode tts_paused # 契约先行：2026-11-11 设计裁定落地（裁定总表 §二），代码未发；实现后移除本行
 
 # ---- ev-nolistener：后端发了、前端无人监听（按本段条目行计数，头数不再维护；原登记 12，审计 review-wiring-audit-2026-10-30 01 总览“发了没人听的 12 个”）
 ev-nolistener phrase_cache # 审计 01 发了没人听 12 个之一；目前由 tray_state/quick_banner（后端探测）兜底，hotkey_busy 的用户感知缺口待真机

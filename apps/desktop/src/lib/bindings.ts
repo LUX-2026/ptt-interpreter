@@ -659,7 +659,7 @@ export type BackfillMovedUtt = {
 	prev: number | null,
 };
 
-/**  说话人回填回执（spec/ipc.md `backfill_receipt` 同形）；`op_id` 是**后端**操作号，撤销用它。 */
+/**  说话人回填回执（`speakers_*` 与 `backfill_recent` 的返回元素）；`op_id` 是**后端**操作号，撤销用它。 */
 export type BackfillReceipt = {
 	/**  `rename` / `merge` / `reassign` / `split`。 */
 	op: string,

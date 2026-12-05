@@ -34,7 +34,7 @@
 - macOS ≥ 15.0（Apple 芯片或 Intel）。
 - Xcode 命令行工具：`xcode-select --install`。
 - Rust：版本由 `rust-toolchain.toml` 固定（当前 1.99.1），通过 [rustup](https://rustup.rs) 安装。
-- Node.js 22 与 pnpm：仓库提供 `.nvmrc`，`packageManager` 固定 pnpm 版本；推荐 `corepack enable`。
+- Node.js 24 与 pnpm：仓库提供 `.nvmrc`，`packageManager` 固定 pnpm 版本；推荐 `corepack enable`。
 - 基础工具：`jq`（契约检查）、`sqlite3`（macOS 自带）。
 - 可选：`cargo-nextest`（更快的测试）、`cargo-deny`（许可检查）、`uv`（e2e Python 环境）、BlackHole 2ch（发言写入会议）。
 - 可选：`@playwright/test`（前端 Playwright 冒烟）。默认未安装，缺它时 `pnpm -C apps/desktop exec playwright test --grep @smoke` 不可用；安装：`bash scripts/enable-online-deps.sh --apply --only playwright`（先不带 `--apply` 预览）。冒烟用例的组织与运行方式见 [前端 Playwright 冒烟测试](apps/desktop/e2e/README.md)。
@@ -172,7 +172,7 @@ bash scripts/doctor.sh
 
 ## 其他硬规则
 
-- 会议音频不上云；唯一外联是翻译服务的文本请求。只有用户显式选择「云端实时同传」时音频才发给所选服务商。
+- 会议音频默认不出本机；默认外联是翻译与纪要的文本请求。只有用户显式选择「云端实时同传」并完成首次告知后，音频才发给所选服务商。
 - 日志不得写识别原文、译文、热词、会议背景、密钥；诊断包按白名单导出。
 - 密钥只存本地配置文件（`0600`），永不进日志、诊断包、配置导出或 git。
 - 非测试代码不得 `unwrap` / `expect`；库 crate 用 `thiserror`，`app` 层用 `anyhow`。

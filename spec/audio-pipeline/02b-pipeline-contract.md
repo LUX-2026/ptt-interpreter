@@ -36,7 +36,6 @@
 
 | 命令 | 参数 | 语义 |
 |---|---|---|
-| `tts_pause` / `tts_resume` | — / `{from:"latest"}` | 通用朗读闸；暂停期间到句发 `tts_skipped{paused}`；不碰采集与识别 |
 | `tts_replay` | `{utt_id, chain}` | 把旁听译音重新排到耳机朗读队列；命中补读表/重播缓存 |
 | `speak_preview` | `{utt_id, text?}` | 一次性试听某句译文，只播到本机耳机/系统输出，绝不写虚拟麦；`text` 非空时按前端当前编辑后的译文合成 |
 | `speak_cancel` / `stop_playback` | — | 立即停播并按 §7.6 淡出 |
@@ -47,7 +46,6 @@
 |---|---|---|
 | `tts_skipped` | `{utt_id, reason:"skip_latest"\|"expired"\|"paused"\|"failed"\|"crosstalk"\|"synth_failed"}` | 朗读被略过；字幕仍在，可 `tts_replay` |
 | `playback_backlog` | `{depth, rate, skipped_utt_ids[]}` | 队列被裁或倍速变化 |
-| `tts_paused` | `{paused:bool}` | 朗读闸状态变化（`chain:"global"`、gen=0） |
 | `playback` | `{state:"start"\|"end"\|"stopped", utt_id}` | ON AIR / 试听 / 重播共用 |
 | `speak_failed` | `{utt_id, code, retryable, stage:"translate"\|"synth"\|"write"}` | 发言单次路终局失败（断在翻译/合成/写入虚拟麦哪一步）；界面据 `code` 显示整句重发（`retryable=false` 时不显示重发入口） |
 | `error` | `AppError` | 携带 `E_TTS_FAIL` / `E_MODEL_MISSING` 等 |

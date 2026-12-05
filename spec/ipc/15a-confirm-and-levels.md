@@ -34,7 +34,7 @@
 见 [13-window-key-regions.md](13-window-key-regions.md)：`overlay_mode_changed`、`overlay_relocated`、`overlay_handle_reveal`、命令 `overlay_handle_state`、`ui.window_frame.main` 读写与缺屏回落（`frame_memory.rs`）。
 
 ### 向导 `onboarding` 枚举（G06，只增不改）
-配置层 `onboarding.done_steps/later_steps` 枚举（`config.schema.json`，`set_config`/`config_svc::set_onboarding` 可写）**新增** `perms|ai|mode|selftest`，**旧值 `models|vmic|voice|guide|rehearsal` 全部保留且仍有效**（往返有测试）；`onboarding_set` 的 IPC 载荷枚举 `OptionalStep` **暂不放宽**（前端 `lib/wizard/types.ts` 逐值镜像、新向导落地前不动，bindings 联合类型比前端手写镜像宽会让类型检查报错），随新向导一并放宽。新向导落地之前旧向导与 `quick_banner` 的 `vmic`（“用发言”）判定照常读写旧值，新值由新向导写入；旧值→新值的读时映射与收敛、`onboarding.step` 迁移表（旧1→4、旧2→1、旧3→2、旧4→3）由新向导完成。
+配置层 `onboarding.done_steps/later_steps` 枚举（`config.schema.json`，`set_config`/`config_svc::set_onboarding` 可写）**新增** `perms|ai|mode|selftest`，**旧值 `models|vmic|voice|guide|rehearsal` 全部保留且仍有效**（往返有测试）；`onboarding_set` 的 IPC 载荷枚举 `OptionalStep` 已包含旧值与新值（`bindings.ts` 同步），`quick_banner` 的 `vmic`（“用发言”）判定仍读旧值，新值由新向导写入；旧值→新值的读时映射与收敛、`onboarding.step` 迁移表（旧1→4、旧2→1、旧3→2、旧4→3）已实现（见 `spec/migrations.md`）。
 
 ### 电平与"检测到你的声音"（G09 `audio_levels`/`levels_watch`、G49 `mic_voiced`）
 | 名称 | 类型 | 载荷 | 语义 |
@@ -43,7 +43,7 @@
 | `audio_levels` | 事件（specta，`chain:"speak"`） | `{mic_dbfs, sys_dbfs, out_dbfs, voiced_recent, sending}` | **只在至少一个窗口订阅时发，≤8Hz**（最小间隔 125ms）。`mic_dbfs`=麦克风帧 RMS、`out_dbfs`=实际写进虚拟麦的样本 RMS（直通原声与译音都计，`MeteredSink`），均 -120..0 dBFS，超过 400ms 无数据读作 -120；**`sys_dbfs`**=**系统正在播放的声音**（Core Audio tap 采集到的系统输出 RMS，-120..0 dBFS，超过 400ms 无数据读作 -120），与 `mic_dbfs` 分开，用于菜单栏图标短横随系统声起伏；**静音阈值**：RMS ≥ **-45 dBFS** 视为“有声”，连续 ≥3 秒低于该值视为“静音”（与 `voiced_recent` 同一门限常量，自拟初值待标定）；`voiced_recent`=最近 **2 秒**内有帧 RMS ≥ -45 dBFS（后端判定，前端不自算/不闩锁）；`sending`=`orig`（直通中）\|`tr`（译音中）\|`none`（暂停/关闭），取自直通状态。**取代 03 的 `mic_level` 与 01 胶囊 Popover 的"送出电平"。** |
 | `mic_voiced` | 事件（specta，`chain:"speak"`） | `{voiced:bool, at_ms:int}` | `voiced_recent` 的**边沿**事件，与 `audio_levels.voiced_recent` 同一判定（同一个电平计）：上沿=检测到声音的那一帧立即发，下沿=静默满 2 秒后由 ≤130ms 的轮询发；**不依赖 `levels_watch` 订阅**；`at_ms`=边沿时刻 Unix 毫秒。供菜单头。 |
 
-**电平源统一**：直通原声、发言采集、话筒（连续监听）、克隆录音四处**共用同一个电平计实例**（`speak/passthrough/levels.rs` 的同一 `LevelMeter`），不得各起一套 RMS 计算；`audio_levels` 是这些源的唯一出口，`selftest_progress.mic.level_dbfs` 也读它。lane 2 的 `audio-pipeline` 措辞以本字段名为准（`mic_dbfs`/`sys_dbfs`/`out_dbfs`），实现侧不再出现 `mic_level`、`send_level` 等旧名。
+**电平源统一**：直通原声、发言采集、话筒（连续监听）与译音都**共用同一个电平计实例**（`speak/passthrough/levels.rs` 的同一 `LevelMeter`；入口为麦克风帧与虚拟麦写入两处），不得各起一套 RMS 计算；`audio_levels` 是这些源的唯一出口，`selftest_progress.mic.level_dbfs` 也读它。lane 2 的 `audio-pipeline` 措辞以本字段名为准（`mic_dbfs`/`sys_dbfs`/`out_dbfs`），实现侧不再出现 `mic_level`、`send_level` 等旧名。
 
 事件载荷只含 dBFS/布尔/枚举，**不含音频或识别/翻译文本**。门限 -45 dBFS 与 2 秒保持为初值常量（`speak/passthrough/levels.rs`），待真机标定。前端暂无监听者（7/9 接），已登记 `scripts/contract-exemptions.txt`。装配：`composition/root.rs`（电平计包在唯一虚拟麦写入端外、`PassEngine::set_levels`、`mic_voiced` 回调、130ms 轮询任务）；断言 `apps/desktop/src-tauri/tests/e2e_wiring_levels.rs`。
 

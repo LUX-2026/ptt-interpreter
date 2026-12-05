@@ -116,7 +116,7 @@ fi
 if command -v node >/dev/null; then
   ok "node $(node -v)"
   node_major="$(node -v | sed 's/^v//; s/\..*//')"
-  case "$node_major" in ''|*[!0-9]*) ;; *) [[ "$node_major" -ge 22 ]] || warn "node 低于 22：.npmrc 开启了 engine-strict，pnpm install 会失败（brew upgrade node）" ;; esac
+  case "$node_major" in ''|*[!0-9]*) ;; *) [[ "$node_major" -ge 24 ]] || warn "node 低于 24：.npmrc 开启了 engine-strict，pnpm install 会失败（brew upgrade node）" ;; esac
 else
   if [[ $have_brew -eq 1 ]]; then brew_install node && ok "node 已安装" || fail "node 安装失败（检查网络；可重跑）"; else fail "缺少 node（且无 Homebrew）"; install_hint node; fi
 fi

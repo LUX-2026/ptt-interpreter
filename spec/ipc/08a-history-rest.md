@@ -17,5 +17,5 @@
 
 **历史导出（前端纯函数）**：Markdown/TXT/SRT/当天全部之外，「更多」里加「这场 · JSON」。JSON 每句显式写 `scheme`（`local`/`cloud`）、`provider`、`mode`（本地为 `null`），**不依赖「缺省=本地」的隐式约定**；旧记录没有这些字段时照常导出并补 `scheme:"local"`、`provider/mode:null`，不报错。逐句按句写，不按会话合并。
 
-**纪要的生成**：`MinutesHub`（`PipelineHandle`）在会议开始时为该场起一条后台线程，每 10 秒评估一次；是否真跑一轮由 `ptt_minutes::MinutesEngine` 的触发策略决定（`llm.tasks.minutes.interval_min` 周期、`minutes.min_new_chars`、静音提前触发、退避、会话 token 上限降频）；总开关 `llm.tasks.minutes.enabled`（默认关）可在会中热切。一轮成功后条目**同步**进库（`minutes`/`minutes_items`，用户改过/删除/置顶的条目不被覆盖），会议结束时把剩余转写再跑一轮。**不保存的场次（`no_save`）不生成纪要**。纪要请求走与翻译同一个路由器（C2/C3 的唯一外联）。**未做：`minutes_updated` 事件**——界面在纪要页打开时每 5 秒调 `minutes_get` 轮询（`round` 去重）。
+**纪要的生成**：`MinutesHub`（`PipelineHandle`）在会议开始时为该场起一条后台线程，每 10 秒评估一次；是否真跑一轮由 `ptt_minutes::MinutesEngine` 的触发策略决定（`llm.tasks.minutes.interval_min` 周期、`minutes.min_new_chars`、静音提前触发、退避、会话 token 上限降频）；总开关 `llm.tasks.minutes.enabled`（默认关）可在会中热切。一轮成功后条目**同步**进库（`minutes`/`minutes_items`，用户改过/删除/置顶的条目不被覆盖），会议结束时把剩余转写再跑一轮。**不保存的场次（`no_save`）不生成纪要**。纪要请求走与翻译同一个路由器（C2/C3 的文本外联）。界面在纪要页打开时每 5 秒调 `minutes_get` 轮询（`round` 去重）；后端不发专门的更新事件。
 

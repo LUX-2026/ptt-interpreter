@@ -8,7 +8,7 @@
 //! - 名称：压缩空白后 ≤20 字，空串 = 恢复默认称呼；与其它有效说话人的显示名重名则拒绝。
 //!
 //! 与前端的差异（接线时需补）：新增 `Recluster` 日志项（会后离线回填整批改归属，可整体撤销，
-//! 对应 spec/ipc.md `backfill_receipt{op:"recluster"}`）；前端 reducer 目前没有该项。
+//! 经 `backfill_recent` 命令回读，`op:"recluster"`）；前端 reducer 目前没有该项。
 //! 用户手动改过归属的句子（`Reassign` 在 `done` 栈里）视为“已钉住”，回填不会覆盖。
 
 use std::collections::BTreeMap;

@@ -1,16 +1,14 @@
-# IPC 契约·实现状态：已实现命令/事件表（上半，含表头）
+# IPC 契约·核心命令与事件行为（上半，含表头）
 
-> 主题：实现状态：已实现命令/事件表（上半，含表头）｜条数：1
+> 主题：核心命令与事件行为（上半，含表头）｜条数：1
 
-## 实现状态（app 层组合根接线；以代码 `ipc.rs`/`ipc_settings.rs` 与 `bindings.ts` 为准）
+## 核心命令与事件（实现在 `ipc.rs`/`ipc_settings.rs`，以代码与 `bindings.ts` 为准）
 
-本节**取代**上文各登记节里“app 层接线待办，接线前一律 `not_ready`”的状态说明：以下表中“已实现”的命令不再是 `not_ready`；未列入“已实现”的仍按各节契约待实现，归属见下。
-
-**已实现（真实后端，真机相关部分见「备注」）**
+下表列出各命令的真实语义；真机相关部分见「备注」。
 
 | 命令/事件 | 说明与备注 |
 |---|---|
-| `get_snapshot` / `get_platform_caps` / `open_window` / `close_window` | 既有；`get_snapshot.session_id` 现为真实会话库 id；`tier` 仍恒 `null`（档位检测由 capability 实测任务接）；`get_snapshot.gen{listen,speak}`为各链路代际号基线；`get_platform_caps`读真实平台服务的 `caps`（`platform::services().caps`，不再用 mock 能力表），字段补齐 `can_exclude_self_audio`、`virtual_mic_in_use` |
+| `get_snapshot` / `get_platform_caps` / `open_window` / `close_window` | `get_snapshot.session_id` 为真实会话库 id；`tier` 每次调用按 `ipc_auto::detected_tier` 现算（配置档位 + 基准缓存，不存快照）；`get_snapshot.gen{listen,speak}`为各链路代际号基线；`get_platform_caps`读真实平台服务的 `caps`（`platform::services().caps`），字段含 `can_exclude_self_audio`、`virtual_mic_in_use` |
 | `session_start` → `SessionId(u64)` / `session_end` | 经状态机（`ptt_core::step`）；`session_start` 重复调用返回 `E_INTERNAL`，`detail="session_already_active"`；`session_end` 幂等；会话行经 `RetentionPolicy` 写库；`listen.enabled=false` 时会话照开但不采集 |
 | `listen_pause` / `listen_resume` | 运行态暂停/继续（**不改**配置 `listen.enabled`，否则预设会被翻成 custom）；无会话返回 `E_INTERNAL`，`detail="no_active_session"`；重复调用幂等 |
 | `speak_cancel` | 对发言 actor 投递 `Cancel`；非活动时无事件 |

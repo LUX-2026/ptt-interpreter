@@ -643,7 +643,7 @@ describe('空库态（§3.11）', () => {
     const { onToggleRecord } = mount({ api: fakeApi([]) });
     const empty = await screen.findByTestId('hp-empty');
     expect(empty).toHaveTextContent('还没有记录');
-    expect(screen.getByTestId('hp-empty-privacy')).toHaveTextContent('录音和声音不上云，生成总结时只发文字');
+    expect(screen.getByTestId('hp-empty-privacy')).toHaveTextContent('录音和声音默认不上云，生成总结时只发文字');
     expect(screen.queryByTestId('hp-query')).toBeNull();
     expect(screen.queryByTestId('hp-clear-all')).toBeNull();
     await fireEvent.click(screen.getByTestId('hp-start'));
@@ -710,7 +710,7 @@ describe('会后总结（§3.6 / §3.8）', () => {
     await screen.findAllByTestId('hp-session');
     expect(await screen.findByTestId('hp-summary-empty')).toHaveTextContent('还没有总结');
     expect(screen.getByTestId('hp-summary-generate')).toHaveTextContent('生成总结');
-    expect(screen.getByTestId('hp-summary-privacy')).toHaveTextContent('录音和声音不上云，生成总结时只发文字');
+    expect(screen.getByTestId('hp-summary-privacy')).toHaveTextContent('录音和声音默认不上云，生成总结时只发文字');
     expect(screen.queryByText('还没有记录')).toBeNull();
   });
 
