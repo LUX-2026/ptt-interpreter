@@ -5,6 +5,7 @@
 # 用法：bash scripts/check-model-plan.sh
 # 退出码：0 通过；1 有违规；2 用法错误/缺依赖。
 set -euo pipefail
+# shellcheck disable=SC1091
 . "$(dirname "$0")/lib/common.sh"
 enter_root
 
@@ -37,6 +38,8 @@ if [ ! -f "$LIB" ]; then
   echo "✗ 缺 $LIB"
   fail=1
 else
+  # 单引号是故意的：这里要检查源码里是否写了这个 jq 表达式字面量，不展开变量。
+  # shellcheck disable=SC2016
   if ! grep -qF '.profiles[$p].slots[]' "$LIB"; then
     echo "✗ $LIB 没有按 profiles 槽值展开成员"
     fail=1
