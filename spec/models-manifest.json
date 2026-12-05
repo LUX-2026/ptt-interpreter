@@ -4,8 +4,7 @@
   "_capabilities_note": "每个模型显式登记 capabilities（streaming/offline/punctuation/word_times，缺省全 false）。选型按能力过滤，不按 id 猜：草稿位只取 streaming，定稿/记录取 offline，标点只取 punctuation；C 档没有 streaming 模型即无草稿（降档 = 只用离线）。语义见 spec/audio-pipeline/01-capture-asr.md §2a.1。",
   "install_dir": "~/Library/Application Support/<App>/models",
   "_onboarding_note": "引导「随包组件」与首启备齐取本清单 profiles.recommended 的成员（vad/asr/asr_stream/punct/spk_embed/tts_melo/tts_vctk，再按 tiers/requires_arch 过滤），状态按实际文件判断；下载态/进度/失败由 models_status/models_download 提供（见 spec/ipc/05-wizard-auto.md、04-settings-subpages.md「模型供给」）。中文默认 melo、英文默认 vctk，两者都随推荐包；Kokoro 按需下载。",
-  "_install_note": "profiles.recommended 的 7 个成员（vad/asr/asr_stream/punct/spk_embed/tts_melo/tts_vctk，≈0.71GB tar 体积；解包后更大）首启自动备齐，按 tiers/requires_arch 过滤（如 C 档不含 asr_stream）；不在推荐计划内的 tts_fixed 与 driver（driver 由向导 driver_* 管，不走 models_download）按需拉取。目录型模型（压缩包/仓库）可写 marker_files（装好后目录里必须有的标志性相对路径）：缺任何一个即判损坏并重新备齐（随包成员与用户下载都按它复核）；没写则只要求目录非空。推荐成员是否受支持再按 tiers 与 requires_arch 过滤。完整包把模型随包放在 <Resources>/models（与模型根同构；压缩包/仓库型放已解压目录，目录名=name 第一个词），轻量包不含，同一套首启逻辑：数据目录已有且校验通过→跳过；推荐包成员在资源目录→就地读（不复制）；否则按 download.mirror_order 下载。tts_fixed 带 tiers（A/B/C）以便设置页「中文声音」列表就地列出并下载；它不参与首启备齐。",
-  "_removed_note": "已移除。",
+  "_install_note": "profiles.recommended 的 7 个成员（vad/asr/asr_stream/punct/spk_embed/tts_melo/tts_vctk，≈0.71GB tar 体积；解包后更大）首启自动备齐，按 tiers/requires_arch 过滤（如 C 档不含 asr_stream）；不在推荐计划内的 tts_fixed 与 driver（driver 由向导 driver_* 管，不走 models_download）按需拉取。目录型模型（压缩包/仓库）可写 marker_files（装好后目录里必须有的标志性相对路径）：缺任何一个即判损坏并重新备齐（随包成员与用户下载都按它复核）；没写则只要求目录非空。推荐成员是否受支持再按 tiers 与 requires_arch 过滤。推荐包把模型随包放在 <Resources>/models（与模型根同构；压缩包/仓库型放已解压目录，目录名=name 第一个词），最小包不含，同一套首启逻辑：数据目录已有且校验通过→跳过；推荐包成员在资源目录→就地读（不复制）；否则按 download.mirror_order 下载。tts_fixed 带 tiers（A/B/C）以便设置页「中文声音」列表就地列出并下载；它不参与首启备齐。",
   "models": [
     {
       "id": "vad",
@@ -281,7 +280,7 @@
         "github": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2"
       },
       "verified": true,
-      "note": "sha256 已计算（release 无 digest）。完整包随包；中文槽默认，不是对照备选。",
+      "note": "sha256 已计算（release 无 digest）。推荐包随包；中文槽默认，不是对照备选。",
       "status": "verified"
     },
     {
@@ -310,7 +309,7 @@
       ],
       "bundle_overrides": {
         "lexicon.txt": {
-          "note": "完整包随包使用 HF 版 lexicon（csukuangfj/vits-vctk@5d7d647，123,551 行/3,708,181 B；归档版为 1,020,717 行/35MB）。打包暂存时下载并校验 sha256，只改随包文件，不动 .cache，也不改下载路径。词表只决定文本→音素；speaker id 来自 onnx 自身，sid 映射（259→32 等）不受影响。许可：Apache-2.0 + VCTK CC BY 4.0。",
+          "note": "推荐包随包使用 HF 版 lexicon（csukuangfj/vits-vctk@5d7d647，123,551 行/3,708,181 B；归档版为 1,020,717 行/35MB）。打包暂存时下载并校验 sha256，只改随包文件，不动 .cache，也不改下载路径。词表只决定文本→音素；speaker id 来自 onnx 自身，sid 映射（259→32 等）不受影响。许可：Apache-2.0 + VCTK CC BY 4.0。",
           "size_bytes": 3708181,
           "sha256": "bdccfc6da71c45c48e2e0056fcf0aab760577c5f959f6c1b5eb3e3e916fd5a0e",
           "urls": {
@@ -320,7 +319,7 @@
         }
       },
       "name": "vits-vctk",
-      "role": "默认英文 TTS（VITS fp32，109 个 VCTK 说话人；默认 p259 男声：短句 0.13–0.17s、RTF 0.086–0.097、英文 CER 0.019–0.036）。仅英文；int8 变体实测过慢（RTF 0.64–0.78）不采用。完整包用 HF 版 lexicon（相比归档版：加载 1.15→0.30s、RSS 413→295MB，12 句重复测量 CER 持平）",
+      "role": "默认英文 TTS（VITS fp32，109 个 VCTK 说话人；默认 p259 男声：短句 0.13–0.17s、RTF 0.086–0.097、英文 CER 0.019–0.036）。仅英文；int8 变体实测过慢（RTF 0.64–0.78）不采用。推荐包用 HF 版 lexicon（相比归档版：加载 1.15→0.30s、RSS 413→295MB，12 句重复测量 CER 持平）",
       "tiers": [
         "A",
         "B",
@@ -341,7 +340,7 @@
         "github": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-vctk.tar.bz2"
       },
       "verified": true,
-      "note": "bundle_files：完整包只暂存这 3 个文件，不再带归档里的 vits-vctk.int8.onnx（38MB，vctk.rs 从不加载）。下载/解压路径不变（轻量包仍取整个归档），剔除只发生在打包暂存阶段，不改 .cache 的归档文件；bundle_overrides 在 `fetch-models.sh` 解压后也会替换 .cache/models 内的同名文件（与随包口径一致）。官方归档：GitHub release tts-models/vits-vctk.tar.bz2，151,758,892 B，sha256 已复算一致（该 release 资产无 digest 字段，无官方校验值可比）。解包顶层 vits-vctk/，含 vits-vctk.onnx（fp32，121.3MB）、vits-vctk.int8.onnx（39.9MB，实测过慢不采用）、lexicon.txt。",
+      "note": "bundle_files：推荐包只暂存这 3 个文件，不再带归档里的 vits-vctk.int8.onnx（38MB，vctk.rs 从不加载）。下载/解压路径不变（应用内下载仍取整个归档），剔除只发生在打包暂存阶段，不改 .cache 的归档文件；bundle_overrides 在 `fetch-models.sh` 解压后也会替换 .cache/models 内的同名文件（与随包口径一致）。官方归档：GitHub release tts-models/vits-vctk.tar.bz2，151,758,892 B，sha256 已复算一致（该 release 资产无 digest 字段，无官方校验值可比）。解包顶层 vits-vctk/，含 vits-vctk.onnx（fp32，121.3MB）、vits-vctk.int8.onnx（39.9MB，实测过慢不采用）、lexicon.txt。",
       "status": "verified"
     },
     {
@@ -617,7 +616,7 @@
         }
       ],
       "verified_on": "2026-10-27",
-      "speed_note": "官方站直连约 0.76MB/s（完整包约 2 小时）；openslr.elda.org（欧洲）可用但约 0.1MB/s；支持 Range",
+      "speed_note": "官方站直连约 0.76MB/s（完整语料约 2 小时）；openslr.elda.org（欧洲）可用但约 0.1MB/s；支持 Range",
       "note": "openslr.magicdatatech.com 返回 405，无可用镜像。另有 train_L/M/S.tar.gz（同目录，未登记，不需要）。partial_ok：可用 --max-bytes 只取前 N 字节（截断的 gzip 只校验大小）。"
     }
   ],

@@ -132,7 +132,7 @@ core → platform（只用 trait 与 PlatformServices）
 |---|---|
 | 入口 | 设置二级页「关于」的「第三方许可」按钮（`AboutPage.svelte` → `SubpageServices.openLicenses`） |
 | 装配点 | `ipc_settings::licenses_open`（`collect_commands!` 注册）；资源目录 `licenses/third-party-notices.html` |
-| 真实实现 | `find_licenses_notices` 定位文件，`platform::open_path` 交系统默认应用打开；缺失返回 `rejected:licenses_missing`；notices 由 `cargo about`、前端 `node_modules` 与 `assets/licenses/` 生成 |
+| 真实实现 | `find_licenses_notices` 定位文件，`platform::open_path` 交系统默认应用打开；缺失返回 `rejected:licenses_missing`；notices 由 `scripts/gen-licenses.sh` 读清单、`Cargo.lock`、生产依赖 LICENSE 文件、前端依赖与 `assets/licenses/` 生成 |
 | 断言 | `ipc_settings` 单测 `licenses_notices_is_found_in_resources_licenses_only`；`subpages.test.ts` 关于页入口；`scripts/gen-licenses.sh --check-docs`；`scripts/build-dmg.sh` 产物校验 |
 
 `third-party-notices.html` 只在打包时由 `scripts/gen-licenses.sh --notices` 生成，源码树不含该文件。
@@ -140,7 +140,7 @@ core → platform（只用 trait 与 PlatformServices）
 ### 诊断报告：安装包与模型来源（验收 41）
 | 环 | 位置 |
 |---|---|
-| 入口 / 装配 / 实现 / 断言 | 关于页 `pack_plan_get`（`AboutPage.svelte` → `SubpageServices.packPlan`）、`export_diagnostics` 的 `pack_plan` 与摘要「安装包与模型计划」一节（`DiagExportBox.svelte`）、`health_check` 的 `pack_plan`；`ipc_diag::collect_blocking` 从 `Services.model_roots` + 内嵌清单构造，`collect_commands!` 注册 `pack_plan_get`；`pack_plan_facts` 按 `plan_svc::effective(models.plan/models.slots)` 的选择调 `ptt_models::plan::build_plan`，来源取 `ModelRoots::sealed_member`，就绪按成员各自的根探测，只输出清单 id 与固定枚举；`ipc_diag::tests::pack_plan_*`、`tests/e2e_wiring_diag.rs`、`PackPlanFacts` 与关于页组件测试 |
+| 入口 / 装配 / 实现 / 断言 | 关于页 `pack_plan_get`（`AboutPage.svelte` → `SubpageServices.packPlan`）、`export_diagnostics` 的 `pack_plan` 与摘要「安装包与模型计划」一节（`DiagExportBox.svelte`）、`health_check` 的 `pack_plan`；`ipc_diag::collect_blocking` 从 `Services.model_roots` + 内嵌清单构造，`collect_commands!` 注册 `pack_plan_get`；`pack_plan_facts` 按 `plan_svc::effective(models.plan/models.slots)` 的选择调 `ptt_models::plan::build_plan`，来源取 `ModelRoots::sealed_member`，就绪按成员各自的根探测，只输出包型、清单 id、来源与状态固定枚举，不含路径、识别/翻译文本或密钥；`ipc_diag::tests::pack_plan_*`、`tests/e2e_wiring_diag.rs`、`PackPlanFacts` 与关于页组件测试 |
 
 ## 契约与真值
 
@@ -169,7 +169,7 @@ core → platform（只用 trait 与 PlatformServices）
 - **平台抽象而非条件编译**：业务 crate 与前端不感知平台；新增平台只需实现 `platform-*` 与工厂。
 - **契约先行**：IPC、配置、错误码、状态机以 `spec/` 为唯一真值，避免前后端与文档漂移。
 - **可选能力必须可见、可覆盖、可恢复**：设备分档、原声直通、云端方案都显示当前选择与原因，允许手动覆盖并恢复自动。
-- **模型交付分层**：必需模型首启备齐，可选模型按需下载，完整包/轻量包共用一套首启逻辑。
+- **模型交付分层**：推荐包成员随包就地读，最小包首启按计划下载，组合外模型按需下载；两包共用同一套计划与首启逻辑。
 - **不升级锁定依赖**：Tauri、Svelte、sherpa-onnx、rtrb、tauri-nspanel 等按锁文件版本使用；升级走单独变更并跑完整检查。
 
 ## 前端窗口
