@@ -285,6 +285,11 @@ fn selection_slots(
 }
 
 /// 本机档位 + 架构是否支持；`tier=None` 沿用“成员必须有非空 tiers”的旧口径。
+pub fn model_supported(entry: &ModelEntry, tier: Option<&str>, arch: &str) -> bool {
+    supported(entry, tier, arch)
+}
+
+/// 本机档位 + 架构是否支持；`tier=None` 沿用“成员必须有非空 tiers”的旧口径。
 fn supported(entry: &ModelEntry, tier: Option<&str>, arch: &str) -> bool {
     if !entry.arch_ok(arch) {
         return false;
@@ -314,6 +319,12 @@ mod tests {
             delivery: Delivery::Optional,
             purpose: Some(purpose),
             core,
+            languages: if purpose == Purpose::Tts {
+                vec!["zh".to_string(), "en".to_string()]
+            } else {
+                Vec::new()
+            },
+            tts_engine: (purpose == Purpose::Tts).then(|| "melo".to_string()),
             license: None,
             marker_files: Vec::new(),
             capabilities: Capabilities::default(),

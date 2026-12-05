@@ -25,6 +25,13 @@ export interface ModelRowWire {
   } | null;
   /** `corrupt` 时的白话原因；旧后端没有。 */
   reason?: string | null;
+  /** 票 08：计划成员 / 本机可运行 / TTS 引擎与语言 / 候选槽 / 在用槽。旧后端没有。 */
+  in_plan?: boolean;
+  runnable?: boolean;
+  engine?: string | null;
+  languages?: string[];
+  voice_slots?: string[];
+  in_use_slots?: string[];
 }
 
 const JOB_STATES: readonly ModelJob['state'][] = ['queued', 'copying', 'running', 'verifying', 'failed', 'cancelled'];
@@ -60,7 +67,24 @@ export function normRow(r: ModelRowWire): ModelRow {
     if (job.state === 'verifying') status = 'verifying';
     else if (jobActive(job)) status = 'downloading';
   }
-  return { id: r.id, name: r.name, size_bytes: r.size_bytes, status, note: r.note, core: r.core ?? false, delivery: r.delivery, source: r.source, job, reason: r.reason ?? null };
+  return {
+    id: r.id,
+    name: r.name,
+    size_bytes: r.size_bytes,
+    status,
+    note: r.note,
+    core: r.core ?? false,
+    delivery: r.delivery,
+    source: r.source,
+    job,
+    reason: r.reason ?? null,
+    in_plan: r.in_plan ?? false,
+    runnable: r.runnable ?? true,
+    engine: r.engine ?? null,
+    languages: r.languages ?? [],
+    voice_slots: r.voice_slots ?? [],
+    in_use_slots: r.in_use_slots ?? [],
+  };
 }
 
 /** 后端事件信封里的 `data`。 */
@@ -83,6 +107,8 @@ export interface ModelsServices {
   remove(id: string): Promise<ModelRow[]>;
   /** 应用组合（最小包）；推荐包会抛 `plan_not_applicable`，只读配置抛 `config_read_only`。 */
   setPlan(plan: 'recommended' | 'minimal' | 'custom', slots?: { slot: string; model: string }[]): Promise<void>;
+  /** 把声音槽的首选设为某个候选模型（同时写 `voice.<lang>_engine`）；返回最新清单。 */
+  setPreference(slot: 'tts_zh' | 'tts_en', model: string): Promise<ModelRow[]>;
   /** 订阅 `download_progress`；返回取消订阅函数（订阅在返回前已生效，不丢事件）。 */
   onProgress(cb: (e: DownloadProgressEvent) => void): Promise<() => void>;
 }
@@ -99,6 +125,7 @@ export const realModelsServices: ModelsServices = {
   setPlan: async (plan, slots) => {
     unwrap(await commands.modelsSetPlan(plan, slots ?? null));
   },
+  setPreference: async (slot, model) => unwrap(await commands.modelsSetPreference(slot, model)).map(normRow),
   onProgress: async (cb) => {
     const un = await events.downloadProgress.listen((e) => cb((e.payload as ProgressEnvelope).data));
     return un;
@@ -114,5 +141,6 @@ export const idleModelsServices: ModelsServices = {
   cancel: async () => undefined,
   remove: async () => [],
   setPlan: async () => undefined,
+  setPreference: async () => [],
   onProgress: async () => () => undefined,
 };

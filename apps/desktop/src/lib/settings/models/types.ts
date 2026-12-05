@@ -39,6 +39,18 @@ export interface ModelRow {
   job?: ModelJob | null;
   /** `corrupt` 时的白话原因（例如“关键文件缺失、损坏或大小不对”）；其它状态为 null/省略。 */
   reason?: string | null;
+  /** 属于当前下载计划（`models.plan` 解析出的成员）。 */
+  in_plan?: boolean;
+  /** 本机可运行（架构/档位支持）；false 时不能下载也不能启用。 */
+  runnable?: boolean;
+  /** 声音模型（`purpose=tts`）的装配引擎；非 TTS 为 null/省略。 */
+  engine?: string | null;
+  /** 声音模型能说的语言（`zh`/`en`）；非 TTS 为空。 */
+  languages?: string[];
+  /** 可作为哪些声音槽的候选（`tts_zh`/`tts_en`）；由后端按计划与可用性判定。 */
+  voice_slots?: string[];
+  /** 当前实际在用哪些声音槽；没有为空。 */
+  in_use_slots?: string[];
 }
 
 /** 事件 `download_progress` 的载荷（global，gen 恒 0）。 */

@@ -49,6 +49,7 @@ function fake(initial: ModelRowWire[]): Fake {
     }),
     cancel: vi.fn(async () => undefined),
     setPlan: vi.fn(async () => undefined),
+    setPreference: vi.fn(async () => []),
     remove: vi.fn(async () => f.rows),
     onProgress: vi.fn(async (c) => {
       f.calls.push('listen');

@@ -53,8 +53,9 @@ export const SUBPAGES = ['ai', 'scenes', 'voice', 'overlay', 'hotkeys', 'hotword
 
 /** 设置二级页（票 32）：`#/settings/sub/<id>`；进入后用「返回设置」替掉左栏三项，返回回「更多」组。
  *  N-1179：快捷键不再是二级页，旧 `settings/sub/shortcuts` 路由由 navigation 归一到高级设置·快捷键标签。
- *  票 25：常用方案（内部称场景/预设）也挂二级页，内容为 ScenesPage + 内置常用方案条。 */
-export const SETTINGS_SUBPAGES = ['scenes', 'terms', 'phrases', 'mic-guide', 'about'] as const;
+ *  票 25：常用方案（内部称场景/预设）也挂二级页，内容为 ScenesPage + 内置常用方案条。
+ *  票 08：模型页挂二级页，支持 `?focus=models-listen|models-speak|models-helper` 定位。 */
+export const SETTINGS_SUBPAGES = ['scenes', 'terms', 'phrases', 'models', 'mic-guide', 'about'] as const;
 export type SettingsSubpageId = (typeof SETTINGS_SUBPAGES)[number];
 export function isSettingsSubpage(s: string): s is SettingsSubpageId {
   return (SETTINGS_SUBPAGES as readonly string[]).includes(s);

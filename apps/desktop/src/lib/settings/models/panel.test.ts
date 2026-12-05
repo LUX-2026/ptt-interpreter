@@ -31,6 +31,7 @@ function services(rows: ModelRowWire[]) {
     cancel: vi.fn(async () => undefined),
     remove: vi.fn(async () => cur),
     setPlan: vi.fn(async () => undefined),
+    setPreference: vi.fn(async () => []),
     onProgress: vi.fn(async (cb) => {
       push = cb;
       return () => {};
@@ -92,5 +93,43 @@ describe('ModelsPanel（语音模型页接线）', () => {
     render(ModelsPanel, { services: s });
     expect(await screen.findByTestId('md-reason-a')).toHaveTextContent('关键文件缺失、损坏或大小不对');
     expect(screen.getByTestId('md-repair-a')).toHaveTextContent('修复');
+  });
+
+  it('票 08：声音行分开显示「在下载计划内」与「正在使用」，并可为其它槽设为首选', async () => {
+    const s = services([
+      wire('tts_fixed', {
+        status: 'ready',
+        source: 'installed',
+        engine: 'kokoro',
+        languages: ['zh', 'en'],
+        in_plan: true,
+        runnable: true,
+        voice_slots: ['tts_zh', 'tts_en'],
+        in_use_slots: ['tts_zh'],
+      }),
+    ]);
+    render(ModelsPanel, { services: s });
+    expect(await screen.findByTestId('md-in-plan-tts_fixed')).toHaveTextContent('在下载计划内');
+    expect(screen.getByTestId('md-in-use-tts_fixed')).toHaveTextContent('正在使用');
+    // 中文槽已在用：只给英文槽「设为首选」。
+    expect(screen.queryByTestId('md-prefer-tts_zh-tts_fixed')).toBeNull();
+    await fireEvent.click(screen.getByTestId('md-prefer-tts_en-tts_fixed'));
+    await waitFor(() => expect(s.setPreference).toHaveBeenCalledWith('tts_en', 'tts_fixed'));
+  });
+
+  it('票 08：本机不可运行的模型不给下载/修复，只说明原因', async () => {
+    const s = services([wire('tts_fixed', { engine: 'kokoro', runnable: false, status: 'missing' })]);
+    render(ModelsPanel, { services: s });
+    expect(await screen.findByTestId('md-not-runnable-tts_fixed')).toHaveTextContent('不能运行');
+    expect(screen.queryByTestId('md-repair-tts_fixed')).toBeNull();
+    expect(screen.queryByTestId('md-download-tts_fixed')).toBeNull();
+  });
+
+  it('票 08：深链 focus=models-speak 定位「说出来」组并高亮', async () => {
+    const s = services([wire('vad'), wire('tts_fixed', { engine: 'kokoro' })]);
+    render(ModelsPanel, { services: s, focus: 'models-speak' });
+    const group = await screen.findByTestId('models-group-speak');
+    await waitFor(() => expect(group).toHaveClass('highlighted'));
+    expect(screen.getByTestId('models-group-listen')).not.toHaveClass('highlighted');
   });
 });

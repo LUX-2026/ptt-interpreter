@@ -213,6 +213,11 @@
       "delivery": "optional",
       "purpose": "tts",
       "core": false,
+      "languages": [
+        "zh",
+        "en"
+      ],
+      "tts_engine": "kokoro",
       "marker_files": [
         "model.int8.onnx",
         "voices.bin",
@@ -256,6 +261,11 @@
       "delivery": "required",
       "purpose": "tts",
       "core": false,
+      "languages": [
+        "zh",
+        "en"
+      ],
+      "tts_engine": "melo",
       "name": "vits-melo-tts-zh_en",
       "role": "默认中文 TTS（中英混读 VITS fp32，单女声；短句 0.20–0.31s、RTF 0.11–0.16，44.1kHz）。中文槽默认来源",
       "tiers": [
@@ -292,6 +302,10 @@
       "delivery": "required",
       "purpose": "tts",
       "core": false,
+      "languages": [
+        "en"
+      ],
+      "tts_engine": "vctk",
       "marker_files": [
         "vits-vctk.onnx",
         "lexicon.txt",

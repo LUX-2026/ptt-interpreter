@@ -29,11 +29,42 @@ vi.mock('$lib/bindings', async (importOriginal) => {
       modelsStatus: vi.fn(async () => ({
         status: 'ok',
         data: [
-          { id: 'tts_melo', status: 'ready', job: null },
-          { id: 'tts_vctk', status: 'ready', job: null },
-          { id: 'tts_fixed', status: 'download', job: null },
+          {
+            id: 'tts_melo',
+            name: 'Melo TTS',
+            status: 'ready',
+            engine: 'melo',
+            languages: ['zh', 'en'],
+            voice_slots: ['tts_zh', 'tts_en'],
+            in_use_slots: ['tts_zh'],
+            runnable: true,
+            job: null,
+          },
+          {
+            id: 'tts_vctk',
+            name: 'VCTK',
+            status: 'ready',
+            engine: 'vctk',
+            languages: ['en'],
+            voice_slots: ['tts_en'],
+            in_use_slots: ['tts_en'],
+            runnable: true,
+            job: null,
+          },
+          {
+            id: 'tts_fixed',
+            name: '更自然的声音包',
+            status: 'missing',
+            engine: 'kokoro',
+            languages: ['zh', 'en'],
+            voice_slots: ['tts_zh', 'tts_en'],
+            in_use_slots: [],
+            runnable: true,
+            job: null,
+          },
         ],
       })),
+      modelsSetPreference: vi.fn(async () => ({ status: 'ok', data: [] })),
       modelsDownload: vi.fn(async () => ({ status: 'ok', data: [] })),
       modelsCancel: vi.fn(async () => ({ status: 'ok', data: null })),
       // 出口「上次会议」行：面板挂载即读一次；固定一场，供顺序与直达测试。
@@ -509,14 +540,14 @@ describe('设备组', () => {
     expect(screen.getByTestId('voice-expand-zh')).toHaveTextContent('展开全部中文音色');
     await fireEvent.click(screen.getByTestId('voice-expand-zh'));
     expect(screen.queryByTestId('voice-expand-zh')).toBeNull();
-    expect(screen.getByTestId('voice-item-zh-kokoro-102')).toBeInTheDocument();
+    expect(screen.getByTestId('voice-item-zh-tts_fixed:kokoro-102')).toBeInTheDocument();
   });
 
   it('「用这个声音」回调该槽 patch，选完收起列表', async () => {
     const onSetConfig = vi.fn();
     render(PanelBody, props({ onSetConfig }));
     await fireEvent.click(screen.getByTestId('voice-slot-en-change'));
-    await fireEvent.click(screen.getByTestId('voice-use-en-kokoro-0'));
+    await fireEvent.click(screen.getByTestId('voice-use-en-tts_fixed:kokoro-0'));
     expect(onSetConfig).toHaveBeenCalledWith({ voice: { en_engine: 'kokoro', en_kokoro_voice: '0' } });
     expect(screen.queryByTestId('voice-list-en')).toBeNull();
   });

@@ -1,6 +1,6 @@
 <script lang="ts">
   import HelpTip from '$lib/components/HelpTip.svelte';
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { t, tf } from '$lib/i18n';
   import { friendlyMessage } from '$lib/privacy/logic';
   import {
@@ -29,6 +29,8 @@
     loading = false,
     loadError = null,
     clock = () => Date.now(),
+    /** 深链定位：`models-listen` / `models-speak` / `models-helper`，滚动到组并短暂高亮。 */
+    focus = null,
     onReload,
     onCheck,
     onRepair,
@@ -38,6 +40,8 @@
     onCancel,
     onSwitchMirror,
     onOpenStorage,
+    /** 把声音槽首选设为该模型（TTS 行）。 */
+    onSetPreferred,
   }: {
     rows?: ModelRow[];
     /** 每个模型最近一次 `download_progress` 事件。 */
@@ -65,7 +69,54 @@
     onCancel?: (id: string) => Promise<void> | void;
     onSwitchMirror?: (id: string) => Promise<void> | void;
     onOpenStorage?: () => Promise<void> | void;
+    focus?: string | null;
+    onSetPreferred?: (slot: 'tts_zh' | 'tts_en', model: string) => Promise<void> | void;
   } = $props();
+
+  /** 分组锚点（spec/ipc/04-settings-subpages.md）：识别 / 说出来 / 其它辅助。 */
+  type ModelGroup = 'listen' | 'speak' | 'helper';
+  const LISTEN_IDS = new Set(['vad', 'asr', 'asr_stream', 'punct']);
+  function groupOf(row: ModelRow): ModelGroup {
+    if (row.engine || row.id.startsWith('tts_')) return 'speak';
+    if (LISTEN_IDS.has(row.id) || row.id.startsWith('asr') || row.id.startsWith('vad') || row.id.startsWith('punct')) {
+      return 'listen';
+    }
+    return 'helper';
+  }
+  const GROUP_TITLE = {
+    listen: 'settings.models.group.listen',
+    speak: 'settings.models.group.speak',
+    helper: 'settings.models.group.helper',
+  } as const;
+  /** 深链锚点：`models-listen` / `models-speak` / `models-helper`（spec/ipc/04-settings-subpages.md）。 */
+  const groupAnchor = (id: ModelGroup): string => `models-${id}`;
+  const groups = $derived.by(() => {
+    const out: Record<ModelGroup, ModelRow[]> = { listen: [], speak: [], helper: [] };
+    for (const r of rows) out[groupOf(r)].push(r);
+    return (['listen', 'speak', 'helper'] as const)
+      .map((id) => ({ id, rows: out[id] }))
+      .filter((g) => g.rows.length > 0);
+  });
+
+  let highlighted = $state<string | null>(null);
+  let highlightTimer: ReturnType<typeof setTimeout> | undefined;
+  // 深链定位：高亮约 2 秒；清单异步到达后再滚到组（与首页 focus 同口径）。
+  $effect(() => {
+    const target = focus;
+    if (!target) return;
+    // 依赖清单长度：行到达后重试一次滚动。
+    const ready = groups.length > 0;
+    highlighted = target;
+    if (highlightTimer) clearTimeout(highlightTimer);
+    highlightTimer = setTimeout(() => (highlighted = null), 2000);
+    if (!ready) return;
+    void tick().then(() => {
+      document.getElementById(target)?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+    });
+  });
+  $effect(() => () => {
+    if (highlightTimer) clearTimeout(highlightTimer);
+  });
 
   let error = $state<string | null>(null);
   let localFail = $state<Record<string, ModelFailure | undefined>>({});
@@ -176,91 +227,126 @@
       <p data-testid="md-empty" style="color: var(--ink-2)">{t('settings.models.empty')}</p>
     {/if}
   {:else}
-    <ul class="m-0 flex list-none flex-col gap-2 p-0" data-testid="md-list">
-      {#each rows as row (row.id)}
-        {@const p = progress[row.id]}
-        {@const fail = failureOf(row)}
-        <li class="flex flex-col gap-1 rounded border p-3" style="border-color: var(--line-strong)" data-testid="md-row-{row.id}">
-          <div class="flex flex-wrap items-center gap-3">
-            <span class="font-medium">{row.name}</span>
-            <span class="text-sm" style="color: var(--ink-2)">{formatBytes(row.size_bytes)}</span>
-            {#if row.note}<span class="text-sm" style="color: var(--ink-2)" data-testid="md-note-{row.id}">{row.note}</span>{/if}
-            <span class="rounded border px-2 text-sm" style="border-color: var(--line-strong)" data-testid="md-status-{row.id}">{statusLabel(row.status)}</span>
-            <span class="ml-auto flex gap-2">
-              {#if row.status === 'downloading'}
-                <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-cancel-{row.id}" onclick={() => run(onCancel ? () => onCancel(row.id) : undefined)}
-                  >{t('common.cancel')}</button
-                >
-              {:else}
-                <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-check-{row.id}" disabled={busy(row)} onclick={() => run(onCheck ? () => onCheck(row.id) : undefined)}
-                  >{t('settings.models.check')}</button
-                >
-                {#if row.delivery === 'optional' && row.status === 'missing'}
-                  <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-download-{row.id}" onclick={() => repair(row)}
-                    >{t('settings.models.download')}</button
-                  >
-                {:else if row.status === 'missing' || row.status === 'corrupt'}
-                  <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-repair-{row.id}" onclick={() => repair(row)}
-                    >{t('settings.models.repair')}</button
-                  >
+    {#each groups as g (g.id)}
+      <section
+        id={groupAnchor(g.id)}
+        class="flex scroll-mt-4 flex-col gap-2"
+        class:highlighted={highlighted === g.id || focus === groupAnchor(g.id)}
+        data-testid={`models-group-${g.id}`}
+      >
+        <h3 class="m-0 text-sm font-medium" style="color: var(--ink-2)">{t(GROUP_TITLE[g.id])}</h3>
+        <ul class="m-0 flex list-none flex-col gap-2 p-0" data-testid={`md-list-${g.id}`}>
+          {#each g.rows as row (row.id)}
+            {@const p = progress[row.id]}
+            {@const fail = failureOf(row)}
+            <li class="flex flex-col gap-1 rounded border p-3" style="border-color: var(--line-strong)" data-testid="md-row-{row.id}">
+              <div class="flex flex-wrap items-center gap-3">
+                <span class="font-medium">{row.name}</span>
+                <span class="text-sm" style="color: var(--ink-2)">{formatBytes(row.size_bytes)}</span>
+                {#if row.note}<span class="text-sm" style="color: var(--ink-2)" data-testid="md-note-{row.id}">{row.note}</span>{/if}
+                <span class="rounded border px-2 text-sm" style="border-color: var(--line-strong)" data-testid="md-status-{row.id}">{statusLabel(row.status)}</span>
+                {#if row.in_plan}
+                  <span class="rounded border px-2 text-sm" style="border-color: var(--line-strong)" data-testid="md-in-plan-{row.id}">{t('settings.models.badge.in_plan')}</span>
                 {/if}
-                {#if !row.core && ((row.source !== 'bundled' && row.status === 'ready') || (row.job?.state === 'cancelled' && row.job.done_bytes > 0))}
-                  <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-delete-{row.id}" onclick={() => remove(row)}
-                    >{confirmDelete === row.id ? t('settings.models.delete_confirm') : row.status === 'ready' ? t('settings.models.delete') : t('settings.models.delete_partial')}</button
-                  >
-                  {#if confirmDelete === row.id}
-                    <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-delete-cancel-{row.id}" onclick={() => (confirmDelete = null)}
+                {#if row.in_use_slots?.length}
+                  <span class="rounded border px-2 text-sm" style="border-color: var(--line-strong)" data-testid="md-in-use-{row.id}">{t('settings.models.badge.in_use')}</span>
+                {/if}
+                <span class="ml-auto flex gap-2">
+                  {#if row.status === 'downloading'}
+                    <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-cancel-{row.id}" onclick={() => run(onCancel ? () => onCancel(row.id) : undefined)}
                       >{t('common.cancel')}</button
                     >
+                  {:else}
+                    {#if row.runnable === false}
+                      <span class="text-sm" style="color: var(--ink-2)" data-testid="md-not-runnable-{row.id}">{t('settings.models.not_runnable')}</span>
+                    {:else}
+                      <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-check-{row.id}" disabled={busy(row)} onclick={() => run(onCheck ? () => onCheck(row.id) : undefined)}
+                        >{t('settings.models.check')}</button
+                      >
+                      {#if row.delivery === 'optional' && row.status === 'missing'}
+                        <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-download-{row.id}" onclick={() => repair(row)}
+                          >{t('settings.models.download')}</button
+                        >
+                      {:else if row.status === 'missing' || row.status === 'corrupt'}
+                        <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-repair-{row.id}" onclick={() => repair(row)}
+                          >{t('settings.models.repair')}</button
+                        >
+                      {/if}
+                    {/if}
+                    {#if !row.core && ((row.source !== 'bundled' && row.status === 'ready') || (row.job?.state === 'cancelled' && row.job.done_bytes > 0))}
+                      <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-delete-{row.id}" onclick={() => remove(row)}
+                        >{confirmDelete === row.id ? t('settings.models.delete_confirm') : row.status === 'ready' ? t('settings.models.delete') : t('settings.models.delete_partial')}</button
+                      >
+                      {#if confirmDelete === row.id}
+                        <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-delete-cancel-{row.id}" onclick={() => (confirmDelete = null)}
+                          >{t('common.cancel')}</button
+                        >
+                      {/if}
+                    {/if}
                   {/if}
-                {/if}
-              {/if}
-            </span>
-          </div>
-
-          {#if row.reason}
-            <p class="m-0 text-sm" style="color: var(--bad)" data-testid="md-reason-{row.id}">{row.reason}</p>
-          {/if}
-
-          {#if row.status === 'downloading' && p}
-            {@const pct = progressPercent(p)}
-            <div class="flex flex-col gap-1">
-              <div
-                role="progressbar"
-                aria-label={row.name}
-                aria-valuemin="0"
-                aria-valuemax="100"
-                aria-valuenow={pct ?? undefined}
-                class="h-2 w-full overflow-hidden rounded"
-                style="background: var(--line)"
-                data-testid="md-bar-{row.id}"
-              >
-                <div class="h-full" style="background: var(--ink); width: {pct ?? 30}%"></div>
+                  {#if row.runnable !== false && row.voice_slots?.length && onSetPreferred}
+                    {#each row.voice_slots as slot (slot)}
+                      {#if !row.in_use_slots?.includes(slot)}
+                        <button
+                          type="button"
+                          class="rounded border px-2 py-1"
+                          style="border-color: var(--line-strong)"
+                          data-testid="md-prefer-{slot}-{row.id}"
+                          onclick={() => run(() => onSetPreferred?.(slot === 'tts_en' ? 'tts_en' : 'tts_zh', row.id))}
+                        >
+                          {tf('settings.models.set_preferred', { slot: t(slot === 'tts_en' ? 'voice.slot.en' : 'voice.slot.zh') })}
+                        </button>
+                      {/if}
+                    {/each}
+                  {/if}
+                </span>
               </div>
-              <p class="m-0 text-sm" style="color: var(--ink-2)" data-testid="md-progress-{row.id}">
-                {progressText(p, speeds[row.id] ?? 0)}{p.mirror ? ` · ${p.mirror}` : ''}
-              </p>
-            </div>
-          {/if}
 
-          {#if row.job?.state === 'cancelled' && row.status === 'missing' && !fail}
-            <p class="m-0 text-sm" style="color: var(--ink-2)" data-testid="md-cancelled-{row.id}">{tf('settings.models.cancelled', { x: formatBytes(row.job.done_bytes) })}</p>
-          {/if}
+              {#if row.reason}
+                <p class="m-0 text-sm" style="color: var(--bad)" data-testid="md-reason-{row.id}">{row.reason}</p>
+              {/if}
 
-          {#if fail && row.status !== 'downloading'}
-            {@const view = failureView(fail)}
-            <div role="alert" class="flex flex-wrap items-center gap-2" data-testid="md-fail-{row.id}" style="color: var(--bad)">
-              <span>{view.text}</span>
-              {#each view.actions as a (a)}
-                <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong); color: var(--ink)" data-testid="md-fail-{a}-{row.id}" onclick={() => act(a, row)}
-                  >{actionLabel(a)}</button
-                >
-              {/each}
-            </div>
-          {/if}
-        </li>
-      {/each}
-    </ul>
+              {#if row.status === 'downloading' && p}
+                {@const pct = progressPercent(p)}
+                <div class="flex flex-col gap-1">
+                  <div
+                    role="progressbar"
+                    aria-label={row.name}
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    aria-valuenow={pct ?? undefined}
+                    class="h-2 w-full overflow-hidden rounded"
+                    style="background: var(--line)"
+                    data-testid="md-bar-{row.id}"
+                  >
+                    <div class="h-full" style="background: var(--ink); width: {pct ?? 30}%"></div>
+                  </div>
+                  <p class="m-0 text-sm" style="color: var(--ink-2)" data-testid="md-progress-{row.id}">
+                    {progressText(p, speeds[row.id] ?? 0)}{p.mirror ? ` · ${p.mirror}` : ''}
+                  </p>
+                </div>
+              {/if}
+
+              {#if row.job?.state === 'cancelled' && row.status === 'missing' && !fail}
+                <p class="m-0 text-sm" style="color: var(--ink-2)" data-testid="md-cancelled-{row.id}">{tf('settings.models.cancelled', { x: formatBytes(row.job.done_bytes) })}</p>
+              {/if}
+
+              {#if fail && row.status !== 'downloading'}
+                {@const view = failureView(fail)}
+                <div role="alert" class="flex flex-wrap items-center gap-2" data-testid="md-fail-{row.id}" style="color: var(--bad)">
+                  <span>{view.text}</span>
+                  {#each view.actions as a (a)}
+                    <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong); color: var(--ink)" data-testid="md-fail-{a}-{row.id}" onclick={() => act(a, row)}
+                      >{actionLabel(a)}</button
+                    >
+                  {/each}
+                </div>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/each}
     {#if rows.every((r) => r.status === 'ready')}
       <p class="m-0 text-sm" style="color: var(--ink-2)" data-testid="md-all-ready">{t('settings.models.all_ready')}</p>
     {/if}
@@ -270,3 +356,12 @@
     <p role="alert" data-testid="md-error" style="color: var(--bad)">{error}</p>
   {/if}
 </section>
+
+<style>
+  /* 深链定位后的短暂高亮（约 2 秒），与首页 focus 同口径。 */
+  .highlighted {
+    border-radius: var(--radius);
+    outline: 2px solid var(--ink-2);
+    outline-offset: 4px;
+  }
+</style>

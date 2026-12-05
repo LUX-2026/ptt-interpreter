@@ -62,6 +62,7 @@
     onSetOutput,
     onSetConfig,
     onPreviewVoice,
+    onOpenModels,
     onToggleTranslate,
     onToggleSubtitle,
     onToggleListenVoice,
@@ -143,6 +144,8 @@
     /** 写入声音槽（patch 只含该语言的 voice.* 键）。 */
     onSetConfig: (patch: Record<string, unknown>) => void;
     onPreviewVoice: (args: { lang: 'zh' | 'en'; engine: string; voice: string | null }) => void;
+    /** 深链到主窗口模型页「说出来」组。 */
+    onOpenModels?: (anchor: string) => void;
     /** 翻译字幕（`listen.enabled`）：与字幕窗顶栏第一开关同一份真值。 */
     onToggleTranslate?: (on: boolean) => void;
     /** 字幕窗可见性（`subtitle.enabled`）：只显隐窗口，不启动翻译。 */
@@ -285,6 +288,7 @@
       onSetConfig={onSetConfig}
       onPreviewVoice={onPreviewVoice}
       onFixWarnings={onFixWarnings}
+      {onOpenModels}
     />
   </div>
 

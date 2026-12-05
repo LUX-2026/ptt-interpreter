@@ -12,12 +12,14 @@
 //! - `uninstall_run` 的数据清除复用 `run_erase` 同一条路径（`ipc_settings::do_erase`）；不删应用本体；
 //!   驱动需要管理员权限，这里不静默删除，只给手动步骤。
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ptt_core::privacy::{self, CONFIRM_WORD};
-use ptt_models::manifest::{is_hf_directory, Delivery, Manifest, ModelEntry};
-use ptt_models::plan::{build_plan as build_model_plan, member_ids};
+use ptt_core::Config;
+use ptt_models::manifest::{is_hf_directory, Delivery, Manifest, ModelEntry, Purpose, Slot};
+use ptt_models::plan::{build_plan as build_model_plan, member_ids, model_supported};
 use ptt_models::roots::{ModelRoots, Pack};
 use ptt_models::verify::sha256_file;
 use serde::{Deserialize, Serialize};
@@ -126,6 +128,24 @@ pub struct ModelRowDto {
     /// 状态为 `corrupt` 时的白话原因（如“关键文件缺失、损坏或大小不对”）；其它状态为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// 属于当前有效计划的成员（与是否在用分开）。
+    #[serde(default)]
+    pub in_plan: bool,
+    /// 本机档位/架构可运行。
+    #[serde(default)]
+    pub runnable: bool,
+    /// `purpose=tts` 的装配引擎（melo/vctk/kokoro）；其它模型为空。
+    #[serde(default)]
+    pub engine: Option<String>,
+    /// `purpose=tts` 能说的语言（zh/en）；其它模型为空。
+    #[serde(default)]
+    pub languages: Vec<String>,
+    /// 该模型是哪些声音槽的候选（`tts_zh`/`tts_en`）；候选判断只在后端。
+    #[serde(default)]
+    pub voice_slots: Vec<String>,
+    /// 当前实际生效的声音槽（该模型在用）。
+    #[serde(default)]
+    pub in_use_slots: Vec<String>,
 }
 
 /// 组合里的一个槽（`models_set_plan` 的输入与 `PlanDto` 的输出）。
@@ -509,6 +529,13 @@ pub(crate) fn model_rows_for_roots(
                 },
                 job: None,
                 reason: probe.reason.map(str::to_string),
+                // 计划成员/声音候选由 `annotate_voice_plan` 统一补（后端唯一判断）。
+                in_plan: false,
+                runnable: false,
+                engine: None,
+                languages: Vec::new(),
+                voice_slots: Vec::new(),
+                in_use_slots: Vec::new(),
             }
         })
         .collect()
@@ -587,6 +614,93 @@ pub(crate) fn decorate(
     rows
 }
 
+/// 运行期实际生效的声音引擎（auto 按运行时默认解析：中文 melo、英文 vctk）。
+pub(crate) fn voice_engines(cfg: &Config) -> BTreeMap<Slot, String> {
+    let resolve = |path: &str, fallback: &str| match cfg.get_str(path).unwrap_or("auto") {
+        "auto" => fallback.to_string(),
+        other => other.to_string(),
+    };
+    BTreeMap::from([
+        (Slot::TtsZh, resolve("voice.zh_engine", "melo")),
+        (Slot::TtsEn, resolve("voice.en_engine", "vctk")),
+    ])
+}
+
+/// 声音槽候选与在用状态（后端唯一判断，spec §6.7）：
+/// `purpose=tts` + 语言匹配 + 本机可运行 +（在计划成员内或已可用/随包）。
+///
+/// `engines` 是运行期实际生效的引擎（`voice.zh_engine` / `voice.en_engine`，auto 已解析）；
+/// 偏好指向的模型引擎与它不一致（例如用户切到系统声音）时，该槽不算“在用”。
+///
+/// 返回 `id -> (voice_slots, in_use_slots)`；前端只按 `voice_slots` 过滤，不再自己判断候选。
+pub(crate) fn annotate_voice_plan(
+    rows: &mut [ModelRowDto],
+    m: &Manifest,
+    slots: &BTreeMap<Slot, String>,
+    preferences: &BTreeMap<Slot, String>,
+    engines: &BTreeMap<Slot, String>,
+    tier: Option<&str>,
+    arch: &str,
+) {
+    let members: BTreeSet<&str> = slots.values().map(String::as_str).collect();
+    let available: BTreeSet<&str> = rows
+        .iter()
+        .filter(|r| r.status == ModelStatusDto::Ready || r.source == ModelSourceDto::Bundled)
+        .map(|r| r.id.as_str())
+        .collect();
+    let mut candidates: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for e in &m.models {
+        if e.purpose != Some(Purpose::Tts) || !model_supported(e, tier, arch) {
+            continue;
+        }
+        if !members.contains(e.id.as_str()) && !available.contains(e.id.as_str()) {
+            continue;
+        }
+        let mut voice_slots = Vec::new();
+        if e.languages.iter().any(|l| l == "zh") {
+            voice_slots.push(Slot::TtsZh.as_str().to_string());
+        }
+        if e.languages.iter().any(|l| l == "en") {
+            voice_slots.push(Slot::TtsEn.as_str().to_string());
+        }
+        if !voice_slots.is_empty() {
+            candidates.insert(e.id.as_str(), voice_slots);
+        }
+    }
+    let mut in_use: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for slot in [Slot::TtsZh, Slot::TtsEn] {
+        let chosen = preferences
+            .get(&slot)
+            .or_else(|| slots.get(&slot))
+            .filter(|id| candidates.contains_key(id.as_str()));
+        let Some(id) = chosen else { continue };
+        // 运行期引擎与偏好模型不一致（含 system）→ 这个模型并没有在该槽发声。
+        let engine_matches = engines.get(&slot).is_some_and(|engine| {
+            m.get(id)
+                .ok()
+                .and_then(|e| e.tts_engine.as_deref())
+                .is_some_and(|model_engine| model_engine == engine)
+        });
+        if !engine_matches {
+            continue;
+        }
+        in_use
+            .entry(id.as_str())
+            .or_default()
+            .push(slot.as_str().to_string());
+    }
+    for r in rows {
+        // 层级过滤已在 `decorate` 做过；这里按清单给出的同一档位/架构再算可运行。
+        let entry = m.get(&r.id).ok();
+        r.in_plan = members.contains(r.id.as_str());
+        r.runnable = entry.is_some_and(|e| model_supported(e, tier, arch));
+        r.engine = entry.and_then(|e| e.tts_engine.clone());
+        r.languages = entry.map(|e| e.languages.clone()).unwrap_or_default();
+        r.voice_slots = candidates.get(r.id.as_str()).cloned().unwrap_or_default();
+        r.in_use_slots = in_use.get(r.id.as_str()).cloned().unwrap_or_default();
+    }
+}
+
 /// 当前档位：设置里手动指定（A/B/C）优先，否则取检测到的；都没有则 `None`。
 fn current_tier(state: &AppState) -> Option<String> {
     crate::ipc_auto::effective_tier(
@@ -655,6 +769,7 @@ async fn rows_blocking(
     let supply = Arc::clone(&state.services().models);
     let roots = state.services().model_roots.clone();
     let tier = current_tier(state);
+    let cfg = state.services().config.get();
     tauri::async_runtime::spawn_blocking(move || {
         let rows = model_rows_for_roots(
             &roots,
@@ -663,7 +778,18 @@ async fn rows_blocking(
             verify_hash,
             only.as_deref(),
         );
-        decorate(&supply, rows, tier.as_deref())
+        let mut rows = decorate(&supply, rows, tier.as_deref());
+        let effective = plan_svc::effective(&cfg, supply.manifest(), roots.pack);
+        annotate_voice_plan(
+            &mut rows,
+            supply.manifest(),
+            &effective.slots,
+            &effective.preferences,
+            &voice_engines(&cfg),
+            tier.as_deref(),
+            supply.arch(),
+        );
+        rows
     })
     .await
     .map_err(|_| ptt_core::AppError::internal("models_join").into())
@@ -1027,6 +1153,56 @@ pub async fn models_set_plan(
     Ok(plan_dto(&e))
 }
 
+/// 把声音槽的首选持久化到 `models.preferences.<slot>`，并同批写 `voice.<lang>_engine`。
+/// 候选判断复用 `models_status` 的同一份行结果；候选外/不可运行 → `rejected:preference_invalid`。
+#[tauri::command]
+#[specta::specta]
+pub async fn models_set_preference(
+    state: State<'_, AppState>,
+    slot: String,
+    model: String,
+) -> Res<Vec<ModelRowDto>> {
+    let slot_enum = match slot.as_str() {
+        "tts_zh" => Slot::TtsZh,
+        "tts_en" => Slot::TtsEn,
+        _ => {
+            return Err(AppErrorDto::rejected(
+                "preference_invalid",
+                "没有这个声音槽。",
+            ))
+        }
+    };
+    let rows = rows_blocking(&state, false, None).await?;
+    let row = rows
+        .iter()
+        .find(|r| r.id == model)
+        .ok_or_else(|| AppErrorDto::rejected("preference_invalid", "没有这个模型。"))?;
+    if !row.runnable {
+        return Err(AppErrorDto::rejected(
+            "preference_invalid",
+            "这台电脑不能运行这个模型。",
+        ));
+    }
+    if !row.voice_slots.iter().any(|s| s == &slot) {
+        return Err(AppErrorDto::rejected(
+            "preference_invalid",
+            "这个模型现在不能当这个声音槽的首选；请先下载或加入组合。",
+        ));
+    }
+    let Some(engine) = row.engine.as_deref() else {
+        return Err(AppErrorDto::rejected(
+            "preference_invalid",
+            "这个模型不是声音模型。",
+        ));
+    };
+    let lang = if slot_enum == Slot::TtsZh { "zh" } else { "en" };
+    state.services().config.set_patch(&serde_json::json!({
+        "models": { "preferences": { slot.as_str(): model } },
+        "voice": { format!("{lang}_engine"): engine },
+    }))?;
+    rows_blocking(&state, false, None).await
+}
+
 /// 修复一个模型：先校验；已就绪原样返回；缺失/损坏则重新备齐（随包复制或下载），进度走 `download_progress`。
 #[tauri::command]
 #[specta::specta]
@@ -1338,6 +1514,7 @@ pub async fn uninstall_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::config_svc::ConfigService;
     use privacy::EraseItem as E;
 
     const SHA_ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -1415,6 +1592,147 @@ mod tests {
           ]}}"#
         );
         Manifest::parse(&json).unwrap()
+    }
+
+    #[test]
+    fn voice_plan_marks_plan_members_candidates_and_in_use() {
+        let m = Manifest::parse(MANIFEST_JSON).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let mut rows = model_rows_for_roots(&ModelRoots::new(d.path()), &m, "aarch64", false, None);
+        let cfg = ConfigService::memory();
+        let e = plan_svc::effective(&cfg.get(), &m, Pack::Recommended);
+        annotate_voice_plan(
+            &mut rows,
+            &m,
+            &e.slots,
+            &e.preferences,
+            &voice_engines(&cfg.get()),
+            Some("A"),
+            "aarch64",
+        );
+        let by = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
+        assert!(by("tts_melo").in_plan);
+        assert_eq!(by("tts_melo").voice_slots, ["tts_zh", "tts_en"]);
+        assert_eq!(by("tts_melo").in_use_slots, ["tts_zh"]);
+        assert_eq!(by("tts_melo").engine.as_deref(), Some("melo"));
+        assert_eq!(by("tts_vctk").voice_slots, ["tts_en"]);
+        assert_eq!(by("tts_vctk").in_use_slots, ["tts_en"]);
+        // 可选 Kokoro 既不在计划内也没下载：不是候选，不出现在任何声音槽。
+        assert!(!by("tts_fixed").in_plan);
+        assert!(by("tts_fixed").voice_slots.is_empty());
+        assert!(by("tts_fixed").in_use_slots.is_empty());
+        // 非 TTS 行没有引擎/语言/槽。
+        assert!(by("vad").engine.is_none());
+        assert!(by("vad").voice_slots.is_empty());
+    }
+
+    #[test]
+    fn voice_plan_adds_downloaded_model_and_follows_preference() {
+        let m = Manifest::parse(MANIFEST_JSON).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let mut rows = model_rows_for_roots(&ModelRoots::new(d.path()), &m, "aarch64", false, None);
+        // 模拟 Kokoro 已下载（用户目录就绪）。
+        let fixed = rows.iter_mut().find(|r| r.id == "tts_fixed").unwrap();
+        fixed.status = ModelStatusDto::Ready;
+        let cfg = ConfigService::memory();
+        cfg.set_patch(&serde_json::json!({
+            "models": {"preferences": {"tts_zh": "tts_fixed"}},
+            "voice": {"zh_engine": "kokoro"}
+        }))
+        .unwrap();
+        let e = plan_svc::effective(&cfg.get(), &m, Pack::Recommended);
+        annotate_voice_plan(
+            &mut rows,
+            &m,
+            &e.slots,
+            &e.preferences,
+            &voice_engines(&cfg.get()),
+            Some("A"),
+            "aarch64",
+        );
+        let by = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(by("tts_fixed").voice_slots, ["tts_zh", "tts_en"]);
+        assert_eq!(by("tts_fixed").in_use_slots, ["tts_zh"]);
+        assert!(by("tts_melo").in_use_slots.is_empty());
+        assert_eq!(by("tts_vctk").in_use_slots, ["tts_en"]);
+    }
+
+    #[test]
+    fn voice_plan_without_plan_tts_slot_has_no_in_use_and_no_candidate() {
+        let m = Manifest::parse(MANIFEST_JSON).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let mut rows = model_rows_for_roots(&ModelRoots::new(d.path()), &m, "aarch64", false, None);
+        let cfg = ConfigService::memory();
+        // 删除中文声音后的组合：custom 不再含 tts_zh。
+        cfg.set_patch(&serde_json::json!({
+            "models": {
+                "plan": "custom",
+                "slots": {"vad": "vad", "asr": "asr", "punct": "punct", "speaker": "spk_embed", "tts_en": "tts_vctk"}
+            }
+        }))
+        .unwrap();
+        let e = plan_svc::effective(&cfg.get(), &m, Pack::Minimal);
+        annotate_voice_plan(
+            &mut rows,
+            &m,
+            &e.slots,
+            &e.preferences,
+            &voice_engines(&cfg.get()),
+            Some("A"),
+            "aarch64",
+        );
+        let by = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
+        assert!(!by("tts_melo").in_plan);
+        assert!(by("tts_melo").voice_slots.is_empty());
+        assert!(by("tts_melo").in_use_slots.is_empty());
+        assert_eq!(by("tts_vctk").in_use_slots, ["tts_en"]);
+    }
+
+    #[test]
+    fn voice_plan_marks_unrunnable_models_with_no_download_candidate() {
+        let m = Manifest::parse(MANIFEST_JSON).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let mut rows = model_rows_for_roots(&ModelRoots::new(d.path()), &m, "aarch64", false, None);
+        let cfg = ConfigService::memory();
+        let e = plan_svc::effective(&cfg.get(), &m, Pack::Recommended);
+        // Z 档不存在：所有模型都不可运行。
+        annotate_voice_plan(
+            &mut rows,
+            &m,
+            &e.slots,
+            &e.preferences,
+            &voice_engines(&cfg.get()),
+            Some("Z"),
+            "aarch64",
+        );
+        assert!(rows.iter().all(|r| !r.runnable));
+        assert!(rows.iter().all(|r| r.voice_slots.is_empty()));
+        assert!(rows.iter().all(|r| r.in_use_slots.is_empty()));
+    }
+
+    #[test]
+    fn voice_plan_system_engine_has_no_in_use_model() {
+        let m = Manifest::parse(MANIFEST_JSON).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let mut rows = model_rows_for_roots(&ModelRoots::new(d.path()), &m, "aarch64", false, None);
+        let cfg = ConfigService::memory();
+        cfg.set_patch(&serde_json::json!({ "voice": {"zh_engine": "system"} }))
+            .unwrap();
+        let e = plan_svc::effective(&cfg.get(), &m, Pack::Recommended);
+        annotate_voice_plan(
+            &mut rows,
+            &m,
+            &e.slots,
+            &e.preferences,
+            &voice_engines(&cfg.get()),
+            Some("A"),
+            "aarch64",
+        );
+        let by = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
+        // 候选仍在（用户还能换回来），但实际在用是系统声音。
+        assert_eq!(by("tts_melo").voice_slots, ["tts_zh", "tts_en"]);
+        assert!(by("tts_melo").in_use_slots.is_empty());
+        assert_eq!(by("tts_vctk").in_use_slots, ["tts_en"]);
     }
 
     #[test]

@@ -25,9 +25,13 @@ describe('主窗口路由解析（07 §C-19 / G21）', () => {
       expect(parseRoute(`settings/adv/${section}`)).toEqual(R('settings', { tab: 'adv', section }));
     }
     // 票 32：二级页与返回「更多」组的锚点；票 25：常用方案（场景/预设）也挂二级页；票 16：快捷键只在高级设置 · 快捷键分区。
-    for (const id of ['terms', 'phrases', 'mic-guide', 'about', 'scenes']) {
+    for (const id of ['terms', 'phrases', 'models', 'mic-guide', 'about', 'scenes']) {
       expect(parseRoute(`settings/sub/${id}`)).toEqual(R('settings', { subpage: id }));
     }
+    // 票 08：声音槽「去下载」深链定位模型页分组并高亮。
+    expect(parseRoute('settings/sub/models?focus=models-speak')).toEqual(
+      R('settings', { subpage: 'models', focus: 'models-speak' }),
+    );
     expect(parseRoute('settings/sub/shortcuts')).toEqual(R('settings', { tab: 'adv', section: 'keys' }));
     expect(parseRoute('settings?section=more')).toEqual(R('settings', { section: 'more' }));
     // 票 19：PACK 横幅「下载语言包」直达默认设置页的语言包弹框。
@@ -102,7 +106,7 @@ describe('主窗口路由解析（07 §C-19 / G21）', () => {
       hotwords: R('settings', { subpage: 'terms' }),
       phrases: R('settings', { subpage: 'phrases' }),
       history: R('settings'),
-      models: R('home'),
+      models: R('settings', { subpage: 'models' }),
       speakers: R('settings', { tab: 'adv', section: 'subtitle' }),
       diagnostics: R('home'),
       auto: R('settings', { tab: 'adv', section: 'local' }),
@@ -139,6 +143,8 @@ describe('主窗口路由解析（07 §C-19 / G21）', () => {
       'settings/adv/subtitle',
       'settings/sub/terms',
       'settings/sub/phrases',
+      'settings/sub/models',
+      'settings/sub/models?focus=models-speak',
       'settings/sub/mic-guide',
       'settings/sub/about',
       'settings/sub/scenes',

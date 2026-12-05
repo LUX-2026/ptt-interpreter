@@ -180,8 +180,12 @@ describe('旧页回退（F-09：不被占位顶掉）', () => {
     expect(screen.getByTestId('set-keys-more')).toBeTruthy();
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('高级设置');
     expect(screen.getByTestId('nav-back-settings')).toBeInTheDocument();
-    // 旧模型 / 体检落点归一到设备状态页（模型下载与能力清单都在那里）。
+    // 旧模型落点整形为模型二级页；旧体检落点归一到设备状态页。
     location.hash = '#/settings/models';
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    await waitFor(() => expect(location.hash).toBe('#/settings/sub/models'));
+    expect(screen.getByTestId('models-page')).toBeTruthy();
+    location.hash = '#/settings/diagnostics';
     window.dispatchEvent(new HashChangeEvent('hashchange'));
     await waitFor(() => expect(location.hash).toBe('#/home'));
     expect(screen.getByTestId('home-page')).toBeTruthy();

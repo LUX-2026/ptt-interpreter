@@ -41,6 +41,12 @@ describe('normRow', () => {
       note: '必需：a',
       core: false,
       reason: null,
+      in_plan: false,
+      runnable: true,
+      engine: null,
+      languages: [],
+      voice_slots: [],
+      in_use_slots: [],
       ...base,
     });
     expect(normRow({ id: 'x', name: 'n', size_bytes: 1, status: 'weird' as never, note: '', ...base }).status).toBe('missing');
