@@ -195,14 +195,15 @@ impl CollectWriter {
     ///
     /// 对每个期望连续有声区间，按时间顺序走一遍“送入 / 写入”事件：
     /// - `per_block`：某块音频被完整写入的时刻 − 该块被送入的时刻，取最大值；
-    /// - `cumulative`：任一时刻“已送入但还没写出”的音频时长（积压），取最大值。
+    /// - `cumulative`：任一时刻“已送入但还没写出”的音频时长（积压），取最大值；
+    /// - `worst_push_ms`：产生 `per_block` 的那一块的送入时刻（相对 t0），用于定位是哪次切换/哪段出的问题。
     ///
     /// 送帧线程被调度晚一次会同时推后送入与写入，两个量都不受影响；写端真的卡住
-    /// （送入在继续、写入停了）时积压会直线上升。返回（per_block_ms，cumulative_ms）。
-    pub fn write_lags(&self, t0: std::time::Instant, spans: &[(u64, u64)]) -> (u64, u64) {
+    /// （送入在继续、写入停了）时积压会直线上升。返回（per_block_ms，cumulative_ms，worst_push_ms）。
+    pub fn write_lags(&self, t0: std::time::Instant, spans: &[(u64, u64)]) -> (u64, u64, u64) {
         let pushes = self.pushes.lock().unwrap().clone();
         let chunks = self.chunks.lock().unwrap().clone();
-        let (mut max_lag, mut max_backlog) = (0u64, 0u64);
+        let (mut max_lag, mut max_backlog, mut worst_at) = (0u64, 0u64, 0u64);
         for &(a, b) in spans {
             // (本地毫秒, 是否写入, 时长 ms, 绝对时刻)；同一毫秒先处理写入。
             let mut events: Vec<(u64, bool, u64, std::time::Instant)> = Vec::new();
@@ -233,7 +234,10 @@ impl CollectWriter {
                         }
                         pending.pop_front();
                         let lag = at.saturating_duration_since(pushed_at).as_millis() as u64;
-                        max_lag = max_lag.max(lag);
+                        if lag > max_lag {
+                            max_lag = lag;
+                            worst_at = pushed_at.saturating_duration_since(t0).as_millis() as u64;
+                        }
                     }
                 } else {
                     pushed += dur;
@@ -242,7 +246,7 @@ impl CollectWriter {
                 max_backlog = max_backlog.max(pushed.saturating_sub(written));
             }
         }
-        (max_lag, max_backlog)
+        (max_lag, max_backlog, worst_at)
     }
 
     /// 只按**音频位置**拼接写入端收到的真实声音（忽略块到达的墙钟间隔），且只取 `spans`

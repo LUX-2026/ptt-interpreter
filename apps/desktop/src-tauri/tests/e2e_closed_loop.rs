@@ -164,8 +164,8 @@ impl Sampler {
 struct Outcome {
     stages: Vec<Stage>,
     failed: Option<&'static str>,
-    /// issue #34：写入滞后（per_block ms，cumulative ms）。以生产者送入时刻为基准，送帧抖动自动抵消。
-    write_lag: (u64, u64),
+    /// issue #34：写入滞后（per_block ms，cumulative ms，最差块的送入时刻 ms）。
+    write_lag: (u64, u64, u64),
 }
 
 /// 收尾：停声源与采样 → 还原时间线 → 逐环诊断 → 按需落盘。`spans` = 期望原声连续有声的区间。
@@ -236,10 +236,11 @@ async fn finish(
     let stages = diagnose(&facts, &a, &[]);
     let failed = first_failed(&stages).map(|s| s.name);
     eprintln!(
-        "[closed-loop] {name}: 出错环节={failed:?} peak={:.1}dBFS 写入滞后={:?}ms 亚块空档={:?} \
-         写端断流={:?} 写入/送入={:.0}%（送入 {delivered_ms} ms，写入 {written_ms} ms；参考墙钟比 {:.0}%）",
+        "[closed-loop] {name}: 出错环节={failed:?} peak={:.1}dBFS 写入滞后={:?}ms（最差块送入@{}ms） \
+         亚块空档={:?} 写端断流={:?} 写入/送入={:.0}%（送入 {delivered_ms} ms，写入 {written_ms} ms；参考墙钟比 {:.0}%）",
         a.peak_dbfs,
-        write_lag,
+        (write_lag.0, write_lag.1),
+        write_lag.2,
         sub_block_gaps,
         write_stalls,
         written_vs_input * 100.0,
@@ -256,7 +257,8 @@ async fn finish(
             "peak_dbfs": a.peak_dbfs, "duration_ms": a.duration_ms, "active_ratio": a.active_ratio,
             "sub_block_gaps": {"count": sub_block_gaps.0, "worst_ms": sub_block_gaps.1},
             "write_stalls": {"count": write_stalls.0, "worst_ms": write_stalls.1},
-            "write_lag": {"per_block_ms": write_lag.0, "cumulative_ms": write_lag.1}});
+            "write_lag": {"per_block_ms": write_lag.0, "cumulative_ms": write_lag.1,
+                "worst_push_ms": write_lag.2}});
         std::fs::write(dir.join(format!("{name}.json")), j.to_string()).unwrap();
     }
     Outcome {
@@ -281,7 +283,7 @@ fn assert_green(o: &Outcome) {
     // 送帧线程在共享 runner 上可能整轮迟到（亚块空档、墙钟比都会因此变差），那不算应用卡顿；
     // 只要每块写出时“这块最新样本是什么时候送入的”没有超过 150 ms，且任一时刻积压不超过 150 ms，
     // 写端就没有落后于生产者。真正的 200 ms 卡顿会让两个值都超限。
-    let (per_block, cumulative) = o.write_lag;
+    let (per_block, cumulative, _worst_at) = o.write_lag;
     let bound = common::CollectWriter::STALL_GAP_MS;
     assert!(
         per_block <= bound,
