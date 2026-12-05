@@ -147,6 +147,8 @@ pub struct DeviceConfig {
     /// 朗读输出设备名（`devices.tts_out`）：`tts_out_uid` 不在清单里时按名称回落（N-055/N-1058）。
     pub tts_out: String,
     pub virtual_mic_uid: String,
+    /// 虚拟麦目标名（`devices.virtual_mic`）：`virtual_mic_uid` 为空时按名称匹配。
+    pub virtual_mic: String,
 }
 
 /// 设备清单快照（由调用方在每批事件后重读 `AudioOutput::list_devices` 与系统默认设备得到）。
@@ -241,11 +243,17 @@ pub fn is_headphone(d: &AudioDevice) -> bool {
     }
 }
 
-fn is_blackhole(d: &AudioDevice, cfg: &DeviceConfig) -> bool {
-    if !cfg.virtual_mic_uid.is_empty() {
-        return d.uid == cfg.virtual_mic_uid;
-    }
-    d.transport == Transport::Virtual && d.name.to_lowercase().contains("blackhole")
+fn is_virtual_mic_target(d: &AudioDevice, cfg: &DeviceConfig) -> bool {
+    let target = crate::vmic_guide::VirtualMicTarget {
+        uid: cfg.virtual_mic_uid.clone(),
+        name: cfg.virtual_mic.clone(),
+    };
+    crate::vmic_guide::find_target(
+        &target,
+        std::slice::from_ref(d),
+        crate::vmic_guide::DeviceSide::Output,
+    )
+    .is_some()
 }
 
 /// 解析“我说”麦克风：固定 UID（存在时）→ 跟随系统默认；`mic_prefer_builtin` 且蓝牙在用时强制内置麦。
@@ -361,7 +369,7 @@ impl DeviceManager {
     pub fn new(cfg: DeviceConfig, inv: DeviceInventory) -> Self {
         let cur_mic = resolve_mic(&cfg, &inv);
         let cur_tts = resolve_tts_out(&cfg, &inv);
-        let vmic_present = Some(inv.devices.iter().any(|d| is_blackhole(d, &cfg)));
+        let vmic_present = Some(inv.devices.iter().any(|d| is_virtual_mic_target(d, &cfg)));
         let mut pinned_missing = HashSet::new();
         if !cfg.mic_uid.is_empty() && inv.by_uid(&cfg.mic_uid, Side::Input).is_none() {
             pinned_missing.insert(cfg.mic_uid.clone());
@@ -642,7 +650,11 @@ impl DeviceManager {
     }
 
     fn update_vmic(&mut self, out: &mut Vec<DeviceAction>) {
-        let present = self.inv.devices.iter().any(|d| is_blackhole(d, &self.cfg));
+        let present = self
+            .inv
+            .devices
+            .iter()
+            .any(|d| is_virtual_mic_target(d, &self.cfg));
         if self.vmic_present == Some(true) && !present {
             out.push(DeviceAction::Notice(Notice::new(
                 E_DRIVER_NOT_LOADED,
@@ -655,7 +667,7 @@ impl DeviceManager {
             .default_output
             .as_ref()
             .and_then(|id| self.inv.get(id))
-            .is_some_and(|d| is_blackhole(d, &self.cfg));
+            .is_some_and(|d| is_virtual_mic_target(d, &self.cfg));
         if default_is_virtual && !self.default_virtual_warned {
             self.default_virtual_warned = true;
             out.push(DeviceAction::Notice(Notice::info(

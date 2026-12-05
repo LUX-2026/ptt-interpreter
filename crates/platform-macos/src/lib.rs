@@ -85,7 +85,9 @@ pub use power::{network_from_flags, thermal_from_raw, MacPowerService, PowerSys}
 pub use presence::MacPresence;
 pub use speech::{map_rate, pick_voice, MacSystemSpeech, RawChunk, SpeechBackend};
 pub use vmic::{DeviceTable, MacVirtualMic, VmicWriter};
-pub use vmic_logic::{decide_guide, diff_events, find_blackhole, GuideState, PcmResampler};
+pub use vmic_logic::{
+    check_output_format, diff_events, install_guide_for, PcmResampler, StreamFmt,
+};
 
 #[cfg(target_os = "macos")]
 pub use power::NativePowerService;

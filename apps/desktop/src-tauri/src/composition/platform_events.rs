@@ -161,6 +161,7 @@ pub fn device_config_of(cfg: &Config) -> DeviceConfig {
         tts_out_uid: s("devices.tts_out_uid"),
         tts_out: s("devices.tts_out"),
         virtual_mic_uid: s("devices.virtual_mic_uid"),
+        virtual_mic: s("devices.virtual_mic"),
     }
 }
 
@@ -1116,6 +1117,11 @@ impl PipelineHandle for PlatformLifecycle {
     fn configure(&self, cfg: &Config) {
         let dcfg = device_config_of(cfg);
         let prevent = cfg.get_bool("power.prevent_idle_sleep").unwrap_or(true);
+        // 虚拟麦目标（uid 优先、名称兜底）：探测与写入端跟随配置，不再写死 BlackHole。
+        crate::platform::set_virtual_mic_target(ptt_platform::vmic_guide::VirtualMicTarget {
+            uid: dcfg.virtual_mic_uid.clone(),
+            name: dcfg.virtual_mic.clone(),
+        });
         // 朗读输出偏好随时生效：耳机写入端每次校验/打开都读同一个共享值（设置里换设备无需重启）。
         self.0.set_preferred_tts_out(preferred_tts_out(cfg));
         // 票 16：自动切换系统默认输入（开关/听源/虚拟麦标识）；关掉或切 room|both 时立即还原。
@@ -1153,6 +1159,7 @@ fn dcfg_changed(a: &DeviceConfig, b: &DeviceConfig) -> bool {
         || a.tts_out_uid != b.tts_out_uid
         || a.tts_out != b.tts_out
         || a.virtual_mic_uid != b.virtual_mic_uid
+        || a.virtual_mic != b.virtual_mic
 }
 
 #[cfg(test)]

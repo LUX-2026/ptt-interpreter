@@ -1,69 +1,42 @@
-//! 虚拟麦克风（BlackHole 2ch）纯逻辑：设备识别、引导状态决策、24kHz 单声道 s16 → 设备格式 f32 转换、
-//! 热插拔事件映射。无系统调用，全部可单测。
+//! 虚拟麦克风写入的纯逻辑：格式校验、24kHz 单声道 s16 → 设备格式 f32 转换、热插拔事件映射。
+//! 目标识别与状态机在 `ptt_platform::vmic_guide`（全仓唯一一套）；这里只保留与 macOS 写入端相关的部分。
+//! 无系统调用，全部可单测。
 
-use ptt_platform::{AudioDevice, DeviceEvent, DeviceId, InstallGuide, Transport, VmicState};
+use ptt_platform::vmic_guide::VirtualMicState;
+use ptt_platform::{AudioDevice, DeviceEvent, InstallGuide, OutFormat};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Indexing, Resampler};
 
-pub const BLACKHOLE_NAME: &str = "BlackHole 2ch";
-pub const BLACKHOLE_UID: &str = "BlackHole2ch_UID";
 pub const BLACKHOLE_DRIVER_PATH: &str = "/Library/Audio/Plug-Ins/HAL/BlackHole2ch.driver";
 
-/// 引导状态：驱动文件是否在盘上 × 设备是否被 CoreAudio 枚举到。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GuideState {
-    NotInstalled,
-    /// 驱动文件已在，但系统未枚举到设备：需重启 coreaudiod 或重启 Mac。
-    InstalledNotVisible,
-    Ready(DeviceId),
-}
-
-/// 在设备表中找 BlackHole 2ch：UID 精确匹配优先，其次名称且传输类型必须为 Virtual（排除同名的内置/USB 等设备）。
-pub fn find_blackhole(devs: &[AudioDevice]) -> Option<&AudioDevice> {
-    devs.iter().find(|d| d.uid == BLACKHOLE_UID).or_else(|| {
-        devs.iter()
-            .find(|d| d.name.trim() == BLACKHOLE_NAME && d.transport == Transport::Virtual)
-    })
-}
-
-pub fn decide_guide(driver_on_disk: bool, devs: &[AudioDevice]) -> GuideState {
-    match find_blackhole(devs) {
-        Some(d) => GuideState::Ready(d.id.clone()),
-        None if driver_on_disk => GuideState::InstalledNotVisible,
-        None => GuideState::NotInstalled,
-    }
-}
-
-pub fn to_vmic_state(g: &GuideState) -> VmicState {
-    match g {
-        GuideState::Ready(id) => VmicState::Present {
-            device_id: id.clone(),
-        },
-        _ => VmicState::Missing,
-    }
-}
-
-pub fn guide_for(g: &GuideState) -> InstallGuide {
-    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect();
-    match g {
-        GuideState::NotInstalled => InstallGuide {
-            steps: s(&[
-                "安装 BlackHole 2ch 驱动（需要管理员密码）",
-                "安装时系统音频会中断 1-2 秒，请先暂停会议发言",
-                "安装后在会议软件中把麦克风选为 “BlackHole 2ch”",
-                "Zoom：设置 > 音频 > 背景噪音消除，选 “原始声音（Original sound）”",
-            ]),
+/// 安装引导（界面层按状态显示；已就绪不需要步骤）。
+pub fn install_guide_for(state: &VirtualMicState, display_name: &str) -> InstallGuide {
+    match state {
+        VirtualMicState::NotInstalled => InstallGuide {
+            steps: vec![
+                format!("安装虚拟麦克风「{display_name}」（需要管理员密码）"),
+                "安装时系统音频会中断 1-2 秒，请先暂停会议发言".into(),
+                format!("安装后在会议软件中把麦克风选为「{display_name}」"),
+                "Zoom：设置 > 音频 > 背景噪音消除，选 “原始声音（Original sound）”".into(),
+            ],
             needs_admin: true,
         },
-        GuideState::InstalledNotVisible => InstallGuide {
-            steps: s(&[
-                "驱动已安装但系统尚未识别：在终端执行 sudo killall coreaudiod，或重启 Mac",
-                "重启音频服务时声音会中断 1-2 秒",
-            ]),
+        VirtualMicState::DriverOnDiskNotVisible => InstallGuide {
+            steps: vec![
+                "驱动已安装但系统尚未识别：在终端执行 sudo killall coreaudiod，或重启 Mac".into(),
+                "重启音频服务时声音会中断 1-2 秒".into(),
+            ],
             needs_admin: true,
         },
-        GuideState::Ready(_) => InstallGuide {
-            steps: s(&["已就绪：在会议软件中把麦克风选为 “BlackHole 2ch”"]),
+        VirtualMicState::Ready { .. } => InstallGuide {
+            steps: Vec::new(),
+            needs_admin: false,
+        },
+        VirtualMicState::ReadFailed => InstallGuide {
+            steps: vec![
+                "无法读取系统的声音设备，暂时无法判断虚拟麦克风是否就绪".into(),
+                "请重试；持续失败请检查系统音频服务（coreaudiod）".into(),
+            ],
             needs_admin: false,
         },
     }
@@ -80,8 +53,9 @@ pub struct StreamFmt {
     pub channels: u32,
 }
 
-/// 校验 BlackHole 输出格式：线性 PCM、交错 f32、2 声道；通过时返回采样率（用于重采样目标）。
-pub fn check_output_format(f: &StreamFmt) -> Result<u32, String> {
+/// 校验虚拟麦输出格式：线性 PCM、交错 f32、至少 2 声道；通过时返回采样率与声道数。
+/// 写入端只把单声道信号送进前两路，其余声道补零（BlackHole 16ch 也可以作目标）。
+pub fn check_output_format(f: &StreamFmt) -> Result<OutFormat, String> {
     if !f.is_linear_pcm || !f.is_float || f.bits_per_channel != 32 {
         return Err(format!(
             "不支持的 vmic 输出格式（需要 f32 线性 PCM）：pcm={} float={} bits={}",
@@ -91,16 +65,21 @@ pub fn check_output_format(f: &StreamFmt) -> Result<u32, String> {
     if !f.interleaved {
         return Err("不支持的 vmic 输出格式：需要交错（interleaved）布局".into());
     }
-    if f.channels != 2 {
+    if f.channels < 2 {
         return Err(format!(
-            "不支持的 vmic 输出格式：需要 2 声道，实际 {}",
+            "不支持的 vmic 输出格式：至少需要 2 声道，实际 {}",
             f.channels
         ));
     }
     if !(f.sample_rate >= 8_000.0 && f.sample_rate <= 384_000.0) {
         return Err(format!("vmic 采样率异常：{}", f.sample_rate));
     }
-    Ok(f.sample_rate.round() as u32)
+    let channels = u16::try_from(f.channels)
+        .map_err(|_| format!("不支持的 vmic 输出声道数：{}", f.channels))?;
+    Ok(OutFormat {
+        sample_rate: f.sample_rate.round() as u32,
+        channels,
+    })
 }
 
 /// 占用判定：设备在被某处使用，且不是我们自己在写时，才算“被会议软件占用”。
@@ -312,6 +291,7 @@ impl PcmResampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ptt_platform::{DeviceId, Transport};
 
     fn dev(id: &str, uid: &str, name: &str) -> AudioDevice {
         AudioDevice {
@@ -325,18 +305,24 @@ mod tests {
     }
 
     #[test]
-    fn find_by_uid_then_name() {
-        let d = [dev("1", "x", "Mic"), dev("2", BLACKHOLE_UID, "Renamed")];
-        assert_eq!(find_blackhole(&d).unwrap().id.0, "2");
-        let d = [dev("3", "other", " BlackHole 2ch ")];
-        assert_eq!(find_blackhole(&d).unwrap().id.0, "3");
-        assert!(find_blackhole(&[dev("1", "x", "BlackHole 16ch")]).is_none());
-        // 同名但非 Virtual 传输（内置/USB 等）不得误认
-        for t in [Transport::BuiltIn, Transport::Usb, Transport::Other] {
-            let mut d = dev("9", "other", BLACKHOLE_NAME);
-            d.transport = t;
-            assert!(find_blackhole(&[d]).is_none());
-        }
+    fn install_guide_states_use_target_name_and_separate_restarts() {
+        let state = VirtualMicState::NotInstalled;
+        let guide = install_guide_for(&state, "My Virtual Mic");
+        assert!(guide.needs_admin);
+        assert!(guide.steps[0].contains("My Virtual Mic"));
+        assert!(guide.steps[0].contains("安装"));
+        let state = VirtualMicState::DriverOnDiskNotVisible;
+        let guide = install_guide_for(&state, "BlackHole 2ch");
+        assert!(guide.steps[0].contains("coreaudiod"));
+        assert!(guide.steps[0].contains("重启 Mac"));
+        let state = VirtualMicState::Ready {
+            device_id: ptt_platform::DeviceId("1".into()),
+            display_name: "BlackHole 2ch".into(),
+        };
+        let guide = install_guide_for(&state, "BlackHole 2ch");
+        assert!(!guide.needs_admin);
+        assert!(guide.steps.is_empty(), "已就绪不给安装步骤");
+        assert!(!install_guide_for(&VirtualMicState::ReadFailed, "x").needs_admin);
     }
 
     fn fmt() -> StreamFmt {
@@ -351,14 +337,34 @@ mod tests {
     }
 
     #[test]
-    fn output_format_validation() {
-        assert_eq!(check_output_format(&fmt()), Ok(48_000));
+    fn output_format_validation_allows_two_or_more_channels() {
+        assert_eq!(
+            check_output_format(&fmt()),
+            Ok(OutFormat {
+                sample_rate: 48_000,
+                channels: 2
+            })
+        );
         assert_eq!(
             check_output_format(&StreamFmt {
                 sample_rate: 44_100.0,
                 ..fmt()
             }),
-            Ok(44_100)
+            Ok(OutFormat {
+                sample_rate: 44_100,
+                channels: 2
+            })
+        );
+        assert_eq!(
+            check_output_format(&StreamFmt {
+                channels: 16,
+                ..fmt()
+            }),
+            Ok(OutFormat {
+                sample_rate: 48_000,
+                channels: 16
+            }),
+            "BlackHole 16ch 可作目标"
         );
         for bad in [
             StreamFmt {
@@ -378,11 +384,11 @@ mod tests {
                 ..fmt()
             },
             StreamFmt {
-                channels: 16,
+                channels: 1,
                 ..fmt()
             },
             StreamFmt {
-                channels: 1,
+                channels: 0,
                 ..fmt()
             },
             StreamFmt {
@@ -392,24 +398,6 @@ mod tests {
         ] {
             assert!(check_output_format(&bad).is_err(), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn guide_states() {
-        let d = [dev("2", BLACKHOLE_UID, BLACKHOLE_NAME)];
-        assert_eq!(decide_guide(false, &[]), GuideState::NotInstalled);
-        assert_eq!(decide_guide(true, &[]), GuideState::InstalledNotVisible);
-        assert_eq!(
-            decide_guide(false, &d),
-            GuideState::Ready(DeviceId("2".into()))
-        );
-        assert_eq!(
-            to_vmic_state(&GuideState::InstalledNotVisible),
-            VmicState::Missing
-        );
-        assert!(guide_for(&GuideState::InstalledNotVisible).steps[0].contains("coreaudiod"));
-        assert!(guide_for(&GuideState::NotInstalled).needs_admin);
-        assert!(!guide_for(&GuideState::Ready(DeviceId("2".into()))).needs_admin);
     }
 
     #[test]
