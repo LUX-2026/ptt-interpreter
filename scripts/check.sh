@@ -26,12 +26,25 @@ TMP="$(mktemp -d)"; trap 'rm -r "$TMP"' EXIT
 FAILED=""
 
 # ---- 按改动范围选组（--all 强制全跑）----
-# 只用路径判断，任何不确定（git 不可用、取不到 baseline、diff 失败）都按“需要跑”处理。
-# 判定口径：Rust 组看 crate/app 源码、Cargo 清单、工具链配置、spec/ 下的 JSON/SQL（include_str! 输入）、assets/、tests/；
-# 前端组看 apps/desktop/src/（不含 src-tauri）、package.json 与前端构建配置。
+# 规则只有一份：.github/ci-paths.yml（CI 的 ci-changed-groups.sh 也读它），避免本地与 CI 各写一套后走样。
+#   需要 Rust = 存在一个改动文件既不匹配 no_rust 也不匹配 no_rust_tests
+#   需要前端 = 存在一个改动文件匹配 frontend_paths
+# 任何不确定（git 不可用、取不到 baseline、diff 为空、读不到配置）都按“需要跑”处理。
 # 测试钩子：CHECK_CHANGED_FILES 替换改动列表（换行分隔），便于验证选组逻辑。
 NEED_RUST=1
 NEED_FRONT=1
+CI_PATHS=".github/ci-paths.yml"
+# 取某个 section 下所有 pattern，用 | 连接（去掉 YAML 的单引号）；读不到时输出空，调用方按全跑处理。
+ci_patterns() {
+  awk -v sec="$1" '
+    /^[A-Za-z_]+:/ { cur = $1; sub(/:$/, "", cur); next }
+    cur == sec && /pattern:/ {
+      p = $0
+      sub(/^[ \t]*-[ \t]*pattern:[ \t]*/, "", p)
+      sub(/[ \t]*$/, "", p)
+      printf "%s|", p
+    }' "$CI_PATHS" 2>/dev/null | tr -d "'"
+}
 if [[ $ALL == 0 ]] && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   base="$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD 2>/dev/null || true)"
   changed="${CHECK_CHANGED_FILES-}"
@@ -40,11 +53,14 @@ if [[ $ALL == 0 ]] && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     changed="$changed$(printf '\n%s' "$(git ls-files --others --exclude-standard 2>/dev/null || true)")"
   fi
   changed="$(printf '%s\n' "$changed" | sed '/^[[:space:]]*$/d')"
-  if [ -n "$changed" ]; then
-    rust_re='^(crates/|apps/desktop/src-tauri/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$|rustfmt\.toml$|deny\.toml$|spec/.*\.(json|sql)$|assets/|tests/)'
-    front_re='^(apps/desktop/src/|apps/desktop/package\.json$|apps/desktop/(vite|svelte|tailwind|postcss|eslint)\.config\.[a-z]+$|apps/desktop/tsconfig[^/]*\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$)'
-    printf '%s\n' "$changed" | grep -qE "$rust_re" || NEED_RUST=0
-    printf '%s\n' "$changed" | grep -qE "$front_re" || NEED_FRONT=0
+  skip_re="$(ci_patterns no_rust || true)";        skip_re="${skip_re%|}"
+  extra_re="$(ci_patterns no_rust_tests || true)"; extra_re="${extra_re%|}"
+  front_re="$(ci_patterns frontend_paths || true)"; front_re="${front_re%|}"
+  if [ -z "$skip_re" ] || [ -z "$extra_re" ] || [ -z "$front_re" ]; then
+    echo "!! 读不到 $CI_PATHS 的选组规则，按全组检查处理"
+  elif [ -n "$changed" ]; then
+    printf '%s\n' "$changed" | grep -qvE "^($skip_re|$extra_re)" || NEED_RUST=0
+    printf '%s\n' "$changed" | grep -qE "^($front_re)" || NEED_FRONT=0
   fi
 fi
 if [[ $NEED_RUST == 0 ]]; then echo "==> Rust：本次改动不涉及，跳过（--all 强制全跑）"; fi

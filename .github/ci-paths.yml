@@ -1,10 +1,12 @@
 # Which pull-request changes may skip the macOS Rust CI jobs (rust-lint, rust-test, rust-realtime).
-# Read by scripts/ci-changed-groups.sh. A PR skips the Rust jobs only when EVERY changed file matches a docs_only
-# pattern; any other path runs them. If unsure whether something belongs here, leave it out: a missing entry
-# costs one extra run, a wrong entry silently skips a check.
+# Read by scripts/ci-changed-groups.sh and scripts/check.sh (the local pre-commit selection uses the same file).
+# A PR skips the Rust jobs only when EVERY changed file matches a no_rust pattern; any other path runs them.
+# The frontend job is decided independently by frontend_paths. If unsure whether something belongs here,
+# leave it out: a missing entry costs one extra run, a wrong entry silently skips a check.
 
 # Extended regexes, matched against the repo-relative path from its start.
-docs_only:
+# Files here cannot affect compiled Rust behavior or its fixtures: docs, agent rules, frontend-only config.
+no_rust:
   - pattern: '[A-Za-z0-9_.-]+\.md$'
     reason: top-level markdown (README, CHANGELOG, CONTRIBUTING, ...)
   - pattern: 'LICENSE$'
@@ -35,6 +37,22 @@ docs_only:
     reason: Dependabot config
   - pattern: '\.claude/'
     reason: agent skills and settings; not read by the build or tests
+  - pattern: '\.cursor/'
+    reason: agent rules; not read by the build or tests
+  - pattern: '\.github/[^/]*\.md$'
+    reason: agent notes and release footer under .github
+  - pattern: '\.editorconfig$'
+    reason: editor defaults
+  - pattern: '\.gitignore$'
+    reason: ignore list
+  - pattern: 'migrations/'
+    reason: config/db migration samples; the real migrations are Rust and the fixtures live under tests/
+  - pattern: '\.npmrc$'
+    reason: pnpm registry and engine settings
+  - pattern: '\.nvmrc$'
+    reason: Node version, used only by the frontend job
+  - pattern: 'pnpm-workspace\.yaml$'
+    reason: frontend workspace layout
 
 # Which pull-request changes need the frontend job. A PR whose changed files match none of these skips it.
 # Same rule as above: when unsure, leave a path out and the job runs.
@@ -55,6 +73,8 @@ frontend_paths:
     reason: workspace layout
   - pattern: '\.nvmrc$'
     reason: Node version used by the frontend job
+  - pattern: '\.npmrc$'
+    reason: registry and engine settings read by pnpm install
   - pattern: '\.github/workflows/ci\.yml$'
     reason: the workflow itself
 
@@ -67,8 +87,10 @@ no_rust_tests:
     reason: CI pipeline configuration
   - pattern: 'spec/.*\.md$'
     reason: contract text read by the lint job's contract scripts
+  - pattern: '\.github/ci-paths\.yml$'
+    reason: this file; read only by the changed-paths job
 
-# Git pathspecs. scripts/ci-changed-groups.sh fails if a docs_only pattern matches any tracked file under these,
+# Git pathspecs. scripts/ci-changed-groups.sh fails if a no_rust pattern matches any tracked file under these,
 # so an over-broad pattern is caught instead of silently skipping a check.
 never_skip:
   - path: docs/design/
