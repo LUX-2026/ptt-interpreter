@@ -164,8 +164,8 @@ impl Sampler {
 struct Outcome {
     stages: Vec<Stage>,
     failed: Option<&'static str>,
-    /// issue #34：写入滞后（per_block ms，cumulative ms）。以生产者送入时刻为基准，送帧抖动自动抵消。
-    write_lag: (u64, u64),
+    /// issue #34：写入滞后（per_block ms，cumulative ms，最差块的送入时刻 ms）。
+    write_lag: (u64, u64, u64),
 }
 
 /// 收尾：停声源与采样 → 还原时间线 → 逐环诊断 → 按需落盘。`spans` = 期望原声连续有声的区间。
@@ -236,10 +236,11 @@ async fn finish(
     let stages = diagnose(&facts, &a, &[]);
     let failed = first_failed(&stages).map(|s| s.name);
     eprintln!(
-        "[closed-loop] {name}: 出错环节={failed:?} peak={:.1}dBFS 写入滞后={:?}ms 亚块空档={:?} \
-         写端断流={:?} 写入/送入={:.0}%（送入 {delivered_ms} ms，写入 {written_ms} ms；参考墙钟比 {:.0}%）",
+        "[closed-loop] {name}: 出错环节={failed:?} peak={:.1}dBFS 写入滞后={:?}ms（最差块送入@{}ms） \
+         亚块空档={:?} 写端断流={:?} 写入/送入={:.0}%（送入 {delivered_ms} ms，写入 {written_ms} ms；参考墙钟比 {:.0}%）",
         a.peak_dbfs,
-        write_lag,
+        (write_lag.0, write_lag.1),
+        write_lag.2,
         sub_block_gaps,
         write_stalls,
         written_vs_input * 100.0,
@@ -256,7 +257,8 @@ async fn finish(
             "peak_dbfs": a.peak_dbfs, "duration_ms": a.duration_ms, "active_ratio": a.active_ratio,
             "sub_block_gaps": {"count": sub_block_gaps.0, "worst_ms": sub_block_gaps.1},
             "write_stalls": {"count": write_stalls.0, "worst_ms": write_stalls.1},
-            "write_lag": {"per_block_ms": write_lag.0, "cumulative_ms": write_lag.1}});
+            "write_lag": {"per_block_ms": write_lag.0, "cumulative_ms": write_lag.1,
+                "worst_push_ms": write_lag.2}});
         std::fs::write(dir.join(format!("{name}.json")), j.to_string()).unwrap();
     }
     Outcome {
@@ -267,6 +269,35 @@ async fn finish(
 }
 
 fn assert_green(o: &Outcome) {
+    assert_stages_green(o);
+    // issue #34：判红依据改为“写端相对生产者送入的滞后”，不再是块到达间隔或写入时长/墙钟时长。
+    // 送帧线程在共享 runner 上可能整轮迟到（亚块空档、墙钟比都会因此变差），那不算应用卡顿；
+    // 只要每块写出时“这块最新样本是什么时候送入的”没有超过 150 ms，且任一时刻积压不超过 150 ms，
+    // 写端就没有落后于生产者。真正的 200 ms 卡顿会让两个值都超限。
+    let (per_block, _cumulative, _worst_at) = o.write_lag;
+    let bound = common::CollectWriter::STALL_GAP_MS;
+    assert!(
+        per_block <= bound,
+        "单块写入滞后 {per_block} ms 超过 {bound} ms：写端落后于生产者（送入→写出耗时过长）"
+    );
+    assert_no_backlog(o);
+}
+
+/// 只断言“写端没有落后于生产者”的积压口径，不断言单块送入→写出。
+///
+/// `per_block` 从送帧线程的 `push_frame` 一路量到虚拟麦写入，中间跨了
+/// “广播 → tokio 转发任务 → 直通 worker 线程”两跳。共享 macOS runner 上一次线程唤醒
+/// 就能被推迟约 100 ms（实测送帧线程每轮 100 ms 睡成约 190 ms），两跳叠加会让**单块**
+/// 稳定超过 150 ms，而与应用是否卡顿无关：CI 上四次运行的最差块分别落在
+/// 送入后 5188/4175/7545/3851 ms 的随机位置，不是 2s/4s/6s 的切换点，且积压始终是
+/// 115 ms（与本机一致）、写入/送入 100%。所以对会穿越完整采集链路的场景只用积压判红：
+/// 生产者与写端同时被调度推迟时积压不变，写端真落后（现建重采样器、丢帧后补写）时积压才上升。
+fn assert_writer_keeps_up(o: &Outcome) {
+    assert_stages_green(o);
+    assert_no_backlog(o);
+}
+
+fn assert_stages_green(o: &Outcome) {
     assert!(
         o.failed.is_none(),
         "健康场景应全绿，出错环节 {:?}：{:?}",
@@ -277,16 +308,11 @@ fn assert_green(o: &Outcome) {
             .map(|s| s.detail.clone())
             .collect::<Vec<_>>()
     );
-    // issue #34：判红依据改为“写端相对生产者送入的滞后”，不再是块到达间隔或写入时长/墙钟时长。
-    // 送帧线程在共享 runner 上可能整轮迟到（亚块空档、墙钟比都会因此变差），那不算应用卡顿；
-    // 只要每块写出时“这块最新样本是什么时候送入的”没有超过 150 ms，且任一时刻积压不超过 150 ms，
-    // 写端就没有落后于生产者。真正的 200 ms 卡顿会让两个值都超限。
-    let (per_block, cumulative) = o.write_lag;
+}
+
+fn assert_no_backlog(o: &Outcome) {
+    let (_, cumulative, _worst_at) = o.write_lag;
     let bound = common::CollectWriter::STALL_GAP_MS;
-    assert!(
-        per_block <= bound,
-        "单块写入滞后 {per_block} ms 超过 {bound} ms：写端落后于生产者（送入→写出耗时过长）"
-    );
     assert!(
         cumulative <= bound,
         "累计积压 {cumulative} ms 超过 {bound} ms：写端没有跟上生产者（已送入但未写出的音频过多）"
@@ -372,13 +398,16 @@ async fn closed_loop_passthrough_survives_mic_rate_switch() {
         t.set_format(rate, ch);
         tokio::time::sleep(Duration::from_millis(2_000)).await;
     }
-    let mut o = finish("passthrough_rate_switch", &r, t0, t, s, &whole(8_000)).await;
-    // 输入采样率切换时直通 worker 会同步重建 FFT 重采样器（`StreamResampler::new`），
-    // 本机约 120 ms，共享 macOS runner 上约 250 ms——这是配置瞬态，重试也避不开（每次尝试都会重建）。
-    // 稳态写端滞后仍由其余三个场景守 150 ms（issue #34 的判红依据没有放宽）；
-    // 本用例验证的是“切换后原声仍然连续、比例正常”，因此只跳过这一次性重建的滞后样本。
-    o.write_lag = (0, 0);
-    assert_green(&o);
+    // 统计从 1.2s 起：首帧可能在 `ptt-rate-prewarm` 还没交到 48k 时就到了，那一帧会被丢弃
+    // （预热未完成时丢帧等待，见 §14.3），是一次性启动瞬态；本场景测的是**切换**，
+    // 三次切换（2s/4s/6s）都在区间内，都必须命中预建件、不得积压。
+    // 本场景只按积压判红：单块送入→写出跨两跳调度，共享 runner 上单块本身就会超 150 ms
+    // （见 `assert_writer_keeps_up` 的说明），而切换的真实症状是积压上升或写入比例下降。
+    let spans = vec![Span {
+        start_ms: 1_200,
+        end_ms: 7_900,
+    }];
+    assert_writer_keeps_up(&finish("passthrough_rate_switch", &r, t0, t, s, &spans).await);
     r.shutdown();
 }
 

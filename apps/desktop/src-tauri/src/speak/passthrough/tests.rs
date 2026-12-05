@@ -10,6 +10,7 @@ use ptt_platform::OutFormat;
 use super::ctrl::{PassController, KEY_GUARD_MS, RECOVER_LAG_MS};
 use super::engine::Worker;
 use super::logic::{decide, PassInputs, PassMode, PassReason, PassState};
+use crate::speak::audio::StreamResampler;
 use crate::speak::fakes::WavSink;
 use crate::speak::ports::SinkKind;
 
@@ -274,6 +275,7 @@ fn rig() -> (Worker, Arc<PassController>, Arc<WavSink>, Clk) {
         Arc::clone(&c),
         sink.clone(),
         Arc::new(AtomicBool::new(false)),
+        None,
     );
     (w, c, sink, clk)
 }
@@ -310,7 +312,7 @@ fn stereo_input_is_downmixed_and_output_follows_sink_channels() {
         sample_rate: 16_000,
         channels: 2,
     }));
-    let mut w = Worker::new(c, sink.clone(), Arc::new(AtomicBool::new(false)));
+    let mut w = Worker::new(c, sink.clone(), Arc::new(AtomicBool::new(false)), None);
     for _ in 0..10 {
         let st: Vec<f32> = (0..320)
             .map(|i| if i % 2 == 0 { 0.4 } else { 0.6 })
@@ -324,6 +326,46 @@ fn stereo_input_is_downmixed_and_output_follows_sink_channels() {
         "两声道同值"
     );
     assert!((s[s.len() - 1] - 0.5).abs() < 0.05, "降混为均值 0.5");
+}
+
+#[test]
+fn prewarmed_resampler_is_used_for_a_rate_switch() {
+    let (c, _clk, _s) = started();
+    let sink = Arc::new(WavSink::new(FMT));
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send((
+        16_000,
+        StreamResampler::new(16_000, FMT.sample_rate, 10).unwrap(),
+    ))
+    .unwrap();
+    let mut w = Worker::new(c, sink.clone(), Arc::new(AtomicBool::new(false)), Some(rx));
+    w.frame(&tone(160), 16_000, 1);
+    assert_eq!(w.prewarmed_hits, 1, "切换应命中后台预建的重采样器");
+    assert!(!sink.samples().is_empty());
+    // 同一采样率的后续帧复用当前重采样器，不再命中/重建。
+    w.frame(&tone(160), 16_000, 1);
+    assert_eq!(w.prewarmed_hits, 1);
+}
+
+#[test]
+fn a_frame_is_dropped_until_the_prewarmed_rate_arrives() {
+    let (c, _clk, _s) = started();
+    let sink = Arc::new(WavSink::new(FMT));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut w = Worker::new(c, sink.clone(), Arc::new(AtomicBool::new(false)), Some(rx));
+    // 预建件还没到：丢帧等待，不在音频线程现建（现建会把积压音频灌进设备、永久抬高延迟）。
+    w.frame(&tone(160), 16_000, 1);
+    assert!(sink.samples().is_empty(), "等待期间不写音频");
+    assert_eq!(w.prewarmed_hits, 0);
+    // 预建件到了：下一帧直接用它。
+    tx.send((
+        16_000,
+        StreamResampler::new(16_000, FMT.sample_rate, 10).unwrap(),
+    ))
+    .unwrap();
+    w.frame(&tone(160), 16_000, 1);
+    assert_eq!(w.prewarmed_hits, 1);
+    assert!(!sink.samples().is_empty());
 }
 
 #[test]

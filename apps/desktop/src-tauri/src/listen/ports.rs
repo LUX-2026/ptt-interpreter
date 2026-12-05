@@ -752,9 +752,21 @@ mod punct_tests {
     fn worker_is_idle_after_a_timed_out_call() {
         let mut a = asr(Punct::new(Ok("hello, world."), 120), 30);
         assert_eq!(a.transcribe(&[0.0], 16_000).unwrap().text, "hello world");
-        // 等上一次推理真正跑完；worker 仍然可用，不会把后续句子永久卡死。
-        std::thread::sleep(Duration::from_millis(160));
-        assert_eq!(a.transcribe(&[0.0], 16_000).unwrap().text, "hello, world.");
+        // 需要等上一次推理真正跑完（120 ms 的模型调用 + 共享 runner 上的调度推迟）。
+        // 死等某个固定时长在慢机器上会不够（CI 曾因此抖动）——按截止时间轮询：
+        // worker 还能干活就一定等到它，真的卡死才在 3 s 后失败。
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+            let text = a.transcribe(&[0.0], 16_000).unwrap().text;
+            if text == "hello, world." {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "worker 超时后一直没有恢复：最后返回 {text:?}"
+            );
+        }
     }
 
     #[test]

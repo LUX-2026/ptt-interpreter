@@ -175,9 +175,11 @@ grep -v '/lib/settings/' "$W/f_fe" > "$W/f_fe_reader" || true
 cat > "$W/ts_typed.awk" <<'AWK'
 BEGIN { SEP = sprintf("%c", 30); while ((getline l < keys) > 0) { split(l, p, "\t"); n++; K[n] = p[1]; T[n] = p[2]; L[n] = p[4] } }
 function flush(  i) { for (i = 1; i <= n; i++) if ((L[i] in acc) && (T[i] in wd)) print K[i]; delete acc; delete wd }
-$0 == SEP { flush(); next }   # Rust 输入先过 strip_rust_nontest.py --separator：保留“单文件累计”的文件边界
-FNR == 1 && NR > 1 { flush() }
-FNR == 1 { skip = 0 }
+# Rust 输入先过 strip_rust_nontest.py --separator：保留“单文件累计”的文件边界。
+# 边界处要连 skip 一起清掉：字段形态的 #[cfg(test)]（如 `#[cfg(test)] _serial: ..`）会被 strip 原样输出，
+# 若不清，后续文件的字段/词表会一直停在跳过状态，R5 共现读者整批丢失（曾是 speak.guard 误报的根因）。
+$0 == SEP { flush(); skip = 0; next }
+FNR == 1 && NR > 1 { flush(); skip = 0 }
 /^[[:space:]]*#\[cfg\(test\)\]/ { skip = 1 }
 skip { next }
 {
