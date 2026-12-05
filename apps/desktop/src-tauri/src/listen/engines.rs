@@ -1,32 +1,42 @@
 //! 真实后端工厂（sherpa-onnx：Silero VAD + SenseVoice 定稿 + CAM++ 嵌入）。
 //!
-//! 模型根由组合根构造并注入（[`ptt_models::roots::ModelRoots`]）：vad/asr 工厂只读 `roots.bundled_read_root()`，
-//! 草稿/说话人仍走 `roots.resolve()`；不在本模块重新解析数据目录或开发缓存。
-//!
-//! feature `sherpa` 才链接 sherpa-onnx 静态库；关闭时工厂返回“模型不可用”。
-//! 启用步骤见 docs/pitfalls.md「W2 旁听 actor」。**真机/真模型未验证**。
+//! 模型根由组合根构造并注入（[`ptt_models::roots::ModelRoots`]）：四个成员各自按
+//! `roots.resolve_member(manifest, id)` + 清单 `artifact.name` 取精确路径；推荐包成员来自 `Resources/models`，
+//! 其余（含 `dev_override`）来自用户/覆盖根。不在本模块重新解析数据目录或扫描目录猜版本。
 
 use std::path::PathBuf;
 
 use ptt_asr::AsrError;
 use ptt_audio::{VadEngine, VadError};
+use ptt_models::manifest::Manifest;
 use ptt_models::roots::ModelRoots;
 
 #[cfg(feature = "sherpa")]
 use super::ports::AsrRole;
 use super::ports::{AsrFactory, ListenAsr, VadFactory};
 
-/// 清单里现装 `asr` 的目录名：多版本解压目录共存时，模型定位以它为准（字典序不可靠，换到名字更早的
-/// 权重后会选错，见 `spec/models-manifest.json` 的 `asr`）。评测/示例也用它，避免退回纯字典序 `locate`。
-pub fn asr_dir_name() -> Option<String> {
-    ptt_models::manifest::Manifest::parse(crate::ipc_models::MANIFEST_JSON)
-        .ok()
-        .and_then(|m| {
-            m.models
-                .iter()
-                .find(|e| e.id == "asr")
-                .map(|e| e.name.clone())
-        })
+/// 四个成员按各自读取根 + 清单 `artifact.name` 取精确路径并校验：vad/asr 缺失即错误，
+/// asr_stream/punct 缺失只记在 `optional_missing`。不做目录前缀扫描。
+pub fn sherpa_paths(roots: &ModelRoots) -> Result<ptt_asr::SherpaModelPaths, AsrError> {
+    let m = Manifest::parse(crate::ipc_models::MANIFEST_JSON)
+        .map_err(|e| AsrError::ModelUnavailable(format!("清单解析失败: {e}")))?;
+    let member = |id: &str| crate::composition::model_roots::member_path_in(roots, &m, id);
+    let vad = member("vad").ok_or_else(|| AsrError::ModelUnavailable("清单缺少 vad".into()))?;
+    let asr = member("asr").ok_or_else(|| AsrError::ModelUnavailable("清单缺少 asr".into()))?;
+    let asr_stream = member("asr_stream");
+    let punct = member("punct");
+    ptt_asr::SherpaModelPaths::from_dirs(ptt_asr::SherpaModelDirs {
+        vad: &vad,
+        asr: &asr,
+        asr_stream: asr_stream.as_deref(),
+        punct: punct.as_deref(),
+    })
+}
+
+/// CAM++ 说话人嵌入文件：按 `spk_embed` 的 artifact 名取，不扫目录找 `campplus`。
+pub fn speaker_model(roots: &ModelRoots) -> Option<PathBuf> {
+    let p = crate::composition::model_roots::member_path(roots, "spk_embed")?;
+    p.is_file().then_some(p)
 }
 
 /// 未启用 sherpa 特性时的占位：恒“模型不可用”。
@@ -53,11 +63,10 @@ mod real {
     use super::*;
     use crate::listen::ports::AsrAdapter;
     use ptt_asr::{SherpaModelPaths, SherpaSenseVoice, SherpaVad};
-    use ptt_models::manifest::Manifest;
 
     /// SenseVoice 定稿识别工厂。`tune` 有值时每次创建按当时的调参取推理线程数（A 档 4，其余 2），否则用 `threads`。
     pub struct SherpaAsrFactory {
-        pub root: PathBuf,
+        pub roots: ModelRoots,
         pub threads: i32,
         pub tune: Option<std::sync::Arc<crate::listen::draft::RuntimeTune>>,
     }
@@ -100,12 +109,6 @@ mod real {
             .is_some_and(|dir| lid_of_dir(crate::ipc_models::MANIFEST_JSON, dir))
     }
 
-    /// 清单里现装 `asr` 的目录名：多版本解压目录共存时，模型定位以它为准（字典序不可靠，换到名字更早的
-    /// 权重后会选错，见 `spec/models-manifest.json` 的 `asr`）。
-    fn asr_dir_name() -> Option<String> {
-        super::asr_dir_name()
-    }
-
     /// 清单里这个目录名的模型是否声明了可用 LID（纯函数，便于测试）。
     pub(super) fn lid_of_dir(json: &str, dir: &str) -> bool {
         Manifest::parse(json)
@@ -125,7 +128,7 @@ mod real {
         }
 
         fn create_for(&self, role: AsrRole) -> Result<Box<dyn ListenAsr>, AsrError> {
-            let paths = SherpaModelPaths::locate_preferring(&self.root, asr_dir_name().as_deref())?;
+            let paths = sherpa_paths(&self.roots)?;
             if !paths.optional_missing.is_empty() {
                 // 可选模型（流式草稿/标点）没装不影响旁听（V2-01）：只记 info。
                 tracing::info!(target: "ptt::app", count = paths.optional_missing.len(), "optional asr models not installed");
@@ -164,7 +167,7 @@ mod real {
 
     /// 草稿（流式 zipformer）工厂：1 个推理线程（不与定稿抢核），模型没装 → `ModelUnavailable`（调用方静默无草稿）。
     pub struct SherpaDraftFactory {
-        pub root: PathBuf,
+        pub roots: ModelRoots,
         pub tune: std::sync::Arc<crate::listen::draft::RuntimeTune>,
     }
 
@@ -173,7 +176,7 @@ mod real {
             self.tune.get().draft_enabled
         }
         fn create(&self) -> Result<Box<dyn ptt_asr::StreamingAsr + Send>, AsrError> {
-            let paths = SherpaModelPaths::locate_preferring(&self.root, asr_dir_name().as_deref())?;
+            let paths = sherpa_paths(&self.roots)?;
             Ok(Box::new(ptt_asr::SherpaStreaming::new(&paths, 1)?))
         }
     }
@@ -196,15 +199,15 @@ mod real {
     }
 
     pub struct SherpaVadFactory {
-        pub root: PathBuf,
+        pub roots: ModelRoots,
         /// sherpa 一侧的触发阈值取宽松值，平滑与滞回交给 `SmoothedVad`（见 SherpaVad 文档）。
         pub threshold: f32,
     }
 
     impl VadFactory for SherpaVadFactory {
         fn create(&self) -> Result<Box<dyn VadEngine + Send>, VadError> {
-            let paths = SherpaModelPaths::locate_preferring(&self.root, asr_dir_name().as_deref())
-                .map_err(|_| VadError::Engine("模型缺失".into()))?;
+            let paths =
+                sherpa_paths(&self.roots).map_err(|_| VadError::Engine("模型缺失".into()))?;
             let v = SherpaVad::new(&paths, self.threshold)
                 .map_err(|_| VadError::Engine("silero 创建失败".into()))?;
             Ok(Box::new(SileroVad(v)))
@@ -233,7 +236,7 @@ pub fn draft_factory(
     #[cfg(feature = "sherpa")]
     {
         Some(std::sync::Arc::new(SherpaDraftFactory {
-            root: roots.resolve().to_path_buf(),
+            roots: roots.clone(),
             tune: std::sync::Arc::clone(tune),
         }))
     }
@@ -254,15 +257,14 @@ pub fn default_factories_tuned(
 ) {
     #[cfg(feature = "sherpa")]
     {
-        let root = roots.bundled_read_root().to_path_buf();
         (
             std::sync::Arc::new(SherpaAsrFactory {
-                root: root.clone(),
+                roots: roots.clone(),
                 threads: 2,
                 tune,
             }),
             std::sync::Arc::new(SherpaVadFactory {
-                root,
+                roots: roots.clone(),
                 threshold: 0.5,
             }),
         )
@@ -281,16 +283,7 @@ pub fn default_factories_tuned(
 pub fn embedding_extractor(roots: &ModelRoots) -> Option<Box<dyn ptt_diar::EmbeddingExtractor>> {
     #[cfg(feature = "sherpa")]
     {
-        let root = roots.resolve();
-        let model = std::fs::read_dir(root)
-            .ok()?
-            .flatten()
-            .map(|e| e.path())
-            .find(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.contains("campplus") && n.ends_with(".onnx"))
-            })?;
+        let model = speaker_model(roots)?;
         ptt_diar::SherpaCamPlus::new(&model, 1)
             .ok()
             .map(|e| Box::new(e) as Box<dyn ptt_diar::EmbeddingExtractor>)
@@ -310,6 +303,111 @@ mod tests {
         ModelRoots::new(std::env::temp_dir().join("ptt-engines-test-models"))
     }
 
+    fn recommended_roots(user: &std::path::Path, res: &std::path::Path) -> ModelRoots {
+        use ptt_models::roots::{BUNDLE_SUBDIR, PACK_MARKER};
+        std::fs::create_dir_all(res.join(BUNDLE_SUBDIR)).expect("bundle dir");
+        std::fs::write(
+            res.join(PACK_MARKER),
+            r#"{ "pack": "recommended", "schema_version": 2 }"#,
+        )
+        .expect("marker");
+        ModelRoots::with_resource_dir(user, Some(res))
+    }
+
+    const ASR_DIR: &str = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17";
+    const STREAM_DIR: &str =
+        "sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05";
+    const PUNCT_DIR: &str = "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8";
+
+    fn write_members(root: &std::path::Path) {
+        for f in [
+            "silero_vad.onnx".to_string(),
+            format!("{ASR_DIR}/model.int8.onnx"),
+            format!("{ASR_DIR}/tokens.txt"),
+            format!("{STREAM_DIR}/encoder.int8.onnx"),
+            format!("{STREAM_DIR}/decoder.onnx"),
+            format!("{STREAM_DIR}/joiner.int8.onnx"),
+            format!("{STREAM_DIR}/tokens.txt"),
+            format!("{STREAM_DIR}/bpe.model"),
+            format!("{PUNCT_DIR}/model.int8.onnx"),
+            format!("{PUNCT_DIR}/tokens.json"),
+        ] {
+            let p = root.join(f);
+            std::fs::create_dir_all(p.parent().expect("parent")).expect("dir");
+            std::fs::write(p, b"x").expect("file");
+        }
+    }
+
+    /// 05：四个成员各自按 `resolve_member(id)` + `artifact.name` 取路径；推荐包读 Resources。
+    #[test]
+    fn sherpa_paths_read_each_recommended_member_from_resources() {
+        let user = tempfile::tempdir().expect("user");
+        let res = tempfile::tempdir().expect("res");
+        let roots = recommended_roots(user.path(), res.path());
+        let bundled = res.path().join("models");
+        write_members(&bundled);
+        let paths = sherpa_paths(&roots).expect("members complete");
+        assert_eq!(paths.vad_model, bundled.join("silero_vad.onnx"));
+        assert_eq!(
+            paths.sense_voice_model,
+            bundled.join(ASR_DIR).join("model.int8.onnx")
+        );
+        let stream = paths.stream.expect("stream complete");
+        let punct = paths.punct_model.expect("punct complete");
+        for p in [
+            &paths.vad_model,
+            &paths.sense_voice_model,
+            &stream.encoder,
+            &punct,
+        ] {
+            assert!(p.starts_with(&bundled), "{} 应来自 Resources", p.display());
+            assert!(!p.starts_with(user.path()));
+        }
+
+        // 可选成员缺 marker（model.int8.onnx 或 tokens.json）：只记 optional_missing，不影响必需集。
+        std::fs::remove_file(bundled.join(PUNCT_DIR).join("tokens.json")).expect("remove");
+        let paths = sherpa_paths(&roots).expect("punct 是可选成员");
+        assert!(paths.punct_model.is_none());
+        assert!(paths.optional_missing.contains(&"punct"));
+        std::fs::write(bundled.join(PUNCT_DIR).join("tokens.json"), b"x").expect("restore");
+        std::fs::remove_file(bundled.join(PUNCT_DIR).join("model.int8.onnx")).expect("remove");
+        let paths = sherpa_paths(&roots).expect("punct 是可选成员");
+        assert!(paths.punct_model.is_none());
+        // 必需成员缺 marker：报错，不回退、不扫描。
+        std::fs::remove_file(bundled.join("silero_vad.onnx")).expect("remove");
+        assert!(sherpa_paths(&roots).is_err());
+    }
+
+    /// 最小包：同样的成员解析仍落在 user 根，不读 Resources。
+    #[test]
+    fn sherpa_paths_stay_in_user_root_for_minimal_pack() {
+        let user = tempfile::tempdir().expect("user");
+        write_members(user.path());
+        let paths = sherpa_paths(&ModelRoots::new(user.path())).expect("members complete");
+        assert!(paths.vad_model.starts_with(user.path()));
+        assert!(paths.sense_voice_model.starts_with(user.path()));
+        assert!(paths
+            .stream
+            .is_some_and(|s| s.encoder.starts_with(user.path())));
+        assert!(paths
+            .punct_model
+            .is_some_and(|p| p.starts_with(user.path())));
+    }
+
+    /// 05：说话人按 `spk_embed` 的 artifact 名取文件，不再扫目录找 `campplus`。
+    #[test]
+    fn speaker_model_reads_the_manifest_artifact_in_resources() {
+        let user = tempfile::tempdir().expect("user");
+        let res = tempfile::tempdir().expect("res");
+        let roots = recommended_roots(user.path(), res.path());
+        let bundled = res.path().join("models");
+        let expected = bundled.join("3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx");
+        std::fs::write(&expected, b"x").expect("bundled speaker");
+        // 诱饵：用户根里也有一个 campplus 文件，不得被选中。
+        std::fs::write(user.path().join("decoy-campplus.onnx"), b"x").expect("decoy");
+        assert_eq!(speaker_model(&roots), Some(expected));
+    }
+
     #[cfg(not(feature = "sherpa"))]
     #[test]
     fn without_sherpa_factories_report_model_unavailable() {
@@ -320,7 +418,7 @@ mod tests {
         assert!(embedding_extractor(&roots).is_none());
     }
 
-    /// V2-01 回归（真实工厂用的 `SherpaModelPaths::locate`）：轻量包只装了必需集（VAD+SenseVoice，没有 asr_stream/punct）时，
+    /// V2-01 回归（真实工厂用的 `from_dirs`）：轻量包只装了必需集（VAD+SenseVoice，没有 asr_stream/punct）时，
     /// 必须越过“缺模型文件”闸门。真模型下旁听 ready 见 README.md「已知限制」（未验证）。
     #[cfg(feature = "sherpa")]
     #[test]
@@ -339,8 +437,15 @@ mod tests {
             // 允许丢弃：测试夹具准备，失败会在后续断言中暴露
             let _ = std::fs::write(p, b"x");
         }
-        // 两个工厂 `create` 的第一步都是这个 `locate`（占位文件交给 sherpa 创建引擎可能直接崩，所以只测闸门）。
-        let located = ptt_asr::SherpaModelPaths::locate(&root);
+        // 两个工厂 `create` 的第一步都是这个精确成员校验（占位文件交给 sherpa 创建引擎可能直接崩，所以只测闸门）。
+        let vad = root.join("silero_vad.onnx");
+        let asr = root.join("sherpa-onnx-sense-voice-x-2025");
+        let located = ptt_asr::SherpaModelPaths::from_dirs(ptt_asr::SherpaModelDirs {
+            vad: &vad,
+            asr: &asr,
+            asr_stream: None,
+            punct: None,
+        });
         // 允许丢弃：临时文件/目录清理，失败不影响断言
         let _ = std::fs::remove_dir_all(&root);
         let p = located.expect("必需集齐全，不应被挡");

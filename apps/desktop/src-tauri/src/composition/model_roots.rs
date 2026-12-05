@@ -6,7 +6,27 @@
 
 use std::path::{Path, PathBuf};
 
+use ptt_models::manifest::Manifest;
 use ptt_models::roots::ModelRoots;
+
+/// 清单成员 `id` 的落盘路径：`<该成员读取根>/<artifact.name>`。
+///
+/// 读取根由 [`ModelRoots::resolve_member`] 决定（推荐包成员 = `Resources/models`，其余 = user/覆盖根）；
+/// 名字只来自 [`crate::ipc_models::artifact`]（清单契约的唯一落盘名），不扫目录、不按 URL 另推一套。
+pub fn member_path(roots: &ModelRoots, id: &str) -> Option<PathBuf> {
+    let manifest = Manifest::parse(crate::ipc_models::MANIFEST_JSON).ok()?;
+    member_path_in(roots, &manifest, id)
+}
+
+/// 同 [`member_path`]，复用已解析的清单。
+pub fn member_path_in(roots: &ModelRoots, manifest: &Manifest, id: &str) -> Option<PathBuf> {
+    let entry = manifest.get(id).ok()?;
+    let (name, _) = crate::ipc_models::artifact(manifest, entry);
+    if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+        return None;
+    }
+    Some(roots.resolve_member(manifest, id).join(name))
+}
 
 /// 本进程的模型根。生产只经 [`Services`](super::Services) 消费，测试可用
 /// [`Services::with_model_roots`](super::Services::with_model_roots) 直接注入。
@@ -54,6 +74,16 @@ fn for_app_with_sources(
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    fn write_recommended_marker(res: &Path) {
+        use ptt_models::roots::{BUNDLE_SUBDIR, PACK_MARKER};
+        std::fs::create_dir_all(res.join(BUNDLE_SUBDIR)).unwrap();
+        std::fs::write(
+            res.join(PACK_MARKER),
+            r#"{ "pack": "recommended", "schema_version": 2 }"#,
+        )
+        .unwrap();
+    }
 
     /// 用户数据目录下的 `models/` 已存在：它就是要用的根，不带开发覆盖。
     #[test]
@@ -130,6 +160,80 @@ mod tests {
         assert_eq!(roots.pack, Pack::Recommended);
         assert_eq!(roots.bundled_root, Some(res.path().join(BUNDLE_SUBDIR)));
         assert_eq!(roots.resolve(), data.path().join("models"));
+    }
+
+    /// 05：成员路径 = 该成员的读取根 + 清单 `artifact.name`；推荐成员走 Resources，非成员仍走 user 根。
+    #[test]
+    fn member_path_uses_each_members_read_root_and_artifact_name() {
+        use ptt_models::roots::{Pack, BUNDLE_SUBDIR};
+        let data = tempfile::tempdir().unwrap();
+        let res = tempfile::tempdir().unwrap();
+        write_recommended_marker(res.path());
+        let roots = for_app_with_sources(
+            Some(data.path()),
+            Some(res.path()),
+            None,
+            data.path().join("missing-cache"),
+        );
+        assert_eq!(roots.pack, Pack::Recommended);
+        let bundled = res.path().join(BUNDLE_SUBDIR);
+        assert_eq!(
+            member_path(&roots, "vad"),
+            Some(bundled.join("silero_vad.onnx"))
+        );
+        assert_eq!(
+            member_path(&roots, "asr"),
+            Some(bundled.join("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"))
+        );
+        assert_eq!(
+            member_path(&roots, "asr_stream"),
+            Some(bundled.join(
+                "sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05"
+            ))
+        );
+        assert_eq!(
+            member_path(&roots, "punct"),
+            Some(
+                bundled.join("sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8")
+            )
+        );
+        assert_eq!(
+            member_path(&roots, "spk_embed"),
+            Some(bundled.join("3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"))
+        );
+        assert_eq!(
+            member_path(&roots, "tts_melo"),
+            Some(bundled.join("vits-melo-tts-zh_en"))
+        );
+        assert_eq!(
+            member_path(&roots, "tts_vctk"),
+            Some(bundled.join("vits-vctk"))
+        );
+        // 非推荐成员（Kokoro）不随包：解析仍在 user 根。
+        assert_eq!(
+            member_path(&roots, "tts_fixed"),
+            Some(data.path().join("models/kokoro-int8-multi-lang-v1_1"))
+        );
+        assert_eq!(member_path(&roots, "no_such_model"), None);
+    }
+
+    /// 开发覆盖下成员路径只查覆盖根，不回退 Resources。
+    #[test]
+    fn member_path_follows_dev_override_only() {
+        let data = tempfile::tempdir().unwrap();
+        let res = tempfile::tempdir().unwrap();
+        write_recommended_marker(res.path());
+        let env = data.path().join("env-models");
+        let roots = for_app_with_sources(
+            Some(data.path()),
+            Some(res.path()),
+            Some(env.clone()),
+            data.path().join("dev"),
+        );
+        assert_eq!(
+            member_path(&roots, "tts_melo"),
+            Some(env.join("vits-melo-tts-zh_en"))
+        );
     }
 
     /// 开发覆盖不产生 bundled 来源，但包探测照常（用于 UI）。

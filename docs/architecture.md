@@ -121,8 +121,8 @@ core → platform（只用 trait 与 PlatformServices）
 |---|---|
 | 入口 | `build_services`（生产，先读 `app.path().resource_dir()`；装配后调用 `plan_svc::repair_and_persist` 修复悬空槽/偏好，只读配置不写）、集成测试夹具 |
 | 装配点 | `composition::model_roots::for_app` → `Services::model_roots`（`detect_pack` 读 `model-pack.json`，`resolve_member` 按成员取根）；`plan_svc::effective`/`set_plan`/`prepare_delete`，配置存取经 `ConfigService` |
-| 真实实现 | 推荐包 vad/asr 就地读 `<Resources>/models`（sherpa 工厂经 `bundled_read_root`）；草稿、说话人、TTS 四条路径仍取用户根。`ipc_models`（status/download/delete/set_plan）、`ipc_settings` 自检、`ipc_preflight`、`selftest::real_env`、设置页模型页/向导/音色槽都读注入的根与有效计划 |
-| 断言 | `roots.rs`（包标记、成员解析、冷启动）、`plan_svc` 单测、`composition/model_roots.rs`、`models_svc.rs`（就地读/重装失败/诱饵）、`ipc_models` 删除/暂停行、`e2e_model_roots.rs`、`e2e_wiring_models.rs`、前端模型页测试 |
+| 真实实现 | 推荐包 `profiles.recommended` 全部成员（vad/asr/asr_stream/punct/spk_embed/tts_melo/tts_vctk）就地读 `<Resources>/models`：每个成员经 `resolve_member` + 清单 `artifact.name` 取精确路径（`sherpa_paths`、TTS `from_dir`、speaker 提取器同源，不扫目录）；最小包/开发覆盖读用户根。`ipc_models`（status/download/delete/set_plan）、`ipc_settings` 自检、`ipc_preflight`、`selftest::real_env`、设置页模型页/向导/音色槽都读注入的根与有效计划；写入/删除只落用户根 |
+| 断言 | `roots.rs`（包标记、成员解析、冷启动）、`plan_svc` 单测、`composition/model_roots.rs`、`models_svc.rs`（就地读/重装失败/诱饵）、`asr/tests/exact_member_resolution.rs`、`ipc_models` 删除/暂停行、`e2e_model_roots.rs`、`e2e_wiring_models.rs`、前端模型页测试 |
 
 `dev_override`（`PTT_MODELS_DIR` / `.cache/models`）置位时只读该目录，不回退 `user_root` / `bundled_root`；包探测照常但不产生 bundled 来源。删除计划内非核心成员时先写新 `custom` 计划再删文件；删除失败把旧计划写回（显式补偿，不跨存储做事务）。随包有副本的用户副本、或计划外追加模型，删除不影响计划。
 

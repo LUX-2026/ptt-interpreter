@@ -60,7 +60,7 @@ fn main() {
         default_f
     } else {
         std::sync::Arc::new(ptt_app::listen::engines::SherpaAsrFactory {
-            root: roots.resolve().to_path_buf(),
+            roots: roots.clone(),
             threads,
             tune: None,
         })
