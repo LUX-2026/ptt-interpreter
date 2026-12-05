@@ -20,5 +20,8 @@ mod common;
 
 pub use download::{DownloadConfig, DownloadOutcome, DownloadProgress};
 pub use error::ModelError;
-pub use manifest::{Capabilities, Capability, Delivery, Manifest, ModelEntry, ModelStatus};
+pub use manifest::{
+    Capabilities, Capability, Delivery, License, LicenseField, Manifest, ModelEntry, ModelStatus,
+    Profile, Profiles, Purpose, Slot, Slots,
+};
 pub use store::{DiskSpace, EnsureOpts, ModelState, ModelStore, StoreConfig};

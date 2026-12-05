@@ -1,6 +1,6 @@
 {
-  "_note": "模型、大小、sha256 与下载源清单。github 地址与 sha256 为实测/发布值；modelscope/huggingface 镜像路径与缺失字段在下载后回填。许可文本未核实者标注 license_unverified。【status 与 null 规则】status∈{verified,needs_fetch,needs_review}：verified=sha256/体积已实测，可直接使用；needs_fetch=sha256 或 size_bytes 为 null，下载后回填并改为 verified；needs_review=字段齐全但未下载校验（或许可待核）。运行期规则：校验器遇到 sha256=null 的条目——开发期(debug 构建)跳过校验并 warn；发布构建(release)拒绝打包（build-dmg.sh 先检查：存在 status≠verified 的随包条目即失败）；urls 中为 null 的镜像源跳过，全部为 null 则该模型只能随包提供，repair 返回 E_DL_FAIL 并提示重装。",
-  "schema_version": 1,
+  "_note": "模型、大小、sha256 与下载源清单（schema 2）。github 地址与 sha256 为实测/发布值；modelscope/huggingface 镜像路径与缺失字段在下载后回填。v2 新增 profiles（计划真源）与结构化 license（id/name/url/copyright/notice）。【status 与 null 规则】status∈{verified,needs_fetch,needs_review}：verified=sha256/体积已实测，可直接使用；needs_fetch=sha256 或 size_bytes 为 null，下载后回填并改为 verified；needs_review=字段齐全但未下载校验（或许可待核）。运行期规则：校验器遇到 sha256=null 的条目——开发期(debug 构建)跳过校验并 warn；发布构建(release)拒绝打包（build-dmg.sh 先检查：存在 status≠verified 的随包条目即失败）；urls 中为 null 的镜像源跳过，全部为 null 则该模型只能随包提供，repair 返回 E_DL_FAIL 并提示重装。",
+  "schema_version": 2,
   "_capabilities_note": "每个模型显式登记 capabilities（streaming/offline/punctuation/word_times，缺省全 false）。选型按能力过滤，不按 id 猜：草稿位只取 streaming，定稿/记录取 offline，标点只取 punctuation；C 档没有 streaming 模型即无草稿（降档 = 只用离线）。语义见 spec/audio-pipeline/01-capture-asr.md §2a.1。",
   "install_dir": "~/Library/Application Support/<App>/models",
   "_onboarding_note": "引导「随包组件」取本清单 delivery=required 的条目（vad/asr/punct/spk_embed/tts_melo/tts_vctk），状态按实际文件判断；下载态/进度/失败由 models_status/models_download 提供（见 spec/ipc/05-wizard-auto.md、04-settings-subpages.md「模型供给」）。中文默认 melo、英文默认 vctk，两者必需；Kokoro 可选按需下载。",
@@ -16,6 +16,8 @@
         "word_times": false
       },
       "delivery": "required",
+      "purpose": "vad",
+      "core": true,
       "name": "silero_vad.onnx",
       "role": "VAD",
       "tiers": [
@@ -23,7 +25,13 @@
         "B",
         "C"
       ],
-      "license": "MIT",
+      "license": {
+        "id": "MIT",
+        "name": "MIT License",
+        "url": "https://github.com/snakers4/silero-vad/blob/master/LICENSE",
+        "copyright": "Copyright (c) 2020-present Silero Team",
+        "notice": "Silero VAD © Silero Team（MIT）"
+      },
       "size_bytes": 643854,
       "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
       "urls": {
@@ -45,6 +53,8 @@
         "lid": true
       },
       "delivery": "required",
+      "purpose": "asr",
+      "core": true,
       "marker_files": [
         "model.int8.onnx",
         "tokens.txt"
@@ -56,7 +66,13 @@
         "B",
         "C"
       ],
-      "license": "代码 MIT；权重 FunASR Model License v1.1（仅要求署名，无非商用条款）",
+      "license": {
+        "id": "LicenseRef-FunASR-Model-License-1.1",
+        "name": "FunASR Model License 1.1（权重）；代码 MIT",
+        "url": "https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE",
+        "copyright": "Copyright © FunAudioLLM / FunASR contributors",
+        "notice": "SenseVoice-Small © FunAudioLLM / FunASR（FunASR Model License 1.1；代码 MIT）"
+      },
       "size_bytes": 163002883,
       "sha256": "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e",
       "urls": {
@@ -77,6 +93,8 @@
         "word_times": true
       },
       "delivery": "optional",
+      "purpose": "asr_stream",
+      "core": false,
       "marker_files": [
         "encoder.int8.onnx",
         "decoder.onnx",
@@ -90,7 +108,13 @@
         "A",
         "B"
       ],
-      "license": "Apache-2.0",
+      "license": {
+        "id": "Apache-2.0",
+        "name": "Apache License 2.0",
+        "url": "https://github.com/Gilgamesh-J/X-ASR/blob/main/LICENSE",
+        "copyright": "Copyright © Gilgamesh-J and X-ASR contributors",
+        "notice": "X-ASR © Gilgamesh-J（Apache-2.0）"
+      },
       "size_bytes": 133895136,
       "sha256": "fa5f63d618e5a01526e275a358bb7772e403f84808a4769fba52cffd8160bf74",
       "urls": {
@@ -111,6 +135,8 @@
         "word_times": false
       },
       "delivery": "required",
+      "purpose": "punct",
+      "core": false,
       "marker_files": [
         "model.int8.onnx",
         "tokens.json"
@@ -122,7 +148,13 @@
         "B",
         "C"
       ],
-      "license": "Apache-2.0（funasr/ct-punc 模型卡）",
+      "license": {
+        "id": "Apache-2.0",
+        "name": "Apache License 2.0",
+        "url": "https://www.modelscope.cn/models/iic/punc_ct-transformer_zh-cn-common-vocab272727-pytorch",
+        "copyright": "Copyright © FunASR contributors",
+        "notice": "ct-punc © FunASR（Apache-2.0）"
+      },
       "size_bytes": 64717756,
       "sha256": "c0d5aa5f8eeb686032345e180bedf39319dc2e0556781c6264bcadba8328a6e1",
       "urls": {
@@ -143,6 +175,8 @@
         "word_times": false
       },
       "delivery": "required",
+      "purpose": "speaker",
+      "core": false,
       "name": "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
       "role": "说话人嵌入",
       "tiers": [
@@ -150,7 +184,13 @@
         "B",
         "C"
       ],
-      "license": "Apache-2.0",
+      "license": {
+        "id": "Apache-2.0",
+        "name": "Apache License 2.0",
+        "url": "https://www.modelscope.cn/models/iic/speech_campplus_sv_zh_en_16k-common_advanced",
+        "copyright": "Copyright © Alibaba 3D-Speaker contributors",
+        "notice": "3D-Speaker CAM++ © Alibaba 3D-Speaker（Apache-2.0）"
+      },
       "size_bytes": 28281165,
       "sha256": "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b",
       "urls": {
@@ -171,6 +211,8 @@
         "word_times": false
       },
       "delivery": "optional",
+      "purpose": "tts",
+      "core": false,
       "marker_files": [
         "model.int8.onnx",
         "voices.bin",
@@ -185,7 +227,13 @@
         "B",
         "C"
       ],
-      "license": "Apache-2.0（hexgrad/Kokoro-82M 模型卡）",
+      "license": {
+        "id": "Apache-2.0",
+        "name": "Apache License 2.0",
+        "url": "https://huggingface.co/hexgrad/Kokoro-82M",
+        "copyright": "Copyright © hexgrad；训练音频 © Koniwa tnc (CC BY 3.0) / SIWIS (CC BY 4.0)",
+        "notice": "Kokoro-82M © hexgrad（Apache-2.0）；训练音频含 Koniwa tnc（CC BY 3.0）与 SIWIS（CC BY 4.0）"
+      },
       "size_bytes": 147052523,
       "sha256": "259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c",
       "urls": {
@@ -206,6 +254,8 @@
         "word_times": false
       },
       "delivery": "required",
+      "purpose": "tts",
+      "core": false,
       "name": "vits-melo-tts-zh_en",
       "role": "默认中文 TTS（中英混读 VITS fp32，单女声；短句 0.20–0.31s、RTF 0.11–0.16，44.1kHz）。中文槽默认来源",
       "tiers": [
@@ -213,7 +263,13 @@
         "B",
         "C"
       ],
-      "license": "MIT",
+      "license": {
+        "id": "MIT",
+        "name": "MIT License",
+        "url": "https://github.com/myshell-ai/MeloTTS/blob/main/LICENSE",
+        "copyright": "Copyright (c) 2024 MyShell.ai",
+        "notice": "MeloTTS © MyShell.ai（MIT）"
+      },
       "size_bytes": 167006755,
       "sha256": "e58351ed7149f290a54534538badd4077cdbe6fddc964b24d0bee870415d1514",
       "urls": {
@@ -234,6 +290,8 @@
         "word_times": false
       },
       "delivery": "required",
+      "purpose": "tts",
+      "core": false,
       "marker_files": [
         "vits-vctk.onnx",
         "lexicon.txt",
@@ -262,7 +320,13 @@
         "B",
         "C"
       ],
-      "license": "Apache-2.0（csukuangfj/vits-vctk 转换仓库）+ VCTK Corpus CC BY 4.0（署名 CSTR, University of Edinburgh）",
+      "license": {
+        "id": "Apache-2.0",
+        "name": "Apache License 2.0 + VCTK Corpus CC BY 4.0",
+        "url": "https://huggingface.co/csukuangfj/vits-vctk",
+        "copyright": "Copyright © csukuangfj；VCTK Corpus © Junichi Yamagishi, Christophe Veaux, Kirsten MacDonald / CSTR, University of Edinburgh",
+        "notice": "VITS-VCTK © csukuangfj（Apache-2.0）；VCTK Corpus © CSTR, University of Edinburgh（CC BY 4.0，已转换为 VITS）"
+      },
       "size_bytes": 151758892,
       "sha256": "4f0a02db66914b3760b144cebc004e65dd4d1aeef43379f2b058849e74002490",
       "urls": {
@@ -283,6 +347,8 @@
         "word_times": false
       },
       "delivery": "optional",
+      "purpose": "driver",
+      "core": false,
       "name": "BlackHole 2ch 0.7.1 (pkg)",
       "role": "虚拟麦克风",
       "tiers": [
@@ -290,7 +356,13 @@
         "B",
         "C"
       ],
-      "license": "GPL-3.0（附 LICENSE 全文）",
+      "license": {
+        "id": "LicenseRef-BlackHole-Official-Binary-All-Rights-Reserved",
+        "name": "BlackHole 官方安装包：All rights reserved；源码 GPL-3.0",
+        "url": "https://github.com/ExistentialAudio/BlackHole/blob/master/LICENSE",
+        "copyright": "Copyright © Existential Audio Inc. All rights reserved（官方编译产物与安装包）；源码 GPL-3.0",
+        "notice": "BlackHole 2ch 官方 pkg © Existential Audio Inc.（All rights reserved，不得再分发）；源码 GPL-3.0"
+      },
       "size_bytes": 103021,
       "sha256": "57b540f27a3e29c37e310e01bee0fdfab76733087e47f997ef9dccf851400dcf",
       "urls": {
@@ -304,6 +376,26 @@
       "note": "与 Homebrew cask 记录的 sha256 一致；直链无需登录"
     }
   ],
+  "profiles": {
+    "recommended": {
+      "slots": {
+        "vad": "vad",
+        "asr": "asr",
+        "punct": "punct",
+        "speaker": "spk_embed",
+        "tts_zh": "tts_melo",
+        "tts_en": "tts_vctk"
+      }
+    },
+    "minimal": {
+      "slots": {
+        "vad": "vad",
+        "asr": "asr",
+        "punct": "punct",
+        "speaker": "spk_embed"
+      }
+    }
+  },
   "_eval_note": "eval_resources：评测资源（group=eval），默认不随普通 fetch-models.sh 下载；用 `fetch-models.sh --group eval`（只取 default!=false 的项）或 `--only <id>`。不属于应用运行所需模型，Rust crates/models 与 verify-models.sh 不读此数组。字段：id/name/group/role/license/file(落盘文件名)/size_bytes/sha256(null=无官方校验值，下载后把本机值追加到 .cache/eval-data/SHA256-recorded.txt)/sha256_source/partial_ok(允许 --max-bytes 只取前 N 字节)/default(false=必须 --only)/mirrors(有序回退；third_party_proxy=true 的第三方代理只在有官方 sha256 时使用)/verified_on/speed_note/note。下载与排障见 `bash scripts/fetch-models.sh --help`。",
   "eval_resources": [
     {
