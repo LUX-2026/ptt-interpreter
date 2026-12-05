@@ -355,8 +355,14 @@ def _tts_out_env() -> dict[str, str]:
     return {"PTT_E2E_TTS_OUT": TTS_OUT_NAME}
 
 
+# 朗读尾部静音判定：melo 分块合成在机器忙/长句时块间停顿可超过 400 ms，过早返回会把录回截成
+# 开头几个词（2026-12-06 M2-a 实测：录回仅 600 ms 有声，转写为空、CER=1.0）。取 1.2 s 覆盖
+# 正常的合成块间停顿，又不会把下一句的朗读算进来（M2 用例只播一句）。
+TTS_TAIL_QUIET_MS = 1200
+
+
 def _record_until_subtitle(drv: AppDriver, rec: Recorder, n: int, timeout: float = 90.0) -> None:
-    """等到第 n 条旁听字幕出现，再等到这次朗读**播完**（有声→连续静音 ≥400 ms）才返回。
+    """等到第 n 条旁听字幕出现，再等到这次朗读**播完**（有声→连续静音 ≥1.2 s）才返回。
 
     不能固定 sleep 3 秒：朗读排在字幕之后，且合成耗时随引擎/机器变化（2026-11-07 Kokoro 接入后
     约 0.7–1 s/秒音频，固定 3 秒会把句子截断，录回只剩开头几个词）。按录回电平判断真实起止。
@@ -371,7 +377,7 @@ def _record_until_subtitle(drv: AppDriver, rec: Recorder, n: int, timeout: float
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         a = metrics.analyze(rec.peek(), rec.rate)
-        if (a.last_active_ms is not None and a.duration_ms - a.last_active_ms >= 400):
+        if (a.last_active_ms is not None and a.duration_ms - a.last_active_ms >= TTS_TAIL_QUIET_MS):
             return
         time.sleep(0.1)
     raise TimeoutError(f"{timeout}s 内没等到朗读播完（{TTS_OUT_NAME} 录回没有“有声→静音”）")
