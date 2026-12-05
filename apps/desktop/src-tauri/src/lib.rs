@@ -98,6 +98,18 @@ fn entry_foundations(
     }
 }
 
+/// 本次启动的换包方向：只读配置不产生一次性说明（无法记录，避免每次启动重复提示）。
+fn startup_pack_change(
+    config: &crate::composition::config_svc::ConfigService,
+    pack: ptt_models::roots::Pack,
+) -> Option<ptt_models::roots::PackChange> {
+    if config.notes().read_only.is_some() {
+        return None;
+    }
+    let previous_notice = config.get().get_str("ui.pack_notice").map(str::to_owned);
+    ptt_models::roots::pack_change(previous_notice.as_deref(), pack)
+}
+
 /// 启动/模型批次/权限变化共用的补齐入口（幂等）：重算 pending/done、写 `ui.pack_notice`、刷新横幅。
 /// `done` 由 false→true 时补起旁听（与 `onboarding_set` 同一条启动路径）。
 fn refresh_entry(app: &AppHandle) {
@@ -116,13 +128,13 @@ fn refresh_entry(app: &AppHandle) {
         ipc::emit_applied(app, &applied);
     }
     // 包型只解释一次：推荐/最小才写；损坏包不写（schema 不允许）。
-    let pack = match services.model_roots.pack {
-        ptt_models::roots::Pack::Recommended => Some("recommended"),
-        ptt_models::roots::Pack::Minimal => Some("minimal"),
-        ptt_models::roots::Pack::Broken => None,
-    };
-    if let Some(pack) = pack {
-        if let Err(e) = services.config.note_pack_notice(pack) {
+    // 写之前比较上次已解释的包型，捕获本次启动的换包方向（一次性说明；只存内存）。
+    if let Some(change) = startup_pack_change(&services.config, services.model_roots.pack) {
+        services.set_pack_change(change);
+    }
+    let pack = services.model_roots.pack;
+    if pack != ptt_models::roots::Pack::Broken {
+        if let Err(e) = services.config.note_pack_notice(pack.as_str()) {
             tracing::warn!(target: "ptt::app", err = %e, "pack notice write failed");
         }
     }
@@ -947,6 +959,34 @@ pub fn run() -> tauri::Result<()> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// 换包方向只在可写配置上产生；只读配置不写任何键，也不每次启动重复提示。
+    #[test]
+    fn startup_pack_change_skips_read_only_config() {
+        use ptt_models::roots::{Pack, PackChange};
+
+        let writable = crate::composition::config_svc::ConfigService::memory();
+        writable
+            .set_patch(&serde_json::json!({ "ui": { "pack_notice": "recommended" } }))
+            .unwrap();
+        assert_eq!(
+            startup_pack_change(&writable, Pack::Minimal),
+            Some(PackChange::Downgraded)
+        );
+
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("config.json"),
+            br#"{"schema_version": 99, "ui": {"pack_notice": "recommended"}}"#,
+        )
+        .unwrap();
+        let read_only = crate::composition::config_svc::ConfigService::open(d.path()).unwrap();
+        assert!(
+            read_only.notes().read_only.is_some(),
+            "更高 schema 视为只读"
+        );
+        assert_eq!(startup_pack_change(&read_only, Pack::Minimal), None);
+    }
 
     /// P2-24：一次 dispatch 的托盘刷新（`emit_applied` → `refresh_tray`）只构建一次 `TrayState`，
     /// 图标与发布器共用同一份快照。回归基线：改动前 `sync_tray` + `publish_tray_state` 各建一次（≥2 次）。

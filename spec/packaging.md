@@ -128,6 +128,7 @@ xattr -dr com.apple.quarantine "/Applications/同传箱.app" && open "/Applicati
 
 ## 升级与卸载
 - 升级：覆盖安装；配置 schema_version 迁移；模型目录在 Application Support，不随 app 重复拷贝。
+- **换包型**：升级/覆盖安装/换包一律不重开向导（只看 `onboarding.guided`）。最小→推荐：组合归 `recommended`，旧 user 副本变 duplicate，只列可回收、不自动删。推荐→最小：组合保留 `recommended`，随包文件消失导致核心缺失 → `Blocked` + `PackDowngraded` 原因标记（`pack_status.pack_change="downgraded"` / `pack_downgraded=true`）；后端不改组合、不自动下载，界面据此提供“下载推荐组合 / 改用最小组合”。同包型升级不弹换包说明；悬空槽/偏好按 `plan_repaired` 修复，其余组合不改写。
 - 卸载脚本 `卸载并清理.command`：删除 app、数据目录 `~/Library/Application Support/com.local.tongchuanxiang`（以及开发期遗留的旧 identifier 目录 `~/Library/Application Support/app.ptt.interpreter`，两个都清理）、对应 `~/Library/Caches/<bundle id>`、`~/Library/Preferences/<bundle id>.plist`；可选 sudo 删除 `/Library/Audio/Plug-Ins/HAL/BlackHole2ch.driver`；提示用 `tccutil reset` 清授权。
 
 ## Windows（v1 不做，仅占位）

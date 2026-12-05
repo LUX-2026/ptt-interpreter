@@ -285,6 +285,10 @@ export const commands = {
 	 *  组合内成员先写新计划再删文件，删失败回写旧计划（spec §6.6）。
 	 */
 	modelsDelete: (model: string) => typedError<ModelRowDto[], AppErrorDto>(__TAURI_INVOKE("models_delete", { model })),
+	/**  推荐包里随包成员留在用户根的旧副本：只列当前不再用于解析、可以回收的副本。 */
+	modelsLeftovers: () => typedError<LeftoversDto, AppErrorDto>(__TAURI_INVOKE("models_leftovers")),
+	/**  删除一条旧副本：只落用户根、不改组合；返回释放字节与剩余旧副本组。 */
+	modelsDeleteLeftover: (model: string) => typedError<LeftoverDeleteDto, AppErrorDto>(__TAURI_INVOKE("models_delete_leftover", { model })),
 	/**
 	 *  应用组合（最小包）：`plan` 为 `recommended|minimal|custom`，`slots` 仅 custom 使用。
 	 *  推荐包返回 `rejected:plan_not_applicable`；只读配置返回 `config_read_only`；非法组合返回 `rejected:plan_invalid`。
@@ -1431,6 +1435,28 @@ export type LatencyStatDto = {
 	last_ms: number | null,
 };
 
+/**  `models_delete_leftover` 的返回：本次释放字节 + 删除后的剩余组。 */
+export type LeftoverDeleteDto = {
+	freed_bytes: number | null,
+	total_bytes: number | null,
+	items: LeftoverDto[],
+};
+
+/**  一条可回收的用户旧副本（推荐包里随包成员的用户根同 artifact）。 */
+export type LeftoverDto = {
+	id: string,
+	/**  界面白话名（与 `models_status` 同一套）。 */
+	name: string,
+	/**  用户副本实际占用的字节（文件/目录递归）。 */
+	bytes: number | null,
+};
+
+/**  `models_leftovers` 的返回：旧副本组（总占用 + 逐条字节）。 */
+export type LeftoversDto = {
+	total_bytes: number | null,
+	items: LeftoverDto[],
+};
+
 /**  `link_recovered`（fix-04）：云端腿断线后自动重建成功的事实（不中断本场，不放文本）。 */
 export type LinkRecoveredData = {
 	/**  `listen` | `speak` */
@@ -1905,6 +1931,10 @@ export type PackStatusDto = {
 	plan: string,
 	/**  vad/asr 两个核心槽在本机都就绪。 */
 	core_ready: boolean,
+	/**  本次启动检测到的一次性包型变化：`upgraded|downgraded`；没有则为 `null`。 */
+	pack_change: string | null,
+	/**  `pack_change == "downgraded"` 的布尔别名（阻断横幅选“推荐→最小”文案）。 */
+	pack_downgraded: boolean,
 };
 
 /**  安装包类型（验收 41）。 */

@@ -575,7 +575,9 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
         ptt_app::ipc_wizard::models_disk_check(app.state(), Vec::new()).await
     );
     call!("models_status", ptt_app::ipc_models::models_status(app.state()).await);
+    call!("models_leftovers", ptt_app::ipc_models::models_leftovers(app.state()).await);
     call!("pack_status", ptt_app::ipc_models::pack_status(app.state()));
+    call!("pack_plan_get", ptt_app::ipc_diag::pack_plan_get(app.state()));
     call!(
         "models_verify",
         ptt_app::ipc_models::models_verify(app.state(), None).await
@@ -584,6 +586,7 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
     skip!("models_download", "会真的联网下载模型，禁止在测试里调用；由 models_svc 单测覆盖");
     skip!("models_cancel", "与下载配套；由 models_svc 单测覆盖");
     skip!("models_delete", "会真的删模型文件，禁止在测试里调用；由 models_svc 单测覆盖");
+    skip!("models_delete_leftover", "会真的删用户旧副本，禁止在测试里调用；由 ipc_models 单测覆盖");
     call!("models_set_plan", ptt_app::ipc_models::models_set_plan(app.state(), "minimal".into(), None).await);
     call!("uninstall_plan", ptt_app::ipc_models::uninstall_plan(app.state()).await);
     skip!("uninstall_run", "AppHandle<Wry>；会议中拦截见 e2e_wiring_erase_and_delete_are_refused_*");
