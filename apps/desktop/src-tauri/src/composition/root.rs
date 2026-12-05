@@ -821,7 +821,7 @@ pub fn compose(deps: RootDeps<'_>) -> Root {
     let banner_probe = Arc::new(crate::quick_banner::SystemBannerProbe {
         perms: Arc::clone(&platform.perms),
         vmic: Arc::clone(&platform.vmic),
-        model_root: tts.model_root.clone(),
+        model_roots: services.model_roots.clone(),
     });
     let speak_slot = Arc::new(SpeakEventsSlot::default());
     let sink_slot = Arc::new(SinkSlot::default());
@@ -1370,7 +1370,6 @@ pub fn compose(deps: RootDeps<'_>) -> Root {
             inventory: Arc::clone(&device_feed.inventory),
             meter: Arc::clone(&level_meter),
             mic_on,
-            model_root: crate::listen::engines::model_root(state.services().data_dir.as_deref()),
             // 阶段③识别验证（G44/G45）：TTS 现场合成（缓存到应用数据 `selftest-cache/`）+ 用识别引擎工厂另起一次性引擎注入，
             // 不经采集链路、不出声、不写虚拟麦。
             recognition: Arc::new(crate::selftest::recognition::RecognitionProbe::new(

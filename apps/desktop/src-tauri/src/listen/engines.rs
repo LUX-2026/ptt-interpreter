@@ -1,34 +1,20 @@
 //! 真实后端工厂（sherpa-onnx：Silero VAD + SenseVoice 定稿 + CAM++ 嵌入）。
 //!
-//! feature `sherpa`（默认关）才链接 sherpa-onnx 静态库；关闭时工厂返回“模型不可用”，旁听启动后状态机显示
-//! “语音模型不完整”横幅并停采集（不会静默无字幕）。启用步骤见 docs/pitfalls.md「W2 旁听 actor」：
-//! `SHERPA_ONNX_ARCHIVE_DIR=$PWD/.cache/sherpa-libs cargo build -p ptt-app --features sherpa`，模型解压到
-//! 模型根目录（`PTT_MODELS_DIR` > `<应用数据目录>/models` > 仓库 `.cache/models`）。**真机/真模型未验证**。
+//! 模型根由组合根构造并注入（[`ptt_models::roots::ModelRoots`]）：工厂只读 `roots.resolve()`，
+//! 不在本模块重新解析数据目录或开发缓存。
+//!
+//! feature `sherpa` 才链接 sherpa-onnx 静态库；关闭时工厂返回“模型不可用”。
+//! 启用步骤见 docs/pitfalls.md「W2 旁听 actor」。**真机/真模型未验证**。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ptt_asr::AsrError;
 use ptt_audio::{VadEngine, VadError};
+use ptt_models::roots::ModelRoots;
 
 #[cfg(feature = "sherpa")]
 use super::ports::AsrRole;
 use super::ports::{AsrFactory, ListenAsr, VadFactory};
-
-/// 模型根目录：环境变量 `PTT_MODELS_DIR` 优先，其次应用数据目录下 `models/`，开发机回落仓库 `.cache/models`。
-pub fn model_root(data_dir: Option<&Path>) -> PathBuf {
-    if let Some(p) = std::env::var_os("PTT_MODELS_DIR") {
-        return PathBuf::from(p);
-    }
-    let app = data_dir.map(|d| d.join("models"));
-    if let Some(p) = app.as_ref().filter(|p| p.is_dir()) {
-        return p.clone();
-    }
-    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../.cache/models");
-    if dev.is_dir() {
-        return dev;
-    }
-    app.unwrap_or(dev)
-}
 
 /// 清单里现装 `asr` 的目录名：多版本解压目录共存时，模型定位以它为准（字典序不可靠，换到名字更早的
 /// 权重后会选错，见 `spec/models-manifest.json` 的 `asr`）。评测/示例也用它，避免退回纯字典序 `locate`。
@@ -231,36 +217,36 @@ pub use real::{SherpaAsrFactory, SherpaDraftFactory, SherpaVadFactory};
 
 /// 默认引擎工厂：启用 sherpa 特性用真实后端，否则占位。
 pub fn default_factories(
-    data_dir: Option<&Path>,
+    roots: &ModelRoots,
 ) -> (
     std::sync::Arc<dyn AsrFactory>,
     std::sync::Arc<dyn VadFactory>,
 ) {
-    default_factories_tuned(data_dir, None)
+    default_factories_tuned(roots, None)
 }
 
 /// 草稿（流式）工厂：未启用 sherpa 特性时 `None`。
 pub fn draft_factory(
-    data_dir: Option<&Path>,
+    roots: &ModelRoots,
     tune: &std::sync::Arc<super::draft::RuntimeTune>,
 ) -> Option<std::sync::Arc<dyn super::ports::DraftFactory>> {
     #[cfg(feature = "sherpa")]
     {
         Some(std::sync::Arc::new(SherpaDraftFactory {
-            root: model_root(data_dir),
+            root: roots.resolve().to_path_buf(),
             tune: std::sync::Arc::clone(tune),
         }))
     }
     #[cfg(not(feature = "sherpa"))]
     {
-        let _ = (data_dir, tune);
+        let _ = (roots, tune);
         None
     }
 }
 
 /// 同 [`default_factories`]，识别线程数随运行时调参（A 档 4，其余 2；spec/audio-pipeline/01 §2b）。
 pub fn default_factories_tuned(
-    data_dir: Option<&Path>,
+    roots: &ModelRoots,
     tune: Option<std::sync::Arc<super::draft::RuntimeTune>>,
 ) -> (
     std::sync::Arc<dyn AsrFactory>,
@@ -268,7 +254,7 @@ pub fn default_factories_tuned(
 ) {
     #[cfg(feature = "sherpa")]
     {
-        let root = model_root(data_dir);
+        let root = roots.resolve().to_path_buf();
         (
             std::sync::Arc::new(SherpaAsrFactory {
                 root: root.clone(),
@@ -283,7 +269,7 @@ pub fn default_factories_tuned(
     }
     #[cfg(not(feature = "sherpa"))]
     {
-        let _ = (data_dir, tune);
+        let _ = (roots, tune);
         (
             std::sync::Arc::new(UnavailableEngines),
             std::sync::Arc::new(UnavailableEngines),
@@ -292,13 +278,11 @@ pub fn default_factories_tuned(
 }
 
 /// CAM++ 嵌入提取器（说话人区分）；模型缺失/未启用 sherpa 返回 `None`（Diarizer 自动降级为“仅对方”）。
-pub fn embedding_extractor(
-    data_dir: Option<&Path>,
-) -> Option<Box<dyn ptt_diar::EmbeddingExtractor>> {
+pub fn embedding_extractor(roots: &ModelRoots) -> Option<Box<dyn ptt_diar::EmbeddingExtractor>> {
     #[cfg(feature = "sherpa")]
     {
-        let root = model_root(data_dir);
-        let model = std::fs::read_dir(&root)
+        let root = roots.resolve();
+        let model = std::fs::read_dir(root)
             .ok()?
             .flatten()
             .map(|e| e.path())
@@ -313,7 +297,7 @@ pub fn embedding_extractor(
     }
     #[cfg(not(feature = "sherpa"))]
     {
-        let _ = data_dir;
+        let _ = roots;
         None
     }
 }
@@ -322,13 +306,18 @@ pub fn embedding_extractor(
 mod tests {
     use super::*;
 
+    fn test_roots() -> ModelRoots {
+        ModelRoots::new(std::env::temp_dir().join("ptt-engines-test-models"))
+    }
+
     #[cfg(not(feature = "sherpa"))]
     #[test]
     fn without_sherpa_factories_report_model_unavailable() {
-        let (asr, vad) = default_factories(None);
+        let roots = test_roots();
+        let (asr, vad) = default_factories(&roots);
         assert!(matches!(asr.create(), Err(AsrError::ModelUnavailable(_))));
         assert!(vad.create().is_err());
-        assert!(embedding_extractor(None).is_none());
+        assert!(embedding_extractor(&roots).is_none());
     }
 
     /// V2-01 回归（真实工厂用的 `SherpaModelPaths::locate`）：轻量包只装了必需集（VAD+SenseVoice，没有 asr_stream/punct）时，
@@ -385,12 +374,13 @@ mod tests {
         ));
     }
 
+    /// 工厂只从注入根取目录；`dev_override` 置位时不再看用户根（解析唯一性在 `ptt_models::roots` 单测）。
     #[test]
-    fn model_root_prefers_env_override() {
-        // 不改进程环境（并行测试不安全）：只验证无覆盖时给出以 models 结尾或 .cache/models 的路径。
-        if std::env::var_os("PTT_MODELS_DIR").is_none() {
-            let r = model_root(Some(Path::new("/nonexistent-data-dir")));
-            assert!(r.ends_with("models"), "{r:?}");
-        }
+    fn factories_read_the_injected_root() {
+        let roots = test_roots();
+        let (_, vad) = default_factories(&roots);
+        // 没有模型文件时必须报“不可用”，不能悄悄换到别的目录。
+        assert!(vad.create().is_err());
+        assert!(embedding_extractor(&roots).is_none());
     }
 }

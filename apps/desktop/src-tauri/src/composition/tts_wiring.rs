@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use ptt_core::{Action, Chain, Config, ErrorCode, Lang, SpeakMode, VoiceKind};
+use ptt_models::roots::ModelRoots;
 use ptt_platform::{BoxFuture, SystemSpeech, TtsChunk};
 use ptt_tts::engine::{
     hub::{EngineHub, VoiceConfig},
@@ -50,8 +51,8 @@ pub struct TtsLayout {
     pub resource_dir: Option<PathBuf>,
     /// 应用数据目录（诊断/日志）。
     pub data_dir: Option<PathBuf>,
-    /// 模型根目录（见 `listen::engines::model_root`）。
-    pub model_root: PathBuf,
+    /// 模型根（组合根构造一次并注入；见 [`ModelRoots::resolve`]）。
+    pub model_roots: ModelRoots,
 }
 
 /// 本地（sherpa-onnx）引擎：中文槽 Melo、英文槽 VCTK、可选 Kokoro。
@@ -92,6 +93,7 @@ fn build_locals(layout: &TtsLayout) -> Locals {
         KokoroEngine, KokoroPaths, MeloEngine, MeloPaths, VctkEngine, VctkPaths,
     };
     let threads = local_tts_threads();
+    let root = layout.model_roots.resolve();
 
     // 三个来源都只做文件校验，真正加载在首次合成/预热。
     let mut engines: Vec<Arc<dyn TtsEngine>> = Vec::new();
@@ -114,7 +116,7 @@ fn build_locals(layout: &TtsLayout) -> Locals {
         lazy.push((id, e));
     }
 
-    match MeloPaths::locate(&layout.model_root) {
+    match MeloPaths::locate(root) {
         Ok(paths) => push_lazy(
             EngineId::Melo,
             &["zh", "en"],
@@ -130,7 +132,7 @@ fn build_locals(layout: &TtsLayout) -> Locals {
         ))),
     }
 
-    match VctkPaths::locate(&layout.model_root) {
+    match VctkPaths::locate(root) {
         Ok(paths) => push_lazy(
             EngineId::Vctk,
             &["en"],
@@ -146,7 +148,7 @@ fn build_locals(layout: &TtsLayout) -> Locals {
         ))),
     }
 
-    match KokoroPaths::locate(&layout.model_root) {
+    match KokoroPaths::locate(root) {
         Ok(paths) => push_lazy(
             EngineId::Kokoro,
             &["zh", "en"],
@@ -698,7 +700,7 @@ mod tests {
         TtsLayout {
             resource_dir: res,
             data_dir: data,
-            model_root: model,
+            model_roots: ModelRoots::new(model),
         }
     }
 

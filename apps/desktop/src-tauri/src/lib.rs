@@ -474,11 +474,12 @@ fn build_services(app: &tauri::App) -> Services {
 /// 这里只准备 Tauri 侧的输入：引擎工厂（sherpa 特性）、平台服务、资源路径与事件出口（广播 + 托盘刷新）。
 fn compose_root(app: &tauri::App, services: Services) -> composition::root::Root {
     let data_dir = services.data_dir.clone();
+    // 模型根由 `Services` 构造一次；引擎工厂、TTS、自测、横幅都只读这一份。
+    let model_roots = services.model_roots.clone();
     // 运行时调参（识别线程数/草稿开关/发言识别预加载）：工厂先建，`compose` 装配完成后绑定实际读数。
     let tune = Arc::new(listen::draft::RuntimeTune::default());
-    let (asr, vad) =
-        listen::engines::default_factories_tuned(data_dir.as_deref(), Some(tune.clone()));
-    let draft = listen::engines::draft_factory(data_dir.as_deref(), &tune);
+    let (asr, vad) = listen::engines::default_factories_tuned(&model_roots, Some(tune.clone()));
+    let draft = listen::engines::draft_factory(&model_roots, &tune);
     // 说话人区分档位读启动时的配置（运行中改档位需重启，见 git 历史）。
     let level = services
         .config
@@ -488,7 +489,7 @@ fn compose_root(app: &tauri::App, services: Services) -> composition::root::Root
         .unwrap_or(ptt_diar::DiarLevel::Off);
     let tagger = ptt_diar::Diarizer::new(
         ptt_diar::DiarConfig::for_level(level),
-        listen::engines::embedding_extractor(data_dir.as_deref()),
+        listen::engines::embedding_extractor(&model_roots),
     )
     .ok()
     .map(|d| Arc::new(listen::diar::DiarTagger::new(d)) as Arc<dyn listen::ports::SpeakerTagger>);
@@ -530,7 +531,7 @@ fn compose_root(app: &tauri::App, services: Services) -> composition::root::Root
         device_feed,
         tts: composition::tts_wiring::TtsLayout {
             resource_dir: app.path().resource_dir().ok(),
-            model_root: listen::engines::model_root(data_dir.as_deref()),
+            model_roots,
             data_dir,
         },
         hardware: ipc_auto::hardware().0,

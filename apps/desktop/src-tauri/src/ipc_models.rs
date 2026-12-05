@@ -512,9 +512,9 @@ pub(crate) fn required_model_roles_missing(root: &Path) -> Option<Vec<ModelRoleD
     Some(roles)
 }
 
-/// 模型根目录（与供给服务的安装目录同一处）。
+/// 本次查询唯一使用的模型目录（与供给服务的安装目录同源：组合根注入的 `ModelRoots`）。
 fn model_dir(state: &AppState) -> PathBuf {
-    state.services().models.install_dir().to_path_buf()
+    state.services().model_root().to_path_buf()
 }
 
 async fn rows_blocking(
@@ -523,10 +523,11 @@ async fn rows_blocking(
     only: Option<String>,
 ) -> Res<Vec<ModelRowDto>> {
     let supply = Arc::clone(&state.services().models);
+    let root = model_dir(state);
     let tier = current_tier(state);
     tauri::async_runtime::spawn_blocking(move || {
         let rows = model_rows(
-            supply.install_dir(),
+            &root,
             supply.manifest(),
             supply.arch(),
             verify_hash,
@@ -599,21 +600,19 @@ fn progress_notifier(app: AppHandle) -> Notify {
 /// 磁盘预检（复用 `models_disk_check` 的纯逻辑）：不够就拒绝并说清还差多少，不开始下载。
 async fn preflight_disk(state: &AppState, todo: &[String]) -> Result<(), AppErrorDto> {
     let supply = Arc::clone(&state.services().models);
+    let root = model_dir(state);
     let ids = todo.to_vec();
     let r = tauri::async_runtime::spawn_blocking(move || {
         let installed = |id: &str| {
             supply.manifest().get(id).is_ok_and(|e| {
-                probe_model(supply.install_dir(), supply.manifest(), e, false)
-                    == ModelStatusDto::Ready
+                probe_model(&root, supply.manifest(), e, false) == ModelStatusDto::Ready
             })
         };
         crate::ipc_wizard::disk_check(
             &ids,
             supply.manifest(),
             &installed,
-            &crate::composition::process::SysDiskProbe {
-                dir: supply.install_dir().to_path_buf(),
-            },
+            &crate::composition::process::SysDiskProbe { dir: root.clone() },
         )
     })
     .await
@@ -1114,6 +1113,26 @@ mod tests {
     use privacy::EraseItem as E;
 
     const SHA_ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    /// 模型页/卸载读的目录就是组合根注入的那一份（与供给安装目录同源）。
+    #[test]
+    fn model_dir_uses_the_injected_services_root() {
+        use crate::composition::config_svc::ConfigService;
+        use crate::composition::Services;
+        use ptt_models::roots::ModelRoots;
+
+        let dir = tempfile::tempdir().unwrap();
+        let svc = Services::with_model_roots(
+            ModelRoots::new(dir.path()),
+            ConfigService::memory(),
+            Box::new(ptt_store::MemoryStore::new()),
+            None,
+            None,
+        );
+        let state = AppState::with_services(svc);
+        assert_eq!(model_dir(&state), dir.path());
+        assert_eq!(state.services().models.install_dir(), dir.path());
+    }
 
     /// 造一个能通过 ONNX 头粗检的最小字节串（前 8 字节合法，其余补 0）。
     fn onnx_stub(len: usize) -> Vec<u8> {

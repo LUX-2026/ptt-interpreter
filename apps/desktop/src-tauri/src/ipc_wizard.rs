@@ -333,7 +333,7 @@ pub async fn run_bench_command(app: AppState, sink: StepSink) -> Res<BenchReport
         let rules = TierRules::from_config(&svc.config.get());
         let (hw, os_raw) = read_hardware();
         let mut probes = AppProbes::new(
-            svc.data_dir.clone(),
+            svc.model_roots.clone(),
             svc.tts.get().cloned(),
             svc.bench.cancel_flag(),
         );
@@ -757,21 +757,19 @@ pub async fn models_disk_check(
 ) -> Res<DiskCheckResult> {
     // 与 `models_download` 同一个供给服务：“已安装”按实际文件判断（随包/脚本放入的没有安装标记也算）。
     let supply = std::sync::Arc::clone(&state.services().models);
+    let root = state.services().model_root().to_path_buf();
     let r = tauri::async_runtime::spawn_blocking(move || {
         use crate::ipc_models::{probe_model, ModelStatusDto};
         let installed = |id: &str| {
             supply.manifest().get(id).is_ok_and(|e| {
-                probe_model(supply.install_dir(), supply.manifest(), e, false)
-                    == ModelStatusDto::Ready
+                probe_model(&root, supply.manifest(), e, false) == ModelStatusDto::Ready
             })
         };
         disk_check(
             &ids,
             supply.manifest(),
             &installed,
-            &crate::composition::process::SysDiskProbe {
-                dir: supply.install_dir().to_path_buf(),
-            },
+            &crate::composition::process::SysDiskProbe { dir: root.clone() },
         )
     })
     .await

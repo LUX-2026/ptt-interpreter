@@ -113,6 +113,19 @@ core → platform（只用 trait 与 PlatformServices）
 - 纪要：消费定稿字幕，增量 diff-ops 更新，不重写整篇。
 - 历史：逐句定稿即写库；支持译文修正与同场替换，纪要/导出与历史同源。
 
+### 模型根解析接线
+
+模型根只由组合根构造一次，所有解析路径读同一份 `ModelRoots`（`ptt-models::roots`）：
+
+| 环 | 位置 |
+|---|---|
+| 入口 | `build_services`（生产）、集成测试夹具（注入固定根） |
+| 装配点 | `composition::model_roots::for_app` → `Services::model_roots`；`Services::model_root()` = `ModelRoots::resolve()` |
+| 真实实现 | sherpa 工厂（vad/asr/草稿）、TTS（melo/vctk/kokoro）、说话人嵌入、自测、设备状态、preflight、快捷横幅、bench、卸载 |
+| 断言 | `crates/models/src/roots.rs`；`composition/model_roots.rs`；`e2e_model_roots.rs` |
+
+`dev_override`（`PTT_MODELS_DIR` / `.cache/models`）置位时只读该目录，不回退 `user_root` / `bundled_root`。
+
 ## 契约与真值
 
 | 对象 | 真值文件 | 生成/检查 |

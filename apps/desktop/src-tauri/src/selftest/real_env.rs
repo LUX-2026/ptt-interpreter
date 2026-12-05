@@ -44,7 +44,6 @@ pub struct RealEnv {
     pub meter: Arc<LevelMeter>,
     /// 麦克风采集泵当前是否开着（只读；不为自测去开）。
     pub mic_on: Arc<dyn Fn() -> bool + Send + Sync>,
-    pub model_root: std::path::PathBuf,
     /// 阶段③识别验证（G44/G45）。
     pub recognition: Arc<super::recognition::RecognitionProbe>,
     /// 自动修复执行方（V2-8c；`None` = 只检测不修复）。
@@ -156,7 +155,7 @@ impl SelfTestEnv for RealEnv {
     }
 
     fn models(&self) -> ModelsFact {
-        match crate::ipc_models::required_models_ok(&self.model_root) {
+        match crate::ipc_models::required_models_ok(self.state.services().model_root()) {
             Some(true) => ModelsFact::Ready,
             Some(false) if self.state.services().models.any_active() => ModelsFact::Preparing,
             Some(false) => ModelsFact::Broken,
@@ -165,7 +164,8 @@ impl SelfTestEnv for RealEnv {
     }
 
     fn missing_model_roles(&self) -> Vec<crate::ipc_models::ModelRoleDto> {
-        crate::ipc_models::required_model_roles_missing(&self.model_root).unwrap_or_default()
+        crate::ipc_models::required_model_roles_missing(self.state.services().model_root())
+            .unwrap_or_default()
     }
 
     fn models_job_active(&self) -> bool {

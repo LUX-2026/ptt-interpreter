@@ -12,7 +12,8 @@
 use std::time::Instant;
 
 use ptt_app::composition::asr_prep::prepare;
-use ptt_app::listen::engines::{asr_dir_name, default_factories, model_root};
+use ptt_app::composition::model_roots::for_app;
+use ptt_app::listen::engines::{asr_dir_name, default_factories};
 use ptt_app::listen::ports::DynVad;
 use ptt_app::speak::incremental::merge;
 use ptt_asr::{cer, AsrEngine, SherpaModelPaths, SherpaSenseVoice};
@@ -52,9 +53,10 @@ fn main() {
     let items: Vec<serde_json::Value> =
         serde_json::from_slice(&std::fs::read(dir.join("expected.json")).unwrap()).unwrap();
     // 不能退回纯字典序 `locate`：两版权重共存时会选回 2025-09-09 旧权重，以清单目录名为准。
-    let paths = SherpaModelPaths::locate_preferring(&model_root(None), asr_dir_name().as_deref())
+    let roots = for_app(None);
+    let paths = SherpaModelPaths::locate_preferring(roots.resolve(), asr_dir_name().as_deref())
         .expect("模型");
-    let vad_f = default_factories(None).1;
+    let vad_f = default_factories(&roots).1;
     let mk_vad = || SmoothedVad::new(DynVad(vad_f.create().expect("vad")), &VadConfig::default());
     let mut trim_vad = mk_vad();
     let gap = vec![0.0_f32; 16_000];
