@@ -22,15 +22,19 @@
   rows={ctl.rows}
   progress={ctl.progress}
   failures={ctl.failures}
+  pack={ctl.pack}
+  leftovers={ctl.leftovers}
+  announcement={ctl.announcement}
   loading={ctl.loading}
   loadError={ctl.loadError}
   onCheck={(id) => ctl.check(id)}
   onRepair={(id) => ctl.repair(id)}
   onDownload={(id) => ctl.download([id])}
-  onDownloadRequired={() => ctl.downloadRequired()}
   onDelete={(id) => ctl.remove(id)}
   onCancel={() => ctl.cancel()}
   onSwitchMirror={(id) => ctl.switchMirror(id)}
+  onSetPlan={(plan) => ctl.setPlan(plan)}
+  onDeleteLeftover={(id) => ctl.deleteLeftover(id)}
   onReload={() => ctl.refresh()}
   {focus}
   onSetPreferred={(slot, model) => ctl.setPreference(slot, model)}

@@ -1936,6 +1936,8 @@ export type PackStatusDto = {
 	pack_change: string | null,
 	/**  `pack_change == "downgraded"` 的布尔别名（阻断横幅选“推荐→最小”文案）。 */
 	pack_downgraded: boolean,
+	/**  模型目录所在卷的剩余字节；读不到为 `null`。 */
+	disk_free_bytes: number | null,
 };
 
 /**  安装包类型（验收 41）。 */

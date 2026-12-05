@@ -390,16 +390,21 @@ describe('模型行不设常驻入口（票 70）', () => {
     expect(screen.queryByText('更多可选模型')).toBeNull();
   });
 
-  it('缺模型时仍有行内自救动作（去修），不新增第二套入口', async () => {
+  it('缺模型时只留「查看模型」深链，不叠加行内修或第二套入口', async () => {
     const items = [
       ...healthy.filter((i) => i.id !== 'env.models'),
       checkItem('env.models', { state: 'fail', reason: 'missing', fix: { label: '下载', action: 'models_repair' } }),
     ];
-    await mount(items);
+    const { navigate } = await mount(items);
     const row = screen.getByTestId('check-row-models');
     expect(row).toHaveTextContent('还缺模型');
-    expect(screen.getByTestId('check-fix-models')).toHaveTextContent('去修');
+    const action = within(row).getByTestId('check-models-page');
+    expect(action).toHaveTextContent('查看模型');
+    expect(within(row).queryByTestId('check-fix-models')).toBeNull();
+    expect(within(row).queryByTestId('check-retest-models')).toBeNull();
     expect(screen.queryByTestId('check-models-more')).toBeNull();
+    await fireEvent.click(action);
+    expect(navigate).toHaveBeenCalledWith('settings/sub/models?focus=models-listen');
   });
 });
 

@@ -5,80 +5,98 @@
   import { friendlyMessage } from '$lib/privacy/logic';
   import {
     actionLabel,
+    deleteImpact,
     diskHint,
     failureView,
     formatBytes,
-    missingSummary,
+    installedTotals,
+    isFolded,
+    planMissingBytes,
     preflightDisk,
     progressPercent,
     progressText,
+    progressValueText,
     repairBytes,
+    rowStatusLabel,
+    sortRows,
     SpeedTracker,
-    statusLabel,
+    voiceSlotLabel,
+    voiceSlotLabels,
   } from './logic';
-  import type { DownloadProgressEvent, FailureAction, ModelFailure, ModelRow } from './types';
+  import type {
+    DownloadProgressEvent,
+    FailureAction,
+    Leftover,
+    Leftovers,
+    ModelFailure,
+    ModelRow,
+    PackInfo,
+  } from './types';
 
-  // 设置→语音模型（UI设计 §8.10）：模型清单（必需/可选）、检查/修复/下载/删除、进度、失败白话（≤2 个按钮）、剩余磁盘提示。
-  // 数据与动作全部由上层经 models_status / models_verify / models_repair / models_download / models_cancel / models_delete
-  // 与事件 download_progress 提供（spec/ipc.md「设置子页」）；未传回调时提示“还没准备好”。
+  // 设置 › 更多 › 本机模型：状态行 + 听懂/说出来/辅助三组 + 旧副本组。
+  // 数据与动作全部由上层经 models_status / pack_status / models_leftovers 与 download_progress 提供；
+  // 删除/追加/旧副本都走计划服务与删除守卫（后端），页面不直接碰文件。
   let {
     rows = [],
     progress = {},
     failures = {},
+    pack = null,
+    leftovers = { totalBytes: 0, items: [] },
     diskFreeBytes = null,
     loading = false,
     loadError = null,
     clock = () => Date.now(),
-    /** 深链定位：`models-listen` / `models-speak` / `models-helper`，滚动到组并短暂高亮。 */
+    /** 深链定位：`models-listen` / `models-speak` / `models-helper` / `models-leftovers` / `model-<id>`。 */
     focus = null,
+    /** 控制器产生的下载状态播报（开始/完成/失败/暂停）。 */
+    announcement = null,
     onReload,
     onCheck,
     onRepair,
     onDownload,
-    onDownloadRequired,
     onDelete,
     onCancel,
     onSwitchMirror,
     onOpenStorage,
     /** 把声音槽首选设为该模型（TTS 行）。 */
     onSetPreferred,
+    /** 应用预置组合（最小包「更改组合」）。 */
+    onSetPlan,
+    /** 删除一条旧副本；返回释放字节。 */
+    onDeleteLeftover,
   }: {
     rows?: ModelRow[];
-    /** 每个模型最近一次 `download_progress` 事件。 */
     progress?: Record<string, DownloadProgressEvent>;
-    /** 后端报告的失败（按模型 id）。 */
     failures?: Record<string, ModelFailure>;
-    /** 模型目录所在卷的剩余字节；未知为 null。 */
+    pack?: PackInfo | null;
+    leftovers?: Leftovers;
     diskFreeBytes?: number | null;
-    /** 正在读取清单（空列表时显示“正在读取”而不是“没有清单”）。 */
     loading?: boolean;
-    /** 读取清单失败的白话原因。 */
     loadError?: string | null;
     clock?: () => number;
-    /** 重新读取清单（读取失败时的 [重试]）。 */
+    focus?: string | null;
+    announcement?: { text: string; assertive: boolean; seq: number } | null;
     onReload?: () => Promise<void> | void;
-    /** 不传 id = 检查全部。 */
     onCheck?: (id?: string) => Promise<void> | void;
     onRepair?: (id: string) => Promise<void> | void;
-    /** 可选模型 [下载]。 */
     onDownload?: (id: string) => Promise<void> | void;
-    /** [一键备齐必需模型]。 */
-    onDownloadRequired?: () => Promise<void> | void;
-    /** 可选模型 [删除]（页面内先二次确认）。 */
     onDelete?: (id: string) => Promise<void> | void;
-    onCancel?: (id: string) => Promise<void> | void;
+    onCancel?: (id?: string) => Promise<void> | void;
     onSwitchMirror?: (id: string) => Promise<void> | void;
     onOpenStorage?: () => Promise<void> | void;
-    focus?: string | null;
     onSetPreferred?: (slot: 'tts_zh' | 'tts_en', model: string) => Promise<void> | void;
+    onSetPlan?: (plan: 'recommended' | 'minimal') => Promise<void> | void;
+    onDeleteLeftover?: (id: string) => Promise<number | void> | number | void;
   } = $props();
 
-  /** 分组锚点（spec/ipc/04-settings-subpages.md）：识别 / 说出来 / 其它辅助。 */
   type ModelGroup = 'listen' | 'speak' | 'helper';
-  const LISTEN_IDS = new Set(['vad', 'asr', 'asr_stream', 'punct']);
+  /** 深链滚动遵循系统“减少动态效果”。 */
+  const scrollBehavior = (): 'auto' | 'smooth' =>
+    typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ? 'auto' : 'smooth';
+  const LISTEN_IDS = new Set(['vad', 'asr', 'asr_stream', 'punct', 'spk_embed']);
   function groupOf(row: ModelRow): ModelGroup {
     if (row.engine || row.id.startsWith('tts_')) return 'speak';
-    if (LISTEN_IDS.has(row.id) || row.id.startsWith('asr') || row.id.startsWith('vad') || row.id.startsWith('punct')) {
+    if (LISTEN_IDS.has(row.id) || row.id.startsWith('asr') || row.id.startsWith('vad') || row.id.startsWith('punct') || row.id.startsWith('spk')) {
       return 'listen';
     }
     return 'helper';
@@ -88,35 +106,89 @@
     speak: 'settings.models.group.speak',
     helper: 'settings.models.group.helper',
   } as const;
-  /** 深链锚点：`models-listen` / `models-speak` / `models-helper`（spec/ipc/04-settings-subpages.md）。 */
-  const groupAnchor = (id: ModelGroup): string => `models-${id}`;
+
   const groups = $derived.by(() => {
     const out: Record<ModelGroup, ModelRow[]> = { listen: [], speak: [], helper: [] };
     for (const r of rows) out[groupOf(r)].push(r);
     return (['listen', 'speak', 'helper'] as const)
-      .map((id) => ({ id, rows: out[id] }))
+      .map((id) => {
+        const sorted = sortRows(out[id]);
+        return { id, rows: sorted, visible: sorted.filter((r) => !isFolded(r)), folded: sorted.filter(isFolded) };
+      })
       .filter((g) => g.rows.length > 0);
   });
 
+  const installed = $derived(installedTotals(rows));
+  const missingBytes = $derived(planMissingBytes(rows));
+  const freeBytes = $derived(pack?.diskFreeBytes ?? diskFreeBytes);
+  const packRecommended = $derived(pack?.pack === 'recommended');
+  const packBroken = $derived(pack?.pack === 'broken');
+  /** 推荐包缺了随包成员也算不完整：只给重装引导，不给下载/修复。 */
+  const packIncomplete = $derived(
+    packBroken ||
+      (packRecommended && rows.some((r) => r.source === 'bundled' && (r.status === 'missing' || r.status === 'corrupt'))),
+  );
+  const planLabel = $derived(pack ? t(`settings.models.combo.${pack.plan}` as const) : '');
+  const summaryText = $derived(
+    installed.count === 0 ? t('settings.models.summary.empty') : tf('settings.models.summary', { count: String(installed.count), size: formatBytes(installed.bytes) }),
+  );
+  const diskText = $derived(freeBytes === null ? '' : pack ? tf('settings.models.disk', { size: formatBytes(freeBytes) }) : diskHint(freeBytes, repairBytes(rows)));
+
   let highlighted = $state<string | null>(null);
   let highlightTimer: ReturnType<typeof setTimeout> | undefined;
-  // 深链定位：高亮约 2 秒；清单异步到达后再滚到组（与首页 focus 同口径）。
-  $effect(() => {
-    const target = focus;
-    if (!target) return;
-    // 依赖清单长度：行到达后重试一次滚动。
-    const ready = groups.length > 0;
+  let expanded = $state<Record<string, boolean>>({});
+  let leftoversOpen = $state(false);
+  let appliedFocus: string | null = null;
+
+  async function applyFocus(target: string): Promise<void> {
+    if (target.startsWith('model-')) {
+      const id = target.slice('model-'.length);
+      const g = groups.find((x) => x.rows.some((r) => r.id === id));
+      if (g && g.folded.some((r) => r.id === id)) expanded = { ...expanded, [g.id]: true };
+    } else if (target === 'models-leftovers') {
+      leftoversOpen = true;
+    } else if (target.startsWith('models-')) {
+      const gid = target.slice('models-'.length);
+      if (gid !== 'leftovers') expanded = { ...expanded, [gid]: true };
+    }
     highlighted = target;
     if (highlightTimer) clearTimeout(highlightTimer);
-    highlightTimer = setTimeout(() => (highlighted = null), 2000);
-    if (!ready) return;
-    void tick().then(() => {
-      document.getElementById(target)?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
-    });
+    highlightTimer = setTimeout(() => (highlighted = null), 1200);
+    await tick();
+    document.getElementById(target)?.scrollIntoView?.({ block: 'start', behavior: scrollBehavior() });
+    const heading = document.getElementById(`${target}-title`) ?? document.getElementById(target);
+    heading?.focus?.({ preventScroll: true });
+    if (target === 'models-leftovers') {
+      announce(tf('settings.models.located', { group: t('settings.models.group.leftovers'), count: String(leftovers.items.length) }));
+      return;
+    }
+    const g = groups.find((x) => `models-${x.id}` === target);
+    if (g) announce(tf('settings.models.located', { group: t(GROUP_TITLE[g.id]), count: String(g.rows.length) }));
+  }
+
+  // 深链到达后展开折叠区、滚动、聚焦组标题并播报；同一目标只应用一次。
+  $effect(() => {
+    const target = focus;
+    const ready = groups.length > 0;
+    if (!target || !ready || appliedFocus === target) return;
+    appliedFocus = target;
+    untrack(() => void applyFocus(target));
   });
   $effect(() => () => {
     if (highlightTimer) clearTimeout(highlightTimer);
   });
+
+  let live = $state({ text: '', assertive: false, seq: 0 });
+  $effect(() => {
+    const a = announcement;
+    if (!a || a.seq === 0) return;
+    untrack(() => {
+      live = { text: a.text, assertive: a.assertive, seq: a.seq };
+    });
+  });
+  function announce(text: string, assertive = false): void {
+    live = { text, assertive, seq: live.seq + 1 };
+  }
 
   let error = $state<string | null>(null);
   let localFail = $state<Record<string, ModelFailure | undefined>>({});
@@ -137,77 +209,371 @@
     });
   });
 
-  const hint = $derived(diskHint(diskFreeBytes, repairBytes(rows)));
-  const summary = $derived(missingSummary(rows));
+  const hintForMissing = $derived(diskHint(freeBytes, repairBytes(rows)));
 
-  async function run(fn: (() => Promise<void> | void) | undefined) {
+  async function run(fn: (() => Promise<void> | void) | undefined): Promise<boolean> {
     error = null;
     if (!fn) {
       error = t('common.not_ready');
-      return;
+      return false;
     }
     try {
       await fn();
+      return true;
     } catch (e) {
       error = friendlyMessage(e);
+      return false;
     }
   }
 
-  async function repair(row: ModelRow) {
+  function rowBusy(row: ModelRow): boolean {
+    return row.status === 'downloading' || row.status === 'verifying';
+  }
+
+  function isPaused(row: ModelRow): boolean {
+    return row.job?.state === 'cancelled' && row.job.done_bytes > 0;
+  }
+
+  function canDelete(row: ModelRow): boolean {
+    return !row.core && row.source !== 'bundled' && (row.status === 'ready' || row.status === 'corrupt' || isPaused(row));
+  }
+
+  async function repair(row: ModelRow): Promise<void> {
     localFail = { ...localFail, [row.id]: undefined };
-    const pre = preflightDisk(diskFreeBytes, row.size_bytes ?? 0);
+    const pre = preflightDisk(freeBytes, row.size_bytes ?? 0);
     if (pre) {
       localFail = { ...localFail, [row.id]: pre };
       return;
     }
-    // 可选模型还没装：走“下载”；其余（必需缺失/损坏）走“修复”。后端两者都是重新备齐。
-    const useDownload = row.delivery === 'optional' && row.status === 'missing' && !!onDownload;
+    const useDownload = row.status === 'missing' && !!onDownload;
     await run(useDownload ? () => onDownload?.(row.id) : onRepair ? () => onRepair(row.id) : undefined);
   }
 
-  // 删除需要二次确认（点一次变成“确认删除”，再点才执行；点别处/取消复位）。
+  // 删除就地二次确认：第一次点把焦点放到确认按钮；Esc/取消复位并把焦点还给它。
   let confirmDelete = $state<string | null>(null);
-  async function remove(row: ModelRow) {
+  async function askDelete(row: ModelRow): Promise<void> {
+    confirmDelete = row.id;
+    await tick();
+    (document.querySelector(`[data-testid="md-delete-${row.id}"]`) as HTMLElement | null)?.focus();
+  }
+  function cancelDelete(row: ModelRow): void {
+    confirmDelete = null;
+    void tick().then(() => (document.querySelector(`[data-testid="md-delete-${row.id}"]`) as HTMLElement | null)?.focus());
+  }
+  function onDeleteKey(e: KeyboardEvent, row: ModelRow): void {
+    if (e.key === 'Escape' && confirmDelete === row.id) {
+      e.preventDefault();
+      cancelDelete(row);
+    }
+  }
+  function focusAfterDelete(id: string, index: number): void {
+    const current = document.querySelector(`[data-testid="md-name-${id}"]`) as HTMLElement | null;
+    if (current) {
+      current.focus();
+      return;
+    }
+    const names = [...document.querySelectorAll('[data-testid^="md-name-"]')] as HTMLElement[];
+    const next = names[index] ?? names[index - 1];
+    if (next) next.focus();
+    else (document.querySelector('[data-testid="models-listen-title"], [data-testid="models-speak-title"], [data-testid="models-helper-title"]') as HTMLElement | null)?.focus();
+  }
+  async function remove(row: ModelRow): Promise<void> {
     if (confirmDelete !== row.id) {
-      confirmDelete = row.id;
+      await askDelete(row);
       return;
     }
     confirmDelete = null;
-    await run(onDelete ? () => onDelete(row.id) : undefined);
+    const index = groups.flatMap((g) => g.rows).findIndex((r) => r.id === row.id);
+    if (await run(onDelete ? () => onDelete(row.id) : undefined)) {
+      announce(tf('settings.models.announce.deleted', { name: row.name }));
+      await tick();
+      focusAfterDelete(row.id, index);
+    }
   }
 
-  async function act(a: FailureAction, row: ModelRow) {
+  async function act(a: FailureAction, row: ModelRow): Promise<void> {
     if (a === 'retry') await repair(row);
     else if (a === 'switch_mirror') await run(onSwitchMirror ? () => onSwitchMirror(row.id) : undefined);
     else await run(onOpenStorage);
   }
 
   const failureOf = (row: ModelRow) => localFail[row.id] ?? failures[row.id];
-  const busy = (row: ModelRow) => row.status === 'downloading' || row.status === 'verifying';
-  const anyBusy = $derived(rows.some(busy));
+
+  // ── 旧副本 ──
+  let confirmLeftover = $state<string | null>(null);
+  async function askLeftover(item: Leftover): Promise<void> {
+    confirmLeftover = item.id;
+    await tick();
+    (document.querySelector(`[data-testid="md-leftover-delete-${item.id}"]`) as HTMLElement | null)?.focus();
+  }
+  function cancelLeftover(item: Leftover): void {
+    confirmLeftover = null;
+    void tick().then(() => (document.querySelector(`[data-testid="md-leftover-delete-${item.id}"]`) as HTMLElement | null)?.focus());
+  }
+  function onLeftoverKey(e: KeyboardEvent, item: Leftover): void {
+    if (e.key === 'Escape' && confirmLeftover === item.id) {
+      e.preventDefault();
+      cancelLeftover(item);
+    }
+  }
+  async function removeLeftover(item: Leftover): Promise<void> {
+    if (confirmLeftover !== item.id) {
+      await askLeftover(item);
+      return;
+    }
+    confirmLeftover = null;
+    if (!onDeleteLeftover) {
+      error = t('common.not_ready');
+      return;
+    }
+    error = null;
+    try {
+      const freed = await onDeleteLeftover(item.id);
+      announce(tf('settings.models.announce.leftover', { size: formatBytes(typeof freed === 'number' ? freed : item.bytes) }));
+    } catch (e) {
+      error = friendlyMessage(e);
+    }
+  }
+
+  // ── 组合弹层（最小包）──
+  let comboOpen = $state(false);
+  let comboChoice = $state<'recommended' | 'minimal'>('recommended');
+  let comboBusy = $state(false);
+  let comboError = $state<string | null>(null);
+  let comboTrigger = $state<HTMLElement | null>(null);
+  let comboDialog = $state<HTMLElement | null>(null);
+
+  async function openCombo(): Promise<void> {
+    comboChoice = pack?.plan === 'minimal' ? 'minimal' : 'recommended';
+    comboError = null;
+    comboOpen = true;
+    await tick();
+    (document.querySelector(`[data-testid="md-plan-option-${comboChoice}"]`) as HTMLElement | null)?.focus();
+  }
+  function closeCombo(): void {
+    comboOpen = false;
+    void tick().then(() => comboTrigger?.focus());
+  }
+  function comboKeydown(e: KeyboardEvent): void {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeCombo();
+      return;
+    }
+    if (e.key !== 'Tab' || !comboDialog) return;
+    const els = [...comboDialog.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])')];
+    if (els.length === 0) return;
+    const first = els[0]!;
+    const last = els[els.length - 1]!;
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+  async function applyCombo(): Promise<void> {
+    if (!onSetPlan) {
+      comboError = t('common.not_ready');
+      return;
+    }
+    comboBusy = true;
+    comboError = null;
+    const choice = comboChoice;
+    const label = t(`settings.models.combo.${choice}` as const);
+    try {
+      await onSetPlan(choice);
+      closeCombo();
+      const need = planMissingBytes(rows);
+      announce(need > 0 ? tf('settings.models.announce.plan', { plan: label, size: formatBytes(need) }) : tf('settings.models.announce.plan_ready', { plan: label }));
+    } catch (e) {
+      comboError = friendlyMessage(e);
+    } finally {
+      comboBusy = false;
+    }
+  }
 </script>
 
-<section aria-labelledby="models-title" class="subpage flex flex-col gap-3" data-testid="models-page">
-  <h2 id="models-title" class="sr-only">{t('settings.models.title')}</h2>
-  <p class="m-0 flex items-center gap-1" style="color: var(--ink-2)" data-testid="md-intro">{t('settings.models.intro')}<HelpTip text={t('settings.models.intro.tip')} testid="md-intro-tip" /></p>
+{#snippet rowItem(row: ModelRow)}
+  {@const p = progress[row.id]}
+  {@const fail = failureOf(row)}
+  {@const paused = isPaused(row)}
+  {@const busy = rowBusy(row)}
+  <li
+    id={`model-${row.id}`}
+    class="model-row flex flex-col gap-1 rounded border p-3"
+    class:highlighted={highlighted === `model-${row.id}`}
+    style="border-color: var(--line-strong)"
+    data-testid="md-row-{row.id}"
+    tabindex="-1"
+  >
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="font-medium" tabindex="-1" data-testid="md-name-{row.id}">{row.name}</span>
+      {#if row.in_plan}
+        <span class="badge" data-testid="md-in-plan-{row.id}">{t('settings.models.badge.in_plan')}</span>
+      {/if}
+      {#if row.in_use_slots?.length}
+        <span class="badge" data-testid="md-in-use-{row.id}">{t('settings.models.badge.in_use')}</span>
+      {/if}
+      {#if row.source === 'installed'}
+        <span class="badge" data-testid="md-source-downloaded-{row.id}">{t('settings.models.badge.downloaded')}</span>
+      {/if}
+      {#if !row.in_plan && row.runnable !== false}
+        <span class="badge" data-testid="md-optional-{row.id}">{t('settings.models.badge.optional')}</span>
+      {/if}
+      {#if row.runnable === false}
+        <span class="badge" data-testid="md-unsupported-{row.id}">{t('settings.models.badge.unsupported')}</span>
+      {/if}
+      <span class="ml-auto text-sm" style="color: var(--ink-2)">{formatBytes(row.size_bytes)}</span>
+      <span class="badge" data-testid="md-status-{row.id}">{rowStatusLabel(row, p)}</span>
+    </div>
 
-  <div class="flex flex-wrap items-center gap-3">
-    <button type="button" class="rounded border px-3 py-1" style="border-color: var(--line-strong)" data-testid="md-check-all" onclick={() => run(onCheck ? () => onCheck() : undefined)}
-      >{t('settings.models.check_all')}</button
-    >
-    <span role="status" class="text-sm" style="color: var(--ink-2)" data-testid="md-disk">{hint}</span>
+    {#if row.note}
+      <p class="m-0 text-sm" style="color: var(--ink-2)" data-testid="md-note-{row.id}">{row.note}</p>
+    {/if}
+
+    {#if row.languages?.length || row.voice_slots?.length}
+      <div class="flex flex-wrap gap-2 text-sm" style="color: var(--ink-2)">
+        {#if row.languages?.length}
+          <span data-testid="md-langs-{row.id}">{row.languages.map((l) => t(l === 'en' ? 'settings.models.lang.en' : 'settings.models.lang.zh')).join(' / ')}</span>
+        {/if}
+        {#if row.voice_slots?.length}
+          <span data-testid="md-slots-{row.id}">{tf('settings.models.slots', { slots: voiceSlotLabels(row.voice_slots) })}</span>
+        {/if}
+      </div>
+    {/if}
+
+    <div class="flex flex-wrap items-center justify-end gap-2">
+      {#if row.runnable === false}
+        <span class="text-sm" style="color: var(--ink-2)" data-testid="md-not-runnable-{row.id}">{t('settings.models.not_runnable')}</span>
+      {:else if busy}
+        <button type="button" class="btn" data-testid="md-cancel-{row.id}" onclick={() => run(onCancel ? () => onCancel(row.id) : undefined)}>{t('settings.models.action.cancel')}</button>
+      {:else if paused}
+        <button type="button" class="btn" data-testid="md-resume-{row.id}" onclick={() => repair(row)}>{t('settings.models.action.resume')}</button>
+        {#if canDelete(row)}
+          <button
+            type="button"
+            class="btn"
+            data-testid="md-delete-{row.id}"
+            onclick={() => remove(row)}
+            onkeydown={(e) => onDeleteKey(e, row)}
+          >{confirmDelete === row.id ? t('settings.models.action.delete_confirm') : t('settings.models.delete_partial')}</button>
+        {/if}
+      {:else}
+        {#if packIncomplete}
+          <span class="text-sm" style="color: var(--bad)" data-testid="md-pack-broken-{row.id}">{t('settings.models.error.pack_broken')}</span>
+        {:else if row.status === 'missing'}
+          <button type="button" class="btn" data-testid="md-download-{row.id}" onclick={() => repair(row)}>{t('settings.models.action.download')}</button>
+        {:else if row.status === 'corrupt'}
+          <button type="button" class="btn" data-testid="md-repair-{row.id}" onclick={() => repair(row)}>{t('settings.models.action.repair')}</button>
+        {/if}
+        {#if !packIncomplete}
+          <button type="button" class="btn" data-testid="md-check-{row.id}" disabled={busy} onclick={() => run(onCheck ? () => onCheck(row.id) : undefined)}>{t('settings.models.action.check')}</button>
+        {/if}
+        {#if canDelete(row)}
+          <button
+            type="button"
+            class="btn"
+            data-testid="md-delete-{row.id}"
+            onclick={() => remove(row)}
+            onkeydown={(e) => onDeleteKey(e, row)}
+          >{confirmDelete === row.id ? t('settings.models.action.delete_confirm') : t('settings.models.action.delete')}</button>
+        {/if}
+        {#if row.voice_slots?.length && onSetPreferred}
+          {#each row.voice_slots as slot (slot)}
+            {#if !row.in_use_slots?.includes(slot)}
+              <button
+                type="button"
+                class="btn"
+                data-testid="md-prefer-{slot}-{row.id}"
+                onclick={() => run(() => onSetPreferred?.(slot === 'tts_en' ? 'tts_en' : 'tts_zh', row.id))}
+              >{tf('settings.models.set_preferred', { slot: voiceSlotLabel(slot) })}</button>
+            {/if}
+          {/each}
+        {/if}
+      {/if}
+    </div>
+
+    {#if confirmDelete === row.id}
+      <p class="m-0 text-sm" style="color: var(--bad)" data-testid="md-delete-impact-{row.id}">{deleteImpact(row)}</p>
+      <div class="flex justify-end">
+        <button type="button" class="btn" data-testid="md-delete-cancel-{row.id}" onclick={() => cancelDelete(row)} onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); cancelDelete(row); } }}>{t('common.cancel')}</button>
+      </div>
+    {/if}
+
+    {#if row.reason}
+      <p class="m-0 text-sm" style="color: var(--bad)" data-testid="md-reason-{row.id}">{row.reason}</p>
+    {/if}
+
+    {#if busy && p}
+      {@const pct = progressPercent(p)}
+      <div class="flex flex-col gap-1">
+        <div
+          role="progressbar"
+          aria-label={tf('settings.models.progress.label', { name: row.name })}
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow={pct ?? undefined}
+          aria-valuetext={progressValueText(p, speeds[row.id] ?? 0)}
+          class="h-2 w-full overflow-hidden rounded"
+          style="background: var(--line)"
+          data-testid="md-bar-{row.id}"
+        >
+          <div class="h-full" style="background: var(--ink); width: {pct ?? 30}%"></div>
+        </div>
+        <p class="m-0 text-sm" style="color: var(--ink-2)" data-testid="md-progress-{row.id}">
+          {progressText(p, speeds[row.id] ?? 0)}{p.mirror ? ` · ${p.mirror}` : ''}
+        </p>
+      </div>
+    {/if}
+
+    {#if fail && !busy}
+      {@const view = failureView(fail)}
+      <div role="alert" class="flex flex-wrap items-center gap-2" data-testid="md-fail-{row.id}" style="color: var(--bad)">
+        <span>{tf('settings.models.fail.named', { name: row.name, text: view.text })}</span>
+        {#each view.actions as a (a)}
+          <button type="button" class="btn" data-testid="md-fail-{a}-{row.id}" onclick={() => act(a, row)}>{actionLabel(a)}</button>
+        {/each}
+      </div>
+    {/if}
+  </li>
+{/snippet}
+
+<section aria-labelledby="models-title" class="subpage flex flex-col gap-3" data-testid="models-page">
+  <h2 id="models-title" class="m-0 text-lg font-medium">{t('settings.models.title')}</h2>
+  <p class="m-0 flex items-center gap-1" style="color: var(--ink-2)" data-testid="md-intro">
+    {t('settings.models.intro')}<HelpTip text={t('settings.models.intro.tip')} testid="md-intro-tip" />
+  </p>
+
+  <p class="sr-only" role="status" aria-live="polite" data-testid="md-live">{live.assertive ? '' : live.text}</p>
+  <p class="sr-only" role="alert" aria-live="assertive" data-testid="md-live-assertive">{live.assertive ? live.text : ''}</p>
+
+  <div class="status-line flex flex-wrap items-center gap-3 rounded border p-3" style="border-color: var(--line-strong)" data-testid="md-status-line">
+    {#if pack}
+      <span class="badge badge-strong" data-testid="md-plan-badge">{planLabel}</span>
+    {/if}
+    {#if packRecommended}
+      <span data-testid="md-pack-bundled-note">{t('settings.models.pack_bundled_note')}</span>
+      <span class="text-sm" style="color: var(--ink-2)" data-testid="md-summary">{summaryText}</span>
+    {:else}
+      <span class="text-sm" style="color: var(--ink-2)" data-testid="md-summary">{summaryText}</span>
+      {#if missingBytes > 0 && !packIncomplete}
+        <span class="text-sm" style="color: var(--ink-2)" data-testid="md-needs-download">{tf('settings.models.needs_download', { size: formatBytes(missingBytes) })}</span>
+      {/if}
+      {#if pack && !packIncomplete}
+        <button type="button" class="btn" bind:this={comboTrigger} data-testid="md-change-combo" onclick={openCombo}>{t('settings.models.change_combo')}</button>
+      {/if}
+    {/if}
+    {#if freeBytes !== null}
+      <span class="text-sm" style="color: var(--ink-2)" data-testid="md-disk">{diskText}</span>
+    {/if}
+    <button type="button" class="btn ml-auto" data-testid="md-check-all" onclick={() => run(onCheck ? () => onCheck() : undefined)}>{t('settings.models.check_all')}</button>
   </div>
 
-  {#if summary}
-    <div role="status" class="flex flex-col gap-1 rounded border p-3" style="border-color: var(--warn)" data-testid="md-summary">
-      <p class="m-0 font-medium">{summary.text}</p>
-      {#if summary.required}<p class="m-0 text-sm" data-testid="md-summary-required">{summary.required}</p>{/if}
-      <p class="m-0 text-sm" style="color: var(--ink-2)" data-testid="md-summary-next">{summary.next}</p>
-      {#if summary.required && !anyBusy}
-        <button type="button" class="self-start rounded border px-3 py-1" style="border-color: var(--line-strong)" data-testid="md-fetch-required" onclick={() => run(onDownloadRequired)}
-          >{t('settings.models.fetch_required')}</button
-        >
-      {/if}
+  {#if packIncomplete}
+    <div role="alert" class="rounded border p-3" style="border-color: var(--warn)" data-testid="md-pack-broken">
+      <p class="m-0 font-medium">{t('settings.models.banner.pack_incomplete')}</p>
     </div>
   {/if}
 
@@ -218,9 +584,7 @@
       <div role="alert" class="flex flex-col gap-2" data-testid="md-load-failed" style="color: var(--bad)">
         <p class="m-0">{loadError}</p>
         {#if onReload}
-          <button type="button" class="self-start rounded border px-3 py-1" style="border-color: var(--line-strong); color: var(--ink)" data-testid="md-reload" onclick={() => run(onReload)}
-            >{t('common.retry')}</button
-          >
+          <button type="button" class="btn self-start" data-testid="md-reload" onclick={() => run(onReload)}>{t('common.retry')}</button>
         {/if}
       </div>
     {:else}
@@ -229,126 +593,85 @@
   {:else}
     {#each groups as g (g.id)}
       <section
-        id={groupAnchor(g.id)}
+        id={`models-${g.id}`}
         class="flex scroll-mt-4 flex-col gap-2"
-        class:highlighted={highlighted === g.id || focus === groupAnchor(g.id)}
+        class:highlighted={highlighted === `models-${g.id}`}
         data-testid={`models-group-${g.id}`}
       >
-        <h3 class="m-0 text-sm font-medium" style="color: var(--ink-2)">{t(GROUP_TITLE[g.id])}</h3>
+        <h3 id={`models-${g.id}-title`} class="m-0 text-sm font-medium" style="color: var(--ink-2)" tabindex="-1" data-testid={`models-${g.id}-title`}>
+          {t(GROUP_TITLE[g.id])}
+        </h3>
         <ul class="m-0 flex list-none flex-col gap-2 p-0" data-testid={`md-list-${g.id}`}>
-          {#each g.rows as row (row.id)}
-            {@const p = progress[row.id]}
-            {@const fail = failureOf(row)}
-            <li class="flex flex-col gap-1 rounded border p-3" style="border-color: var(--line-strong)" data-testid="md-row-{row.id}">
-              <div class="flex flex-wrap items-center gap-3">
-                <span class="font-medium">{row.name}</span>
-                <span class="text-sm" style="color: var(--ink-2)">{formatBytes(row.size_bytes)}</span>
-                {#if row.note}<span class="text-sm" style="color: var(--ink-2)" data-testid="md-note-{row.id}">{row.note}</span>{/if}
-                <span class="rounded border px-2 text-sm" style="border-color: var(--line-strong)" data-testid="md-status-{row.id}">{statusLabel(row.status)}</span>
-                {#if row.in_plan}
-                  <span class="rounded border px-2 text-sm" style="border-color: var(--line-strong)" data-testid="md-in-plan-{row.id}">{t('settings.models.badge.in_plan')}</span>
-                {/if}
-                {#if row.in_use_slots?.length}
-                  <span class="rounded border px-2 text-sm" style="border-color: var(--line-strong)" data-testid="md-in-use-{row.id}">{t('settings.models.badge.in_use')}</span>
-                {/if}
-                <span class="ml-auto flex gap-2">
-                  {#if row.status === 'downloading'}
-                    <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-cancel-{row.id}" onclick={() => run(onCancel ? () => onCancel(row.id) : undefined)}
-                      >{t('common.cancel')}</button
-                    >
-                  {:else}
-                    {#if row.runnable === false}
-                      <span class="text-sm" style="color: var(--ink-2)" data-testid="md-not-runnable-{row.id}">{t('settings.models.not_runnable')}</span>
-                    {:else}
-                      <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-check-{row.id}" disabled={busy(row)} onclick={() => run(onCheck ? () => onCheck(row.id) : undefined)}
-                        >{t('settings.models.check')}</button
-                      >
-                      {#if row.delivery === 'optional' && row.status === 'missing'}
-                        <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-download-{row.id}" onclick={() => repair(row)}
-                          >{t('settings.models.download')}</button
-                        >
-                      {:else if row.status === 'missing' || row.status === 'corrupt'}
-                        <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-repair-{row.id}" onclick={() => repair(row)}
-                          >{t('settings.models.repair')}</button
-                        >
-                      {/if}
-                    {/if}
-                    {#if !row.core && ((row.source !== 'bundled' && row.status === 'ready') || (row.job?.state === 'cancelled' && row.job.done_bytes > 0))}
-                      <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-delete-{row.id}" onclick={() => remove(row)}
-                        >{confirmDelete === row.id ? t('settings.models.delete_confirm') : row.status === 'ready' ? t('settings.models.delete') : t('settings.models.delete_partial')}</button
-                      >
-                      {#if confirmDelete === row.id}
-                        <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-delete-cancel-{row.id}" onclick={() => (confirmDelete = null)}
-                          >{t('common.cancel')}</button
-                        >
-                      {/if}
-                    {/if}
-                  {/if}
-                  {#if row.runnable !== false && row.voice_slots?.length && onSetPreferred}
-                    {#each row.voice_slots as slot (slot)}
-                      {#if !row.in_use_slots?.includes(slot)}
-                        <button
-                          type="button"
-                          class="rounded border px-2 py-1"
-                          style="border-color: var(--line-strong)"
-                          data-testid="md-prefer-{slot}-{row.id}"
-                          onclick={() => run(() => onSetPreferred?.(slot === 'tts_en' ? 'tts_en' : 'tts_zh', row.id))}
-                        >
-                          {tf('settings.models.set_preferred', { slot: t(slot === 'tts_en' ? 'voice.slot.en' : 'voice.slot.zh') })}
-                        </button>
-                      {/if}
-                    {/each}
-                  {/if}
-                </span>
-              </div>
-
-              {#if row.reason}
-                <p class="m-0 text-sm" style="color: var(--bad)" data-testid="md-reason-{row.id}">{row.reason}</p>
-              {/if}
-
-              {#if row.status === 'downloading' && p}
-                {@const pct = progressPercent(p)}
-                <div class="flex flex-col gap-1">
-                  <div
-                    role="progressbar"
-                    aria-label={row.name}
-                    aria-valuemin="0"
-                    aria-valuemax="100"
-                    aria-valuenow={pct ?? undefined}
-                    class="h-2 w-full overflow-hidden rounded"
-                    style="background: var(--line)"
-                    data-testid="md-bar-{row.id}"
-                  >
-                    <div class="h-full" style="background: var(--ink); width: {pct ?? 30}%"></div>
-                  </div>
-                  <p class="m-0 text-sm" style="color: var(--ink-2)" data-testid="md-progress-{row.id}">
-                    {progressText(p, speeds[row.id] ?? 0)}{p.mirror ? ` · ${p.mirror}` : ''}
-                  </p>
-                </div>
-              {/if}
-
-              {#if row.job?.state === 'cancelled' && row.status === 'missing' && !fail}
-                <p class="m-0 text-sm" style="color: var(--ink-2)" data-testid="md-cancelled-{row.id}">{tf('settings.models.cancelled', { x: formatBytes(row.job.done_bytes) })}</p>
-              {/if}
-
-              {#if fail && row.status !== 'downloading'}
-                {@const view = failureView(fail)}
-                <div role="alert" class="flex flex-wrap items-center gap-2" data-testid="md-fail-{row.id}" style="color: var(--bad)">
-                  <span>{view.text}</span>
-                  {#each view.actions as a (a)}
-                    <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong); color: var(--ink)" data-testid="md-fail-{a}-{row.id}" onclick={() => act(a, row)}
-                      >{actionLabel(a)}</button
-                    >
-                  {/each}
-                </div>
-              {/if}
-            </li>
+          {#each g.visible as row (row.id)}
+            {@render rowItem(row)}
           {/each}
         </ul>
+        {#if g.folded.length > 0}
+          <button
+            type="button"
+            class="btn self-start"
+            data-testid={`md-fold-${g.id}`}
+            aria-expanded={!!expanded[g.id]}
+            aria-controls={`md-fold-list-${g.id}`}
+            onclick={() => (expanded = { ...expanded, [g.id]: !expanded[g.id] })}
+          >{tf('settings.models.fold', { count: String(g.folded.length) })}</button>
+          <div id={`md-fold-list-${g.id}`} hidden={!expanded[g.id]}>
+            <ul class="m-0 flex list-none flex-col gap-2 p-0">
+              {#each g.folded as row (row.id)}
+                {@render rowItem(row)}
+              {/each}
+            </ul>
+          </div>
+        {/if}
       </section>
     {/each}
-    {#if rows.every((r) => r.status === 'ready')}
+
+    {#if leftovers.items.length > 0}
+      <section id="models-leftovers" class="flex scroll-mt-4 flex-col gap-2" class:highlighted={highlighted === 'models-leftovers'} data-testid="models-group-leftovers">
+        <h3 id="models-leftovers-title" class="m-0 text-sm font-medium" style="color: var(--ink-2)" tabindex="-1" data-testid="models-leftovers-title">
+          <button
+            type="button"
+            class="btn"
+            data-testid="md-leftovers-toggle"
+            aria-expanded={leftoversOpen}
+            aria-controls="md-leftovers-list"
+            onclick={() => (leftoversOpen = !leftoversOpen)}
+          >{tf('settings.models.group.leftovers_size', { size: formatBytes(leftovers.totalBytes) })}</button>
+        </h3>
+        <p class="m-0 text-sm" style="color: var(--ink-2)">{t('settings.models.group.leftovers_hint')}</p>
+        <div id="md-leftovers-list" hidden={!leftoversOpen}>
+          <ul class="m-0 flex list-none flex-col gap-2 p-0">
+            {#each leftovers.items as item (item.id)}
+              <li class="flex flex-wrap items-center gap-2 rounded border p-3" style="border-color: var(--line-strong)" data-testid="md-leftover-{item.id}">
+                <span class="font-medium">{item.name}</span>
+                <span class="ml-auto text-sm" style="color: var(--ink-2)">{formatBytes(item.bytes)}</span>
+                <button
+                  type="button"
+                  class="btn"
+                  data-testid="md-leftover-delete-{item.id}"
+                  onclick={() => removeLeftover(item)}
+                  onkeydown={(e) => onLeftoverKey(e, item)}
+                >{confirmLeftover === item.id ? t('settings.models.action.delete_copy_confirm') : t('settings.models.action.delete_copy')}</button>
+                {#if confirmLeftover === item.id}
+                  <button type="button" class="btn" data-testid="md-leftover-cancel-{item.id}" onclick={() => cancelLeftover(item)} onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); cancelLeftover(item); } }}>{t('common.cancel')}</button>
+                {/if}
+                {#if confirmLeftover === item.id}
+                  <p class="m-0 w-full text-sm" style="color: var(--bad)" data-testid="md-leftover-impact-{item.id}">
+                    {tf('settings.models.confirm.delete_copy', { size: formatBytes(item.bytes) })}
+                  </p>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        </div>
+      </section>
+    {/if}
+
+    {#if rows.every((r) => r.status === 'ready') && !packIncomplete}
       <p class="m-0 text-sm" style="color: var(--ink-2)" data-testid="md-all-ready">{t('settings.models.all_ready')}</p>
+    {/if}
+    {#if hintForMissing && freeBytes !== null && missingBytes > freeBytes}
+      <p class="m-0 text-sm" style="color: var(--bad)" data-testid="md-disk-short">{hintForMissing}</p>
     {/if}
   {/if}
 
@@ -357,11 +680,84 @@
   {/if}
 </section>
 
+{#if comboOpen}
+  <div class="dialog-backdrop" role="presentation">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="md-plan-title"
+      tabindex="-1"
+      class="dialog flex flex-col gap-3 rounded border p-4"
+      style="border-color: var(--line-strong); background: var(--bg)"
+      bind:this={comboDialog}
+      onkeydown={comboKeydown}
+      data-testid="md-plan-dialog"
+    >
+      <h3 id="md-plan-title" class="m-0 text-base font-medium">{t('settings.models.combo.title')}</h3>
+      <fieldset class="m-0 flex flex-col gap-2 border-0 p-0">
+        <legend class="sr-only">{t('settings.models.combo.title')}</legend>
+        <label class="flex items-start gap-2">
+          <input type="radio" name="models-plan" value="recommended" bind:group={comboChoice} data-testid="md-plan-option-recommended" />
+          <span>{t('settings.models.combo.recommended')}<span class="block text-sm" style="color: var(--ink-2)">{t('settings.models.combo.recommended.desc')}</span></span>
+        </label>
+        <label class="flex items-start gap-2">
+          <input type="radio" name="models-plan" value="minimal" bind:group={comboChoice} data-testid="md-plan-option-minimal" />
+          <span>{t('settings.models.combo.minimal')}<span class="block text-sm" style="color: var(--ink-2)">{t('settings.models.combo.minimal.desc')}</span></span>
+        </label>
+      </fieldset>
+      {#if pack?.plan === 'custom'}
+        <p class="m-0 text-sm" style="color: var(--ink-2)">{t('settings.models.combo.custom_note')}</p>
+      {/if}
+      {#if comboError}
+        <p role="alert" class="m-0 text-sm" style="color: var(--bad)" data-testid="md-plan-error">{comboError}</p>
+      {/if}
+      <div class="flex justify-end gap-2">
+        <button type="button" class="btn" data-testid="md-plan-cancel" onclick={closeCombo}>{t('common.cancel')}</button>
+        <button type="button" class="btn" data-testid="md-plan-apply" disabled={comboBusy} onclick={applyCombo}>{t('settings.models.combo.apply')}</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
 <style>
-  /* 深链定位后的短暂高亮（约 2 秒），与首页 focus 同口径。 */
+  .badge {
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    padding: 0 0.5rem;
+    font-size: var(--fs-small);
+    line-height: 1.5;
+  }
+  .badge-strong {
+    font-weight: 500;
+  }
+  .btn {
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    padding: 0.25rem 0.75rem;
+    min-height: 28px;
+    min-width: 28px;
+  }
+  .btn:disabled {
+    opacity: 0.38;
+    pointer-events: none;
+  }
   .highlighted {
     border-radius: var(--radius);
     outline: 2px solid var(--ink-2);
     outline-offset: 4px;
+  }
+  .dialog-backdrop {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: color-mix(in srgb, var(--ink) 35%, transparent);
+    z-index: 50;
+  }
+  .dialog {
+    width: min(36rem, calc(100vw - 2rem));
+    max-height: calc(100vh - 2rem);
+    overflow: auto;
   }
 </style>

@@ -10,7 +10,7 @@
   import type { SelfTestStore } from '$lib/selftest/store.svelte';
   import type { SelfTestActions } from '$lib/selftest/actions';
   import { parseAction } from '$lib/selftest/logic';
-  import { deriveDeviceChecks, deriveDeviceWarnings, retestLabel, UX7_ROWS, type CheckRow } from './deviceChecks';
+  import { deriveDeviceChecks, deriveDeviceWarnings, modelsFocusTarget, retestLabel, UX7_ROWS, type CheckRow } from './deviceChecks';
   import { capabilityInput, deriveCapabilities, type CapabilityId, type CapabilityRow } from './capabilities';
   import { deriveTranslateRealtime } from '$lib/settings/ai/logic';
   import CloudUsage from './CloudUsage.svelte';
@@ -160,7 +160,16 @@
                 {t('device.action.vmic_guide')}
               </button>
             {/if}
-            {#if row.state === 'checking' || row.state === 'waiting'}
+            {#if row.key === 'models' && row.state !== 'ok' && row.state !== 'checking' && row.state !== 'waiting' && navigate}
+              <button
+                type="button"
+                class="link"
+                data-testid="check-models-page"
+                onclick={() => navigate(`settings/sub/models?focus=${modelsFocusTarget(modelRows)}`)}
+              >
+                {t('device.models.open')}
+              </button>
+            {:else if row.state === 'checking' || row.state === 'waiting'}
               <!-- 进行中不承诺该行结论，也不放可点动作。 -->
             {:else if row.action === 'restart'}
               <button

@@ -77,3 +77,34 @@ export interface ModelFailure {
 
 /** 失败行允许的按钮（≤2，UI设计 §14）。 */
 export type FailureAction = 'retry' | 'switch_mirror' | 'open_storage';
+
+/** 包型 + 当前组合 + 模型目录所在卷剩余空间（`pack_status`）。 */
+export interface PackInfo {
+  pack: 'recommended' | 'minimal' | 'broken';
+  plan: 'recommended' | 'minimal' | 'custom';
+  /** 模型目录所在卷可用字节；读不到为 null。 */
+  diskFreeBytes: number | null;
+  /** 本次启动检测到的一次性包型变化；没有为 null。 */
+  packChange: 'upgraded' | 'downgraded' | null;
+  packDowngraded: boolean;
+}
+
+/** 一条可回收的旧副本（推荐包成员留在用户根的同 artifact）。 */
+export interface Leftover {
+  id: string;
+  name: string;
+  bytes: number;
+}
+
+/** 旧副本组：总占用 + 逐条字节。 */
+export interface Leftovers {
+  totalBytes: number;
+  items: Leftover[];
+}
+
+/** 删除一条旧副本的结果：本次释放字节 + 删除后的剩余组。 */
+export interface LeftoverDelete {
+  freedBytes: number;
+  totalBytes: number;
+  items: Leftover[];
+}
