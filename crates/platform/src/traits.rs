@@ -1,6 +1,7 @@
 use crate::mic_routes::MicRoutingFacts;
 use crate::output_apps::AudioAppFacts;
 use crate::types::*;
+use crate::vmic_guide::VirtualMicState;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -43,6 +44,19 @@ pub trait DefaultInputControl: Send + Sync {
 }
 pub trait VirtualMicProvider: Send + Sync {
     fn detect(&self) -> PResult<VmicState>;
+    /// 唯一一套四态判断（`vmic_guide`）。默认由旧 [`Self::detect`] 兼容映射，平台实现应覆盖：
+    /// 只有平台知道“驱动在盘但系统没枚举到”，默认映射只能保守收成 `NotInstalled`。
+    fn guide_state(&self) -> VirtualMicState {
+        match self.detect() {
+            Ok(VmicState::Present { device_id }) => VirtualMicState::Ready {
+                device_id,
+                display_name: self.display_name(),
+            },
+            Ok(VmicState::Installing) => VirtualMicState::DriverOnDiskNotVisible,
+            Ok(VmicState::Missing) => VirtualMicState::NotInstalled,
+            Err(_) => VirtualMicState::ReadFailed,
+        }
+    }
     fn install_guide(&self) -> InstallGuide;
     /// blocking
     fn install(&self, progress: ProgressTx) -> PResult<()>;

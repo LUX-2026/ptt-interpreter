@@ -342,12 +342,13 @@ export const commands = {
 	 *  设备状态页打开时读它：只在真被拒时显示一次「通知没开 · 去系统设置打开」（N-1173）。
 	 */
 	notifyPermissionDenied: () => __TAURI_INVOKE<boolean>("notify_permission_denied"),
-	/**  设置→同传箱麦克风指引：当前是否装好、设备在会议软件里叫什么、按平台给安装步骤。 */
-	virtualMicStatus: () => typedError<VirtualMicStatus, AppErrorDto>(__TAURI_INVOKE("virtual_mic_status")),
-	/**
-	 *  「去安装」：用系统安装器打开随包 pkg（不静默安装、不代填管理员密码）。
-	 *  找不到安装包时给白话下一步，而不是让按钮无反应。
-	 */
+	/**  设置页/向导共用：当前状态、设备清单、建议与动作。 */
+	virtualMicStatus: () => typedError<VirtualMicStatusDto, AppErrorDto>(__TAURI_INVOKE("virtual_mic_status")),
+	/**  选择目标：物理输出拦截；未知设备拒绝；已知虚拟麦立即生效。 */
+	virtualMicSetTarget: (uid: string, name: string) => typedError<VirtualMicStatusDto, AppErrorDto>(__TAURI_INVOKE("virtual_mic_set_target", { uid, name })),
+	/**  一次性确认：设备可用且未确认时，用户点「知道了」后不再出现。 */
+	virtualMicAcknowledge: () => typedError<VirtualMicStatusDto, AppErrorDto>(__TAURI_INVOKE("virtual_mic_acknowledge")),
+	/**  「下载并安装」：打开清单里的官方下载页；不再找随包 pkg（验收 15）。 */
 	virtualMicOpenInstaller: () => typedError<null, AppErrorDto>(__TAURI_INVOKE("virtual_mic_open_installer")),
 	/**
 	 *  关于页「第三方许可」：用系统默认方式打开包内 notices。
@@ -3354,18 +3355,52 @@ export type UsageUpdateEvent = {
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 
-/**
- *  设置→同传箱麦克风指引（票 32）的两态数据。只给“装没装 + 给用户看的设备名”，
- *  不带驱动名/设备 ID 等技术细节（页面文案见 `docs/design/DESIGN.md` §4.6.4）。
- *  `steps` / `needs_admin` 来自平台 `install_guide()`：安装步骤按平台事实呈现（N-1172）。
- */
-export type VirtualMicStatus = {
-	installed: boolean,
+export type VirtualMicDeviceDto = {
+	id: string,
+	uid: string,
+	name: string,
+	/**  `built_in|usb|bluetooth|virtual|aggregate|other` */
+	transport: string,
+	/**  已知虚拟麦（界面标「虚拟」）；物理输出为 false。 */
+	known_virtual: boolean,
+};
+
+export type VirtualMicRestartDto = {
+	/**  `app|audio_service|computer` */
+	kind: string,
+	/**  只给可复制命令；应用不代执行。 */
+	command: string | null,
+	app_can_execute: boolean,
+};
+
+/**  前端唯一消费的虚拟麦快照。 */
+export type VirtualMicStatusDto = {
+	/**  `ready|not_installed|driver_on_disk_not_visible|read_failed` */
+	state: string,
+	/**  给用户看的设备名（就绪时是设备实名，否则是配置名/推荐名）。 */
 	display_name: string,
-	/**  平台给的安装/恢复步骤（已就绪时为空）。 */
+	device_id: string | null,
+	device_name: string | null,
+	target_uid: string,
+	target_name: string,
+	acknowledged: boolean,
+	/**  设备可用且未确认 → 首次发言 / 进设置时给一次性卡。 */
+	confirmation_pending: boolean,
+	/**  先前显式选过、现在不可用 → 「之前选的设备不在了」。 */
+	selected_target_missing: boolean,
+	/**  配置只读：选择/确认会被拒绝，界面不得假装成功。 */
+	read_only: boolean,
+	/**  输出设备清单（含物理输出；界面用 `known_virtual` 标「虚拟」）。 */
+	devices: VirtualMicDeviceDto[],
+	/**  已知虚拟麦建议（只读；不自动选中）。 */
+	suggestions: VirtualMicDeviceDto[],
+	/**  平台给的安装/恢复步骤；就绪时为空。 */
 	steps: string[],
-	/**  安装是否需要管理员密码。 */
 	needs_admin: boolean,
+	/**  清单 `driver.urls.official`；没有时为空。 */
+	official_url: string | null,
+	/**  三种重启，互不替代。 */
+	restarts: VirtualMicRestartDto[],
 };
 
 export type VmicDetail = {

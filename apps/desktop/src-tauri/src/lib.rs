@@ -26,6 +26,7 @@ pub mod ipc_preflight;
 pub mod ipc_selftest;
 pub mod ipc_settings;
 pub mod ipc_sysmt;
+pub mod ipc_vmic;
 pub mod ipc_window;
 pub mod ipc_wizard;
 pub mod listen;

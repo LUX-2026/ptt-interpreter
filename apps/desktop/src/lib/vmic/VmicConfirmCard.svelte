@@ -1,0 +1,76 @@
+<script lang="ts">
+  // 首次发言的一次性确认卡（验收 27/34）：设备可用且未确认时出现；
+  // 用户点「知道了」写 `devices.virtual_mic_ack=true`，以后不再出现。
+  import { onMount } from 'svelte';
+  import { t, tf } from '$lib/i18n';
+  import Button from '$lib/components/Button.svelte';
+
+  let {
+    name,
+    busy = false,
+    onAcknowledge,
+    onDismiss = undefined,
+  }: {
+    name: string;
+    busy?: boolean;
+    onAcknowledge: () => void;
+    /** 可关闭：键盘 Esc 或「以后再说」；不写 ack，下次还会提醒。 */
+    onDismiss?: () => void;
+  } = $props();
+
+  let card = $state<HTMLElement | null>(null);
+
+  function onKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && onDismiss) {
+      e.stopPropagation();
+      onDismiss();
+    }
+  }
+
+  onMount(() => queueMicrotask(() => card?.focus()));
+</script>
+
+<div
+  class="card"
+  role="dialog"
+  aria-modal="false"
+  aria-labelledby="vmic-confirm-title"
+  aria-describedby="vmic-confirm-desc"
+  tabindex="-1"
+  bind:this={card}
+  onkeydown={onKeydown}
+  data-testid="vmic-confirm-card"
+>
+  <p id="vmic-confirm-title" class="m-0 text-title-sm font-semibold">
+    {tf('vmic.confirm.title', { name })}
+  </p>
+  <p id="vmic-confirm-desc" class="m-0 text-small" style="color: var(--ink-2)">
+    {t('vmic.confirm.desc')}
+  </p>
+  <div class="flex flex-wrap gap-2">
+    <Button size="sm" disabled={busy} onclick={onAcknowledge} data-testid="vmic-confirm-ok">
+      {t('vmic.confirm.ok')}
+    </Button>
+    {#if onDismiss}
+      <Button size="sm" variant="ghost" disabled={busy} onclick={onDismiss} data-testid="vmic-confirm-later">
+        {t('vmic.confirm.later')}
+      </Button>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    border: 1px solid var(--accent);
+    border-radius: var(--radius);
+    background: var(--accent-soft);
+    outline: none;
+  }
+  .card:focus-visible {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+</style>

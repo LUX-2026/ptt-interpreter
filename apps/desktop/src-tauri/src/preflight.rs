@@ -261,7 +261,17 @@ pub fn collect(
     Inputs {
         mic: perm(PermKind::Microphone),
         system_audio,
-        vmic: p.vmic.detect().ok(),
+        // 唯一判断来自 `vmic_guide`；这里只把四态映到既有展示三态（读失败 → 未知）。
+        vmic: match p.vmic.guide_state() {
+            ptt_platform::vmic_guide::VirtualMicState::Ready { device_id, .. } => {
+                Some(VmicState::Present { device_id })
+            }
+            ptt_platform::vmic_guide::VirtualMicState::NotInstalled => Some(VmicState::Missing),
+            ptt_platform::vmic_guide::VirtualMicState::DriverOnDiskNotVisible => {
+                Some(VmicState::Installing)
+            }
+            ptt_platform::vmic_guide::VirtualMicState::ReadFailed => None,
+        },
         vmic_name: p.vmic.display_name(),
         input: inventory.as_ref().and_then(|i| brief(i, &i.default_input)),
         output: inventory.as_ref().and_then(|i| brief(i, &i.default_output)),

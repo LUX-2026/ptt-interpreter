@@ -165,7 +165,7 @@ export function parseRoute(payload: unknown): MainRoute | null {
       if (section === 'link-cloud') return route('settings', { tab: 'adv', section: 'link-cloud' });
       return route('settings', { section: section === 'more' || section === 'lang-pack' ? section : null });
     }
-    // 设置二级页 `settings/sub/<terms|phrases|mic-guide|about>`。
+    // 设置二级页 `settings/sub/<terms|phrases|mic-guide|about>`；`focus` 让落点高亮同一行（票 21）。
     if (second === 'sub') {
       const id = seg[2];
       if (seg.length === 3 && id === 'shortcuts') return route('settings', { tab: 'adv', section: 'keys' });

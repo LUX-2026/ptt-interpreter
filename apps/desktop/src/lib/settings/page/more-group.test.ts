@@ -3,8 +3,29 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import MoreGroup from './MoreGroup.svelte';
 import type { ConfigView } from '../types';
+import type { VirtualMicStatusDto } from '$lib/bindings';
 
 afterEach(cleanup);
+
+const vmicDto = (over: Partial<VirtualMicStatusDto> = {}): VirtualMicStatusDto => ({
+  state: 'not_installed',
+  display_name: 'BlackHole 2ch',
+  device_id: null,
+  device_name: null,
+  target_uid: '',
+  target_name: 'BlackHole 2ch',
+  acknowledged: false,
+  confirmation_pending: false,
+  selected_target_missing: false,
+  read_only: false,
+  devices: [],
+  suggestions: [],
+  steps: [],
+  needs_admin: false,
+  official_url: null,
+  restarts: [],
+  ...over,
+});
 
 const cfg = (voice: Record<string, unknown> = {}): ConfigView => ({
   voice: { speed: 1, catchup: { max_rate: 1.3, skip_to_latest: true }, ...voice },
@@ -12,41 +33,61 @@ const cfg = (voice: Record<string, unknown> = {}): ConfigView => ({
   devices: { virtual_mic: '' },
 });
 
-const devicesService = { devices: vi.fn(async () => null) };
-
 const mount = (
   view: ConfigView,
-  virtualMicStatus: () => Promise<{ installed: boolean; display_name: string; steps: string[]; needs_admin: boolean }> = async () => ({
-    installed: false,
-    display_name: 'BlackHole 2ch',
-    steps: [],
-    needs_admin: false,
-  }),
+  virtualMicStatus: () => Promise<VirtualMicStatusDto> = async () => vmicDto(),
+  virtualMicSetTarget: (uid: string, name: string) => Promise<VirtualMicStatusDto> = async () => vmicDto(),
 ) => {
   const patch = vi.fn(async () => undefined);
-  render(MoreGroup, { props: { view, ready: true, patch, devicesService, virtualMicStatus } });
+  render(MoreGroup, {
+    props: { view, ready: true, patch, virtualMicStatus, virtualMicSetTarget },
+  });
   return { patch };
 };
 
-describe('票 08：同传箱麦克风以真实探测为准', () => {
+describe('工单 21：同传箱麦克风以四态快照为准', () => {
   const micCfg = (): ConfigView => ({ ...cfg(), devices: { virtual_mic: 'BlackHole 2ch' } });
 
-  it('配置默认值是 BlackHole 2ch，但探测未装 → 显示未装与安装入口，不显示已安装', async () => {
+  it('配置默认值是 BlackHole 2ch，但四态是未装 → 显示未装与安装入口，不显示已安装', async () => {
     mount(micCfg());
     await waitFor(() => expect(screen.getByTestId('set-more-mic-missing')).toBeInTheDocument());
     expect(screen.getByTestId('set-more-mic-install')).toBeInTheDocument();
     expect(screen.queryByTestId('set-more-mic-select')).toBeNull();
   });
 
-  it('探测到已安装才显示设备选择', async () => {
-    mount(micCfg(), async () => ({
-      installed: true,
-      display_name: 'BlackHole 2ch',
-      steps: [],
-      needs_admin: false,
-    }));
+  it('四态 ready 才显示设备选择，并标出「虚拟」', async () => {
+    mount(micCfg(), async () =>
+      vmicDto({
+        state: 'ready',
+        devices: [
+          { id: 'bh', uid: 'bh-uid', name: 'BlackHole 2ch', transport: 'virtual', known_virtual: true },
+          { id: 'spk', uid: 'spk-uid', name: 'MacBook Pro Speakers', transport: 'built_in', known_virtual: false },
+        ],
+      }),
+    );
     await waitFor(() => expect(screen.getByTestId('set-more-mic-select')).toBeInTheDocument());
     expect(screen.queryByTestId('set-more-mic-install')).toBeNull();
+    expect(screen.getByTestId('set-more-mic-select')).toHaveTextContent('BlackHole 2ch · 虚拟');
+  });
+
+  it('选物理输出就地解释「译文会外放」，不写配置', async () => {
+    const virtualMicSetTarget = vi.fn(async () => vmicDto({ state: 'ready' }));
+    mount(
+      micCfg(),
+      async () =>
+        vmicDto({
+          state: 'ready',
+          devices: [
+            { id: 'bh', uid: 'bh-uid', name: 'BlackHole 2ch', transport: 'virtual', known_virtual: true },
+            { id: 'spk', uid: 'spk-uid', name: 'MacBook Pro Speakers', transport: 'built_in', known_virtual: false },
+          ],
+        }),
+      virtualMicSetTarget,
+    );
+    const select = await screen.findByTestId('set-more-mic-select');
+    await fireEvent.change(select, { target: { value: 'spk-uid' } });
+    expect(screen.getByTestId('set-more-mic-error')).toHaveTextContent('译文会外放');
+    expect(virtualMicSetTarget).not.toHaveBeenCalled();
   });
 
   it('探测失败 → 写「无法确认」并可重试，不冒充已安装/未安装', async () => {
@@ -54,7 +95,10 @@ describe('票 08：同传箱麦克风以真实探测为准', () => {
     mount(micCfg(), async () => {
       calls += 1;
       if (calls === 1) throw new Error('ipc failed');
-      return { installed: true, display_name: 'BlackHole 2ch', steps: [], needs_admin: false };
+      return vmicDto({
+        state: 'ready',
+        devices: [{ id: 'bh', uid: 'bh-uid', name: 'BlackHole 2ch', transport: 'virtual', known_virtual: true }],
+      });
     });
     await waitFor(() => expect(screen.getByTestId('set-more-mic-unknown')).toHaveTextContent('无法确认'));
     await fireEvent.click(screen.getByTestId('set-more-mic-recheck'));

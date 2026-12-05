@@ -23,7 +23,7 @@ impl AppState {
             .services()
             .vmic
             .get()
-            .map(|v| matches!(v.detect(), Ok(ptt_platform::VmicState::Present { .. })))
+            .map(|v| v.guide_state().is_ready())
             .unwrap_or(true); // 未装配（测试/降级）时不误拦
         (!vmic_ready).then_some("vmic_setup")
     }

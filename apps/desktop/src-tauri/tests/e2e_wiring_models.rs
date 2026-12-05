@@ -608,8 +608,11 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
         "notify_permission_denied",
         Ok::<_, ptt_app::ipc::AppErrorDto>(ptt_app::ipc_settings::notify_permission_denied())
     );
-    skip!("virtual_mic_status", "直接读宿主音频设备，不可 mock；两态映射由 ipc_settings 单测覆盖");
-    skip!("virtual_mic_open_installer", "AppHandle<Wry> 且会打开系统安装器，禁止在测试里调用");
+    skip!("virtual_mic_status", "直接读宿主音频设备，不可 mock；四态映射由 ipc_vmic 单测覆盖");
+    skip!("virtual_mic_set_target", "写配置并同步平台目标；uid/名称解析与物理输出拦截由 ipc_vmic 单测覆盖");
+    skip!("virtual_mic_acknowledge", "写配置 ack；一次性确认语义由 ipc_vmic 单测覆盖");
+    skip!("virtual_mic_open_installer", "会打开系统浏览器，禁止在测试里调用；官方 URL 解析由 ipc_vmic 单测覆盖");
+    call!("pack_plan_get", ptt_app::ipc_diag::pack_plan_get(app.state()));
     call!(
         "app_version",
         Ok::<_, ptt_app::ipc::AppErrorDto>(ptt_app::ipc_settings::app_version())

@@ -22,7 +22,7 @@
   import { listenSourcePatch, readListenSource, roomMicPatch, type ListenSource } from '$lib/listen/source';
   import { peerDisplay, peerLangPatch, swapLangPatch } from '$lib/lang/swap';
   import { parseAction } from '$lib/selftest/logic';
-  import type { CloudStatusDto, DeviceWarningDto } from '$lib/bindings';
+  import type { CloudStatusDto, DeviceWarningDto, VirtualMicStatusDto } from '$lib/bindings';
   import { applyPanelWindowSize, availableHeightOverride, isPanelCloseKey, screenAvailableHeight } from './host';
   import { needsRunOffNotice, tauriQuitApi, QuitFlow } from '$lib/quit/quit.svelte';
 
@@ -47,6 +47,8 @@
   let deviceTouched = $state(false);
   let toastText = $state('');
   let cloudStatus = $state<CloudStatusDto | null>(null);
+  /** 虚拟麦快照：首次发言时若可用且未确认，给一次性确认卡（验收 27/34）。 */
+  let vmicStatus = $state<VirtualMicStatusDto | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let offToast: (() => void) | undefined;
   let lastHeight = 0;
@@ -121,6 +123,7 @@
       });
     }
     void loadDevices();
+    void refreshVmicStatus();
     void events.deviceChanged
       .listen(() => void loadDevices())
       .then((off) => {
@@ -280,10 +283,30 @@
     await applyConfig(roomMicPatch(uid));
   }
 
+  async function refreshVmicStatus(): Promise<void> {
+    try {
+      const r = await commands.virtualMicStatus();
+      if (r.status === 'ok') vmicStatus = r.data;
+    } catch {
+      /* 读不到设备：不显示确认卡，也不误报未装 */
+    }
+  }
+
+  async function acknowledgeVmic(): Promise<void> {
+    try {
+      const r = await commands.virtualMicAcknowledge();
+      if (r.status === 'ok') vmicStatus = r.data;
+    } catch {
+      fail();
+    }
+  }
+
   async function setSpeakMode(mode: 'off' | 'hold' | 'auto'): Promise<void> {
     try {
       unwrap(await commands.speakModeSet(mode));
       await shared.refresh();
+      // 进入发言方式 = 首次发言时机：重新读快照，避免拿过期状态出卡。
+      if (mode !== 'off') void refreshVmicStatus();
     } catch {
       fail();
     }
@@ -441,6 +464,8 @@
   onOpenLast={openLastMeeting}
   onQuit={() => void quitFlow.request()}
   onInstallVmic={installVmic}
+  {vmicStatus}
+  onVmicAcknowledge={() => void acknowledgeVmic()}
   onFixWarnings={(action) => {
     const a = parseAction(action);
     if (a.kind === 'open_sound') void commands.permsOpenSettings('sound_output');

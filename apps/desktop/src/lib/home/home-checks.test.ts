@@ -92,9 +92,16 @@ describe('同传箱麦克风未装 = 需处理 · 还没装好（不是受限）
     const row = deriveDeviceChecks({ items }).find((r) => r.key === 'vmic')!;
     expect(row.status).toBe('正常');
     expect(row.conclusion).toBe('已安装');
-    expect(row.guidance).toBe('在会议软件的麦克风里选「BlackHole 2ch」（即同传箱麦克风）');
+    expect(row.guidance).toBe('在会议软件的麦克风里选同传箱麦克风');
     expect(row.retestEnabled).toBe(true);
     expect(row.conclusion).not.toContain('已接通');
+  });
+
+  it('状态行「麦克风指引」进设置二级页并带 focus=vmic（键盘可点）', async () => {
+    const { navigate } = await mount(vmicMissing);
+    const guide = await screen.findByTestId('check-vmic-guide');
+    await fireEvent.click(guide);
+    expect(navigate).toHaveBeenCalledWith('settings/sub/mic-guide?focus=vmic');
   });
 });
 

@@ -11,7 +11,6 @@ import type {
   RealtimeAuth,
   RealtimeProvider,
   RealtimeSaved,
-  VmicPhase,
 } from './types';
 
 export const WIZARD_TOTAL_STEPS = 4 as const;
@@ -270,44 +269,6 @@ export function permFollowUp(kind: PermKind, before: PermState, after: PermState
 /** 权限行的两态词（界面只说「正常 / 需处理」，不出现权限系统名）。 */
 export function permIsOk(st: PermState): boolean {
   return st === 'granted' || st === 'not_applicable';
-}
-
-/** BlackHole 行的呈现（02 §5.4 表）：色调 + 文案键 + 可用动作。 */
-export type VmicTone = 'ok' | 'warn' | 'bad' | 'muted' | 'idle';
-export interface VmicView {
-  tone: VmicTone;
-  /** 行标题键（`wizard.vmic.*`）。 */
-  titleKey: string;
-  /** 说明键；无则不显示。 */
-  descKey?: string;
-  /** 主动作：`install` 安装 / `repair` 一键修复 / `recheck` 重新检测 / `retry` 重试 / null 无动作。 */
-  action: 'install' | 'repair' | 'recheck' | 'retry' | null;
-  /** 已可用（步骤 1 可以不等它继续）。 */
-  detected: boolean;
-}
-
-export function vmicView(phase: VmicPhase, opts: { installing?: boolean } = {}): VmicView {
-  if (opts.installing) return { tone: 'muted', titleKey: 'wizard.vmic.installing', action: null, detected: false };
-  switch (phase) {
-    case 'explain':
-      return { tone: 'idle', titleKey: 'wizard.vmic.title', descKey: 'wizard.vmic.install_note', action: 'install', detected: false };
-    case 'waiting_device':
-      return { tone: 'muted', titleKey: 'wizard.vmic.waiting', action: null, detected: false };
-    case 'device_missing':
-      return { tone: 'warn', titleKey: 'wizard.vmic.missing', descKey: 'wizard.vmic.missing_desc', action: 'repair', detected: false };
-    case 'reboot_required':
-      return { tone: 'warn', titleKey: 'wizard.vmic.restart', descKey: 'wizard.vmic.restart_desc', action: 'recheck', detected: false };
-    case 'install_failed':
-      return { tone: 'bad', titleKey: 'wizard.vmic.install_failed', action: 'retry', detected: false };
-    case 'ready_to_test':
-    case 'ready':
-      return { tone: 'ok', titleKey: 'wizard.vmic.found', action: null, detected: true };
-    case 'loopback_failed':
-      // 本步仍显示"已检测到"；末步自测会报"还差一步：送出通道没有信号"（02 §5.4）。
-      return { tone: 'ok', titleKey: 'wizard.vmic.found', action: null, detected: true };
-    default:
-      return { tone: 'idle', titleKey: 'wizard.vmic.title', descKey: 'wizard.vmic.install_note', action: 'install', detected: false };
-  }
 }
 
 /** 云端 Key：粘贴后的规整（去空白/换行/引号、去掉误粘的 `Bearer ` 前缀）。与 `logic.sanitizeApiKey` 同义，这里独立给向导第 2 步用。 */

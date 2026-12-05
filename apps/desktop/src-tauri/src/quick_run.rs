@@ -1564,7 +1564,8 @@ impl AppState {
             // 虚拟麦横幅的出路：向导窗口（落点 `wizard/vmic`；窗口由后端直接打开，步骤落点由向导自己按未完成项给）。
             // 重看引导：从欢迎页开始，关窗不把已完成的 onboarding.done 降级（P2-7；票 07）。
             "cmd.window.wizard" => self.done(wizard_open("wizard/replay")),
-            "cmd.window.vmic" => self.done(wizard_open("wizard/vmic")),
+            // 虚拟麦横幅/状态行的出路：主窗口设置 › 同传箱麦克风，并高亮设备行（票 21）。
+            "cmd.window.vmic" => self.done(open("settings/sub/mic-guide?focus=vmic")),
             // 缺权限横幅的出路：向导窗口（落点 `wizard/permissions`，一次一项的授权步骤，S4/B364②）。
             "cmd.window.permissions" => self.done(wizard_open("wizard/permissions")),
             // 缺模型横幅的出路：设置 → 模型页（B364②）。

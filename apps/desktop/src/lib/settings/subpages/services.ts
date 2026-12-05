@@ -1,17 +1,11 @@
 // 设置二级页的真实 IPC（票 32）：快捷键走既有 hotkeys 服务；这里只包虚拟麦状态 / 打开安装包 /
 // 打开系统声音设置 / 版本号。页面测试可注入替身，不依赖 Tauri。
 import { commands } from '$lib/bindings';
-import type { PackPlanDto } from '$lib/bindings';
+import type { PackPlanDto, VirtualMicStatusDto } from '$lib/bindings';
 import { unwrap } from '$lib/ipc';
 
-export interface VmicStatusView {
-  installed: boolean;
-  display_name: string;
-  /** 平台给的安装 / 恢复步骤（已就绪时为空）。 */
-  steps: string[];
-  /** 安装是否需要管理员密码。 */
-  needs_admin: boolean;
-}
+/** 后端 `virtual_mic_status` 的快照（四态 + 设备清单 + 重启动作）；不再有单一 `installed`。 */
+export type VmicStatusView = VirtualMicStatusDto;
 
 export interface BuildInfoView {
   version: string;
@@ -21,8 +15,11 @@ export interface BuildInfoView {
 
 export interface SubpageServices {
   virtualMicStatus(): Promise<VmicStatusView>;
+  virtualMicSetTarget(uid: string, name: string): Promise<VmicStatusView>;
+  virtualMicAcknowledge(): Promise<VmicStatusView>;
   openInstaller(): Promise<void>;
   openSoundSettings(): Promise<void>;
+  restartApp(): Promise<void>;
   openLicenses(): Promise<void>;
   buildInfo(): Promise<BuildInfoView>;
   /** 包型 / 计划 / 每槽来源（验收 41）；读不到时为 `null`，关于页显示“未知”。 */
@@ -33,11 +30,20 @@ export const realSubpageServices: SubpageServices = {
   async virtualMicStatus() {
     return unwrap(await commands.virtualMicStatus());
   },
+  async virtualMicSetTarget(uid, name) {
+    return unwrap(await commands.virtualMicSetTarget(uid, name));
+  },
+  async virtualMicAcknowledge() {
+    return unwrap(await commands.virtualMicAcknowledge());
+  },
   async openInstaller() {
     unwrap(await commands.virtualMicOpenInstaller());
   },
   async openSoundSettings() {
     unwrap(await commands.permsOpenSettings('sound_output'));
+  },
+  async restartApp() {
+    await commands.appRestart();
   },
   async openLicenses() {
     unwrap(await commands.licensesOpen());

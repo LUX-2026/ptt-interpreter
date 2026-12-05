@@ -32,9 +32,9 @@
   function go() {
     if (kind === 'model') void controller.navigate('settings/models');
     else if (kind === 'storage') void controller.navigate('settings/history');
-    // B410：缺权限直达系统设置的麦克风页（不再绕向导）；虚拟麦才进向导。
+    // B410：缺权限直达系统设置的麦克风页（不再绕向导）；虚拟麦进设置二级页并高亮设备行。
     else if (kind === 'perm') void controller.openPermSettings('microphone');
-    else void controller.openWizard();
+    else void controller.navigate('settings/sub/mic-guide?focus=vmic');
   }
 </script>
 
