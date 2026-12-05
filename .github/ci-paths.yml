@@ -56,6 +56,16 @@ frontend_paths:
   - pattern: '\.github/workflows/ci\.yml$'
     reason: the workflow itself
 
+# Changes that cannot affect compiled Rust behavior or its fixtures. They still run the Rust lint job
+# (it executes the scripts and reads spec Markdown), but the test and real-time jobs add nothing.
+no_rust_tests:
+  - pattern: 'scripts/'
+    reason: tooling scripts; exercised by the lint job itself
+  - pattern: '\.github/workflows/'
+    reason: CI pipeline configuration
+  - pattern: 'spec/.*\.md$'
+    reason: contract text read by the lint job's contract scripts
+
 # Git pathspecs. scripts/ci-changed-groups.sh fails if a docs_only pattern matches any tracked file under these,
 # so an over-broad pattern is caught instead of silently skipping a check.
 never_skip:

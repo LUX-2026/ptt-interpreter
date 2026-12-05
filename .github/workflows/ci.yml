@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       rust: ${{ steps.diff.outputs.rust }}
+      rust_tests: ${{ steps.diff.outputs.rust_tests }}
       frontend: ${{ steps.diff.outputs.frontend }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,11 +36,13 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          # The macOS Rust jobs and the frontend job are expensive: always run them outside PRs. On PRs, skip Rust
-          # only when every changed file is docs-only, and skip the frontend only when no changed file can affect it,
-          # per .github/ci-paths.yml; any doubt runs them (see scripts/ci-changed-groups.sh).
+          # The macOS Rust jobs and the frontend job are expensive: always run them outside PRs. On PRs, skip the whole
+          # Rust group only when every changed file is docs-only, skip the Rust test/realtime jobs for tooling and
+          # spec-Markdown changes, and skip the frontend only when no changed file can affect it, per
+          # .github/ci-paths.yml; any doubt runs them (see scripts/ci-changed-groups.sh).
           if [ "$EVENT" != "pull_request" ]; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "rust_tests=true" >> "$GITHUB_OUTPUT"
             echo "frontend=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -127,7 +130,7 @@ jobs:
   rust-test:
     name: Rust tests (macOS)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust_tests == 'true'
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -145,7 +148,7 @@ jobs:
   rust-realtime:
     name: Rust real-time bounds, run alone (macOS)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust_tests == 'true'
     runs-on: macos-26
     timeout-minutes: 60
     steps:
