@@ -24,8 +24,8 @@ mod common;
 pub use download::{DownloadConfig, DownloadOutcome, DownloadProgress};
 pub use error::ModelError;
 pub use manifest::{
-    Capabilities, Capability, Delivery, License, LicenseField, Manifest, ModelEntry, ModelStatus,
-    Profile, Profiles, Purpose, Slot, Slots,
+    Capabilities, Capability, License, LicenseField, Manifest, ModelEntry, ModelStatus, Profile,
+    Profiles, Purpose, Slot, Slots,
 };
 pub use plan::{
     build_plan, member_ids, resolve_slot_preference, runnable_ids, slot_candidates, Origin, Plan,

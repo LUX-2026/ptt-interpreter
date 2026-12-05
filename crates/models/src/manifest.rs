@@ -209,15 +209,6 @@ impl<'de> Deserialize<'de> for LicenseField {
     }
 }
 
-/// 交付方式（C6）：必需模型首启自动备齐；可选模型按需拉取。清单缺省按可选处理（更保守：不替用户多下）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Delivery {
-    Required,
-    #[default]
-    Optional,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct DownloadSection {
     #[serde(default)]
@@ -271,8 +262,6 @@ impl Capabilities {
 pub struct ModelEntry {
     pub id: String,
     pub name: String,
-    #[serde(default)]
-    pub delivery: Delivery,
     /// 模型用途（v2 必填；v1 旧清单缺省）。决定槽家族与核心归属。
     #[serde(default)]
     pub purpose: Option<Purpose>,
@@ -452,7 +441,6 @@ impl Manifest {
         if profiles.recommended.slots.get(Slot::AsrStream).is_none() {
             return Err(manifest_error("recommended 必须包含 asr_stream 槽"));
         }
-        validate_transitional(self, profiles)?;
         Ok(())
     }
 
@@ -468,20 +456,6 @@ impl Manifest {
         self.models
             .iter()
             .filter(|m| m.tiers.iter().any(|t| t == tier))
-            .map(|m| m.id.as_str())
-            .collect()
-    }
-
-    /// 某档位 + 架构下、指定交付方式的模型 id（清单顺序；`tiers` 为空的对照项不在任何档位里）。
-    pub fn ids_for(&self, tier: &str, arch: &str, delivery: Delivery) -> Vec<&str> {
-        self.models
-            .iter()
-            .filter(|m| {
-                m.delivery == delivery
-                    && m.tiers.iter().any(|t| t == tier)
-                    && m.arch_ok(arch)
-                    && m.id != DRIVER_ID
-            })
             .map(|m| m.id.as_str())
             .collect()
     }
@@ -696,44 +670,6 @@ fn validate_profile(manifest: &Manifest, name: &str, profile: &Profile) -> Resul
     Ok(())
 }
 
-/// 过渡期（删除 `delivery` 前）：`delivery=required`（`driver` 除外）必须全部在 `recommended` 内；
-/// `recommended` 只允许额外列出 `purpose=asr_stream` 的成员（当前为 `asr_stream`）。
-/// 推荐成员因此在删除 `delivery` 前就已是最终 7 槽，删除该字段时不改计划成员。
-fn validate_transitional(manifest: &Manifest, profiles: &Profiles) -> Result<(), ModelError> {
-    let required: std::collections::BTreeSet<&str> = manifest
-        .models
-        .iter()
-        .filter(|m| m.id != DRIVER_ID && m.delivery == Delivery::Required)
-        .map(|m| m.id.as_str())
-        .collect();
-    let recommended: std::collections::BTreeSet<&str> = profiles
-        .recommended
-        .slots
-        .iter()
-        .map(|(_, id)| id)
-        .collect();
-    let missing: Vec<_> = required.difference(&recommended).copied().collect();
-    if !missing.is_empty() {
-        return Err(manifest_error(format!(
-            "过渡期不变量失败：delivery=required 成员 {missing:?} 必须在 recommended 内"
-        )));
-    }
-    let purposes: BTreeMap<&str, Purpose> = manifest
-        .models
-        .iter()
-        .filter_map(|m| m.purpose.map(|p| (m.id.as_str(), p)))
-        .collect();
-    for id in recommended.difference(&required).copied() {
-        if purposes.get(id) != Some(&Purpose::AsrStream) {
-            return Err(manifest_error(format!(
-                "过渡期不变量失败：recommended 额外成员 {id} 必须是 purpose=asr_stream；\
-                 其余成员都必须是 delivery=required"
-            )));
-        }
-    }
-    Ok(())
-}
-
 impl ModelEntry {
     /// 压缩包/仓库目录型模型在安装目录里的目录名：清单名的第一个词（“Qwen3-… (mlx-community)”→“Qwen3-…”）。
     pub fn dir_name(&self) -> &str {
@@ -854,51 +790,6 @@ mod tests {
     }
 
     #[test]
-    fn real_manifest_delivery_classification_matches_c6() {
-        let s = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../spec/models-manifest.json"
-        ))
-        .unwrap();
-        let m = Manifest::parse(&s).unwrap();
-        // 必需 = vad/asr/punct/spk_embed/tts_melo/tts_vctk（C6 新口径：Kokoro tts_fixed 为可选），三档一致。
-        for tier in ["A", "B", "C"] {
-            for arch in ["aarch64", "x86_64"] {
-                assert_eq!(
-                    m.ids_for(tier, arch, Delivery::Required),
-                    vec!["vad", "asr", "punct", "spk_embed", "tts_melo", "tts_vctk"],
-                    "{tier}/{arch}"
-                );
-            }
-        }
-        // 可选按档位/架构过滤：asr_stream 仅 A/B 档；tts_fixed（Kokoro）三档都可选下载。
-        for (tier, arch) in [
-            ("A", "aarch64"),
-            ("A", "x86_64"),
-            ("B", "aarch64"),
-            ("B", "x86_64"),
-        ] {
-            assert_eq!(
-                m.ids_for(tier, arch, Delivery::Optional),
-                vec!["asr_stream", "tts_fixed"],
-                "{tier}/{arch}"
-            );
-        }
-        for arch in ["aarch64", "x86_64"] {
-            assert_eq!(
-                m.ids_for("C", arch, Delivery::Optional),
-                vec!["tts_fixed"],
-                "C/{arch}"
-            );
-        }
-        // 每个模型都显式写了 delivery（清单缺省会被当成可选，这里防止漏写）。
-        let raw: serde_json::Value = serde_json::from_str(&s).unwrap();
-        for e in raw["models"].as_array().unwrap() {
-            assert!(e.get("delivery").is_some(), "{} 缺 delivery", e["id"]);
-        }
-    }
-
-    #[test]
     fn capabilities_default_to_false_and_filter_by_capability() {
         let m = Manifest::parse(SAMPLE).unwrap();
         assert_eq!(m.get("a").unwrap().capabilities, Capabilities::default());
@@ -986,15 +877,14 @@ mod tests {
     }
 
     #[test]
-    fn delivery_defaults_to_optional_and_dir_name_is_first_word() {
+    fn unknown_fields_are_ignored_and_dir_name_is_first_word() {
         let m = Manifest::parse(SAMPLE).unwrap();
-        assert_eq!(m.get("a").unwrap().delivery, Delivery::Optional);
-        let j = r#"{"schema_version":1,"install_dir":"x","models":[{"id":"q","name":"Qwen3-TTS (mlx-community)","delivery":"required"}]}"#;
+        assert_eq!(m.get("a").unwrap().dir_name(), "a.onnx");
+        let j = r#"{"schema_version":1,"install_dir":"x","models":[{"id":"q","name":"Qwen3-TTS (mlx-community)","future_field":"whatever"}]}"#;
         let m = Manifest::parse(j).unwrap();
-        assert_eq!(m.get("q").unwrap().delivery, Delivery::Required);
         assert_eq!(m.get("q").unwrap().dir_name(), "Qwen3-TTS");
-        let bad = r#"{"schema_version":1,"install_dir":"x","models":[{"id":"q","name":"q","delivery":"maybe"}]}"#;
-        assert!(Manifest::parse(bad).is_err());
+        let unknown_value = r#"{"schema_version":1,"install_dir":"x","models":[{"id":"q","name":"q","future_field":"maybe"}]}"#;
+        assert!(Manifest::parse(unknown_value).is_ok());
     }
 
     #[test]
@@ -1033,13 +923,12 @@ mod tests {
         })
     }
 
-    fn test_model(id: &str, purpose: &str, core: bool, delivery: &str) -> Value {
+    fn test_model(id: &str, purpose: &str, core: bool) -> Value {
         let mut v = json!({
             "id": id,
             "name": format!("{id}.bin"),
             "purpose": purpose,
             "core": core,
-            "delivery": delivery,
             "tiers": ["A"],
             "size_bytes": 1,
             "sha256": "00",
@@ -1053,18 +942,18 @@ mod tests {
         v
     }
 
-    /// 与仓库清单同形的 9 项：6 个 required、asr_stream/tts_fixed/driver 可选。
+    /// 与仓库清单同形的 9 项。
     fn base_models() -> Vec<Value> {
         let mut models = vec![
-            test_model("vad", "vad", true, "required"),
-            test_model("asr", "asr", true, "required"),
-            test_model("punct", "punct", false, "required"),
-            test_model("spk_embed", "speaker", false, "required"),
-            test_model("tts_melo", "tts", false, "required"),
-            test_model("tts_vctk", "tts", false, "required"),
-            test_model("asr_stream", "asr_stream", false, "optional"),
-            test_model("tts_fixed", "tts", false, "optional"),
-            test_model("driver", "driver", false, "optional"),
+            test_model("vad", "vad", true),
+            test_model("asr", "asr", true),
+            test_model("punct", "punct", false),
+            test_model("spk_embed", "speaker", false),
+            test_model("tts_melo", "tts", false),
+            test_model("tts_vctk", "tts", false),
+            test_model("asr_stream", "asr_stream", false),
+            test_model("tts_fixed", "tts", false),
+            test_model("driver", "driver", false),
         ];
         model_mut(&mut models, "tts_vctk")["languages"] = json!(["en"]);
         model_mut(&mut models, "tts_vctk")["tts_engine"] = json!("vctk");
@@ -1279,7 +1168,7 @@ mod tests {
         assert!(err.to_string().contains("id"), "{err}");
 
         let mut models = base_models();
-        models.push(test_model("vad", "vad", true, "required"));
+        models.push(test_model("vad", "vad", true));
         let err = parse_value(&v2_value(models, test_profiles())).unwrap_err();
         assert!(err.to_string().contains("重复"), "{err}");
     }
@@ -1362,24 +1251,18 @@ mod tests {
     }
 
     #[test]
-    fn v2_transitional_recommended_must_cover_required() {
-        // 过渡期不变量：required 必须全部在 recommended，且 recommended 不得把 required 降级为可选。
-        let mut profiles = test_profiles();
-        slots_mut(&mut profiles, "recommended").remove("tts_en");
-        let err = parse_value(&v2_value(base_models(), profiles)).unwrap_err();
-        assert!(err.to_string().contains("recommended"), "{err}");
-
+    fn v2_unknown_model_fields_are_ignored() {
         let mut models = base_models();
-        model_mut(&mut models, "vad")["delivery"] = json!("optional");
-        let err = parse_value(&v2_value(models, test_profiles())).unwrap_err();
-        assert!(err.to_string().contains("recommended"), "{err}");
+        model_mut(&mut models, "vad")["future_field"] = json!({"nested": true});
+        let m = parse_value(&v2_value(models, test_profiles())).unwrap();
+        assert!(m.get("vad").is_ok());
     }
 
     #[test]
     fn legacy_v1_manifests_still_parse_with_string_licenses() {
         // 02：旧清单必须继续可读。
         let j = r#"{"schema_version":1,"install_dir":"x","models":[
-          {"id":"vad","name":"vad.onnx","license":"MIT","delivery":"required","tiers":["A"]}
+          {"id":"vad","name":"vad.onnx","license":"MIT","future_field":"required","tiers":["A"]}
         ]}"#;
         let m = Manifest::parse(j).expect("schema 1 应继续接受");
         assert!(matches!(
@@ -1425,19 +1308,6 @@ mod tests {
             minimal,
             std::collections::BTreeSet::from(["vad", "asr", "punct", "spk_embed"])
         );
-
-        // 过渡期：required 全部在 recommended；asr_stream 仍为可选下载，是唯一额外成员。
-        let required: std::collections::BTreeSet<&str> = m
-            .models
-            .iter()
-            .filter(|e| e.id != "driver" && e.delivery == Delivery::Required)
-            .map(|e| e.id.as_str())
-            .collect();
-        assert!(required.is_subset(&recommended));
-        let extra: std::collections::BTreeSet<&str> =
-            recommended.difference(&required).copied().collect();
-        assert_eq!(extra, std::collections::BTreeSet::from(["asr_stream"]));
-        assert_eq!(m.get("asr_stream").unwrap().delivery, Delivery::Optional);
 
         for entry in &m.models {
             let license = entry

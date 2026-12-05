@@ -1007,9 +1007,6 @@ export type DegradedInfo = {
 	reason: string,
 };
 
-/**  必需（首启自动备齐）还是可选（按需拉取），来自清单 `delivery`。 */
-export type DeliveryDto = "required" | "optional";
-
 export type Destination = {
 	backend: string,
 	kind: string,
@@ -1759,9 +1756,8 @@ export type ModelRowDto = {
 	role: ModelRoleDto,
 	/**  是否为旁听核心（vad/asr）。核心没有删除入口，后端也拒绝删除。 */
 	core: boolean,
-	/**  一句话：干什么用的、缺了影响什么（以“必需：/可选：”开头）。 */
+	/**  一句话：干什么用的、缺了影响什么。 */
 	note: string,
-	delivery: DeliveryDto,
 	source: ModelSourceDto,
 	/**  正在排队/复制/下载或最近一次失败；没有任务时为空。 */
 	job: ModelJobDto | null,

@@ -137,7 +137,7 @@ const ROW_STAGE: Record<CheckRowKey, string> = {
 export function modelsFocusTarget(models?: readonly ModelRowDto[] | null): string {
   const groups = new Set(
     (models ?? [])
-      .filter((r) => r.delivery !== 'optional' && (r.status === 'missing' || r.status === 'corrupt'))
+      .filter((r) => r.in_plan && (r.status === 'missing' || r.status === 'corrupt'))
       .map((r) => (r.role === 'tts' ? 'speak' : r.role === 'other' ? 'helper' : 'listen')),
   );
   if (groups.has('listen')) return 'models-listen';
@@ -300,11 +300,11 @@ const MODEL_COMPONENT: Record<ModelRowDto['role'], MessageKey | null> = {
 };
 const MODEL_COMPONENT_ORDER: readonly ModelRowDto['role'][] = ['asr', 'tts', 'punct', 'speaker'];
 
-/** 缺项的必需模型 → 组件名（固定顺序、去重）。没有可用归因时返回空，由调用方退回「识别」。 */
+/** 缺项的计划成员 → 组件名（固定顺序、去重）。没有可用归因时返回空，由调用方退回「识别」。 */
 function missingModelComponents(models: readonly ModelRowDto[] | null | undefined): string[] {
   const roles = new Set(
     (models ?? [])
-      .filter((m) => m.delivery === 'required' && m.status !== 'ready')
+      .filter((m) => m.in_plan && m.status !== 'ready')
       .map((m) => m.role),
   );
   return MODEL_COMPONENT_ORDER.filter((r) => roles.has(r))

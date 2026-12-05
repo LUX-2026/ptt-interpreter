@@ -38,7 +38,7 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 - 随包：两包都带 `assets/licenses/`（许可正文与生成的 `third-party-notices.html`）；推荐包另带 `profiles.recommended` 的模型（解压形态，见下节）。**不随包** BlackHole 官方 pkg（上游 All rights reserved，不得再分发；DMG 内不得出现 `BlackHole*.pkg`）。
 - `hdiutil create -volname 同传箱 -srcfolder dist/<pack>/stage -format UDZO dist/<pack>/TongChuanXiang-<ver>-<pack>-<arch>.dmg`；生成同名 `.sha256`。文件名与输出目录按包区分，见下节。
 
-## 模型清单契约 v2（过渡期）
+## 模型清单契约 v2
 
 `spec/models-manifest.json` 自 `schema_version: 2` 起启用 v2 结构。解析器同时接受 `schema_version: 1` 的旧清单（只保留原有的 id 重复检查，不跑 v2 校验），保证旧清单继续可读；未知版本一律拒绝。
 
@@ -51,7 +51,6 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 - **`models[].core`**：v2 显式登记；缺省按 `false`（旧 schema 1 清单可省略）。只有 `purpose=vad` / `purpose=asr` 可为 `true`，且这两类必须为 `true`；同一 `purpose` 的 core 最多一个。
 - **`models[].installed_bytes`**：可选，解包/落盘后的安装体积；缺省时计划按 `size_bytes` 计。只用于计划与展示的体积口径，不参与 sha256 校验。
 - **`models[].license`**：必填对象 `{id,name,url,copyright,notice}`；`id`、`notice` 缺任一即解析失败。`id` 必须是常用 SPDX 标识（白名单见 `crates/models/src/manifest.rs` 的 `SPDX_IDS`）或以 `LicenseRef-` 开头；`notice` 非空，且对**所有**模型生效（含不在任何计划内的 `driver` 与可下载候选）。`name`/`url`/`copyright` 由清单逐项填全供署名生成使用；当前校验只强制 `id` / `notice`。
-- **`delivery`**：本阶段保留，供尚未迁移的 Rust 读取；e2e 与打包脚本已只读 `profiles`。删除是后续单独的契约变更。
 
 ### 计划解析（`crates/models/src/plan.rs`）
 
@@ -67,17 +66,18 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 
 本阶段落地以下规则：版本（接受 1 与 2，拒绝其它）、两套计划、未知/重复槽与非字符串槽值、悬空 id、引用 `driver`、计划缺 `purpose=vad`/`asr` 的核心、core 归属、模型 id 重复或不符合 `^[a-z0-9_]+$`、槽家族不匹配、计划成员 `tiers`/`urls` 为空、结构化 `license` 与 `notice`。依赖 `artifact` 与构建期 notices 的规则（`artifact.name` 合法性、体积与安装体积校验、发布构建 sha256、署名清单覆盖、artifact 名唯一、marker 路径穿越）留给后续的打包与许可生成工作；`installed_bytes` 字段已加入并被计划解析消费（体积合计，缺省回落 `size_bytes`）。
 
-### 过渡期规则（删除 `delivery` 前）
+### 计划成员规则
 
-- `delivery=required` 的模型（`driver` 除外）必须**全部在** `recommended` 内；`recommended` 只允许额外列出 `purpose=asr_stream` 的成员。任一不满足即解析失败。这条只存在于过渡期，删除 `delivery` 时退役。
-- `recommended` 现为 7 槽：推荐包的 6 项（`vad`、`asr`、`punct`、`spk_embed`、`tts_melo`、`tts_vctk`）+ `asr_stream`；`asr_stream` 的 `delivery` 仍为 `optional`。`delivery` / `tiers` / `urls` 保留到删除 `delivery` 的契约变更；首启、状态与四个打包脚本已改为按 `profiles` 取成员：脚本只经 `scripts/lib/model-plan.sh` 字面量展开槽值（不做档位/架构/就绪判断），Rust 走 `plan.rs`。
+- `profiles` 是计划成员的唯一真源；清单不用其它字段表达成员分类，未知字段仍被忽略。
+- `recommended` 为 7 槽：`vad`、`asr`、`asr_stream`、`punct`、`spk_embed`、`tts_melo`、`tts_vctk`；`minimal` 为 4 槽：`vad`、`asr`、`punct`、`spk_embed`。
+- 首启、状态与四个打包脚本只按 `profiles` 取成员：脚本只经 `scripts/lib/model-plan.sh` 字面量展开槽值（不做档位/架构/就绪判断），Rust 走 `plan.rs`；脚本不得按 `core` / `purpose` / `tiers` 自行选成员。
 - 清单由 `include_str!` 内嵌进应用；v2 解析失败与改造前一样走 `Manifest::empty()` 降级并记错误日志，不新增用户可见入口。
 
 ## 两个包与构建（`build-dmg.sh --pack minimal|recommended|both`）
 
 - **选择器**：`--pack minimal|recommended|both`，默认 `both`（一次构建两包，先 minimal 后 recommended）；`--full` / `--lite` 只作兼容别名（= recommended / minimal），内部不保留第二套成员逻辑。其他脚本（`release.sh`、`packaging-readiness.sh`、workflow）一律使用 `--pack`。
 - **产物**：每包独立输出目录 `dist/<pack>/TongChuanXiang-<ver>-<pack>-<arch>.dmg` 与同名 `.sha256`；独立暂存根 `.cache/bundle-staging/<pack>/`。版本取 `PTT_RELEASE_VERSION`，否则 `apps/desktop/src-tauri/tauri.conf.json` 的 `version`。
-- **成员唯一真源**：`profiles.minimal` / `profiles.recommended`，脚本只经 `scripts/lib/model-plan.sh` 字面量展开；`build-dmg.sh`、`verify-models.sh`、`packaging-readiness.sh`、`fetch-models.sh` 不得按 `delivery` / `core` / `purpose` / `tiers` 自行选成员（`scripts/check-model-plan.sh` 静态守卫）。
+- **成员唯一真源**：`profiles.minimal` / `profiles.recommended`，脚本只经 `scripts/lib/model-plan.sh` 字面量展开；`build-dmg.sh`、`verify-models.sh`、`packaging-readiness.sh`、`fetch-models.sh` 不得按 `core` / `purpose` / `tiers` 自行选成员（`scripts/check-model-plan.sh` 静态守卫）。
 - **最小包**：不含 `Contents/Resources/models`、不含 `model-pack.json`、不含 `bundle-manifest.json`；只有许可与 notices。构建后断言这三者都不存在。
 - **推荐包**：构建前先跑 `scripts/verify-models.sh --profile recommended`（要求推荐计划全部成员通过，未通过即失败并提示 `fetch-models.sh`）；再按 `profiles.recommended`（7 项：vad/asr/asr_stream/punct/spk_embed/tts_melo/tts_vctk；不含 `driver`）暂存**解压后形态**到 `.cache/bundle-staging/recommended/models/`：目录已存在则复制，只有 `*.tar.bz2` 则用系统 `tar -xjf` 解压。排除压缩包本体、`sha256.txt`、清单外文件、BlackHole pkg。
 - **包标记**：推荐包在 `Contents/Resources/model-pack.json` 写 `{ "pack":"recommended", "schema_version":2 }`；无标记 = 最小包；有标记但 `Resources/models` 缺失/不可读 = `PackBroken`（运行期只给“重新安装应用”，不降级、不下载）。标记不含哈希；随包成员由已接入 `ModelRoots` 的读取路径从 `Resources/models` 就地读：`profiles.recommended` 的全部成员各自按 `<Resources>/models/<artifact.name>` 精确解析，TTS 走 `from_dir`；`tts_fixed`（Kokoro）不随包，仍读用户根。探测只做标记读取 + 每成员 `stat`/轻量内容校验（目录型按 `marker_files`），运行期不做逐文件哈希。
@@ -109,9 +109,9 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 
 ## TTS（按译文语言分槽）
 - **三个本地来源 + 系统兜底，无独立进程**：`melo`（中文槽默认）、`vctk`（英文槽默认）、`kokoro`（可选）、`system`（兜底）；均为进程内 `sherpa-onnx OfflineTts` 或平台系统朗读。不启动独立进程、不监听回环端口、不注册参考音频；`TtsProvider` 契约四个来源都按它注册。
-- **必需模型条目**：`tts_melo` = `vits-melo-tts-zh_en`（MIT，约 167MB，已 verified，随包）与 `tts_vctk` = `vits-vctk`（Apache-2.0 + VCTK CC BY 4.0，tar 151.8MB / 解包约 203MB，已 verified，随包；官方归档 `vits-vctk.tar.bz2`，sha256 `4f0a02db…2490`）。两者都在 `profiles.recommended` 内，走首启备齐。
-- **Kokoro 可选**：`tts_fixed` = `kokoro-int8-multi-lang-v1_1`（Apache-2.0，hexgrad/Kokoro-82M，103 音色；压缩包 147,052,523 B ≈147MB，解包 ≈210MB；sha256 `259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c`；marker_files 至少 `model.int8.onnx`、`voices.bin`、`tokens.txt`、`lexicon-us-en.txt`、`lexicon-zh.txt`）为 `delivery=optional`，不随推荐包、不参与首启必需备齐；由应用内声音列表按需下载。
-- **下载与校验**：必需模型随包（解包形态进 `<Resources>/models/`）或由 `models_download` 按 `download.mirror_order` 拉取，支持断点续传；可选 Kokoro 走同一套下载/校验。无论随包复制还是下载，**落盘后必须按清单 `size_bytes` 与 `sha256` 校验**（`scripts/verify-models.sh`；运行期 `ModelCatalog::verify`）；`status` 非 `verified` 时 `build-dmg.sh` 拒绝打包。校验失败按损坏处理，重新备齐（`models_repair`）。
+- **推荐包内模型条目**：`tts_melo` = `vits-melo-tts-zh_en`（MIT，约 167MB，已 verified，随包）与 `tts_vctk` = `vits-vctk`（Apache-2.0 + VCTK CC BY 4.0，tar 151.8MB / 解包约 203MB，已 verified，随包；官方归档 `vits-vctk.tar.bz2`，sha256 `4f0a02db…2490`）。两者都在 `profiles.recommended` 内，走首启备齐。
+- **Kokoro 按需下载**：`tts_fixed` = `kokoro-int8-multi-lang-v1_1`（Apache-2.0，hexgrad/Kokoro-82M，103 音色；压缩包 147,052,523 B ≈147MB，解包 ≈210MB；sha256 `259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c`；marker_files 至少 `model.int8.onnx`、`voices.bin`、`tokens.txt`、`lexicon-us-en.txt`、`lexicon-zh.txt`）不在 `profiles` 内，不随推荐包、不参与首启备齐；由应用内声音列表按需下载。
+- **下载与校验**：推荐包内模型随包（解包形态进 `<Resources>/models/`）或由 `models_download` 按 `download.mirror_order` 拉取，支持断点续传；按需下载的 Kokoro 走同一套下载/校验。无论随包复制还是下载，**落盘后必须按清单 `size_bytes` 与 `sha256` 校验**（`scripts/verify-models.sh`；运行期 `ModelCatalog::verify`）；`status` 非 `verified` 时 `build-dmg.sh` 拒绝打包。校验失败按损坏处理，重新备齐（`models_repair`）。
 - **下载期间不阻塞首用**：缺 Kokoro 时该语言槽用系统声音兜底，后台下载；完成后行尾轻提示「新声音已就绪」，声音列表显示进度/失败状态。下载/校验失败不影响字幕、翻译与旁听。
 - **打包体积**：推荐包需计入 tts_melo ≈167MB（tar）与 tts_vctk ≈152MB（tar；解包 203MB）；Kokoro 的可选下载包不计入推荐包，但发布端仍需保留其 URL/sha256 供应用内下载。压缩包本体不随包（排除规则同其他模型）。
 

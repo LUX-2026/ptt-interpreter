@@ -13,8 +13,8 @@ const wire = (id: string, over: Partial<ModelRowWire> = {}): ModelRowWire => ({
   name: `模型${id}`,
   size_bytes: 100 * MB,
   status: 'missing',
-  note: '必需：x',
-  delivery: 'required',
+  note: 'x',
+  in_plan: true,
   source: 'download',
   job: null,
   ...over,
@@ -49,7 +49,7 @@ function services(rows: ModelRowWire[]) {
 
 describe('ModelsPanel（语音模型页接线）', () => {
   it('读清单按组显示；[下载] → download([该 id])；进度事件让行显示进度条', async () => {
-    const s = services([wire('a'), wire('o', { delivery: 'optional', note: '可选：y' })]);
+    const s = services([wire('a'), wire('o', { in_plan: false, note: 'y' })]);
     render(ModelsPanel, { services: s });
     expect(await screen.findByTestId('md-row-a')).toBeInTheDocument();
     expect(screen.getByTestId('md-download-o')).toBeInTheDocument();
@@ -60,8 +60,8 @@ describe('ModelsPanel（语音模型页接线）', () => {
     expect(screen.getByTestId('md-progress-a')).toHaveTextContent('GitHub');
   });
 
-  it('可选模型 [下载] → download([该 id])；动作被拒（磁盘不够）显示后端白话', async () => {
-    const s = services([wire('o', { delivery: 'optional', note: '可选：y' })]);
+  it('组合外模型 [下载] → download([该 id])；动作被拒（磁盘不够）显示后端白话', async () => {
+    const s = services([wire('o', { in_plan: false, note: 'y' })]);
     s.download = vi.fn(async () => {
       throw { code: 'E_INTERNAL', user_message: '磁盘空间不够：还差约 300 MB。', buttons: [], retryable: false, detail: 'rejected:disk_insufficient' };
     });

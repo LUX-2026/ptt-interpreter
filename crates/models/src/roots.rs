@@ -242,8 +242,8 @@ mod tests {
                 "schema_version": 2,
                 "install_dir": "models",
                 "models": [
-                    {{ "id": "vad", "name": "vad.onnx", "delivery": "required", "purpose": "vad", "core": true, "license": {{ "id": "MIT", "notice": "vad" }}, "tiers": ["A", "B", "C"], "urls": {{ "github": "http://127.0.0.1:1/vad.onnx" }} }},
-                    {{ "id": "asr", "name": "asr.onnx", "delivery": "required", "purpose": "asr", "core": true, "license": {{ "id": "MIT", "notice": "asr" }}, "tiers": ["A", "B", "C"], "urls": {{ "github": "http://127.0.0.1:1/asr.onnx" }} }},
+                    {{ "id": "vad", "name": "vad.onnx", "purpose": "vad", "core": true, "license": {{ "id": "MIT", "notice": "vad" }}, "tiers": ["A", "B", "C"], "urls": {{ "github": "http://127.0.0.1:1/vad.onnx" }} }},
+                    {{ "id": "asr", "name": "asr.onnx", "purpose": "asr", "core": true, "license": {{ "id": "MIT", "notice": "asr" }}, "tiers": ["A", "B", "C"], "urls": {{ "github": "http://127.0.0.1:1/asr.onnx" }} }},
                     {{ "id": "asr_stream", "name": "asr_stream.onnx", "purpose": "asr_stream", "license": {{ "id": "MIT", "notice": "stream" }}, "tiers": ["A", "B"], "urls": {{ "github": "http://127.0.0.1:1/asr_stream.onnx" }} }},
                     {{ "id": "extra", "name": "extra.onnx", "purpose": "punct", "license": {{ "id": "MIT", "notice": "extra" }}, "tiers": ["A"], "urls": {{ "github": "http://127.0.0.1:1/extra.onnx" }} }}
                 ],

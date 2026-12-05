@@ -9,7 +9,7 @@ const m = (
   id: string,
   role: ModelRowDto['role'],
   status: ModelRowDto['status'] = 'ready',
-  delivery: ModelRowDto['delivery'] = 'required',
+  inPlan = true,
 ): ModelRowDto => ({
   id,
   name: id,
@@ -17,8 +17,8 @@ const m = (
   status,
   role,
   core: false,
-  note: delivery === 'required' ? '必需：测试' : '可选：测试',
-  delivery,
+  note: '测试',
+  in_plan: inPlan,
   source: 'installed',
   job: null,
 });
@@ -80,25 +80,25 @@ describe('模型行缺项按 models_status.role 归因（V4 / U-20）', () => {
     expect(r.components).toEqual(['识别']);
   });
 
-  it('models_status 未加载或没有必需缺项时退回原口径「识别」', () => {
+  it('models_status 未加载或没有计划内缺项时退回原口径「识别」', () => {
     expect(modelsRow([]).components).toEqual(['识别']);
     expect(modelsRow([m('vad', 'asr'), m('asr', 'asr')]).components).toEqual(['识别']);
   });
 
-  it('只有可选模型缺失时不参与必需组件归因', () => {
+  it('只有组合外模型缺失时不参与计划内组件归因', () => {
     const r = modelsRow([
       m('vad', 'asr'),
       m('asr', 'asr'),
-      m('tts_fixed', 'tts', 'missing', 'optional'),
+      m('tts_fixed', 'tts', 'missing', false),
     ]);
     expect(r.components).toEqual(['识别']);
   });
 
-  it('「查看模型」深链按必需缺项落到说话/听懂/辅助组', () => {
+  it('「查看模型」深链按计划内缺项落到说话/听懂/辅助组', () => {
     expect(modelsFocusTarget([m('vad', 'asr'), m('tts_melo', 'tts', 'missing')])).toBe('models-speak');
     expect(modelsFocusTarget([m('vad', 'asr', 'missing'), m('tts_melo', 'tts', 'missing')])).toBe('models-listen');
     expect(modelsFocusTarget([m('driver', 'other', 'missing')])).toBe('models-helper');
-    expect(modelsFocusTarget([m('vad', 'asr'), m('tts_fixed', 'tts', 'missing', 'optional')])).toBe('models-listen');
+    expect(modelsFocusTarget([m('vad', 'asr'), m('tts_fixed', 'tts', 'missing', false)])).toBe('models-listen');
     expect(modelsFocusTarget(null)).toBe('models-listen');
   });
 });

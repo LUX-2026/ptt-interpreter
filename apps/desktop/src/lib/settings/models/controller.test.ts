@@ -1,4 +1,4 @@
-// 模型供给的界面状态：控制器（订阅进度、读清单、动作）、必需模型备齐进度、失败提取、清单行归一化。
+// 模型供给的界面状态：控制器（订阅进度、读清单、动作）、计划成员备齐进度、失败提取、清单行归一化。
 import { describe, expect, it, vi } from 'vitest';
 import { ModelsController } from './controller.svelte';
 import { failuresOf, requiredStatus } from './logic';
@@ -12,8 +12,8 @@ const wire = (id: string, over: Partial<ModelRowWire> = {}): ModelRowWire => ({
   name: `模型${id}`,
   size_bytes: 100 * MB,
   status: 'missing',
-  note: '必需：x',
-  delivery: 'required',
+  note: 'x',
+  in_plan: true,
   source: 'download',
   job: null,
   ...over,
@@ -90,22 +90,22 @@ describe('normRow：任务状态决定界面状态', () => {
   });
 });
 
-describe('必需模型备齐进度', () => {
+describe('计划成员备齐进度', () => {
   const rows = (...r: ModelRowWire[]) => r.map(normRow);
 
-  it('没有必需模型 → none；全部就绪 → ready；缺着没开始 → idle', () => {
+  it('没有计划成员 → none；全部就绪 → ready；缺着没开始 → idle', () => {
     expect(requiredStatus([]).kind).toBe('none');
-    expect(requiredStatus(rows(wire('o', { delivery: 'optional' }))).kind).toBe('none');
+    expect(requiredStatus(rows(wire('o', { in_plan: false }))).kind).toBe('none');
     expect(requiredStatus(rows(wire('a', { status: 'ready' }), wire('b', { status: 'ready' }))).kind).toBe('ready');
     const idle = requiredStatus(rows(wire('a', { status: 'ready' }), wire('b')));
     expect(idle).toMatchObject({ kind: 'idle', total: 2, ready: 1, percent: 50 });
   });
 
-  it('进行中：按大小加权，取最近一次进度事件；可选模型不计入', () => {
+  it('进行中：按大小加权，取最近一次进度事件；组合外模型不计入', () => {
     const r = rows(
       wire('a', { status: 'ready' }),
       wire('b', { job: { state: 'running', done_bytes: 0, total_bytes: 100 * MB, mirror: null, failure: null } }),
-      wire('o', { delivery: 'optional' }),
+      wire('o', { in_plan: false }),
     );
     expect(requiredStatus(r, { b: ev('b', 'running', 50 * MB) })).toMatchObject({ kind: 'working', total: 2, ready: 1, percent: 75 });
     expect(requiredStatus(r).percent).toBe(50);
@@ -206,12 +206,12 @@ describe('ModelsController', () => {
   });
 
   it('取消后重读清单；删除/修复/检查用返回的清单更新界面', async () => {
-    const f = fake([wire('a', { delivery: 'optional', status: 'ready' })]);
+    const f = fake([wire('a', { in_plan: false, status: 'ready' })]);
     const c = new ModelsController(f);
     await c.start();
     await c.cancel();
     expect(f.cancel).toHaveBeenCalledTimes(1);
-    f.remove = vi.fn(async () => [wire('a', { delivery: 'optional' })].map(normRow));
+    f.remove = vi.fn(async () => [wire('a', { in_plan: false })].map(normRow));
     await c.remove('a');
     expect(c.rows[0]?.status).toBe('missing');
     await c.check('a');

@@ -539,7 +539,7 @@ describe('引导第 3 步云端同传（票 03）', () => {
 describe('权限步（票 36）', () => {
   type ModelRows = Awaited<ReturnType<ModelsServices['status']>>;
   const modelRow = (status: ModelRows[number]['status']): ModelRows[number] =>
-    ({ id: 'm1', name: '语音模型', size_bytes: 1, status, note: '必需', delivery: 'required', source: 'download', job: null }) as ModelRows[number];
+    ({ id: 'm1', name: '语音模型', size_bytes: 1, status, note: '语音模型', in_plan: true, source: 'download', job: null }) as ModelRows[number];
   const modelsSupplyOf = (status: () => Promise<ModelRows>, download: Mock = vi.fn(async () => [])): ModelsServices =>
     ({
       status,
@@ -759,8 +759,8 @@ describe('权限步（票 36）', () => {
       name: '语音模型',
       size_bytes: 1,
       status: 'missing',
-      note: '必需',
-      delivery: 'required',
+      note: '语音模型',
+      in_plan: true,
       source: 'download',
       job: { state: 'failed', done_bytes: 0, total_bytes: 1, mirror: null, failure: { kind: 'download', short_bytes: null, message: '下载失败' } },
     } as ModelRows[number];
@@ -845,7 +845,7 @@ describe('翻译服务步（Key 三阶段）', () => {
 describe('完成页四分支与关窗轻提示（票 37）', () => {
   type ModelRows = Awaited<ReturnType<ModelsServices['status']>>;
   const modelRow = (status: ModelRows[number]['status']): ModelRows[number] =>
-    ({ id: 'm1', name: '语音模型', size_bytes: 1, status, note: '必需', delivery: 'required', source: 'download', job: null }) as ModelRows[number];
+    ({ id: 'm1', name: '语音模型', size_bytes: 1, status, note: '语音模型', in_plan: true, source: 'download', job: null }) as ModelRows[number];
   const modelsSupplyOf = (status: () => Promise<ModelRows>, download: Mock = vi.fn(async () => [])): ModelsServices =>
     ({
       status,

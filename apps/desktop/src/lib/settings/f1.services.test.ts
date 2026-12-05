@@ -11,13 +11,13 @@ afterEach(cleanup);
 
 describe('normRow', () => {
   it('后端行 → 界面行；未知状态按缺失处理', () => {
-    const base = { delivery: 'required', source: 'installed', job: null } as const;
-    expect(normRow({ id: 'x', name: 'n', size_bytes: null, status: 'ready', note: '必需：a', ...base })).toEqual({
+    const base = { source: 'installed', job: null } as const;
+    expect(normRow({ id: 'x', name: 'n', size_bytes: null, status: 'ready', note: 'a', ...base })).toEqual({
       id: 'x',
       name: 'n',
       size_bytes: null,
       status: 'ready',
-      note: '必需：a',
+      note: 'a',
       core: false,
       reason: null,
       in_plan: false,

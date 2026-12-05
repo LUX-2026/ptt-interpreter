@@ -42,7 +42,7 @@ SENTENCES = EXPECTED[:6]
 STUB = {
     "zh_0_A.wav": "Please send me the report before the meeting starts tomorrow.",
     "zh_1_B.wav": "We need to increase the budget by ten percent.",
-    "zh_2_C.wav": "The main risk of this plan is the delivery time.",
+    "zh_2_C.wav": "The main risk of this plan is the deadline.",
     "zh_3_A.wav": "We should confirm the progress again next Wednesday afternoon.",
     "zh_4_B.wav": "The customer hopes to see the demo version next month.",
     "zh_5_C.wav": "The technical team has finished the interface integration.",

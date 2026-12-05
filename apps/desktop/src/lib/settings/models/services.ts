@@ -23,7 +23,6 @@ export interface ModelRowWire {
   note: string;
   /** 是否为旁听核心（vad/asr）；旧后端没有。 */
   core?: boolean;
-  delivery: 'required' | 'optional';
   source: 'installed' | 'bundled' | 'download';
   job: {
     state: string;
@@ -83,7 +82,6 @@ export function normRow(r: ModelRowWire): ModelRow {
     status,
     note: r.note,
     core: r.core ?? false,
-    delivery: r.delivery,
     source: r.source,
     job,
     reason: r.reason ?? null,

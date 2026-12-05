@@ -364,12 +364,8 @@ def test_install_name_prefers_artifact_name():
     assert models.install_path(m, Path("/models")).name == "artifact-name"
 
 
-def test_model_classification_ignores_the_delivery_field():
-    """e2e 的计划分类不得依赖过渡字段 `delivery`：翻转或删除它都不改变分类。
-
-    这里直接把清单里的值翻反、再整体删除，两次解析结果都必须与原始清单一致——
-    证明分类只来自 `profiles`。
-    """
+def test_model_classification_ignores_unknown_model_fields():
+    """e2e 的计划分类只来自 `profiles`：模型条目上的未知字段不影响分类。"""
     from ptt_e2e import models
 
     raw = _manifest_raw()
@@ -377,36 +373,12 @@ def test_model_classification_ignores_the_delivery_field():
     expected_minimal = _ids(baseline.minimal_models())
     expected_recommended = _ids(baseline.recommended_models())
 
-    flipped = _manifest_raw()
-    for m in flipped["models"]:
-        m["delivery"] = {"required": "optional", "optional": "required"}.get(m.get("delivery"), "bogus")
-    after_flip = models.parse_manifest(flipped)
-    assert _ids(after_flip.minimal_models()) == expected_minimal
-    assert _ids(after_flip.recommended_models()) == expected_recommended
-
-    removed = _manifest_raw()
-    for m in removed["models"]:
-        m.pop("delivery", None)
-    after_remove = models.parse_manifest(removed)
-    assert _ids(after_remove.minimal_models()) == expected_minimal
-    assert _ids(after_remove.recommended_models()) == expected_recommended
-
-
-def test_e2e_python_does_not_read_the_delivery_field():
-    """e2e 的 Python 模块里不得出现 `"delivery"` 字面量（计划分类只用 `profiles`）。"""
-    import ast
-
-    from ptt_e2e import paths
-
-    self_path = Path(__file__).resolve()
-    offenders = []
-    for p in sorted(paths.E2E_DIR.rglob("*.py")):
-        if p.resolve() == self_path:  # 本测试故意构造/翻转该字段
-            continue
-        tree = ast.parse(p.read_text(encoding="utf-8"))
-        if any(isinstance(n, ast.Constant) and n.value == "delivery" for n in ast.walk(tree)):
-            offenders.append(str(p.relative_to(paths.E2E_DIR)))
-    assert not offenders, f"e2e 仍在读取已弃用的清单字段 delivery：{offenders}"
+    with_unknown = _manifest_raw()
+    for m in with_unknown["models"]:
+        m["future_field"] = {"anything": True}
+    after = models.parse_manifest(with_unknown)
+    assert _ids(after.minimal_models()) == expected_minimal
+    assert _ids(after.recommended_models()) == expected_recommended
 
 
 def test_minimal_and_recommended_packs_locate_every_slot(tmp_path: Path, monkeypatch):

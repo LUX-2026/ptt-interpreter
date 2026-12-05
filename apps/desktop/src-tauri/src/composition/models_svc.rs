@@ -1180,7 +1180,7 @@ mod tests {
     /// 一个单文件模型，下载地址指向不可连接的端口：任何联网都会失败。
     fn file_entry(data: &[u8]) -> String {
         format!(
-            r#"{{"id":"v","name":"v.onnx","delivery":"required","tiers":["A"],"size_bytes":{},"sha256":"{}","urls":{{"github":"http://127.0.0.1:1/v.onnx"}}}}"#,
+            r#"{{"id":"v","name":"v.onnx","tiers":["A"],"size_bytes":{},"sha256":"{}","urls":{{"github":"http://127.0.0.1:1/v.onnx"}}}}"#,
             data.len(),
             sha(data)
         )
@@ -1249,7 +1249,7 @@ mod tests {
         let data = vec![5u8; 20_000];
         let url = serve_once(data.clone());
         let entry = format!(
-            r#"{{"id":"v","name":"v.onnx","delivery":"required","tiers":["A"],"size_bytes":{},"sha256":"{}","urls":{{"modelscope":"{url}"}}}}"#,
+            r#"{{"id":"v","name":"v.onnx","tiers":["A"],"size_bytes":{},"sha256":"{}","urls":{{"modelscope":"{url}"}}}}"#,
             data.len(),
             sha(&data)
         );
@@ -1547,8 +1547,8 @@ mod tests {
                 "schema_version": 2,
                 "install_dir": "models",
                 "models": [
-                    { "id": "vad", "name": "vad.onnx", "delivery": "required", "purpose": "vad", "core": true, "license": { "id": "MIT", "notice": "vad" }, "size_bytes": 64, "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "tiers": ["A", "B", "C"], "urls": { "github": "http://127.0.0.1:1/vad.onnx" } },
-                    { "id": "asr", "name": "asr.onnx", "delivery": "required", "purpose": "asr", "core": true, "license": { "id": "MIT", "notice": "asr" }, "size_bytes": 64, "tiers": ["A", "B", "C"], "urls": { "github": "http://127.0.0.1:1/asr.onnx" } },
+                    { "id": "vad", "name": "vad.onnx", "purpose": "vad", "core": true, "license": { "id": "MIT", "notice": "vad" }, "size_bytes": 64, "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "tiers": ["A", "B", "C"], "urls": { "github": "http://127.0.0.1:1/vad.onnx" } },
+                    { "id": "asr", "name": "asr.onnx", "purpose": "asr", "core": true, "license": { "id": "MIT", "notice": "asr" }, "size_bytes": 64, "tiers": ["A", "B", "C"], "urls": { "github": "http://127.0.0.1:1/asr.onnx" } },
                     { "id": "asr_stream", "name": "asr_stream.onnx", "purpose": "asr_stream", "license": { "id": "MIT", "notice": "stream" }, "size_bytes": 64, "tiers": ["A", "B"], "urls": { "github": "http://127.0.0.1:1/asr_stream.onnx" } },
                     { "id": "extra", "name": "extra.onnx", "purpose": "punct", "license": { "id": "MIT", "notice": "extra" }, "size_bytes": 64, "tiers": ["A"], "urls": { "github": "http://127.0.0.1:1/extra.onnx" } }
                 ],
