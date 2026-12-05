@@ -19,6 +19,9 @@
 | 创建本地签名证书 | `bash scripts/make-signing-cert.sh`（先预览，再 `--apply`） |
 | 本机环境自检 | `bash scripts/doctor.sh` |
 | 跑端到端测试（可选） | `bash scripts/e2e-setup.sh` → `e2e-doctor.sh` → `e2e.sh` |
+| 新 worktree 准备 | `bash scripts/setup-worktree.sh` |
+| 在指定目录跑长命令（限时 / 落日志） | `bash scripts/wt-run.sh --timeout 280 --log /tmp/x.log <绝对目录> <命令>` |
+| 压缩 cargo 输出 | `cargo nextest run 2>&1 \| bash scripts/filter-cargo-output.sh` |
 
 ## 报告问题与功能建议
 
@@ -117,6 +120,19 @@ bash scripts/check-contract-drift.sh   # 契约与代码双向漂移
 ```
 
 `scripts/check.sh` 会并行执行：Rust 格式、clippy、IPC 绑定漂移、许可检查，以及平台隔离、配置真值、丢弃结果、shell 变量编码、设计令牌、前端 check/test/build。首次没有前端依赖时可加 `--require-frontend` 让缺失直接失败。
+
+### 多 worktree（并行开发）
+
+每个 worktree 都是干净检出，`.cache`、`apps/desktop/node_modules` 与合成音频不在其中。新 worktree 建好后先跑：
+
+```bash
+bash scripts/setup-worktree.sh          # 从主检出软链上述资源；--dry-run 预览，--unlink 解链
+```
+
+- 软链是本地资源，收尾用 `--unlink` 清掉，不要提交。
+- 不要在 worktree 里重跑 `pnpm install`（会替换 node_modules 软链）；直接用其中的工具。
+- 每个 worktree 用自己的 `target/`；共享编译缓存用 sccache，不要共享 `CARGO_TARGET_DIR`（会等锁）。
+- 长命令用 `scripts/wt-run.sh` 限时并落日志；输出太大时接 `scripts/filter-cargo-output.sh`。
 
 可选安装 git 钩子（只警告，不拦提交）：
 
