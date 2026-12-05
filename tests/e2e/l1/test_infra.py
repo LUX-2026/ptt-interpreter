@@ -58,8 +58,8 @@ def test_thresholds_pending_entry_stays_recorded_after_deadline():
 def test_m4b_char_error_threshold_is_enforced_and_rejects_unrelated_text():
     """E-04 门禁自测：M4-b 的 CER 项已转强制（无 `pending`），判据仍可证伪。
 
-    好样本（20 轮基线的最大值 0.433962）必绿、坏样本（完全无关的文本）必红——只改配置把 `pending`/标定期
-    加回去，或把阈值放宽到 1.0，这两条断言都会红。
+    好样本（2026-12-06 asr_stream 实测最大值 6/53=0.1132）必绿、坏样本（完全无关的文本）必红——只改配置把
+    `pending`/标定期加回去，或把阈值放宽到 1.0，这两条断言都会红。
     """
     import tomllib
 
@@ -67,37 +67,36 @@ def test_m4b_char_error_threshold_is_enforced_and_rejects_unrelated_text():
     from ptt_e2e.paths import THRESHOLDS
 
     cfg = tomllib.loads(THRESHOLDS.read_text())["m4b"]["recorded_char_error"]
-    assert not str(cfg.get("pending", "")).strip(), "M4-b CER 已按 20 轮基线定阈值，不得再标 pending"
+    assert not str(cfg.get("pending", "")).strip(), "M4-b CER 已按 asr_stream 实测基线定阈值，不得再标 pending"
     t = Thresholds.load()
     ref = "We should confirm the progress again next Wednesday afternoon"
-    assert t.judge("m4b.recorded_char_error", 0.433962, record_only=False).status == PASS
+    assert t.judge("m4b.recorded_char_error", 6 / 53, record_only=False).status == PASS
     assert t.judge("m4b.recorded_char_error", metrics.cer(ref, "Thank you. The meeting will start soon."),
                    record_only=False).status == FAIL
 
 
 def test_m4b_char_error_threshold_sits_on_a_discrete_point_with_real_margin():
-    """R-01：CER 分母固定 53 字符，取值是离散的 23/53=0.43396、24/53=0.45283…
+    """R-01：CER 分母固定 53 字符，取值是离散的 11/53=0.2075、12/53=0.2264、13/53=0.2453…
 
-    旧阈值 0.45 只比 23/53 高 0.016，再多 1 个字符错误（24/53）就红——20 轮基线的编辑距离分布
-    `[9,9,15,15,15,17,17,17,18,18,18,18,23×8]` 里有 8 轮正好落在 23/53，等于余量被离散点吃光。
-    新阈值 0.50 让 26/53=0.49057 通过、27/53=0.50943 才红（比基线最大值多容忍 3 个字符错误）。
-    这里直接构造这两个离散点验证判据（不依赖 ASR，也不依赖某一次录回）。
+    2026-12-06 按 asr_stream 实测重标定为 0.23：12/53=0.2264 通过、13/53=0.2453 才红，比重标定
+    样本的最大值 6/53 多容忍 6 个字符错误。这里直接构造这两个离散点验证判据（不依赖 ASR，也不依赖
+    某一次录回）；同时固定旧阈值 0.50 的边界，证明阈值确实被收紧而不是名存实亡。
     """
     import tomllib
 
     from ptt_e2e.paths import THRESHOLDS
 
     t = Thresholds.load()
-    assert t.judge("m4b.recorded_char_error", 26 / 53, record_only=False).status == PASS, \
-        "26/53=0.49057 必须通过：阈值要有真实余量，不能卡在 0.45 的离散边界"
-    assert t.judge("m4b.recorded_char_error", 27 / 53, record_only=False).status == FAIL, \
-        "27/53=0.50943 必须红：放宽是有限的，不能一路放到测不出问题"
-    # 对照旧阈值 0.45 的“无余量”：23/53 擦边通过，再多 1 个字符错误（24/53）立即失败。
+    assert t.judge("m4b.recorded_char_error", 12 / 53, record_only=False).status == PASS, \
+        "12/53=0.2264 必须通过：阈值要有真实余量，不能卡在实测最大值 6/53 的离散边界"
+    assert t.judge("m4b.recorded_char_error", 13 / 53, record_only=False).status == FAIL, \
+        "13/53=0.2453 必须红：余量是有限的，不能一路放到测不出问题"
+    # 对照上一版阈值 0.50：26/53 擦边通过，27/53 才红（本次重标定把它收紧了）。
     data = tomllib.loads(THRESHOLDS.read_text())
-    data["m4b"]["recorded_char_error"]["value"] = 0.45
+    data["m4b"]["recorded_char_error"]["value"] = 0.50
     old = Thresholds(data)
-    assert old.judge("m4b.recorded_char_error", 23 / 53, record_only=False).status == PASS
-    assert old.judge("m4b.recorded_char_error", 24 / 53, record_only=False).status == FAIL
+    assert old.judge("m4b.recorded_char_error", 26 / 53, record_only=False).status == PASS
+    assert old.judge("m4b.recorded_char_error", 27 / 53, record_only=False).status == FAIL
 
 
 def test_m4b_silence_ratio_threshold_is_mandatory_and_matches_shared_constant():
