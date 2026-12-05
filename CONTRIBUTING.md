@@ -277,10 +277,10 @@ bash scripts/allow-codesign.sh
 ### 5. 完整发布流程（可选）
 
 ```bash
-bash scripts/release.sh --pack minimal      # 或 --pack recommended / --arch aarch64 / --arch x86_64
+bash scripts/release.sh --pack both       # 或 --pack minimal / recommended / --arch aarch64 / --arch x86_64
 ```
 
-`release.sh` 会先跑打包就绪检查与同提交的 e2e L1/L2 报告门禁，再调用 `build-dmg.sh`，最后校验 DMG、生成 `dist/release-manifest.json` 与 SBOM。没有 e2e 报告时发布会失败；只做本地安装包请直接用 `build-dmg.sh`。`--dry-run` 可预览门禁与构建计划。
+`release.sh --pack both` 一次门禁后串行构建两包，并对每个 DMG 跑 `scripts/verify-dmg.sh` 挂载探针；`release-manifest.json` 的 `model_packs[]` 记录两包的 pack/文件名/字节/sha256。`release.sh` 会先跑打包就绪检查与同提交的 e2e L1/L2 报告门禁，再调用 `build-dmg.sh`，最后校验 DMG、生成 `dist/release-manifest.json` 与 SBOM。没有 e2e 报告时发布会失败；只做本地安装包请直接用 `build-dmg.sh`。`--dry-run` 可预览门禁与构建计划。
 
 ### 6. 发布流程演练（dry run）
 

@@ -89,18 +89,20 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 - **推荐包成员边界**：只随 `profiles.recommended` 的 7 个成员；不在推荐计划内的 `tts_fixed`（Kokoro）不随包，由应用内「中文声音 / 英文声音」列表按需下载。非成员不在暂存集合内，`verify-models --profile recommended` 与状态门禁都不覆盖它们；其缺失/未校验不阻断推荐包（已存在但损坏仍由运行期 `models_status` 体现）。当前 7 项均 `verified`，门禁通过。
 - **`--allow-needs-review`**（仅推荐包，个人自用不分发构建）：放行 `needs_review` 条目；缺省仍拒绝。**只放行 needs_review**，`needs_fetch` 等其它非 verified 仍拒绝。放行时输出醒目警告并列出条目，注明“仅限个人自用，不得对外分发”。
 - **打包就绪总检** `scripts/packaging-readiness.sh [--json] [--arch …] [--adhoc] [--no-fix]`：逐项列出推荐包所需资源并给 绿/黄/红 与“谁来做”——清单全部模型（本地复算 size/sha256、是否解压、是否随包；不信 status 字）、sherpa 静态库（arm64+x64）、tauri-nspanel（黄：需联网）、签名证书（黄：需用户）。默认会补可补的（下载公开资源并校验哈希、生成音色）；`--no-fix` 只检查。**不在 `profiles.recommended` 内的模型（如 Kokoro/tts_fixed、driver）缺失/未校验记黄 `optional_download`，但不算红、不阻断出包**；只有红项改变“可以打包”的结论。退出码 0 全绿或仅可选模型未装 / 1 有红 / 3 有需处理的黄。`build-dmg.sh --pack recommended` 开头以 `--json --no-fix` 调用它（`--stage-only` 除外）：红一律拒绝；黄须放行——`needs_review` 用 `--allow-needs-review`，其余用 `--allow-yellow`（`--adhoc` 自动放行 `adhoc_signing`；`optional_download` 默认放行）。
-- **未验证**：真实 universal 签名构建、签名后的 DR、两包 DMG 的挂载内容与运行期随包模型可读性（挂载探测与发布会话编排属 #23）。
+- **未验证**：真实 universal 签名构建与签名后的 DR（本机无固定证书、缺 x86_64 sherpa 静态库）；安装后运行期读取随包模型的冒烟需在真机执行。挂载内容由 `scripts/verify-dmg.sh` 校验。
 
 ## 发布编排（`scripts/release.sh`）
-- 一条命令「门禁 → 构建 → 产物校验 → 元数据」，只编排、不重写 `build-dmg.sh`：`bash scripts/release.sh [--pack minimal|recommended] [--arch universal|aarch64|x86_64] [--dry-run]`。默认 `minimal`；`--full` / `--lite` 是兼容别名（= recommended / minimal）。一次运行构建一个包；`--pack both`（一条命令两包）与两包的发布会话编排由 #23 接线。
-- 门禁（必须全过）：`packaging-readiness.sh --no-fix` 退出码 0；同提交 L1+L2 报告存在且无 FAIL/ERROR（`python3 -m ptt_e2e.gate --l12-only`，与 `build-dmg.sh` 使用同一份 `tests/e2e/ptt_e2e/gate.py` 判据）。注意：`--pack recommended` 下 `build-dmg.sh` 自己还会再跑一次完整 e2e 门禁（含 L3 与引导期规则）。
-- 构建后校验：DMG 存在、`hdiutil attach -nobrowse -readonly` 可挂载、卷内一个 `.app`、`Contents/Resources/licenses/` 下 `assets/licenses/` 每份许可文本与 `third-party-notices.html` 非空、卷内不得出现 `BlackHole*.pkg` 或其它第三方安装包、`Info.plist` 的 `CFBundleShortVersionString` 与发布版本一致；不过即退出非 0。
+- 一条命令「门禁 → 构建 → 产物校验 → 元数据」，只编排、不重写 `build-dmg.sh`：`bash scripts/release.sh [--pack minimal|recommended|both] [--arch universal|aarch64|x86_64] [--dry-run]`（例：`bash scripts/release.sh --pack both`）。默认 `minimal`；`--full` / `--lite` 是兼容别名（= recommended / minimal）。`--pack both` 一次门禁后交给 `build-dmg.sh --pack both` 串行构建两包，再逐包挂载校验；成员选择仍只在 `build-dmg.sh`/`scripts/lib/model-plan.sh`，release 不读槽位、不复制选择逻辑。
+- 门禁（必须全过）：`packaging-readiness.sh --no-fix` 退出码 0；同提交 L1+L2 报告存在且无 FAIL/ERROR（`python3 -m ptt_e2e.gate --l12-only`，与 `build-dmg.sh` 使用同一份 `tests/e2e/ptt_e2e/gate.py` 判据）。注意：`--pack recommended` 下 `build-dmg.sh` 自己还会再跑一次完整 e2e 门禁（含 L3 与引导期规则）。`--pack both` 的门禁只跑一次。
+- 构建后校验（每包独立）：DMG 存在、`hdiutil attach -nobrowse -readonly` 可挂载、卷内一个 `.app`、`Contents/Resources/licenses/` 下 `assets/licenses/` 每份许可文本与 `third-party-notices.html` 非空、卷内不得出现 `BlackHole*.pkg` 或其它第三方安装包、`Info.plist` 的 `CFBundleShortVersionString` 与发布版本一致；推荐包另验收据见下条。不过即退出非 0。
+- **独立挂载探针** `scripts/verify-dmg.sh`：只读 DMG 挂载卷（`--dmg`）或已挂载/夹具目录（`--dir`），不依赖构建过程内存状态，release 与 CI 调用同一份。按包内 `bundle-manifest.json` 逐文件校验相对路径、字节、sha256，并与实际载荷（`model-pack.json` + `models/**`）双向一致；推荐包校验 `model-pack.json` 为 `{pack:"recommended",schema_version:2}` 且每个成员目录存在；最小包断言无 `models/`、无标记、无清单；两包都校验许可、版本、单个 `.app`、无 `*.pkg`。`--selftest` 用临时夹具目录与 `hdiutil` 生成的 fixture DMG 跑红/绿断言，不依赖真实构建。
 - 版本（不修改版本文件；由发布车道 A 维护）：`PTT_RELEASE_VERSION` → HEAD 精确 git tag（去前导 `v`）→ `tauri.conf.json` version。
-- 产物命名（**一次运行一个 DMG**）：`dist/<pack>/TongChuanXiang-<ver>-<pack>-<arch>.dmg` + 同名 `.sha256`；`pack` 为 `minimal` 或 `recommended`，架构记在文件名。同一份 universal 同时支持 Intel Mac 与 Apple 芯片 Mac，不为 Intel 单独出包。版本/架构/提交另记在 `dist/release-manifest.json` 与 `.app` 的 `Info.plist`。
-- `dist/release-manifest.json`：`version`、`git_sha`、`built_at`（`SOURCE_DATE_EPOCH` 优先，ISO8601 UTC）、`arch`、`model_pack_mode`（minimal/recommended）、`artifacts[]`（文件名/字节数/sha256）、`licenses[]`、`sbom[]`。
+- 产物命名（**每包一个 DMG**）：`dist/<pack>/TongChuanXiang-<ver>-<pack>-<arch>.dmg` + 同名 `.sha256`；`pack` 为 `minimal` 或 `recommended`，架构记在文件名。`--pack both` 产出四份文件（两个 DMG + 两个 `.sha256`）。同一份 universal 同时支持 Intel Mac 与 Apple 芯片 Mac，不为 Intel 单独出包。版本/架构/提交另记在 `dist/release-manifest.json` 与 `.app` 的 `Info.plist`。
+- `dist/release-manifest.json`：`version`、`git_sha`、`built_at`（`SOURCE_DATE_EPOCH` 优先，ISO8601 UTC）、`arch`、`model_pack_mode`（minimal/recommended/both）、`model_packs[]`（每包 `pack`、`dmg{name,bytes,sha256}`、`sha256_file{name,bytes,sha256}`）、`artifacts[]`（全部产物文件名/字节数/sha256）、`licenses[]`、`sbom[]`。
 - `SOURCE_DATE_EPOCH` 设置时注入构建环境并用于 `built_at`，manifest 时间戳可复现；镜像内文件时间是否完全跟随取决于 `ditto`/`hdiutil`。
 - SBOM：`dist/sbom/cargo.spdx.json`（`cargo metadata`，最小 SPDX 2.3）与 `dist/sbom/npm.spdx.json`（`pnpm licenses list --json`，等价 license-checker，不新增依赖）；体积小、`dist/` 已被 git 忽略。
-- `--dry-run`：不跑门禁、不构建、不写盘，打印门禁与构建计划及发布清单预览。
+- `--dry-run`：不跑门禁、不构建、不写盘，按所选包打印门禁与构建计划及发布清单预览（两包各一项 `model_packs`，字节/sha256 为 null）。
+- **CI（`.github/workflows/release.yml`）**：`build` job 用 `matrix.pack` 同时构建 minimal/recommended（稳定 tag、定时与 keyless 手动运行为两包；预发布 tag 仍只出最小包），各自上传 DMG 与 `.sha256`；`probe` job 下载每个产物后在 macOS runner 上挂载并调用 `scripts/verify-dmg.sh`。断网首启「无下载事件」需要 GUI 会话与首次运行交互，GitHub runner 不保证，CI 不做强制；本机/真机入口为 `scripts/verify-pack-offline.sh --app <同传箱.app>`（隔离 HOME 启动，检查 `app.log` 无 `models_download started`）。
 
 ## TTS（按译文语言分槽）
 - **三个本地来源 + 系统兜底，无独立进程**：`melo`（中文槽默认）、`vctk`（英文槽默认）、`kokoro`（可选）、`system`（兜底）；均为进程内 `sherpa-onnx OfflineTts` 或平台系统朗读。不启动独立进程、不监听回环端口、不注册参考音频；`TtsProvider` 契约四个来源都按它注册。
