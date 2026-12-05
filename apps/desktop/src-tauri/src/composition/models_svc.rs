@@ -361,23 +361,18 @@ impl ModelSupply {
         out
     }
 
-    /// 必需模型 id（C6）：`tier` 已知则按档位过滤，未知则取所有档位的并集；按架构过滤，不含驱动。
+    /// 推荐计划在本机可运行的成员 id；按档位过滤（`tier` 未知则取所有档位的并集），按架构过滤，不含驱动。
     pub fn required_ids(&self, tier: Option<&str>) -> Vec<String> {
-        use ptt_models::Delivery;
-        self.manifest
-            .models
-            .iter()
-            .filter(|e| {
-                e.delivery == Delivery::Required
-                    && e.id != "driver"
-                    && e.arch_ok(&self.arch)
-                    && match tier {
-                        Some(t) => e.tiers.iter().any(|x| x == t),
-                        None => !e.tiers.is_empty(),
-                    }
-            })
-            .map(|e| e.id.clone())
-            .collect()
+        ptt_models::runnable_ids(
+            &self.manifest,
+            &ptt_models::PlanSelection::Profile(ptt_models::PlanName::Recommended),
+            tier,
+            &self.arch,
+        )
+        .unwrap_or_else(|e| {
+            tracing::error!(target: "ptt::app", error = %e, "model plan invalid");
+            Vec::new()
+        })
     }
 
     // ───────────── 状态 ─────────────
@@ -1163,16 +1158,25 @@ mod tests {
     }
 
     #[test]
-    fn required_ids_follow_manifest_delivery_tier_and_arch() {
-        let m = manifest(
-            r#"{"id":"a","name":"a","delivery":"required","tiers":["A","B"]},
-               {"id":"b","name":"b","delivery":"optional","tiers":["A"]},
-               {"id":"c","name":"c","delivery":"required","tiers":["B"],"requires_arch":"x86_64"},
-               {"id":"driver","name":"d","delivery":"required","tiers":["A"]}"#,
-        );
+    fn required_ids_follow_recommended_plan_tier_and_arch() {
+        let m = Manifest::parse(crate::ipc_models::MANIFEST_JSON).expect("内嵌清单应可解析");
         let s = supply(m, Path::new("/nonexistent"));
-        assert_eq!(s.required_ids(Some("A")), vec!["a"]);
-        assert_eq!(s.required_ids(None), vec!["a"], "架构不符的不算");
+        assert_eq!(
+            s.required_ids(Some("A")),
+            vec![
+                "vad",
+                "asr",
+                "asr_stream",
+                "punct",
+                "spk_embed",
+                "tts_melo",
+                "tts_vctk"
+            ]
+        );
+        let tier_c = s.required_ids(Some("C"));
+        assert_eq!(tier_c.len(), 6, "档位 C 不支持 asr_stream");
+        assert!(!tier_c.iter().any(|id| id == "asr_stream"));
+        assert_eq!(s.required_ids(None).len(), 7, "未知档位取并集");
         assert_eq!(
             ModelSupply::expand_ids(&["a".into(), "x".into(), "a".into()]),
             vec!["a", "x"]

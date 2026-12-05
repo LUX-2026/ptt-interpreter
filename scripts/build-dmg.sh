@@ -3,7 +3,7 @@
 #
 # 本机构建 → 固定自签证书签名 → 打 dmg（T-0022，个人自用；不做公证、不做分发）。
 #   --lite      轻量包（默认）：不含模型；模型由应用首启备齐。避免误打 3GB 包。
-#   --full      完整包：按清单（spec/models-manifest.json 中 delivery=required 的 models[]，不含 driver）暂存模型的解压后形态到
+#   --full      完整包：按清单（spec/models-manifest.json 的 profiles.recommended 槽值）暂存模型的解压后形态到
 #               .cache/bundle-staging/models（保留供复查，下次覆盖），随包进 Contents/Resources/models/
 #               （运行期约定：<resource_dir>/models/<原目录结构>，见 spec/packaging.md）。
 #               排除 *.tar.bz2、sha256.txt、清单外文件、BlackHole pkg。归档已有解压目录就用，否则用系统 tar 解压。
@@ -55,8 +55,11 @@
 set -euo pipefail
 # shellcheck source=lib/signing-common.sh
 . "$(dirname "$0")/lib/signing-common.sh"
+# shellcheck source=lib/model-plan.sh
+. "$(dirname "$0")/lib/model-plan.sh"
 
 ARCH="universal"
+PROFILE="recommended"   # 完整包随包成员：profiles.recommended（spec §9.1）
 ADHOC=0
 INSTALL=0
 DRY_RUN=0
@@ -103,6 +106,7 @@ ENTITLEMENTS="$TAURI_DIR/Entitlements.plist"
 BH_DRIVER="/Library/Audio/Plug-Ins/HAL/BlackHole2ch.driver"
 MODELS_SRC="${PTT_MODELS_DIR:-$ROOT/.cache/models}"            # 完整包随包的模型目录（原样）
 MODELS_MANIFEST="${PTT_MODELS_MANIFEST:-$ROOT/spec/models-manifest.json}"
+MODEL_PLAN_MANIFEST="$MODELS_MANIFEST"   # 计划展开与状态门禁读同一份清单
 MODELS_RES_DIR="models"                                        # 包内 Contents/Resources/models/
 STAGE_ROOT="${PTT_BUNDLE_STAGING:-$ROOT/.cache/bundle-staging}" # 完整包暂存根（.cache/ 被 git 忽略）
 MODELS_STAGE="$STAGE_ROOT/$MODELS_RES_DIR"                     # 实际随包的目录（暂存结果）
@@ -118,16 +122,17 @@ BH_SHA256="$(jq -r '.models[] | select(.id=="driver") | .sha256 // empty' "$MODE
 PRE_FAIL=0
 pre_fail() { if [ "$DRY_RUN" = "1" ]; then warn "（空跑）$*"; PRE_FAIL=1; else die "$*"; fi; }
 
-# ---- 完整包暂存（--full）：只取清单里 delivery=required 的模型（不含 driver）的解压后形态
+# ---- 完整包暂存（--full）：成员 = 清单 profiles.recommended 的槽值（不含 driver）的解压后形态
 # 计划行 "copy|extract<TAB>包内名<TAB>源路径<TAB>白名单<TAB>替换JSON<TAB>id"：
 #   白名单 = 清单 bundle_files（逗号分隔，空=整个目录/归档）；替换JSON = 清单 bundle_overrides（空={}）。
 # copy 源可以是文件或已有解压目录；extract 只有压缩包时解压。
-# 排除 driver（BlackHole 安装包，不按模型随包）与 delivery=optional（如 Kokoro/tts_fixed、asr_stream；
-# 由应用内按需下载，见 spec/packaging.md「完整包随包规则」N-1126）。
+# 成员选择只走 scripts/lib/model-plan.sh（jq 字面量展开），不在这里按 delivery/core/purpose 过滤。
 # 包内名 = 清单下载地址的文件名（归档去掉 .tar.bz2，即解压后的顶层目录名；解压后会核对）。
 stage_plan() {
-  local rows url id files overrides src top
-  rows="$(jq -r '.models[] | select(.id != "driver") | select((.delivery // "optional") != "optional") | [(.urls.modelscope // .urls.official // .urls.github // .urls.huggingface // ""), (.id // ""), ((.bundle_files // []) | if length == 0 then "-" else join(",") end), ((.bundle_overrides // {}) | if length == 0 then "-" else tojson end)] | @tsv' "$MODELS_MANIFEST")" \
+  local rows url id files overrides src top ids_json
+  ids_json="$(model_plan_members_json "$PROFILE")" \
+    || { echo "清单 $MODELS_MANIFEST 的计划 $PROFILE 解析失败" >&2; return 1; }
+  rows="$(jq -r --argjson ids "$ids_json" '.models[] | select(.id as $id | $ids | index($id)) | [(.urls.modelscope // .urls.official // .urls.github // .urls.huggingface // ""), (.id // ""), ((.bundle_files // []) | if length == 0 then "-" else join(",") end), ((.bundle_overrides // {}) | if length == 0 then "-" else tojson end)] | @tsv' "$MODELS_MANIFEST")" \
     || { echo "清单 $MODELS_MANIFEST 解析失败" >&2; return 1; }
   while IFS="$(printf '\t')" read -r url id files overrides; do
     [ -n "$url" ] || { echo "清单有模型条目没有下载地址，无法确定包内名" >&2; return 1; }
@@ -353,18 +358,20 @@ if [ "$PACK" = "full" ]; then
     pre_fail "完整包需要模型目录 ${MODELS_SRC}，但它不存在。下一步：bash scripts/fetch-models.sh 下载，或改用 --lite 轻量包。"
   else
     vrc=0
-    vout="$(MODELS_DIR="$MODELS_SRC" MANIFEST="$MODELS_MANIFEST" with_timeout 900 bash "$ROOT/scripts/verify-models.sh" --required-only 2>&1)" || vrc=$?
+    vout="$(MODELS_DIR="$MODELS_SRC" MANIFEST="$MODELS_MANIFEST" with_timeout 900 bash "$ROOT/scripts/verify-models.sh" --profile "$PROFILE" 2>&1)" || vrc=$?
     if [ "$vrc" != "0" ]; then
       printf '%s\n' "$vout" | tail -n 20 >&2
       pre_fail "模型未通过校验（verify-models 退出码 ${vrc}），完整包不打。下一步：bash scripts/fetch-models.sh（补缺、重下不符项）后重试，或改用 --lite。"
     else
       say "模型校验通过（verify-models）。"
     fi
-    # 清单状态门禁（B136）：随包模型的 status 必须为 verified；未确认（needs_fetch/needs_review 等）的不得静默随包
+    # 清单状态门禁（B136）：随包模型（profiles.recommended 成员）的 status 必须为 verified；未确认（needs_fetch/needs_review 等）的不得静默随包
     # --allow-needs-review 只放行 needs_review；needs_fetch/无 status 等其它非 verified 仍拒绝
-    unverified="$(jq -r '.models[] | select(.id != "driver") | select((.delivery // "optional") != "optional") | select((.status // "") != "verified") | select((.status // "") != "needs_review") | "\(.id)(\(.status // "无 status"))"' "$MODELS_MANIFEST" | paste -sd' ' -)" \
+    member_ids_json="$(model_plan_members_json "$PROFILE")" \
+      || pre_fail "清单 $MODELS_MANIFEST 的 $PROFILE 计划解析失败，无法做状态门禁。"
+    unverified="$(jq -r --argjson ids "$member_ids_json" '.models[] | select(.id as $id | $ids | index($id)) | select((.status // "") != "verified") | select((.status // "") != "needs_review") | "\(.id)(\(.status // "无 status"))"' "$MODELS_MANIFEST" | paste -sd' ' -)" \
       || pre_fail "清单 $MODELS_MANIFEST 解析失败，无法做状态门禁。"
-    needs_review_ids="$(jq -r '.models[] | select(.id != "driver") | select((.delivery // "optional") != "optional") | select((.status // "") == "needs_review") | .id' "$MODELS_MANIFEST" | paste -sd' ' -)" \
+    needs_review_ids="$(jq -r --argjson ids "$member_ids_json" '.models[] | select(.id as $id | $ids | index($id)) | select((.status // "") == "needs_review") | .id' "$MODELS_MANIFEST" | paste -sd' ' -)" \
       || pre_fail "清单 $MODELS_MANIFEST 解析失败，无法做状态门禁。"
     if [ -n "$unverified" ]; then
       pre_fail "随包模型存在 status≠verified 的条目：${unverified}，完整包拒绝打包（--allow-needs-review 也不放行这些）。下一步：核对 spec/models-manifest.json 对应条目（确认后改为 verified），或改用 --lite。"

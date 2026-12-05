@@ -8,6 +8,7 @@ pub mod download;
 pub mod error;
 pub mod extract;
 pub mod manifest;
+pub mod plan;
 pub mod store;
 pub mod verify;
 
@@ -23,5 +24,9 @@ pub use error::ModelError;
 pub use manifest::{
     Capabilities, Capability, Delivery, License, LicenseField, Manifest, ModelEntry, ModelStatus,
     Profile, Profiles, Purpose, Slot, Slots,
+};
+pub use plan::{
+    build_plan, member_ids, resolve_slot_preference, runnable_ids, slot_candidates, Origin, Plan,
+    PlanError, PlanName, PlanRow, PlanSelection, SlotResolution,
 };
 pub use store::{DiskSpace, EnsureOpts, ModelState, ModelStore, StoreConfig};

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 /// 虚拟麦克风驱动条目 id：不是模型文件，计划与下载路径都排除它。
-const DRIVER_ID: &str = "driver";
+pub(crate) const DRIVER_ID: &str = "driver";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -292,6 +292,9 @@ pub struct ModelEntry {
     pub tiers: Vec<String>,
     #[serde(default)]
     pub size_bytes: Option<u64>,
+    /// 安装后体积（解压/落盘后）；v2 可省略，计划解析回落 `size_bytes`。
+    #[serde(default)]
+    pub installed_bytes: Option<u64>,
     #[serde(default)]
     pub sha256: Option<String>,
     #[serde(default)]

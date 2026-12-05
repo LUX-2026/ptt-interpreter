@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use ptt_core::privacy::{self, CONFIRM_WORD};
 use ptt_models::manifest::{is_hf_directory, url_filename, Delivery, Manifest, ModelEntry};
+use ptt_models::plan::{build_plan as build_model_plan, member_ids, PlanName, PlanSelection};
 use ptt_models::verify::sha256_file;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -28,11 +29,7 @@ use crate::ipc::{AppErrorDto, AppState, Res};
 
 pub(crate) const MANIFEST_JSON: &str = include_str!("../../../../spec/models-manifest.json");
 
-/// 不能缺的模型：没有它们旁听根本起不来（与 `listen/actor.rs` 的 `ModelMissing` 一致）。
-/// 口径说明（P3-v1-03-4）：这是“旁听硬前提”两项；清单里 `delivery=required` 另有 punct/spk_embed/tts_fixed 共 5 项，
-/// 它们首启自动备齐，但缺失只降级（无标点/不区分说话人/固定音色退系统朗读），不阻塞旁听，所以不在这里。
-pub(crate) const REQUIRED_MODELS: [&str; 2] = ["vad", "asr"];
-
+// 不能缺的模型由计划里的 `purpose=vad/asr` 决定（spec §5.1），这里不再写死 id。
 // ───────────── 模型状态 ─────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -487,29 +484,46 @@ fn current_tier(state: &AppState) -> Option<String> {
     )
 }
 
-/// 旁听必需的模型是否都在（供自检）。读不到清单时不下结论（`None`）。
+/// 旁听必需的模型是否都在（供自检）。读不到清单或计划无效时不下结论（`None`）。
 pub(crate) fn required_models_ok(root: &Path) -> Option<bool> {
-    let m = Manifest::parse(MANIFEST_JSON).ok()?;
-    Some(REQUIRED_MODELS.iter().all(|id| {
-        m.get(id)
-            .is_ok_and(|e| probe_model(root, &m, e, false) == ModelStatusDto::Ready)
-    }))
+    Some(current_plan(root)?.core_ready)
 }
 
-/// 清单里 `delivery=required` 的模型缺了哪些用途（去重、按清单顺序）。
+/// 推荐计划里缺了哪些用途（去重、按槽顺序）。
 /// 与 [`required_models_ok`] 刻意分开：后者是「旁听起不起得来」（vad/asr），这里是设备状态「模型」行要显示的缺项归因。
 pub(crate) fn required_model_roles_missing(root: &Path) -> Option<Vec<ModelRoleDto>> {
-    let m = Manifest::parse(MANIFEST_JSON).ok()?;
+    let plan = current_plan(root)?;
     let mut roles = Vec::new();
-    for e in m.models.iter().filter(|e| e.delivery == Delivery::Required) {
-        if probe_model(root, &m, e, false) != ModelStatusDto::Ready {
-            let role = ModelRoleDto::of_id(&e.id);
-            if !roles.contains(&role) {
-                roles.push(role);
-            }
+    for row in plan.rows.iter().filter(|r| r.supported && !r.ready) {
+        let role = ModelRoleDto::of_id(&row.model_id);
+        if !roles.contains(&role) {
+            roles.push(role);
         }
     }
     Some(roles)
+}
+
+/// 当前计划（推荐）在本机的解析结果：成员来自 `profiles.recommended`，就绪按根目录实际文件探测。
+fn current_plan(root: &Path) -> Option<ptt_models::Plan> {
+    let m = Manifest::parse(MANIFEST_JSON).ok()?;
+    let selection = PlanSelection::Profile(PlanName::Recommended);
+    let ready: std::collections::BTreeSet<String> = member_ids(&m, &selection)
+        .ok()?
+        .into_iter()
+        .filter(|id| {
+            m.get(id)
+                .is_ok_and(|e| probe_model(root, &m, e, false) == ModelStatusDto::Ready)
+        })
+        .collect();
+    build_model_plan(
+        &m,
+        &selection,
+        None,
+        std::env::consts::ARCH,
+        &std::collections::BTreeMap::new(),
+        &ready,
+    )
+    .ok()
 }
 
 /// 模型根目录（与供给服务的安装目录同一处）。
@@ -1506,7 +1520,18 @@ mod tests {
         let m = Manifest::parse(MANIFEST_JSON).unwrap();
         let d = tempfile::tempdir().unwrap();
         let rows = model_rows(d.path(), &m, "aarch64", false, None);
-        for id in REQUIRED_MODELS {
+        let core_ids: Vec<&str> = m
+            .models
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.purpose,
+                    Some(ptt_models::Purpose::Vad | ptt_models::Purpose::Asr)
+                )
+            })
+            .map(|e| e.id.as_str())
+            .collect();
+        for id in core_ids {
             let r = rows.iter().find(|r| r.id == id).expect(id);
             assert_eq!(r.status, ModelStatusDto::Missing);
             assert!(

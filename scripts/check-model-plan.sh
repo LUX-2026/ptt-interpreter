@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# 模型计划成员静态守卫（spec §5.2 / §9.2）：
+#   四个打包脚本的成员选择必须只来自 scripts/lib/model-plan.sh；
+#   脚本不得按 delivery / core / purpose 自己选成员；lib 只做 profiles 字面量展开。
+# 用法：bash scripts/check-model-plan.sh
+# 退出码：0 通过；1 有违规；2 用法错误/缺依赖。
+set -euo pipefail
+. "$(dirname "$0")/lib/common.sh"
+enter_root
+
+SCRIPTS=(
+  scripts/build-dmg.sh
+  scripts/verify-models.sh
+  scripts/packaging-readiness.sh
+  scripts/fetch-models.sh
+)
+LIB="scripts/lib/model-plan.sh"
+fail=0
+
+for f in "${SCRIPTS[@]}"; do
+  if [ ! -f "$f" ]; then
+    echo "✗ 缺脚本 $f"
+    fail=1
+    continue
+  fi
+  if ! grep -qF 'lib/model-plan.sh' "$f"; then
+    echo "✗ $f 没有调用 scripts/lib/model-plan.sh"
+    fail=1
+  fi
+  if grep -nF -e '.delivery' -e '.core' -e '.purpose' "$f"; then
+    echo "✗ $f 仍按 delivery/core/purpose 选成员（只允许 model-plan.sh 展开 profiles）"
+    fail=1
+  fi
+done
+
+if [ ! -f "$LIB" ]; then
+  echo "✗ 缺 $LIB"
+  fail=1
+else
+  if ! grep -qF '.profiles[$p].slots[]' "$LIB"; then
+    echo "✗ $LIB 没有按 profiles 槽值展开成员"
+    fail=1
+  fi
+  if grep -nF -e '.delivery' -e '.core' -e '.purpose' -e '.tiers' -e '.requires_arch' "$LIB"; then
+    echo "✗ $LIB 不得做交付/档位/架构过滤"
+    fail=1
+  fi
+fi
+
+if [ "$fail" -eq 0 ]; then
+  echo "check-model-plan: OK"
+fi
+exit "$fail"

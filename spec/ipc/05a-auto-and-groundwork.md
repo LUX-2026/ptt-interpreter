@@ -23,7 +23,7 @@
   | 系统声音 | 「系统声音」设备行 与 「权限」聚合行里的 system_audio 都正常 |
   | 麦克风 | 「麦克风」设备行 与 「权限」聚合行里的 microphone 都正常 |
   | 翻译服务 | 「翻译服务」行正常（已配置且最近一次测试/翻译可用；未配置=need_action，测不通=limited） |
-  | 模型 | 「模型」行正常（`delivery=required` 的模型全部 ready） |
+  | 模型 | 「模型」行正常（计划的两个核心槽 `vad`/`asr` 都受支持且 ready，即 `core_ready`） |
 - `ready = 四项全 ok`（= `onboarding.done` 的判据）；`degraded = !ready`。`unknown`（权限无法确认等）**不冒充通过**，计入 `missing` 但不判 `limited`；前端按 `state` 显示「无法确认 / 再试一次」。
 - 完成页结论：四项全通且同传箱麦克风已装 → 「可以开会了」；四项全通但 vmic 未装 → 「还差一步 · 只差会前装麦克风」；有缺口 → `done-degraded`，**不写 `onboarding.done`**。
 - 数据源复用：设备行结论来自 `run_self_check`/`health_check` 与 `models_status`；本命令只读、不联网、不写盘、不含文本。
