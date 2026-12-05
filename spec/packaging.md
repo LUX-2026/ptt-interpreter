@@ -48,7 +48,7 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 - **`models[].purpose`**：必填，取值 `vad` / `asr` / `asr_stream` / `punct` / `speaker` / `tts` / `driver`。
 - **`models[].core`**：v2 显式登记；缺省按 `false`（旧 schema 1 清单可省略）。只有 `purpose=vad` / `purpose=asr` 可为 `true`，且这两类必须为 `true`；同一 `purpose` 的 core 最多一个。
 - **`models[].license`**：必填对象 `{id,name,url,copyright,notice}`；`id`、`notice` 缺任一即解析失败。`id` 必须是常用 SPDX 标识（白名单见 `crates/models/src/manifest.rs` 的 `SPDX_IDS`）或以 `LicenseRef-` 开头；`notice` 非空，且对**所有**模型生效（含不在任何计划内的 `driver` 与可下载候选）。`name`/`url`/`copyright` 由清单逐项填全供署名生成使用；当前校验只强制 `id` / `notice`。
-- **`delivery`**：本阶段保留，供既有 Rust / 脚本 / e2e 读取；删除是后续单独的契约变更。
+- **`delivery`**：本阶段保留，供既有 Rust / 打包脚本读取；e2e 的计划分类只读 `profiles`。删除是后续单独的契约变更。
 
 ### 校验（任一不满足 = 解析失败，应用进入“组件读不出来”，不半可用）
 

@@ -278,7 +278,7 @@ def check_app() -> list[Check]:
     return out
 
 
-# 只给“这项在 e2e 里干什么”的说明，不参与分类（必需/可选一律来自 spec/models-manifest.json 的 delivery）。
+# 只给“这项在 e2e 里干什么”的说明，不参与分类（计划成员一律来自 spec/models-manifest.json 的 profiles）。
 _MODEL_HINTS = {
     "vad": "旁听 VAD",
     "asr": "旁听定稿识别（SenseVoice）",
@@ -297,21 +297,29 @@ def check_assets() -> list[Check]:
     g = paths.GOLDEN / "m3a_zh_request.wav"
     out.append(Check("asset.golden", "M3-a 测试音频（tests/audio-golden/m3a_zh_request.wav，已入 git）", OK if g.exists() else MISSING, str(g), "setup" if not g.exists() else "info",
                      "git checkout -- tests/audio-golden" if not g.exists() else "", ["l3"]))
-    # 模型分类唯一真源：spec/models-manifest.json 的 delivery（都要核对 marker_files）。
-    # 必需模型缺失 → L3 硬阻塞（见 l3_blockers）；可选模型缺失 → 只提示，依赖它的用例自己 SKIP。
+    # 计划分类唯一真源：spec/models-manifest.json 的 profiles（都要核对 marker_files）。
+    # 最小包成员缺失 → L3 硬阻塞（见 l3_blockers）；推荐包独有/按需模型缺失 → 只提示，
+    # 依赖它的用例自己 SKIP。
     for m in models.all_models():
         installed = models.is_installed(m)
         p = models.install_path(m)
         hint = _MODEL_HINTS.get(m.id, "")
-        title = f"{'必需' if m.required else '可选'}模型 {m.id}" + (f"（{hint}）" if hint else "")
-        status = OK if installed else (MISSING if m.required else WARN)
-        owner = "setup" if (m.required and not installed) else "info"
-        action = (f"bash scripts/fetch-models.sh（联网下载；必需模型 {m.id} 缺失时 app 链路不完整）"
-                  if m.required and not installed else
-                  f"按需：bash scripts/fetch-models.sh（可选模型 {m.id}；缺了依赖它的用例会 SKIP）"
-                  if not installed else "")
-        out.append(Check(f"asset.model.{m.id}", title, status, str(p), owner, action,
-                         _MODEL_REQUIRED_FOR.get(m.id, ["l3"] if m.required else [])))
+        in_minimal = models.in_profile(m.id, models.PROFILE_MINIMAL)
+        in_recommended = models.in_profile(m.id, models.PROFILE_RECOMMENDED)
+        label = "最小包必需" if in_minimal else ("推荐包" if in_recommended else "按需")
+        title = f"{label}模型 {m.id}" + (f"（{hint}）" if hint else "")
+        status = OK if installed else (MISSING if in_minimal else WARN)
+        owner = "setup" if (in_minimal and not installed) else "info"
+        if installed:
+            action = ""
+        elif in_minimal:
+            action = f"bash scripts/fetch-models.sh（联网下载；最小包必需模型 {m.id} 缺失时旁听/发言链路不完整）"
+        elif in_recommended:
+            action = f"按需：bash scripts/fetch-models.sh --only {m.id}（推荐包成员；最小包缺失时依赖它的用例会 SKIP）"
+        else:
+            action = f"按需：bash scripts/fetch-models.sh --only {m.id}（不在最小/推荐计划内；依赖它的用例会 SKIP）"
+        required_for = _MODEL_REQUIRED_FOR.get(m.id, ["l3"] if in_minimal else [])
+        out.append(Check(f"asset.model.{m.id}", title, status, str(p), owner, action, required_for))
     return out
 
 
@@ -349,13 +357,16 @@ def run_all(deep: bool = False) -> list[Check]:  # noqa: ARG001 - deep 预留给
 
 
 def l3_blockers(checks: list[Check] | None = None) -> list[Check]:
-    """L3 能否执行：返回阻塞项（status 非 ok 且 required_for 含 l3 且 owner 不是 info）。"""
+    """L3 能否执行：返回阻塞项（status 非 ok 且 id 在必需集合内）。
+
+    必需集合 = 基础设施 + **最小包计划成员**（`profiles.minimal`）；推荐包独有/按需模型
+    缺失不阻塞整层 L3，由依赖它的用例自己 SKIP（干净的最小包也能跑旁听 L3）。
+    """
     checks = checks if checks is not None else run_all()
-    # 硬阻塞只含基础设施 + **必需**模型（delivery=required）；可选模型缺失不阻塞整层 L3，
-    # 由依赖它的用例自己 SKIP（T1：干净安装不得因可选模型缺项而跑不了 L3）。
+    # 硬阻塞只含基础设施 + 最小包计划成员；推荐包独有/按需模型缺失不阻塞整层 L3。
     need = {"dev.blackhole2", "perm.host.mic", "app.bundle", "app.hooks", "app.signature", "asset.golden",
             "py.sounddevice", "py.sherpa_onnx", "py.soundfile", "py.numpy", "py.rapidfuzz"}
-    need |= {f"asset.model.{m.id}" for m in models.required()}
+    need |= {f"asset.model.{m.id}" for m in models.minimal_models()}
     return [c for c in checks if c.id in need and c.status != OK]
 
 
