@@ -33,6 +33,8 @@ docs_only:
     reason: review routing
   - pattern: '\.github/dependabot\.yml$'
     reason: Dependabot config
+  - pattern: '\.claude/'
+    reason: agent skills and settings; not read by the build or tests
 
 # Which pull-request changes need the frontend job. A PR whose changed files match none of these skips it.
 # Same rule as above: when unsure, leave a path out and the job runs.
