@@ -604,7 +604,7 @@ mod tests {
             e.slots.get(&Slot::TtsZh),
             "悬空偏好回落到该槽计划内的模型"
         );
-        assert!(e.preferences.get(&Slot::TtsZh).is_some());
+        assert!(e.preferences.contains_key(&Slot::TtsZh));
     }
 
     #[test]
