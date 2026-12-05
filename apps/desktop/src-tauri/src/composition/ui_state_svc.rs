@@ -363,7 +363,7 @@ mod tests {
     fn ui_memory_keys_are_not_config_keys() {
         for k in UiState::KEYS {
             assert!(
-                ptt_core::Config::from_value(json!({"schema_version": 5, "ui": {k: true}}))
+                ptt_core::Config::from_value(json!({"schema_version": 6, "ui": {k: true}}))
                     .is_err(),
                 "config.ui.{k} 必须不被 schema 接受（只在 state.json）"
             );

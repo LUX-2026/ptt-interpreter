@@ -465,7 +465,7 @@ mod tests {
     use serde_json::json;
 
     fn cfg_with(hotkeys: serde_json::Value) -> Config {
-        Config::from_value(json!({"schema_version": 5, "hotkeys": hotkeys})).unwrap()
+        Config::from_value(json!({"schema_version": 6, "hotkeys": hotkeys})).unwrap()
     }
 
     /// G02：`hotkeys.mute` 空串合法（默认）；其他键空串仍拒（`empty`）；设了键位则参与冲突检测。
@@ -489,12 +489,12 @@ mod tests {
         // 预检：mute 从空改成合法键放行，改回空串也放行；panic 改成空串被拒
         let old = Config::default();
         let set =
-            Config::from_value(json!({"schema_version": 5, "hotkeys": {"mute": "Ctrl+Alt+U"}}))
+            Config::from_value(json!({"schema_version": 6, "hotkeys": {"mute": "Ctrl+Alt+U"}}))
                 .unwrap();
         assert!(preflight_hotkeys(None, &old, &set).is_ok());
         assert!(preflight_hotkeys(None, &set, &old).is_ok());
         let empty_panic =
-            Config::from_value(json!({"schema_version": 5, "hotkeys": {"panic": ""}})).unwrap();
+            Config::from_value(json!({"schema_version": 6, "hotkeys": {"panic": ""}})).unwrap();
         assert!(preflight_hotkeys(None, &old, &empty_panic).is_err());
         assert_eq!(default_hotkey("mute"), "");
     }

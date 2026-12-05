@@ -309,7 +309,7 @@ fn hotkey_display_goes_through_platform_abstraction() {
     assert_eq!(mac.get("cancel").map(String::as_str), Some("⌃⌥C"));
     // 非法键位原样回退
     let bad =
-        Config::from_value(json!({"schema_version": 5, "hotkeys": {"hold": "Ctrl+Alt+"}})).unwrap();
+        Config::from_value(json!({"schema_version": 6, "hotkeys": {"hold": "Ctrl+Alt+"}})).unwrap();
     assert_eq!(
         hotkey_display(&bad, None).get("hold").map(String::as_str),
         Some("Ctrl+Alt+")
