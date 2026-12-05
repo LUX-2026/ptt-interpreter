@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ptt_core::privacy::{self, CONFIRM_WORD};
-use ptt_models::manifest::{is_hf_directory, url_filename, Delivery, Manifest, ModelEntry};
+use ptt_models::manifest::{is_hf_directory, Delivery, Manifest, ModelEntry};
 use ptt_models::plan::{build_plan as build_model_plan, member_ids, PlanName, PlanSelection};
 use ptt_models::roots::{ModelRoots, Pack};
 use ptt_models::verify::sha256_file;
@@ -164,17 +164,25 @@ pub(crate) fn shown_models<'a>(m: &'a Manifest, arch: &str) -> Vec<&'a ModelEntr
 }
 
 /// 模型在安装目录里的落盘名，以及它是不是单个文件（否则是解压出的目录）。
+///
+/// 名字只来自清单 `name`：单文件就是 `name`，压缩包/仓库目录取 [`ModelEntry::dir_name`]。
+/// URL 只用于判断“单文件还是压缩包”，不再从 URL 推导落盘名。
 pub(crate) fn artifact(m: &Manifest, e: &ModelEntry) -> (String, bool) {
-    if let Some(s) = m.sources(e).first() {
-        if !is_hf_directory(&s.url) {
-            let n = url_filename(&s.url);
-            if !n.is_empty() && !n.ends_with(".tar.bz2") {
-                return (n, true);
-            }
-        }
+    let is_file = m.sources(e).first().is_some_and(|s| {
+        !is_hf_directory(&s.url)
+            && !s
+                .url
+                .split('?')
+                .next()
+                .unwrap_or(&s.url)
+                .ends_with(".tar.bz2")
+    });
+    if is_file {
+        (e.name.clone(), true)
+    } else {
+        // 压缩包/仓库目录：解压后的目录名 = 清单名的第一个词（“Qwen3-… (mlx-community)”→“Qwen3-…”）。
+        (e.dir_name().to_string(), false)
     }
-    // 压缩包/仓库目录：解压后的目录名 = 清单名的第一个词（“Qwen3-… (mlx-community)”→“Qwen3-…”）。
-    (e.dir_name().to_string(), false)
 }
 
 fn safe_name(n: &str) -> bool {
@@ -433,7 +441,8 @@ pub(crate) fn model_rows_for_roots(
         .collect()
 }
 
-/// 旧入口（单一根）：等价于最小包根上的 [`model_rows_for_roots`]。
+/// 旧入口（单一根）：等价于最小包根上的 [`model_rows_for_roots`]；生产已统一走成员根，仅供测试。
+#[cfg(test)]
 pub(crate) fn model_rows(
     root: &Path,
     m: &Manifest,
@@ -1232,6 +1241,25 @@ mod tests {
     }
 
     #[test]
+    fn artifact_name_comes_from_the_manifest_not_the_url() {
+        let json = r#"{
+          "schema_version": 1, "install_dir": "x",
+          "models": [
+            {"id":"f","name":"renamed.onnx","urls":{"github":"https://h/x/original.onnx"}},
+            {"id":"d","name":"folder (variant)","urls":{"github":"https://h/x/folder.tar.bz2"}}
+          ]}"#;
+        let m = Manifest::parse(json).unwrap();
+        assert_eq!(
+            artifact(&m, m.get("f").unwrap()),
+            ("renamed.onnx".to_string(), true)
+        );
+        assert_eq!(
+            artifact(&m, m.get("d").unwrap()),
+            ("folder".to_string(), false)
+        );
+    }
+
+    #[test]
     fn shown_models_skip_driver_unshipped_and_wrong_arch() {
         let m = manifest();
         let a: Vec<_> = shown_models(&m, "aarch64")
@@ -1788,5 +1816,87 @@ mod tests {
         // 显式 verify 也不对随包成员做哈希（sha 在清单里是错的，仍 Ready）。
         let rows = model_rows_for_roots(&roots, &m, "aarch64", true, None);
         assert_eq!(rows[0].status, ModelStatusDto::Ready);
+    }
+
+    /// 05：目录型随包成员的 `marker_files` 校验生效——缺一个就判损坏，不因“随包”放行。
+    #[test]
+    fn bundled_directory_member_requires_every_marker_file() {
+        let m = Manifest::parse(
+            r#"{
+              "schema_version": 2, "install_dir": "x",
+              "models": [
+                {"id":"vad","name":"silero_vad.onnx","delivery":"required","purpose":"vad","core":true,
+                 "license":{"id":"MIT","notice":"vad"},"tiers":["A"],
+                 "urls":{"github":"https://h/x/silero_vad.onnx"}},
+                {"id":"asr","name":"sv","delivery":"required","purpose":"asr","core":true,
+                 "license":{"id":"MIT","notice":"asr"},"tiers":["A"],
+                 "urls":{"github":"https://h/x/sv.tar.bz2"}},
+                {"id":"punct","name":"punct-exact","delivery":"required","purpose":"punct",
+                 "license":{"id":"MIT","notice":"punct"},"tiers":["A"],
+                 "marker_files":["model.int8.onnx","tokens.json"],
+                 "urls":{"github":"https://h/x/punct.tar.bz2"}},
+                {"id":"asr_stream","name":"stream","purpose":"asr_stream",
+                 "license":{"id":"MIT","notice":"stream"},"tiers":["A"],
+                 "urls":{"github":"https://h/x/stream.tar.bz2"}}
+              ],
+              "profiles": {
+                "recommended": {"slots":{"vad":"vad","asr":"asr","punct":"punct","asr_stream":"asr_stream"}},
+                "minimal": {"slots":{"vad":"vad","asr":"asr"}}
+              }
+            }"#,
+        )
+        .unwrap();
+        let user = tempfile::tempdir().unwrap();
+        let bundled = tempfile::tempdir().unwrap();
+        std::fs::write(bundled.path().join("silero_vad.onnx"), b"abc").unwrap();
+        let punct = bundled.path().join("punct-exact");
+        std::fs::create_dir_all(&punct).unwrap();
+        // 合法 ONNX 头（≥256B）与文本关键文件（≥16B），先证明齐全时 Ready。
+        let mut onnx = vec![0x08, 0x07, 0x12, 0x00];
+        onnx.resize(256, 0);
+        std::fs::write(punct.join("model.int8.onnx"), &onnx).unwrap();
+        std::fs::write(punct.join("tokens.json"), b"{\"tokens\":[\"a\"]}").unwrap();
+        let roots = ModelRoots {
+            user_root: user.path().to_path_buf(),
+            bundled_root: Some(bundled.path().to_path_buf()),
+            pack: ptt_models::roots::Pack::Recommended,
+            dev_override: None,
+        };
+        let status = |roots: &ModelRoots| {
+            model_rows_for_roots(roots, &m, "aarch64", false, None)
+                .into_iter()
+                .find(|r| r.id == "punct")
+                .expect("punct row")
+                .status
+        };
+        assert_eq!(status(&roots), ModelStatusDto::Ready);
+        std::fs::remove_file(punct.join("tokens.json")).unwrap();
+        assert_eq!(status(&roots), ModelStatusDto::Corrupt);
+    }
+
+    /// 05：卸载计划只指向 user 根；Resources 永远不在可删范围内。
+    #[test]
+    fn uninstall_targets_user_root_not_bundled_resources() {
+        use ptt_models::roots::{BUNDLE_SUBDIR, PACK_MARKER};
+        let data = tempfile::tempdir().unwrap();
+        let res = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(res.path().join(BUNDLE_SUBDIR)).unwrap();
+        std::fs::write(
+            res.path().join(PACK_MARKER),
+            r#"{ "pack": "recommended", "schema_version": 2 }"#,
+        )
+        .unwrap();
+        let user_models = data.path().join("models");
+        std::fs::create_dir_all(&user_models).unwrap();
+        std::fs::write(user_models.join("downloaded.bin"), b"x").unwrap();
+        let roots = ModelRoots::with_resource_dir(&user_models, Some(res.path()));
+        let plan = build_plan(Some(data.path()), roots.resolve());
+        let models = plan
+            .iter()
+            .find(|p| p.item == UninstallItem::Models)
+            .expect("user 根存在时可清理");
+        assert_eq!(Path::new(&models.path), user_models);
+        assert!(!Path::new(&models.path).starts_with(res.path()));
+        assert!(!models_deletable(data.path(), &roots.bundled_root.unwrap()));
     }
 }

@@ -100,14 +100,21 @@ async fn e2e_wiring_missing_required_model_shows_banner_and_next_step_then_works
     r.shutdown();
 }
 
-/// 真实 `SherpaModelPaths::locate`（生产工厂的第一道闸门）+ 假引擎：只验证“模型文件闸门”，不加载真模型。
+/// 真实 `SherpaModelPaths::from_dirs`（生产工厂的第一道闸门）+ 假引擎：只验证“模型文件闸门”，不加载真模型。
 struct LocateGatedAsr {
     root: PathBuf,
 }
 
 impl AsrFactory for LocateGatedAsr {
     fn create(&self) -> Result<Box<dyn ListenAsr>, ptt_asr::AsrError> {
-        ptt_asr::SherpaModelPaths::locate(&self.root)?;
+        let vad = self.root.join("silero_vad.onnx");
+        let asr = self.root.join("sherpa-onnx-sense-voice-x-2025");
+        ptt_asr::SherpaModelPaths::from_dirs(ptt_asr::SherpaModelDirs {
+            vad: &vad,
+            asr: &asr,
+            asr_stream: None,
+            punct: None,
+        })?;
         Ok(Box::new(LangAsr {
             text: "Hello everyone this meeting starts now".into(),
             lang: "en",

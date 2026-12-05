@@ -31,25 +31,7 @@ pub struct MeloPaths {
 }
 
 impl MeloPaths {
-    /// 在模型根目录下按清单名定位；多个同前缀目录取字典序最新。
-    pub fn locate(root: &Path) -> Result<Self, EngineError> {
-        let mut hits: Vec<PathBuf> = std::fs::read_dir(root)
-            .map_err(|_| EngineError::ModelMissing)?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.is_dir()
-                    && p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with(MELO_DIR_PREFIX))
-            })
-            .collect();
-        hits.sort();
-        let dir = hits.pop().ok_or(EngineError::ModelMissing)?;
-        Self::from_dir(&dir)
-    }
-
-    /// 已知模型目录时直接校验。
+    /// 已知模型目录时直接校验；目录由调用方按清单 `artifact.name` 给出，不在这里扫描根目录。
     pub fn from_dir(dir: &Path) -> Result<Self, EngineError> {
         let p = Self {
             model: dir.join("model.onnx"),
@@ -200,7 +182,7 @@ mod tests {
             std::fs::write(dir.join(f), b"x").expect("write");
         }
         std::fs::write(dir.join("date.fst"), b"x").expect("write");
-        let p = MeloPaths::locate(&root).expect("located");
+        let p = MeloPaths::from_dir(&dir).expect("located");
         assert_eq!(p.model, dir.join("model.onnx"));
         assert_eq!(p.rule_fsts, vec![dir.join("date.fst")]);
         assert!(p.rule_fsts_arg().is_some());

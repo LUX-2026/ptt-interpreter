@@ -13,10 +13,10 @@ use std::time::Instant;
 
 use ptt_app::composition::asr_prep::prepare;
 use ptt_app::composition::model_roots::for_app;
-use ptt_app::listen::engines::{asr_dir_name, default_factories};
+use ptt_app::listen::engines::{default_factories, sherpa_paths};
 use ptt_app::listen::ports::DynVad;
 use ptt_app::speak::incremental::merge;
-use ptt_asr::{cer, AsrEngine, SherpaModelPaths, SherpaSenseVoice};
+use ptt_asr::{cer, AsrEngine, SherpaSenseVoice};
 use ptt_audio::{PauseCfg, PauseSplitter, SmoothedVad, TrimCfg, VadConfig};
 
 fn read_wav_16k(p: &std::path::Path) -> Vec<f32> {
@@ -52,10 +52,9 @@ fn main() {
         .unwrap_or(2);
     let items: Vec<serde_json::Value> =
         serde_json::from_slice(&std::fs::read(dir.join("expected.json")).unwrap()).unwrap();
-    // 不能退回纯字典序 `locate`：两版权重共存时会选回 2025-09-09 旧权重，以清单目录名为准。
+    // 按清单 `artifact.name` 取精确成员路径：两版权重共存时不会选回旧权重。
     let roots = for_app(None, None);
-    let paths = SherpaModelPaths::locate_preferring(roots.resolve(), asr_dir_name().as_deref())
-        .expect("模型");
+    let paths = sherpa_paths(&roots).expect("模型");
     let vad_f = default_factories(&roots).1;
     let mk_vad = || SmoothedVad::new(DynVad(vad_f.create().expect("vad")), &VadConfig::default());
     let mut trim_vad = mk_vad();

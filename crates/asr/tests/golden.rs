@@ -29,15 +29,16 @@ fn golden_real_layers() {
 #[cfg(feature = "sherpa")]
 mod real {
     use ptt_asr::{
-        cer, AsrEngine, SherpaModelPaths, SherpaSenseVoice, SherpaStreaming, StreamingAsr,
+        cer, AsrEngine, SherpaModelDirs, SherpaModelPaths, SherpaSenseVoice, SherpaStreaming,
+        StreamingAsr,
     };
     use std::path::{Path, PathBuf};
 
     const MAX_CER: f32 = 0.35; // 宽松阈值：只防“完全不对”，精确基线另行标定
 
-    /// 清单里现装 `asr` 的目录名。**不能用纯字典序 `locate`**：同时留有 2025-09-09 旧权重时，
-    /// 字典序更大的旧目录会盖过清单里的现装版本；以 `spec/models-manifest.json` 为准。
-    fn preferred_asr_dir() -> Option<String> {
+    /// 清单里该成员的落盘名。**不用目录前缀扫描**：同时留有旧权重时，字典序更大的旧目录会盖过
+    /// 清单里的现装版本；以 `spec/models-manifest.json` 为准。
+    fn manifest_name(id: &str) -> Option<String> {
         let manifest =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/models-manifest.json");
         let v: serde_json::Value = std::fs::read_to_string(manifest)
@@ -46,7 +47,28 @@ mod real {
         v["models"]
             .as_array()?
             .iter()
-            .find_map(|m| (m["id"] == "asr").then(|| m["name"].as_str().map(str::to_string))?)
+            .find(|m| m["id"] == id)
+            .and_then(|m| m["name"].as_str().map(str::to_string))
+    }
+
+    /// 按清单 `artifact.name` 拼出四个成员的精确路径；缺清单/必需成员时返回错误。
+    fn member_paths(root: &Path) -> Result<SherpaModelPaths, ptt_asr::AsrError> {
+        let vad = root.join(
+            manifest_name("vad")
+                .ok_or_else(|| ptt_asr::AsrError::ModelUnavailable("清单缺少 vad".into()))?,
+        );
+        let asr = root.join(
+            manifest_name("asr")
+                .ok_or_else(|| ptt_asr::AsrError::ModelUnavailable("清单缺少 asr".into()))?,
+        );
+        let stream = manifest_name("asr_stream").map(|n| root.join(n));
+        let punct = manifest_name("punct").map(|n| root.join(n));
+        SherpaModelPaths::from_dirs(SherpaModelDirs {
+            vad: &vad,
+            asr: &asr,
+            asr_stream: stream.as_deref(),
+            punct: punct.as_deref(),
+        })
     }
 
     fn read_wav_16k_mono(p: &Path) -> Option<Vec<f32>> {
@@ -69,8 +91,7 @@ mod real {
         let root = std::env::var("PTT_MODELS_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.cache/models"));
-        let paths = match SherpaModelPaths::locate_preferring(&root, preferred_asr_dir().as_deref())
-        {
+        let paths = match member_paths(&root) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("SKIP: {e}");
@@ -114,8 +135,7 @@ mod real {
         let root = std::env::var("PTT_MODELS_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.cache/models"));
-        let paths = match SherpaModelPaths::locate_preferring(&root, preferred_asr_dir().as_deref())
-        {
+        let paths = match member_paths(&root) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("SKIP: {e}");

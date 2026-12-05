@@ -19,7 +19,7 @@ use crate::composition::diag_svc::{assemble, pick_export_dir, write_zip, Collect
 use crate::composition::privacy_svc::{build_diagnostics, DiagContext, DIAG_DIR};
 use crate::dto::{DiagnosticsExport, HealthFinding, HealthReport};
 use crate::ipc::{AppState, Res};
-use crate::ipc_models::{model_rows, probe_model, DeliveryDto, ModelStatusDto};
+use crate::ipc_models::{model_rows_for_roots, probe_model, DeliveryDto, ModelStatusDto};
 use crate::preflight::{self, PreflightReport};
 use crate::selftest::explain;
 use crate::windows::WindowKind;
@@ -166,22 +166,21 @@ fn vmic_write_finding(health: &str) -> Finding {
 
 fn model_findings_and_section(state: &AppState) -> (Option<bool>, Finding, Section) {
     let supply = state.services().models.clone();
-    let rows = model_rows(
-        supply.install_dir(),
-        supply.manifest(),
-        supply.arch(),
-        false,
-        None,
-    );
+    // 每个成员按 `ModelRoots::resolve_member` 探测：推荐包成员在 Resources 就地读，不能拿 user 根去查。
+    let roots = state.services().model_roots.clone();
+    let rows = model_rows_for_roots(&roots, supply.manifest(), supply.arch(), false, None);
     let mut sec = Section::new("语音模型");
     let mut bad: Vec<String> = Vec::new();
     let mut required = 0usize;
     for r in &rows {
         // 必需模型再做哈希校验（“齐全且校验通过”）；可选模型只做廉价探测。
+        // 随包成员不做哈希（包完整性由签名保证），与模型页一致。
         let mut status = r.status;
         if r.delivery == DeliveryDto::Required && status == ModelStatusDto::Ready {
             if let Ok(e) = supply.manifest().get(&r.id) {
-                status = probe_model(supply.install_dir(), supply.manifest(), e, true);
+                let path = roots.resolve_member(supply.manifest(), &r.id);
+                let hash = !roots.sealed_member(supply.manifest(), &r.id);
+                status = probe_model(path, supply.manifest(), e, hash);
             }
         }
         let word = match status {

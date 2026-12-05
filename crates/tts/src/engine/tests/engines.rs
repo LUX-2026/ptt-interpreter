@@ -79,10 +79,6 @@ fn tts_system_engine_wraps_platform_speech_and_maps_errors() {
 #[test]
 fn tts_kokoro_paths_missing_model_is_model_missing() {
     assert_eq!(
-        KokoroPaths::locate(Path::new("/definitely/not/here/ptt")),
-        Err(EngineError::ModelMissing)
-    );
-    assert_eq!(
         KokoroPaths::from_dir(Path::new("/definitely/not/here/ptt")),
         Err(EngineError::ModelMissing)
     );

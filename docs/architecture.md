@@ -121,7 +121,7 @@ core → platform（只用 trait 与 PlatformServices）
 |---|---|
 | 入口 | `build_services`（生产，先读 `app.path().resource_dir()`）、集成测试夹具（注入固定根） |
 | 装配点 | `composition::model_roots::for_app` → `Services::model_roots`（构造时 `detect_pack` 读 `model-pack.json`）；`ModelRoots::resolve_member` 按成员取根 |
-| 真实实现 | 推荐包 vad/asr 就地读 `<Resources>/models`（sherpa 工厂经 `bundled_read_root`）；最小包/开发覆盖读用户根。草稿、说话人、TTS 四条路径、自测、设备状态、preflight、快捷横幅、卸载都读注入的 `ModelRoots`（其中草稿/说话人/TTS 仍取用户根，随包就地读尚未覆盖） |
+| 真实实现 | 推荐包 `profiles.recommended` 的全部成员（vad/asr/asr_stream/punct/spk_embed/tts_melo/tts_vctk）就地读 `<Resources>/models`：每个成员经 `ModelRoots::resolve_member(manifest, id)` + 清单 `artifact.name` 取精确路径（`sherpa_dirs`、TTS `from_dir`、speaker 提取器同源，不扫目录）；最小包/开发覆盖读用户根。自测、设备状态、preflight、快捷横幅、卸载都读注入的 `ModelRoots`（写入/删除只落用户根）。 |
 | 断言 | `crates/models/src/roots.rs`（包标记探测、成员解析、冷启动）；`composition/model_roots.rs`；`composition/models_svc.rs`（就地读/重装失败/诱饵）；`e2e_model_roots.rs` |
 
 `dev_override`（`PTT_MODELS_DIR` / `.cache/models`）置位时只读该目录，不回退 `user_root` / `bundled_root`；包探测照常但不产生 bundled 来源。
