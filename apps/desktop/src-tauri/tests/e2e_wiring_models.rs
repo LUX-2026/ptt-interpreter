@@ -587,6 +587,7 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
     skip!("models_cancel", "与下载配套；由 models_svc 单测覆盖");
     skip!("models_delete", "会真的删模型文件，禁止在测试里调用；由 models_svc 单测覆盖");
     skip!("models_delete_leftover", "会真的删用户旧副本，禁止在测试里调用；由 ipc_models 单测覆盖");
+    skip!("models_set_preference", "写用户偏好（models.preferences 与 voice.<lang>_engine）；由 ipc_models 单测覆盖");
     call!("models_set_plan", ptt_app::ipc_models::models_set_plan(app.state(), "minimal".into(), None).await);
     call!("uninstall_plan", ptt_app::ipc_models::uninstall_plan(app.state()).await);
     skip!("uninstall_run", "AppHandle<Wry>；会议中拦截见 e2e_wiring_erase_and_delete_are_refused_*");
