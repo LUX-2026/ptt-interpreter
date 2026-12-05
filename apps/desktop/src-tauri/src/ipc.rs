@@ -3424,6 +3424,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::ipc_selftest::selftest_last_get,
             crate::ipc_selftest::selftest_explain,
             crate::ipc_diag::health_check,
+            crate::ipc_diag::pack_plan_get,
             crate::ipc_diag::diag_metrics,
             crate::ipc_diag::diagnostics_reveal,
             crate::ipc_selftest::output_device_get,

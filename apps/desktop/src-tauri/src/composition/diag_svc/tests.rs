@@ -78,6 +78,7 @@ fn hostile() -> Collected {
         config: cfg.as_value().clone(),
         // 最新在前
         log_lines_newest_first: lines.into_iter().rev().collect(),
+        pack_plan: None,
     }
 }
 

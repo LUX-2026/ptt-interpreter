@@ -433,7 +433,8 @@ pub(crate) fn model_rows_for_roots(
         .collect()
 }
 
-/// 旧入口（单一根）：等价于最小包根上的 [`model_rows_for_roots`]。
+/// 旧入口（单一根）：等价于最小包根上的 [`model_rows_for_roots`]。仅测试使用。
+#[cfg(test)]
 pub(crate) fn model_rows(
     root: &Path,
     m: &Manifest,
