@@ -20,6 +20,7 @@ function subpageServices(over: Partial<SubpageServices> = {}): SubpageServices {
     })),
     openInstaller: vi.fn(async () => {}),
     openSoundSettings: vi.fn(async () => {}),
+    openLicenses: vi.fn(async () => {}),
     buildInfo: vi.fn(async () => ({ version: '1.2.3', git_sha: 'abc1234', built_at: '2026-11-21T00:00:00Z' })),
     ...over,
   };
@@ -86,5 +87,17 @@ describe('设置二级页·关于（§4.6.5）', () => {
     expect(screen.getByTestId('about-privacy')).toHaveTextContent('翻译和生成总结时，只有文字会发给你选的翻译服务。');
     const text = document.body.textContent ?? '';
     for (const banned of ['检查更新', '诊断包', '用量统计']) expect(text).not.toContain(banned);
+  });
+
+  it('有「第三方许可」入口：点击打开包内 notices，不发网络请求（验收 14）', async () => {
+    const openLicenses = vi.fn(async () => {});
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    render(AboutPage, { services: subpageServices({ openLicenses }) });
+    const entry = screen.getByTestId('about-licenses');
+    expect(entry).toHaveTextContent('第三方许可');
+    await fireEvent.click(entry);
+    expect(openLicenses).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
   });
 });

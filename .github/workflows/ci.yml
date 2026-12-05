@@ -51,6 +51,8 @@ jobs:
           detect --source /repo --no-git --redact --verbose --config /repo/.gitleaks.toml
       - name: Design tokens
         run: python3 scripts/check-tokens.py
+      - name: License and attribution docs match model manifest
+        run: bash scripts/gen-licenses.sh --check-docs
 
   frontend:
     name: Frontend

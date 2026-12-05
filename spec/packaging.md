@@ -35,7 +35,7 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 `codesign --force -s "TongChuanXiang Local Sign" --timestamp=none <path>`（无公证，不加 hardened runtime）；entitlements：`com.apple.security.device.audio-input`、禁用沙箱。校验：`codesign --verify --deep --strict`。
 
 ## 内容与 dmg
-- 随包：模型（以 models-manifest.json 的 size_bytes 为准，如 ASR 165.8MB、VAD 0.64MB、中文 melo 167MB、英文 VCTK 151.8MB（tar 体积，解包约 203MB；Kokoro 147MB 为可选下载，不计入完整包），文档他处数字仅为估计）、BlackHole pkg、许可证文本。
+- 随包：模型（以 models-manifest.json 的 size_bytes 为准，如 ASR 165.8MB、VAD 0.64MB、中文 melo 167MB、英文 VCTK 151.8MB（tar 体积，解包约 203MB；Kokoro 147MB 为可选下载，不计入完整包），文档他处数字仅为估计）、许可证文本与生成的 `third-party-notices.html`。**不随包** BlackHole 官方 pkg（上游 All rights reserved，不得再分发；DMG 内不得出现 `BlackHole*.pkg`）。
 - `hdiutil create -volname 同传箱 -srcfolder dist/ -format UDZO TongChuanXiang.dmg`；生成 `TongChuanXiang.dmg.sha256`。
 
 ## 模型清单契约 v2（过渡期）
@@ -75,11 +75,12 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 - **v1 只交付完整包**：轻量包不在 v1 的出包/验收范围；`--lite` 代码路径保留（默认值不变），仅供排查时缩小范围，文档与门禁以完整包为准。
 - 默认 `--lite`：不含模型，模型由应用首启备齐。
 - `--full`：先经 `scripts/verify-models.sh --profile recommended` 校验 `.cache/models`（只要求 `profiles.recommended` 成员通过；未通过即失败，提示 `fetch-models.sh`）；再按 `spec/models-manifest.json` 的 `profiles.recommended`（7 项，含 `asr_stream`；不含 `driver`）暂存模型的**解压后形态**到 `.cache/bundle-staging/models`（`.cache/` 被 git 忽略，保留供复查，下次覆盖）：目录已存在则复制；只有 `*.tar.bz2` 则用系统 `tar -xjf` 解压。
-- 排除：压缩包本体、`sha256.txt`、清单外文件、BlackHole pkg（驱动另有安装路径；dmg 既有的“缓存 pkg 校验通过则附带”逻辑不变）。
+- 排除：压缩包本体、`sha256.txt`、清单外文件、BlackHole pkg（驱动只给官方下载页与 sha256，**任何情况下都不随包**）。
 - 资源目录约定：包内 `<resource_dir>/models/<原目录结构>`（macOS 即 `Contents/Resources/models/`）；运行期按此就地读取随包模型，不复制进数据目录。清单为 v2（`profiles` / `purpose` / `core` / 结构化 `license`）；打包脚本按 `profiles.recommended` 经 `scripts/lib/model-plan.sh` 取成员，见上节过渡期规则。
 - **包标记与运行期判定**：推荐包在 `Contents/Resources/model-pack.json` 写 `{ "pack":"recommended", "schema_version":2 }`；无标记 = 最小包；有标记但 `Resources/models` 缺失/不可读 = `PackBroken`（运行期只给“重新安装应用”，不降级、不下载）。标记不含哈希；随包成员由已接入 `ModelRoots` 的读取路径（当前 vad/asr）从 `Resources/models` 就地读，探测只做标记读取 + 每成员 `stat`/轻量内容校验，运行期不做逐文件哈希；其余解析路径仍读用户根。最小包**没有** `Resources/models`。当前 `build-dmg.sh --full` 只暂存 `models/`，尚未写该标记（由后续打包工作补上）；在此之前 `--full` 产物按最小包处理。
-- 许可文本：仓库 `assets/licenses/`（Apache-2.0、VCTK CC BY 4.0 + 署名、MeloTTS MIT、来源说明）整个目录随包进 `Contents/Resources/licenses/`；**轻量包与完整包都带**（vits-vctk/MeloTTS 是必需模型，许可与署名是分发条件）。构建前断言四份文件存在且非空，构建后核对产物内同样四份存在且非空。
-- 资源经 `tauri build --config` 的临时 JSON（`bundle.resources`）叠加，`tauri.conf.json` 不变（`{assets/licenses/: licenses/}`，完整包再加 `{<暂存模型目录>/: models/}`）；构建后核对随包文件数与暂存结果一致。
+- 许可文本：仓库 `assets/licenses/`（`Apache-2.0.txt`、`Silero-MIT.txt`、`FunASR-Model-License-1.1.txt`、`VCTK-CC-BY-4.0.txt`、`MeloTTS-MIT.txt`、来源说明）整个目录随包进 `Contents/Resources/licenses/`；**轻量包与完整包都带**（许可与署名是分发条件）。构建前断言这些文件存在且非空，构建后核对产物内同样存在且非空。
+- `third-party-notices.html`：`build-dmg.sh` 在许可 staging 目录中调 `bash scripts/gen-licenses.sh --notices --output <staging>/third-party-notices.html` 生成，再随 `assets/licenses/` 一起进 `Contents/Resources/licenses/`。notices 只读清单、`Cargo.lock`、生产依赖 LICENSE 文件、前端 `pnpm licenses list --prod --json` 与各包 LICENSE 文件、本目录，不联网、不手写正文；推荐成员、可下载候选与 `driver` 的归属行齐全，非 driver 的 `LicenseRef-*` 必须附正文，前端正文按内容去重。生成后断言文件非空且包含 `third-party-notices` 所需标题。来源说明见 `assets/licenses/README.md`。
+- 资源经 `tauri build --config` 的临时 JSON（`bundle.resources`）叠加，`tauri.conf.json` 不变（`{<许可 staging>/: licenses/}`，完整包再加 `{<暂存模型目录>/: models/}`）；构建后核对随包文件数与暂存结果一致。
 - `--stage-only`（须与 `--full` 同用）只暂存、不构建不签名，用于复查裁剪结果；`--dry-run --full` 打印裁剪后的清单与估算大小。
 - `bundle_files` / `bundle_overrides`：完整包暂存按 `bundle_files` 白名单只取列出的文件；`bundle_overrides` 指定的文件在暂存时替换为清单版本（下载并校验 sha256，如 VCTK 的 HF 版 lexicon）。`fetch-models.sh` 在本地解压后应用同一份 `bundle_overrides`，保证轻量包/本地开发取到的模型与完整包随包口径一致。
 - 清单状态门禁：暂存集合（`profiles.recommended` 的成员，不含 `driver`）内每项 `status` 必须为 `verified`，否则拒绝打包。状态含义：`verified`=本机文件 sha256/大小与清单一致（`verify-models.sh` 通过）；`needs_fetch`=尚未在本机取得并比对；`needs_review`=已取得，待许可/质量评审，不得仅凭校验升级。
@@ -91,7 +92,7 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 ## 发布编排（`scripts/release.sh`）
 - 一条命令「门禁 → 构建 → 产物校验 → 元数据」，只编排、不重写 `build-dmg.sh`：`bash scripts/release.sh [--full|--lite] [--arch universal|aarch64|x86_64] [--dry-run]`。
 - 门禁（必须全过）：`packaging-readiness.sh --no-fix` 退出码 0；同提交 L1+L2 报告存在且无 FAIL/ERROR（`python3 -m ptt_e2e.gate --l12-only`，与 `build-dmg.sh` 使用同一份 `tests/e2e/ptt_e2e/gate.py` 判据）。注意：`--full` 下 `build-dmg.sh` 自己还会再跑一次完整 e2e 门禁（含 L3 与引导期规则）。
-- 构建后校验：DMG 存在、`hdiutil attach -nobrowse -readonly` 可挂载、卷内一个 `.app`、`Contents/Resources/licenses/` 下 `assets/licenses/` 每份许可文本非空、`Info.plist` 的 `CFBundleShortVersionString` 与发布版本一致；不过即退出非 0。
+- 构建后校验：DMG 存在、`hdiutil attach -nobrowse -readonly` 可挂载、卷内一个 `.app`、`Contents/Resources/licenses/` 下 `assets/licenses/` 每份许可文本与 `third-party-notices.html` 非空、卷内不得出现 `BlackHole*.pkg` 或其它第三方安装包、`Info.plist` 的 `CFBundleShortVersionString` 与发布版本一致；不过即退出非 0。
 - 版本（不修改版本文件；由发布车道 A 维护）：`PTT_RELEASE_VERSION` → HEAD 精确 git tag（去前导 `v`）→ `tauri.conf.json` version。
 - 产物命名（**只出一个 DMG**）：唯一产物是 `dist/TongChuanXiang.dmg` + `dist/TongChuanXiang.dmg.sha256`，文件名不带版本/架构。当前包为 `universal`，同一份同时支持 Intel Mac 与 Apple 芯片 Mac，不为 Intel 单独出包；版本/架构/提交记在 `dist/release-manifest.json` 与 `.app` 的 `Info.plist`，不靠文件名表达。仅当将来真正新增 Windows 等其它平台安装包时才新增第二个产物，文件名带平台后缀（如 `-windows-x64`）。
 - `dist/release-manifest.json`：`version`、`git_sha`、`built_at`（`SOURCE_DATE_EPOCH` 优先，ISO8601 UTC）、`arch`、`model_pack_mode`（full/lite）、`artifacts[]`（文件名/字节数/sha256）、`licenses[]`、`sbom[]`。
@@ -108,7 +109,7 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 - **打包体积**：完整包需计入 tts_melo ≈167MB（tar）与 tts_vctk ≈152MB（tar；解包 203MB）；Kokoro 的可选下载包不计入完整包，但发布端仍需保留其 URL/sha256 供应用内下载。压缩包本体不随包（排除规则同其他模型）。
 
 ## BlackHole 安装方式
-安装包里带 BlackHole **官方原始 pkg**（不重新打包、不修改、保持官方签名，C13）。**安装由 macOS 系统安装器完成**：引导页给「打开安装包」，用户在系统安装器里点两下完成，管理员授权与密码由系统负责。**软件不静默安装、不代填管理员密码、不调用 `osascript … with administrator privileges` 代执行 `installer`**。软件只负责三态检测（未安装 / 装了但系统没认到 / 就绪）与文字引导；装完提示「需要重启电脑后生效」（coreaudiod 需重启），不自动 `killall coreaudiod`、不修改系统默认设备。
+**DMG 不带 BlackHole 官方 pkg**：上游官方页面与 README 明确官方编译产物与安装包为 All rights reserved，只有源码是 GPL-3.0；任何再分发都不允许（<https://existential.audio/blackhole/>）。安装包只给官方下载页与 sha256 校验，由用户从官方渠道取得 pkg；`build-dmg.sh` 的缓存 pkg 附带逻辑已删除，构建后断言 staged 目录与挂载卷内均无 `*.pkg`。**安装由 macOS 系统安装器完成**：引导页给「打开官方下载页」，用户在系统安装器里点两下完成，管理员授权与密码由系统负责。**软件不静默安装、不代填管理员密码、不调用 `osascript … with administrator privileges` 代执行 `installer`**。软件只负责三态检测（未安装 / 装了但系统没认到 / 就绪）与文字引导；装完提示「需要重启电脑后生效」（coreaudiod 需重启），不自动 `killall coreaudiod`、不修改系统默认设备。
 
 ## xattr 脚本（dmg 内 `打开说明/解除隔离.command`）
 ```

@@ -3530,6 +3530,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             s::notify_permission_denied,
             s::virtual_mic_status,
             s::virtual_mic_open_installer,
+            s::licenses_open,
             s::app_version,
             crate::build_info::build_info,
             s::app_restart,

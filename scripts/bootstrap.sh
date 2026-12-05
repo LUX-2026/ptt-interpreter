@@ -155,7 +155,7 @@ if [[ $WITH_DEV_TOOLS -eq 1 ]]; then
   echo "可选开发工具（--with-dev-tools；cargo install 联网编译较慢，失败只告警）"
   if ! command -v cargo >/dev/null; then warn "缺少 cargo，跳过开发工具"; else
     # 格式：crate:检测用的可执行文件名
-    for spec in cargo-nextest:cargo-nextest cargo-deny:cargo-deny typos-cli:typos git-cliff:git-cliff; do
+    for spec in cargo-nextest:cargo-nextest cargo-deny:cargo-deny cargo-about:cargo-about typos-cli:typos git-cliff:git-cliff; do
       crate="${spec%%:*}"; bin="${spec##*:}"
       if command -v "$bin" >/dev/null 2>&1; then ok "$crate 已安装"; continue; fi
       if run_logged with_timeout 1800 cargo install --locked "$crate"; then ok "$crate 已安装"

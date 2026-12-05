@@ -22,6 +22,7 @@ export interface SubpageServices {
   virtualMicStatus(): Promise<VmicStatusView>;
   openInstaller(): Promise<void>;
   openSoundSettings(): Promise<void>;
+  openLicenses(): Promise<void>;
   buildInfo(): Promise<BuildInfoView>;
 }
 
@@ -34,6 +35,9 @@ export const realSubpageServices: SubpageServices = {
   },
   async openSoundSettings() {
     unwrap(await commands.permsOpenSettings('sound_output'));
+  },
+  async openLicenses() {
+    unwrap(await commands.licensesOpen());
   },
   async buildInfo() {
     return commands.buildInfo();

@@ -198,10 +198,10 @@ done
 
 # ------------------------------------------------------------------ 2b. 随包许可文本（轻量包与完整包都随包）
 lic_missing=""
-for f in Apache-2.0.txt VCTK-CC-BY-4.0.txt MeloTTS-MIT.txt README.md; do
+for f in Apache-2.0.txt Silero-MIT.txt FunASR-Model-License-1.1.txt VCTK-CC-BY-4.0.txt MeloTTS-MIT.txt README.md; do
   [ -s "$PWD/assets/licenses/$f" ] || lic_missing="$lic_missing $f"
 done
-if [ -z "$lic_missing" ]; then add 许可 "随包许可文本" G - - "assets/licenses/ 下 Apache-2.0、VCTK CC BY 4.0、MeloTTS MIT 及来源说明齐全（随包进 Contents/Resources/licenses/）"
+if [ -z "$lic_missing" ]; then add 许可 "随包许可文本" G - - "assets/licenses/ 下 Apache-2.0、Silero MIT、FunASR Model License 1.1、VCTK CC BY 4.0、MeloTTS MIT 及来源说明齐全（随包进 Contents/Resources/licenses/；构建时再生成 third-party-notices.html）"
 else add 许可 "随包许可文本" R missing 我 "assets/licenses/ 缺少或为空：${lic_missing# }" "从仓库恢复文件（来源见 assets/licenses/README.md 与 THIRD_PARTY_LICENSES.md）"; fi
 
 # ------------------------------------------------------------------ 3. 需用户的项

@@ -126,6 +126,17 @@ core → platform（只用 trait 与 PlatformServices）
 
 `dev_override`（`PTT_MODELS_DIR` / `.cache/models`）置位时只读该目录，不回退 `user_root` / `bundled_root`；包探测照常但不产生 bundled 来源。
 
+### 第三方许可接线
+
+| 环 | 位置 |
+|---|---|
+| 入口 | 设置二级页「关于」的「第三方许可」按钮（`AboutPage.svelte` → `SubpageServices.openLicenses`） |
+| 装配点 | `ipc_settings::licenses_open`（`collect_commands!` 注册）；资源目录 `licenses/third-party-notices.html` |
+| 真实实现 | `find_licenses_notices` 定位文件，`platform::open_path` 交系统默认应用打开；缺失返回 `rejected:licenses_missing`；notices 由 `cargo about`、前端 `node_modules` 与 `assets/licenses/` 生成 |
+| 断言 | `ipc_settings` 单测 `licenses_notices_is_found_in_resources_licenses_only`；`subpages.test.ts` 关于页入口；`scripts/gen-licenses.sh --check-docs`；`scripts/build-dmg.sh` 产物校验 |
+
+`third-party-notices.html` 只在打包时由 `scripts/gen-licenses.sh --notices` 生成，源码树不含该文件。
+
 ## 契约与真值
 
 | 对象 | 真值文件 | 生成/检查 |
@@ -137,6 +148,7 @@ core → platform（只用 trait 与 PlatformServices）
 | 数据库 | `spec/db.sql`、`spec/migrations.md` | 迁移测试 |
 | 模型清单 | `spec/models-manifest.json` | `scripts/fetch-models.sh`、`scripts/verify-models.sh` |
 | 模型计划（recommended/minimal） | `spec/models-manifest.json` 的 `profiles` + `crates/models/src/plan.rs` | `plan.rs` 单测、`scripts/check-model-plan.sh`、`scripts/lib/model-plan.sh` |
+| 模型许可与署名 | `spec/models-manifest.json` 的 `license` + `assets/licenses/` | `scripts/gen-licenses.sh --check`、`--check-docs` |
 | 前端 IPC 类型 | `apps/desktop/src/lib/bindings.ts`（生成物） | `scripts/gen-bindings.sh --check` |
 | 视觉令牌 | `docs/design/令牌.md`、`docs/design/DESIGN.md` | `scripts/check-tokens.py` |
 

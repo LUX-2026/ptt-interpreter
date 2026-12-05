@@ -328,6 +328,11 @@ export const commands = {
 	 *  找不到安装包时给白话下一步，而不是让按钮无反应。
 	 */
 	virtualMicOpenInstaller: () => typedError<null, AppErrorDto>(__TAURI_INVOKE("virtual_mic_open_installer")),
+	/**
+	 *  关于页「第三方许可」：用系统默认方式打开包内 notices。
+	 *  只读本地资源文件，不新增网络请求；缺失时给白话下一步，而不是让按钮无反应。
+	 */
+	licensesOpen: () => typedError<null, AppErrorDto>(__TAURI_INVOKE("licenses_open")),
 	/**  关于页版本号（票 32）：版本号只在关于页显示，取编译期包版本。 */
 	appVersion: () => __TAURI_INVOKE<string>("app_version"),
 	/**  关于页读取构建信息（只读，无副作用）。 */
