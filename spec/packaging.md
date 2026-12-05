@@ -38,13 +38,35 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 - 随包：模型（以 models-manifest.json 的 size_bytes 为准，如 ASR 165.8MB、VAD 0.64MB、中文 melo 167MB、英文 VCTK 151.8MB（tar 体积，解包约 203MB；Kokoro 147MB 为可选下载，不计入完整包），文档他处数字仅为估计）、BlackHole pkg、许可证文本。
 - `hdiutil create -volname 同传箱 -srcfolder dist/ -format UDZO TongChuanXiang.dmg`；生成 `TongChuanXiang.dmg.sha256`。
 
+## 模型清单契约 v2（过渡期）
+
+`spec/models-manifest.json` 自 `schema_version: 2` 起启用 v2 结构。解析器同时接受 `schema_version: 1` 的旧清单（只保留原有的 id 重复检查，不跑 v2 校验），保证旧清单继续可读；未知版本一律拒绝。
+
+### 结构
+
+- **`profiles`**：必填，含 `recommended` 与 `minimal` 两套计划；每套是 `slots` 对象，键为槽名、值为模型 id。槽集合固定为 `vad`、`asr`、`asr_stream`、`punct`、`speaker`、`tts_zh`、`tts_en`。槽与模型 `purpose` 按家族对应：`tts_zh`/`tts_en` ↔ `tts`，其余一一对应。
+- **`models[].purpose`**：必填，取值 `vad` / `asr` / `asr_stream` / `punct` / `speaker` / `tts` / `driver`。
+- **`models[].core`**：v2 显式登记；缺省按 `false`（旧 schema 1 清单可省略）。只有 `purpose=vad` / `purpose=asr` 可为 `true`，且这两类必须为 `true`；同一 `purpose` 的 core 最多一个。
+- **`models[].license`**：必填对象 `{id,name,url,copyright,notice}`；`id`、`notice` 缺任一即解析失败。`id` 必须是常用 SPDX 标识（白名单见 `crates/models/src/manifest.rs` 的 `SPDX_IDS`）或以 `LicenseRef-` 开头；`notice` 非空，且对**所有**模型生效（含不在任何计划内的 `driver` 与可下载候选）。`name`/`url`/`copyright` 由清单逐项填全供署名生成使用；当前校验只强制 `id` / `notice`。
+- **`delivery`**：本阶段保留，供既有 Rust / 脚本 / e2e 读取；删除是后续单独的契约变更。
+
+### 校验（任一不满足 = 解析失败，应用进入“组件读不出来”，不半可用）
+
+本阶段落地以下规则：版本（接受 1 与 2，拒绝其它）、两套计划、未知/重复槽与非字符串槽值、悬空 id、引用 `driver`、计划缺 `purpose=vad`/`asr` 的核心、core 归属、模型 id 重复或不符合 `^[a-z0-9_]+$`、槽家族不匹配、计划成员 `tiers`/`urls` 为空、结构化 `license` 与 `notice`。依赖 `artifact` / `installed_bytes` / 构建期 notices 的规则（`artifact.name` 合法性、体积与安装体积、发布构建 sha256、署名清单覆盖、artifact 名唯一、marker 路径穿越）留给后续的计划解析、打包与许可生成工作；本阶段不新增这些字段。
+
+### 过渡期规则（删除 `delivery` 前）
+
+- `delivery=required` 的模型（`driver` 除外）必须**全部在** `recommended` 内；`recommended` 只允许额外列出 `purpose=asr_stream` 的成员。任一不满足即解析失败。这条只存在于过渡期，删除 `delivery` 时退役。
+- `recommended` 现为 7 槽：今天完整包的 6 项（`vad`、`asr`、`punct`、`spk_embed`、`tts_melo`、`tts_vctk`）+ `asr_stream`；`asr_stream` 的 `delivery` 仍为 `optional`。`delivery` / `tiers` / `urls` 保留到删除 `delivery` 的契约变更；打包脚本在计划解析器落地前继续按 `delivery` 选成员，之后改为按 `profiles` 只读展开。
+- 清单由 `include_str!` 内嵌进应用；v2 解析失败与改造前一样走 `Manifest::empty()` 降级并记错误日志，不新增用户可见入口。
+
 ## 完整包与轻量包（`build-dmg.sh --full|--lite`）
 
 - **v1 只交付完整包**：轻量包不在 v1 的出包/验收范围；`--lite` 代码路径保留（默认值不变），仅供排查时缩小范围，文档与门禁以完整包为准。
 - 默认 `--lite`：不含模型，模型由应用首启备齐。
 - `--full`：先经 `scripts/verify-models.sh --required-only` 校验 `.cache/models`（只要求 `delivery=required` 条目通过；未通过即失败，提示 `fetch-models.sh`）；再按 `spec/models-manifest.json` 中 `delivery=required` 的 `models[]`（不含 `driver`、不含 `delivery=optional`）暂存模型的**解压后形态**到 `.cache/bundle-staging/models`（`.cache/` 被 git 忽略，保留供复查，下次覆盖）：目录已存在则复制；只有 `*.tar.bz2` 则用系统 `tar -xjf` 解压。
 - 排除：压缩包本体、`sha256.txt`、清单外文件、BlackHole pkg（驱动另有安装路径；dmg 既有的“缓存 pkg 校验通过则附带”逻辑不变）。
-- 资源目录约定：包内 `<resource_dir>/models/<原目录结构>`（macOS 即 `Contents/Resources/models/`）；运行期按此查找随包模型（读取方由 P1 接入）。`spec/models-manifest.json` 字段不变。
+- 资源目录约定：包内 `<resource_dir>/models/<原目录结构>`（macOS 即 `Contents/Resources/models/`）；运行期按此查找随包模型（读取方由 P1 接入）。清单为 v2（`profiles` / `purpose` / `core` / 结构化 `license`）；打包脚本当前仍按 `delivery` 选成员，见上节过渡期规则。
 - 许可文本：仓库 `assets/licenses/`（Apache-2.0、VCTK CC BY 4.0 + 署名、MeloTTS MIT、来源说明）整个目录随包进 `Contents/Resources/licenses/`；**轻量包与完整包都带**（vits-vctk/MeloTTS 是必需模型，许可与署名是分发条件）。构建前断言四份文件存在且非空，构建后核对产物内同样四份存在且非空。
 - 资源经 `tauri build --config` 的临时 JSON（`bundle.resources`）叠加，`tauri.conf.json` 不变（`{assets/licenses/: licenses/}`，完整包再加 `{<暂存模型目录>/: models/}`）；构建后核对随包文件数与暂存结果一致。
 - `--stage-only`（须与 `--full` 同用）只暂存、不构建不签名，用于复查裁剪结果；`--dry-run --full` 打印裁剪后的清单与估算大小。
