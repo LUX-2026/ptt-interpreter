@@ -1,7 +1,7 @@
 //! 真实后端工厂（sherpa-onnx：Silero VAD + SenseVoice 定稿 + CAM++ 嵌入）。
 //!
-//! 模型根由组合根构造并注入（[`ptt_models::roots::ModelRoots`]）：工厂只读 `roots.resolve()`，
-//! 不在本模块重新解析数据目录或开发缓存。
+//! 模型根由组合根构造并注入（[`ptt_models::roots::ModelRoots`]）：vad/asr 工厂只读 `roots.bundled_read_root()`，
+//! 草稿/说话人仍走 `roots.resolve()`；不在本模块重新解析数据目录或开发缓存。
 //!
 //! feature `sherpa` 才链接 sherpa-onnx 静态库；关闭时工厂返回“模型不可用”。
 //! 启用步骤见 docs/pitfalls.md「W2 旁听 actor」。**真机/真模型未验证**。
@@ -254,7 +254,7 @@ pub fn default_factories_tuned(
 ) {
     #[cfg(feature = "sherpa")]
     {
-        let root = roots.resolve().to_path_buf();
+        let root = roots.bundled_read_root().to_path_buf();
         (
             std::sync::Arc::new(SherpaAsrFactory {
                 root: root.clone(),

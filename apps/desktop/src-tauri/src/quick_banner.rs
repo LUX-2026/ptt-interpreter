@@ -143,7 +143,7 @@ impl SystemBannerProbe {
                 self.perms.state(PermKind::Microphone),
                 PermState::Denied | PermState::NotDetermined | PermState::NeedsSystemSettings
             ),
-            models_missing: models_missing(self.model_roots.resolve()),
+            models_missing: models_missing(self.model_roots.bundled_read_root()),
             manifest_broken: crate::composition::models_svc::manifest_broken_of(
                 crate::ipc_models::MANIFEST_JSON,
             ),
@@ -305,6 +305,29 @@ mod tests {
         );
         std::fs::write(dev.path().join("sense-voice.onnx"), b"x").unwrap();
         assert_eq!(kind(&p.inputs(true, true)), None);
+    }
+
+    #[test]
+    fn quick_banner_models_missing_reads_bundled_root_when_pack_is_recommended() {
+        let user = tempfile::tempdir().unwrap(); // 首启 user 目录为空
+        let bundled = tempfile::tempdir().unwrap();
+        std::fs::write(bundled.path().join("vad.onnx"), b"x").unwrap();
+        let roots = ModelRoots {
+            user_root: user.path().to_path_buf(),
+            bundled_root: Some(bundled.path().to_path_buf()),
+            pack: ptt_models::roots::Pack::Recommended,
+            dev_override: None,
+        };
+        let (p, h) = probe_roots(roots);
+        h.perms.set_state(PermKind::Microphone, PermState::Granted);
+        h.vmic.set_state(VmicState::Present {
+            device_id: ptt_platform::DeviceId("bh".into()),
+        });
+        assert_eq!(
+            kind(&p.inputs(true, true)),
+            None,
+            "推荐包有随包模型，不得因 user 目录为空报缺模型"
+        );
     }
 
     #[test]

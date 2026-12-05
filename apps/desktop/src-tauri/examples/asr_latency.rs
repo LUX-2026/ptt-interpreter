@@ -44,7 +44,7 @@ fn main() {
             (p.clone(), s, d)
         })
         .collect();
-    let roots = for_app(None);
+    let roots = for_app(None, None);
     println!(
         r#"{{"kind":"env","model_root_set":{},"asr_threads":{}}}"#,
         roots.resolve().is_dir(),

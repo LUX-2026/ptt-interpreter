@@ -206,7 +206,7 @@ impl Services {
         data_dir: Option<PathBuf>,
         log_dir: Option<PathBuf>,
     ) -> Self {
-        let roots = model_roots::for_app(data_dir.as_deref());
+        let roots = model_roots::for_app(data_dir.as_deref(), None);
         Self::with_model_roots(roots, config, store, data_dir, log_dir)
     }
 

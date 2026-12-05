@@ -53,7 +53,7 @@ fn main() {
     let items: Vec<serde_json::Value> =
         serde_json::from_slice(&std::fs::read(dir.join("expected.json")).unwrap()).unwrap();
     // 不能退回纯字典序 `locate`：两版权重共存时会选回 2025-09-09 旧权重，以清单目录名为准。
-    let roots = for_app(None);
+    let roots = for_app(None, None);
     let paths = SherpaModelPaths::locate_preferring(roots.resolve(), asr_dir_name().as_deref())
         .expect("模型");
     let vad_f = default_factories(&roots).1;

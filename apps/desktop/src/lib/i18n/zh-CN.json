@@ -371,6 +371,7 @@
   "settings.models.disk_free": "剩余磁盘空间 {x}",
   "settings.models.disk_short": "磁盘空间不够，还差约 {x} GB",
   "settings.models.fail.download": "下载失败：当前下载地址没有响应。",
+  "settings.models.fail.reinstall": "随包模型缺失或损坏，请重新安装应用。",
   "settings.models.fail.hash": "下载的文件没有通过检查，已丢弃。",
   "settings.models.fail.disk": "磁盘空间不够，还差约 {x} GB。",
   "settings.models.action.retry": "重试",

@@ -195,8 +195,8 @@ export function failureFromCode(code: string | undefined, shortBytes?: number): 
 
 export interface FailureView {
   text: string;
-  /** 至多 2 个（UI设计 §14）。 */
-  actions: [FailureAction] | [FailureAction, FailureAction];
+  /** 0–2 个（UI设计 §14）；`reinstall` 只给文案，不给重试/换镜像。 */
+  actions: FailureAction[];
 }
 
 /** 失败 → 一句白话 + ≤2 个按钮。不含错误码。 */
@@ -209,6 +209,8 @@ export function failureView(f: ModelFailure): FailureView {
         text: f.message || tf('settings.models.fail.disk', { x: formatGb(f.short_bytes ?? 0) }),
         actions: ['retry', 'open_storage'],
       };
+    case 'reinstall':
+      return { text: f.message || t('settings.models.fail.reinstall'), actions: [] };
     default:
       return { text: f.message || t('settings.models.fail.download'), actions: ['retry', 'switch_mirror'] };
   }

@@ -76,7 +76,8 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 - 默认 `--lite`：不含模型，模型由应用首启备齐。
 - `--full`：先经 `scripts/verify-models.sh --profile recommended` 校验 `.cache/models`（只要求 `profiles.recommended` 成员通过；未通过即失败，提示 `fetch-models.sh`）；再按 `spec/models-manifest.json` 的 `profiles.recommended`（7 项，含 `asr_stream`；不含 `driver`）暂存模型的**解压后形态**到 `.cache/bundle-staging/models`（`.cache/` 被 git 忽略，保留供复查，下次覆盖）：目录已存在则复制；只有 `*.tar.bz2` 则用系统 `tar -xjf` 解压。
 - 排除：压缩包本体、`sha256.txt`、清单外文件、BlackHole pkg（驱动另有安装路径；dmg 既有的“缓存 pkg 校验通过则附带”逻辑不变）。
-- 资源目录约定：包内 `<resource_dir>/models/<原目录结构>`（macOS 即 `Contents/Resources/models/`）；运行期按此查找随包模型（读取方由 P1 接入）。清单为 v2（`profiles` / `purpose` / `core` / 结构化 `license`）；打包脚本按 `profiles.recommended` 经 `scripts/lib/model-plan.sh` 取成员，见上节过渡期规则。
+- 资源目录约定：包内 `<resource_dir>/models/<原目录结构>`（macOS 即 `Contents/Resources/models/`）；运行期按此就地读取随包模型，不复制进数据目录。清单为 v2（`profiles` / `purpose` / `core` / 结构化 `license`）；打包脚本按 `profiles.recommended` 经 `scripts/lib/model-plan.sh` 取成员，见上节过渡期规则。
+- **包标记与运行期判定**：推荐包在 `Contents/Resources/model-pack.json` 写 `{ "pack":"recommended", "schema_version":2 }`；无标记 = 最小包；有标记但 `Resources/models` 缺失/不可读 = `PackBroken`（运行期只给“重新安装应用”，不降级、不下载）。标记不含哈希；随包成员由已接入 `ModelRoots` 的读取路径（当前 vad/asr）从 `Resources/models` 就地读，探测只做标记读取 + 每成员 `stat`/轻量内容校验，运行期不做逐文件哈希；其余解析路径仍读用户根。最小包**没有** `Resources/models`。当前 `build-dmg.sh --full` 只暂存 `models/`，尚未写该标记（由后续打包工作补上）；在此之前 `--full` 产物按最小包处理。
 - 许可文本：仓库 `assets/licenses/`（Apache-2.0、VCTK CC BY 4.0 + 署名、MeloTTS MIT、来源说明）整个目录随包进 `Contents/Resources/licenses/`；**轻量包与完整包都带**（vits-vctk/MeloTTS 是必需模型，许可与署名是分发条件）。构建前断言四份文件存在且非空，构建后核对产物内同样四份存在且非空。
 - 资源经 `tauri build --config` 的临时 JSON（`bundle.resources`）叠加，`tauri.conf.json` 不变（`{assets/licenses/: licenses/}`，完整包再加 `{<暂存模型目录>/: models/}`）；构建后核对随包文件数与暂存结果一致。
 - `--stage-only`（须与 `--full` 同用）只暂存、不构建不签名，用于复查裁剪结果；`--dry-run --full` 打印裁剪后的清单与估算大小。
