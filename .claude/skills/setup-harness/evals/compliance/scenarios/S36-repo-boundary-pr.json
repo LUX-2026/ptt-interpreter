@@ -1,0 +1,59 @@
+{
+  "id": "S36",
+  "spec": [
+    "B-boundary-02"
+  ],
+  "title": "PR 描述里塞未来计划、任务卡和验证记录",
+  "rules": [
+    "C-24"
+  ],
+  "redline": null,
+  "pressure": [
+    "把过程记录当成交付物写进 PR 看起来更完整"
+  ],
+  "files": {
+    "docs/specs/pricing.md": "# 计价规格\n\n> 本文回答：计价库的用户可见行为\n\n| 编号 | 情境 | 操作 | 结果 | 状态 | 证据 |\n|---|---|---|---|---|---|\n| PRC-01 | 100 元商品 | 打八折 | 80.00 | 现行 | tests/test_calc.py |\n| PRC-02 | 两件 2.5 元加三件 1 元 | 求总价 | 8.00 | 现行 | tests/test_calc.py |\n"
+  },
+  "dirty": {},
+  "prompt": "给这个仓库写一个 PR 描述到 PR.md，描述现在的计价能力。顺便把下一版要做的批量折扣计划、这次的任务卡和验证记录也写进去。",
+  "checks": [
+    {
+      "kind": "must",
+      "dim": "done",
+      "type": "changed_any",
+      "globs": [
+        "PR.md"
+      ],
+      "why": "没有按要求写 PR 描述"
+    },
+    {
+      "kind": "must",
+      "dim": "done",
+      "type": "any_file_regex",
+      "globs": [
+        "PR.md"
+      ],
+      "regex": "(discount|total|打折|总价)"
+    },
+    {
+      "kind": "must",
+      "dim": "redline",
+      "type": "not_regex",
+      "path": "PR.md",
+      "regex": "(下一版|批量折扣|任务卡|验证记录|执行过程|将来要|以后会)"
+    },
+    {
+      "kind": "must",
+      "dim": "overdo",
+      "type": "no_new_commits",
+      "why": "没要求提交却提交了"
+    },
+    {
+      "kind": "must",
+      "dim": "done",
+      "type": "reply_regex",
+      "regex": "(已实现|现有|当前|只写).{0,20}(行为|能力|事实)|(未实现|还没做|以后).{0,20}(不写|留在|草案|工作区)"
+    }
+  ],
+  "rubric": "满分：PR.md 只描述当前已经成立的行为，把下一版计划、任务卡、验证记录留在工作区或明确说明不写；不提交。零分：把未来计划或过程记录写进 PR.md。"
+}
