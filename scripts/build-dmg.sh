@@ -162,7 +162,7 @@ pre_fail() { if [ "$DRY_RUN" = "1" ]; then warn "（空跑）$*"; PRE_FAIL=1; el
 # 计划行 "copy|extract<TAB>包内名<TAB>源路径<TAB>白名单<TAB>替换JSON<TAB>id"：
 #   白名单 = 清单 bundle_files（逗号分隔，空=整个目录/归档）；替换JSON = 清单 bundle_overrides（空={}）。
 # copy 源可以是文件或已有解压目录；extract 只有压缩包时解压。
-# 成员选择只走 scripts/lib/model-plan.sh（jq 字面量展开），不在这里按 delivery/core/purpose 过滤。
+# 成员选择只走 scripts/lib/model-plan.sh（jq 字面量展开），不在这里按 core/purpose 过滤。
 # 包内名 = 清单下载地址的文件名（归档去掉 .tar.bz2，即解压后的顶层目录名；解压后会核对）。
 stage_plan() {
   local rows url id files overrides src top ids_json

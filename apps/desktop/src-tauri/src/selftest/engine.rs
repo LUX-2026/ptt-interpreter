@@ -153,7 +153,7 @@ pub trait SelfTestEnv: Send + Sync {
     fn vmic_stats(&self) -> Option<VmicStats>;
     fn listen(&self) -> ListenFact;
     fn models(&self) -> ModelsFact;
-    /// 清单 `delivery=required` 里缺了哪些用途（设备状态「模型」行归因）；默认无。
+    /// 当前计划里缺了哪些用途（设备状态「模型」行归因）；默认无。
     /// 与 [`Self::models`] 分开：后者只判旁听硬前提（vad/asr），不因缺合成/标点/说话人而阻塞识别验证。
     fn missing_model_roles(&self) -> Vec<crate::ipc_models::ModelRoleDto> {
         Vec::new()

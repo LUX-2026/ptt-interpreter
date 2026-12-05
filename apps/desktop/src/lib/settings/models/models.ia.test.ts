@@ -13,9 +13,8 @@ const row = (id: string, over: Partial<ModelRow> = {}): ModelRow => ({
   name: `模型${id}`,
   size_bytes: 100 * MB,
   status: 'ready',
-  note: '必需：x',
+  note: 'x',
   core: false,
-  delivery: 'required',
   source: 'installed',
   job: null,
   in_plan: true,
@@ -133,7 +132,7 @@ describe('模型页 IA：分组、排序与折叠', () => {
       row('asr', { status: 'missing', source: 'download', in_plan: true, name: '语音识别' }),
       row('vad', { name: '语音活动检测' }),
       row('asr_stream', { name: '流式草稿' }),
-      row('spk_embed', { status: 'missing', source: 'download', in_plan: false, delivery: 'optional', name: '说话人' }),
+      row('spk_embed', { status: 'missing', source: 'download', in_plan: false, name: '说话人' }),
     ];
     render(ModelsPage, { rows, pack: pack(), leftovers: noLeftovers });
     const list = screen.getByTestId('md-list-listen');
@@ -151,7 +150,7 @@ describe('模型页 IA：分组、排序与折叠', () => {
     render(ModelsPage, {
       rows: [
         row('tts_melo', { in_plan: true, in_use_slots: ['tts_zh'], engine: 'melo', languages: ['zh'], voice_slots: ['tts_zh'], source: 'bundled' }),
-        row('tts_fixed', { in_plan: false, status: 'missing', source: 'download', delivery: 'optional', engine: 'kokoro', languages: ['zh', 'en'], voice_slots: ['tts_zh', 'tts_en'] }),
+        row('tts_fixed', { in_plan: false, status: 'missing', source: 'download', engine: 'kokoro', languages: ['zh', 'en'], voice_slots: ['tts_zh', 'tts_en'] }),
       ],
       pack: pack({ pack: 'recommended', plan: 'recommended' }),
       leftovers: noLeftovers,
@@ -172,7 +171,7 @@ describe('模型页 IA：暂停、删除与旧副本', () => {
     const paused = row('tts_fixed', {
       status: 'missing',
       source: 'download',
-      delivery: 'optional',
+      in_plan: false,
       engine: 'kokoro',
       job: { state: 'cancelled', done_bytes: 12 * MB, total_bytes: 100 * MB, mirror: null, failure: null },
     });

@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use ptt_core::privacy::{self, CONFIRM_WORD};
 use ptt_core::Config;
-use ptt_models::manifest::{is_hf_directory, Delivery, Manifest, ModelEntry, Purpose, Slot};
+use ptt_models::manifest::{is_hf_directory, Manifest, ModelEntry, Purpose, Slot};
 use ptt_models::plan::{build_plan as build_model_plan, member_ids, model_supported};
 use ptt_models::roots::{ModelRoots, Pack};
 use ptt_models::verify::sha256_file;
@@ -45,14 +45,6 @@ pub enum ModelStatusDto {
     Ready,
     Missing,
     Corrupt,
-}
-
-/// 必需（首启自动备齐）还是可选（按需拉取），来自清单 `delivery`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliveryDto {
-    Required,
-    Optional,
 }
 
 /// 模型从哪来：已在数据目录 / 随包资源里有（复制即可）/ 需要下载。
@@ -122,9 +114,8 @@ pub struct ModelRowDto {
     pub role: ModelRoleDto,
     /// 是否为旁听核心（vad/asr）。核心没有删除入口，后端也拒绝删除。
     pub core: bool,
-    /// 一句话：干什么用的、缺了影响什么（以“必需：/可选：”开头）。
+    /// 一句话：干什么用的、缺了影响什么。
     pub note: String,
-    pub delivery: DeliveryDto,
     pub source: ModelSourceDto,
     /// 正在排队/复制/下载或最近一次失败；没有任务时为空。
     pub job: Option<ModelJobDto>,
@@ -284,28 +275,25 @@ impl From<plan_svc::PlanError> for AppErrorDto {
 /// 白话名与用途；未登记的模型回落到清单名。
 fn label(id: &str) -> Option<(&'static str, &'static str)> {
     Some(match id {
-        "vad" => ("语音检测", "必需：判断会议里什么时候有人在说话。"),
-        "asr" => ("语音识别（主力）", "必需：把会议声音转成文字。"),
+        "vad" => ("语音检测", "判断会议里什么时候有人在说话。"),
+        "asr" => ("语音识别（主力）", "把会议声音转成文字。"),
         "asr_stream" => (
             "实时识别（边说边出字幕）",
-            "可选：让字幕边说边出现；缺了字幕会慢半拍。",
+            "让字幕边说边出现；缺了字幕会慢半拍。",
         ),
-        "punct" => (
-            "中文标点补全",
-            "必需：给识别出的中文加标点；缺了字幕没有标点。",
-        ),
-        "spk_embed" => ("说话人区分", "必需：分辨是谁在说话；缺了不分人。"),
+        "punct" => ("中文标点补全", "给识别出的中文加标点；缺了字幕没有标点。"),
+        "spk_embed" => ("说话人区分", "分辨是谁在说话；缺了不分人。"),
         "tts_melo" => (
             "中文声音（女声 · 快）",
-            "必需：中文翻译的默认朗读声音；缺了中文不能朗读。",
+            "中文翻译的默认朗读声音；缺了中文不能朗读。",
         ),
         "tts_vctk" => (
             "英文声音（男声 · 中低音）",
-            "必需：英文翻译的默认朗读声音；缺了英文不能朗读。",
+            "英文翻译的默认朗读声音；缺了英文不能朗读。",
         ),
         "tts_fixed" => (
             "更多声音（Kokoro）",
-            "可选：装上后多一批更自然的中文 / 英文声音；不装也能用自带声音。",
+            "装上后多一批更自然的中文 / 英文声音；不装也能用自带声音。",
         ),
         _ => return None,
     })
@@ -563,7 +551,7 @@ pub(crate) fn model_rows_for_roots(
                 verify_hash && only.is_none_or(|o| o == e.id) && !roots.sealed_member(m, &e.id);
             let name = friendly_name(&e.id, &e.name);
             let note =
-                label(&e.id).map_or_else(|| "可选：功能模型。".to_string(), |(_, d)| d.to_string());
+                label(&e.id).map_or_else(|| "功能模型。".to_string(), |(_, d)| d.to_string());
             #[allow(clippy::cast_precision_loss)]
             let size_bytes = e.size_bytes.map(|b| b as f64);
             let probe = probe_model_detail(roots.resolve_member(m, &e.id), m, e, hash);
@@ -576,10 +564,6 @@ pub(crate) fn model_rows_for_roots(
                 role: ModelRoleDto::of_id(&e.id),
                 core: e.core,
                 note,
-                delivery: match e.delivery {
-                    Delivery::Required => DeliveryDto::Required,
-                    Delivery::Optional => DeliveryDto::Optional,
-                },
                 // 来源与任务状态由供给服务补（`decorate`）；这里只给不依赖随包目录的默认值。
                 source: if status == ModelStatusDto::Ready {
                     ModelSourceDto::Installed
@@ -1992,7 +1976,7 @@ mod tests {
             "{rows:?}"
         );
         assert_eq!(rows[0].size_bytes, Some(3.0));
-        assert!(rows[0].note.starts_with("必需："));
+        assert!(!rows[0].note.is_empty());
     }
 
     #[test]
@@ -2129,27 +2113,11 @@ mod tests {
     }
 
     #[test]
-    fn real_manifest_rows_carry_delivery_and_required_are_the_c6_set() {
+    fn real_manifest_rows_have_plain_notes_and_roles() {
         let m = Manifest::parse(MANIFEST_JSON).unwrap();
         let d = tempfile::tempdir().unwrap();
         let rows = model_rows(d.path(), &m, "aarch64", false, None);
-        let required: Vec<&str> = rows
-            .iter()
-            .filter(|r| r.delivery == DeliveryDto::Required)
-            .map(|r| r.id.as_str())
-            .collect();
-        assert_eq!(
-            required,
-            ["vad", "asr", "punct", "spk_embed", "tts_melo", "tts_vctk"]
-        );
-        assert!(rows
-            .iter()
-            .filter(|r| r.delivery == DeliveryDto::Required)
-            .all(|r| r.note.starts_with("必需：")));
-        assert!(rows
-            .iter()
-            .filter(|r| r.delivery == DeliveryDto::Optional)
-            .all(|r| r.note.starts_with("可选：")));
+        assert!(rows.iter().all(|r| !r.note.is_empty()));
         let role = |id: &str| rows.iter().find(|r| r.id == id).map(|r| r.role);
         assert_eq!(role("vad"), Some(ModelRoleDto::Asr));
         assert_eq!(role("asr"), Some(ModelRoleDto::Asr));
@@ -2514,10 +2482,10 @@ mod tests {
             r#"{
               "schema_version": 2, "install_dir": "x",
               "models": [
-                {"id":"vad","name":"silero_vad.onnx","delivery":"required","purpose":"vad","core":true,
+                {"id":"vad","name":"silero_vad.onnx","purpose":"vad","core":true,
                  "license":{"id":"MIT","notice":"vad"},"tiers":["A"],"size_bytes":3,"sha256":"deadbeef",
                  "urls":{"github":"https://h/x/silero_vad.onnx"}},
-                {"id":"asr","name":"sherpa-onnx-sense-voice-x","delivery":"required","purpose":"asr","core":true,
+                {"id":"asr","name":"sherpa-onnx-sense-voice-x","purpose":"asr","core":true,
                  "license":{"id":"MIT","notice":"asr"},"tiers":["A"],
                  "urls":{"github":"https://h/x/sherpa-onnx-sense-voice-x.tar.bz2"}},
                 {"id":"asr_stream","name":"stream","purpose":"asr_stream",
@@ -2555,13 +2523,13 @@ mod tests {
             r#"{
               "schema_version": 2, "install_dir": "x",
               "models": [
-                {"id":"vad","name":"silero_vad.onnx","delivery":"required","purpose":"vad","core":true,
+                {"id":"vad","name":"silero_vad.onnx","purpose":"vad","core":true,
                  "license":{"id":"MIT","notice":"vad"},"tiers":["A"],
                  "urls":{"github":"https://h/x/silero_vad.onnx"}},
-                {"id":"asr","name":"sv","delivery":"required","purpose":"asr","core":true,
+                {"id":"asr","name":"sv","purpose":"asr","core":true,
                  "license":{"id":"MIT","notice":"asr"},"tiers":["A"],
                  "urls":{"github":"https://h/x/sv.tar.bz2"}},
-                {"id":"punct","name":"punct-exact","delivery":"required","purpose":"punct",
+                {"id":"punct","name":"punct-exact","purpose":"punct",
                  "license":{"id":"MIT","notice":"punct"},"tiers":["A"],
                  "marker_files":["model.int8.onnx","tokens.json"],
                  "urls":{"github":"https://h/x/punct.tar.bz2"}},

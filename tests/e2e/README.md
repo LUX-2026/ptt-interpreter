@@ -6,7 +6,7 @@
 
 ## 前置条件
 
-macOS ≥ 15.0（Apple 芯片）、已装 `uv`/`cargo`/`pnpm`、本地签名身份 `TongChuanXiang Local Sign`（`bash scripts/make-signing-cert.sh --apply`，一次性）、BlackHole 2ch 驱动、`bash scripts/fetch-models.sh` 拉过模型（转写与基线合成用）。**模型按 `spec/models-manifest.json` 的 `profiles` 分最小包与推荐包**（计划分类只读 `profiles`；`delivery` 仅供 Rust / 打包脚本过渡使用）：`minimal` 计划成员（vad/asr/punct/speaker）缺失是 L3 硬阻塞；推荐包独有成员（`asr_stream`、`tts_melo`、`tts_vctk`）与不在计划内的按需候选（Kokoro/`tts_fixed`）缺失时，依赖它的用例会 **SKIP 并写明缺哪项**，不影响其余用例跑（最小包也能跑旁听 L3）。两种包形态下每个槽都按清单 `artifact.name`（过渡清单回退 `name`）定位模型。
+macOS ≥ 15.0（Apple 芯片）、已装 `uv`/`cargo`/`pnpm`、本地签名身份 `TongChuanXiang Local Sign`（`bash scripts/make-signing-cert.sh --apply`，一次性）、BlackHole 2ch 驱动、`bash scripts/fetch-models.sh` 拉过模型（转写与基线合成用）。**模型按 `spec/models-manifest.json` 的 `profiles` 分最小包与推荐包**（计划分类只读 `profiles`）：`minimal` 计划成员（vad/asr/punct/speaker）缺失是 L3 硬阻塞；推荐包独有成员（`asr_stream`、`tts_melo`、`tts_vctk`）与不在计划内的按需候选（Kokoro/`tts_fixed`）缺失时，依赖它的用例会 **SKIP 并写明缺哪项**，不影响其余用例跑（最小包也能跑旁听 L3）。两种包形态下每个槽都按清单 `artifact.name`（回退 `name`）定位模型。
 
 ## 三步跑起来
 

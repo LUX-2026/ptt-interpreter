@@ -20,7 +20,7 @@ META = json.loads((paths.GOLDEN / "m3a_zh_request.json").read_text())
 SRC, DST = META["text"], META["stub_translation"]
 LONG_DST = (  # R2：约 20 秒的长译文（固定文本，保证可复现）
     "Please send me the report before tomorrow's meeting starts. We also need to increase the budget by ten percent, "
-    "and the main risk of this plan is the delivery date. We should confirm the progress again next Wednesday afternoon, "
+    "and the main risk of this plan is the deadline. We should confirm the progress again next Wednesday afternoon, "
     "because the customer wants to see a demo next month and the engineering team has finished the integration."
 )
 # R2 的输入原文：把 6 句合成中文（tests/fixtures/synthetic 那批）串成一段 ~23 秒的话，由本地 TTS 现场合成

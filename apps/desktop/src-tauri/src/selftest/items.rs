@@ -56,7 +56,7 @@ pub struct Collected {
     /// 自动触发（静默）没有做系统声音回环（不放测试音）。
     pub capture_skipped_auto: bool,
     pub models: Option<ModelsFact>,
-    /// `delivery=required` 缺项的用途归因（设备状态「模型」行显示组件名；空 = 没缺项）。
+    /// 计划成员缺项的用途归因（设备状态「模型」行显示组件名；空 = 没缺项）。
     pub model_roles: Vec<crate::ipc_models::ModelRoleDto>,
     /// 有模型备齐任务在跑：缺项时显示「下载中」而不是「还缺模型」。
     pub model_job_active: bool,

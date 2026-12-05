@@ -191,9 +191,9 @@
   );
   const modelReady = $derived(modelState === 'ready' && mctl.loadError === null);
 
-  /** 推荐包缺必需成员（非核心）→ 只报“安装包不完整”，不给下载入口。 */
+  /** 推荐包缺随包成员（非核心）→ 只报“安装包不完整”，不给下载入口。 */
   const recommendedIncomplete = $derived(
-    packStatus?.pack === 'recommended' && mctl.rows.some((r) => r.delivery === 'required' && r.status !== 'ready'),
+    packStatus?.pack === 'recommended' && mctl.rows.some((r) => r.source === 'bundled' && r.status !== 'ready'),
   );
   /** 最小包 + 用户目录已有可用核心产物 + 还没选过组合：先给「找到已下载的模型」。 */
   const foundExisting = $derived(

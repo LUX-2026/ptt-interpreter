@@ -6,11 +6,11 @@
 
 **四个来源（`TtsProvider` 实现，全部进程内 `sherpa-onnx OfflineTts`，系统声除外）**：
 
-| 来源 | 模型条目（`spec/models-manifest.json`） | 语言 | 声音 | 原生采样率 | 速度（M4 Pro/8 线程实测） | 交付 |
+| 来源 | 模型条目（`spec/models-manifest.json`） | 语言 | 声音 | 原生采样率 | 速度（M4 Pro/8 线程实测） | 获取方式 |
 |---|---|---|---|---|---|---|
-| `melo` | `tts_melo`（`vits-melo-tts-zh_en`，VITS fp32，MIT） | zh、en（中英混读） | 单女声 | 44.1 kHz | 短句 0.20–0.31s，RTF 0.11–0.16 | 必需，随包/首启备齐 |
-| `vctk` | `tts_vctk`（`vits-vctk`，VITS fp32，Apache-2.0 + VCTK CC BY 4.0） | **仅 en** | 109 说话人（13 男）；默认 p259 男声 | **22.05 kHz**（归档 `vits-vctk.tar.bz2` 实测） | p259 短句 0.13–0.17s，RTF 0.086–0.097，CER 0.019 | 必需，随包/首启备齐 |
-| `kokoro` | `tts_fixed`（`kokoro-int8-multi-lang-v1_1`，Apache-2.0） | zh、en | 103 音色（中文男声 45 个） | 24 kHz | 短句 1.5–1.8s（zh）/1.0–1.2s（en），RTF 0.59–0.73 | **可选下载**（设置页就地下载） |
+| `melo` | `tts_melo`（`vits-melo-tts-zh_en`，VITS fp32，MIT） | zh、en（中英混读） | 单女声 | 44.1 kHz | 短句 0.20–0.31s，RTF 0.11–0.16 | 推荐包成员，随包/首启备齐 |
+| `vctk` | `tts_vctk`（`vits-vctk`，VITS fp32，Apache-2.0 + VCTK CC BY 4.0） | **仅 en** | 109 说话人（13 男）；默认 p259 男声 | **22.05 kHz**（归档 `vits-vctk.tar.bz2` 实测） | p259 短句 0.13–0.17s，RTF 0.086–0.097，CER 0.019 | 推荐包成员，随包/首启备齐 |
+| `kokoro` | `tts_fixed`（`kokoro-int8-multi-lang-v1_1`，Apache-2.0） | zh、en | 103 音色（中文男声 45 个） | 24 kHz | 短句 1.5–1.8s（zh）/1.0–1.2s（en），RTF 0.59–0.73 | 不随包，设置页按需下载 |
 | `system` | 无 | 按 macOS 已装语音 | 系统声音 | 各语音不同（22.05k 等） | 由系统 | 平台能力 `ptt_platform::SystemSpeech` |
 
 **实现目录**：`ptt_tts::engine::{melo,vctk,kokoro,system}` 各一个 provider，`engine::hub` 负责按槽解析、实例缓存、失败计数与 60s 探测；`engine::voices` 只保留 Kokoro 的音色目录与解析，`engine::chunk` 与 `engine::silence` 与来源无关。模型加载路径统一从 `ptt_models` 的安装目录按模型条目 `name` 解析；不新增独立进程、回环 HTTP 或参考音导入路径。
@@ -31,11 +31,11 @@
 
 | 情况 | 行为 |
 |---|---|
-| 必需模型（melo/vctk）缺失/损坏 | 该句立即降级 `system`；发 `E_MODEL_MISSING`，界面「模型」行按五态给「下载/重试/换镜像/重新下载」，声音槽显示系统声音 + 原因 + [去下载]（深链 `models-speak`）与 [改用系统声音]，不静默退回；不阻塞字幕与翻译 |
-| 可选 Kokoro 未下载 | 解析到 kokoro 的槽直接改用 `system`；候选外的 Kokoro 不在声音下拉里，声音槽给「启用本地声音」并写明下载字节；[去下载] 深链模型页 `models-speak`，下载完成后行尾 `已就绪，可以返回会话使用`，不阻塞首用 |
+| 推荐包成员（melo/vctk）缺失/损坏 | 该句立即降级 `system`；发 `E_MODEL_MISSING`，界面「模型」行按五态给「下载/重试/换镜像/重新下载」，声音槽显示系统声音 + 原因 + [去下载]（深链 `models-speak`）与 [改用系统声音]，不静默退回；不阻塞字幕与翻译 |
+| Kokoro 未下载 | 解析到 kokoro 的槽直接改用 `system`；候选外的 Kokoro 不在声音下拉里，声音槽给「启用本地声音」并写明下载字节；[去下载] 深链模型页 `models-speak`，下载完成后行尾 `已就绪，可以返回会话使用`，不阻塞首用 |
 | 下载失败/无网 | 行尾逐字 `下载失败 · 重试`；保持 `system` 兜底，不变更用户已选来源 |
 | 校验失败 | `E_MODEL_HASH`；删除坏文件后允许「重新下载」 |
-| 下载完成（可选 Kokoro / 必需模型补齐） | 装配重扫模型目录，把 `UnavailableEngine` 占位替换为真实引擎并重建降级链，**无需重启应用**；随后试听与正式合成都走新引擎。Kokoro 行尾显示 `新声音已就绪` |
+| 下载完成（Kokoro / 推荐包成员补齐） | 装配重扫模型目录，把 `UnavailableEngine` 占位替换为真实引擎并重建降级链，**无需重启应用**；随后试听与正式合成都走新引擎。Kokoro 行尾显示 `新声音已就绪` |
 
 **降级链（每句独立，顺序固定不可配置）**：**当前槽来源 → 系统声音（按目标语言）→ 仅字幕**。
 

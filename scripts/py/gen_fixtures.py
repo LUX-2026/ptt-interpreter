@@ -10,7 +10,7 @@ cfg=so.OfflineTtsConfig(model=so.OfflineTtsModelConfig(kokoro=so.OfflineTtsKokor
 tts=so.OfflineTts(cfg)
 print("speakers",tts.num_speakers)
 ZH=["请在明天会议开始之前把报告发给我","我们需要把预算增加百分之十","这个方案的风险主要在交付时间","下周三下午我们再确认一次进度","客户希望下个月就能看到演示版本","技术团队已经完成了接口联调"]
-EN=["Please send the report before the meeting starts tomorrow","We need to increase the budget by ten percent","The main risk of this plan is the delivery date","We should confirm the progress again next Wednesday afternoon","The customer wants to see a demo next month","The engineering team has finished the integration"]
+EN=["Please send the report before the meeting starts tomorrow","We need to increase the budget by ten percent","The main risk of this plan is the deadline","We should confirm the progress again next Wednesday afternoon","The customer wants to see a demo next month","The engineering team has finished the integration"]
 SPK={"A":3,"B":11,"C":25}  # sid 由 Kokoro 内置音色决定
 os.makedirs(os.environ["FIX_DIR"],exist_ok=True)
 def synth(t,sid):

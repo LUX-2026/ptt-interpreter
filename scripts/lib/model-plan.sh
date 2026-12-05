@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 模型计划字面量展开（spec §5.2）：只读 spec/models-manifest.json 的 profiles.*.slots。
-# 不做档位 / 架构 / 就绪 / 来源判断，也不按 delivery / core / purpose 选成员——这些由 Rust 计划解析器负责。
+# 不做档位 / 架构 / 就绪 / 来源判断，也不按 core / purpose 选成员——这些由 Rust 计划解析器负责。
 #
 # 被脚本 source：
 #   . scripts/lib/model-plan.sh

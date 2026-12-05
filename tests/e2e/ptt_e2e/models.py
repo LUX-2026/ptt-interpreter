@@ -1,6 +1,6 @@
 """模型计划（最小包 / 推荐包）的唯一真源：`spec/models-manifest.json` 的 `models[]` + `profiles`。
 
-e2e **不维护第二份手写清单**，也**不再读取过渡期的 `delivery` 字段**：预检、L3 用例、R2 基线
+e2e **不维护第二份手写清单**，计划成员只来自 `profiles`：预检、L3 用例、R2 基线
 都从这里取计划成员与安装目录名。
 - `profiles.minimal` 成员：最小包随包、旁听/发言的地基；缺了 L3 硬阻塞。
 - `profiles.recommended` 成员：推荐包随包；`recommended` 独有的成员（`asr_stream`、`tts_*`）

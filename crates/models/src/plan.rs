@@ -303,7 +303,7 @@ fn supported(entry: &ModelEntry, tier: Option<&str>, arch: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{Capabilities, Delivery, Profile, Profiles, Slots};
+    use crate::manifest::{Capabilities, Profile, Profiles, Slots};
 
     fn entry(
         id: &str,
@@ -316,7 +316,6 @@ mod tests {
         ModelEntry {
             id: id.to_string(),
             name: format!("{id}.bin"),
-            delivery: Delivery::Optional,
             purpose: Some(purpose),
             core,
             languages: if purpose == Purpose::Tts {

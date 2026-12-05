@@ -158,15 +158,15 @@ export function needsRepair(rows: readonly ModelRow[]): ModelRow[] {
   return rows.filter((r) => r.status === 'missing' || r.status === 'corrupt');
 }
 
-/** 必需模型（缺省按必需，兼容没带 delivery 的旧数据）。 */
-export const isRequired = (r: ModelRow): boolean => r.delivery !== 'optional';
+/** 当前计划成员（后端 `in_plan` 的唯一判定）。 */
+const isPlanMember = (r: ModelRow): boolean => r.in_plan === true;
 
 /** 任务还在排队/复制/下载/校验。 */
 const rowActive = (r: ModelRow): boolean => r.status === 'downloading' || r.status === 'verifying';
 export const jobActiveRow = rowActive;
 
 export type RequiredKind =
-  /** 清单里没有必需模型（或还没读到）。 */
+  /** 清单里没有计划成员（或还没读到）。 */
   | 'none'
   | 'ready'
   /** 有任务在跑。 */
@@ -186,9 +186,9 @@ export interface RequiredStatus {
   failed: ModelRow[];
 }
 
-/** 必需模型备齐进度：按清单大小加权（已就绪算满，进行中取最近一次进度）。 */
+/** 计划成员备齐进度：按清单大小加权（已就绪算满，进行中取最近一次进度）。 */
 export function requiredStatus(rows: readonly ModelRow[], progress: Readonly<Record<string, DownloadProgressEvent>> = {}): RequiredStatus {
-  const req = rows.filter(isRequired);
+  const req = rows.filter(isPlanMember);
   if (req.length === 0) return { kind: 'none', total: 0, ready: 0, percent: null, failed: [] };
   const ready = req.filter((r) => r.status === 'ready').length;
   const failed = req.filter((r) => r.status !== 'ready' && !rowActive(r) && !!r.job?.failure);

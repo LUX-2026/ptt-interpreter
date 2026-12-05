@@ -161,14 +161,14 @@ describe('settings 模型页面', () => {
     expect(screen.getByTestId('md-error')).toHaveTextContent(zh['common.not_ready']);
   });
 
-  it('状态行：组合内缺失显示需下载字节；没有一键备齐；只缺可选时不算需要下载', () => {
-    const req = { ...row('a', 'missing'), note: '必需：x', delivery: 'required' as const, in_plan: true };
+  it('状态行：组合内缺失显示需下载字节；没有一键备齐；只缺组合外时不算需要下载', () => {
+    const req = { ...row('a', 'missing'), note: 'x', in_plan: true };
     const { unmount } = render(ModelsPage, { rows: [req] });
     expect(screen.getByTestId('md-summary')).toHaveTextContent('还没有下载模型');
     expect(screen.getByTestId('md-needs-download')).toHaveTextContent('需要下载 1.0 GB');
     expect(screen.queryByTestId('md-fetch-required')).toBeNull();
     unmount();
-    const opt = { ...row('o', 'missing'), note: '可选：y', delivery: 'optional' as const, in_plan: false };
+    const opt = { ...row('o', 'missing'), note: 'y', in_plan: false };
     render(ModelsPage, { rows: [opt] });
     expect(screen.queryByTestId('md-needs-download')).toBeNull();
   });
@@ -184,10 +184,10 @@ describe('settings 模型页面', () => {
     expect(screen.getByTestId('md-fail-open_storage-a')).toBeInTheDocument();
   });
 
-  it('可选模型：缺失显示 [下载]（走 onDownload，没有 [修复]）；已装显示 [删除]，点两次才执行，可取消', async () => {
+  it('组合外模型：缺失显示 [下载]（走 onDownload，没有 [修复]）；已装显示 [删除]，点两次才执行，可取消', async () => {
     const onDownload = vi.fn().mockResolvedValue(undefined);
     const onDelete = vi.fn().mockResolvedValue(undefined);
-    const o = (status: ModelRow['status']): ModelRow => ({ ...row('o', status), delivery: 'optional' });
+    const o = (status: ModelRow['status']): ModelRow => ({ ...row('o', status), in_plan: false });
     const { unmount } = render(ModelsPage, { rows: [o('missing')], onDownload });
     expect(screen.queryByTestId('md-repair-o')).toBeNull();
     await fireEvent.click(screen.getByTestId('md-download-o'));
@@ -206,10 +206,10 @@ describe('settings 模型页面', () => {
   });
 
   it('核心模型已就绪：没有 [删除]；必需但非核心仍可删；随包不可删', () => {
-    const { unmount } = render(ModelsPage, { rows: [{ ...row('a', 'ready'), delivery: 'required', core: true }] });
+    const { unmount } = render(ModelsPage, { rows: [{ ...row('a', 'ready'), core: true }] });
     expect(screen.queryByTestId('md-delete-a')).toBeNull();
     unmount();
-    const { unmount: u2 } = render(ModelsPage, { rows: [{ ...row('b', 'ready'), delivery: 'required', core: false }] });
+    const { unmount: u2 } = render(ModelsPage, { rows: [{ ...row('b', 'ready'), core: false }] });
     expect(screen.getByTestId('md-delete-b')).toBeInTheDocument();
     u2();
     const { unmount: u3 } = render(ModelsPage, { rows: [{ ...row('c', 'ready'), core: false, source: 'bundled' }] });
