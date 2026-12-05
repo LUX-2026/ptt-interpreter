@@ -554,13 +554,14 @@ pub fn close<R: Runtime>(app: &AppHandle<R>, kind: WindowKind) -> tauri::Result<
 /// + 首启向导；**主窗口一律不在启动时创建**。
 ///
 /// N-1167 / spec §1.2：冷启动（登录项、Dock 点击、应用图标）从不自动弹出主窗口；主窗口只在运行中由
-/// Dock 激活（`reopen`）、热键、面板或菜单栏召出。首启例外：向导未完成时创建设置向导，用户必须看见入口（F8）。
-pub fn startup_windows(onboarded: bool) -> Vec<WindowKind> {
+/// Dock 激活（`reopen`）、热键、面板或菜单栏召出。首启例外：`onboarding.guided=false` 时创建设置向导，
+/// 用户必须看见入口（F8）。
+pub fn startup_windows(guided: bool) -> Vec<WindowKind> {
     let mut v: Vec<WindowKind> = WindowKind::ALL
         .into_iter()
         .filter(|k| k.spec().persistent)
         .collect();
-    if !onboarded {
+    if !guided {
         v.push(WindowKind::Wizard);
     }
     v

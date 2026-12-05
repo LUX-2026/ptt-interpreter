@@ -14,6 +14,7 @@
 
   let {
     view,
+    modelDownloading,
     onAuthorize,
     onGoTranslate,
     onLocalRecheck,
@@ -27,6 +28,8 @@
     onRestartApp,
   }: {
     view: CompletionView;
+    /** 模型仍在后台下载：显示「还在下载」，不挡「开始使用」。 */
+    modelDownloading: boolean;
     /** 系统声音刚授权、还没重启：缺口行给「重启同传箱」（P2-1）。 */
     onRestartApp: () => void;
     /** 权限缺失行「去授权」：先触发一次系统授权请求，被拒才退化到系统设置（WA-4）。 */
@@ -153,6 +156,9 @@
                   <span data-testid="wizard-fix-models-reinstall">{t('wizard.done.fix.models_reinstall')}</span>
                 {:else}
                   {t('wizard.done.fix.models_before')}
+                  {#if modelDownloading}
+                    <span data-testid="wizard-model-still-downloading" role="status">{t('wizard.done.model_downloading')}</span>
+                  {/if}
                 {/if}
               </span>
               <span class="gap-actions">

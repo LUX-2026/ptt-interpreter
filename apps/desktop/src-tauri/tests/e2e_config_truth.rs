@@ -53,6 +53,8 @@ fn onboard(r: &Rig, step: u8, done: bool, ai_choice: Option<&str>, done_steps: V
             ai_choice: ai_choice.map(str::to_string),
             done_steps: done_steps.into_iter().map(str::to_string).collect(),
             later_steps: vec![],
+            guided: Some(done),
+            pending: None,
         })
         .unwrap();
 }

@@ -16,6 +16,8 @@ fn ob(done: bool) -> OnboardingUpdate {
         ai_choice: Some("later".into()),
         done_steps: vec![],
         later_steps: vec![],
+        guided: Some(done),
+        pending: None,
     }
 }
 
@@ -28,6 +30,8 @@ async fn e2e_wiring_onboarding_done_boots_listen_and_opens_main() {
 
     let after = svc.set_onboarding(&ob(true)).unwrap();
     let fx = ipc_settings::onboarding_effects(
+        before.get_bool("onboarding.guided").unwrap_or(false),
+        after.get_bool("onboarding.guided").unwrap_or(false),
         before.get_bool("onboarding.done").unwrap_or(false),
         after.get_bool("onboarding.done").unwrap_or(false),
         false,
@@ -38,22 +42,22 @@ async fn e2e_wiring_onboarding_done_boots_listen_and_opens_main() {
     );
     // 重复保存 done=true 幂等：不再触发。
     assert_eq!(
-        ipc_settings::onboarding_effects(true, true, false),
+        ipc_settings::onboarding_effects(true, true, true, true, false),
         ipc_settings::OnboardingEffects {
             listen_boot: false,
             open_main: false,
         }
     );
-    // 票 35：done-degraded（不写 done、本次流程走完）放行采集，但不补开主窗口。
+    // 票 35 + 工单 07：完成页「稍后」（不写 done、本次流程走完、写 guided）放行采集并打开主窗口。
     assert_eq!(
-        ipc_settings::onboarding_effects(false, false, true),
+        ipc_settings::onboarding_effects(false, true, false, false, true),
         ipc_settings::OnboardingEffects {
             listen_boot: true,
-            open_main: false,
+            open_main: true,
         }
     );
     // 本次流程未走完：采集闸保持关着（第 2 步刚授权也不起旁听）。
-    assert!(!ipc_settings::onboarding_effects(false, false, false).listen_boot);
+    assert!(!ipc_settings::onboarding_effects(false, false, false, false, false).listen_boot);
     r.shutdown();
 }
 

@@ -431,3 +431,42 @@ export function doneStepsAfterFinish(prev: readonly string[], later: readonly st
 
 /** 示例字幕的"演示"标记键（A-WIZ-11）。 */
 export const DEMO_BADGE_KEY = 'wizard.preview.demo_badge';
+
+// ───── 第 2 步模型块（工单 07） ─────
+// 包型判据只来自后端 `pack_status`；推荐包不出现组合选择/下载入口，最小包未就绪才出现。
+export type PackType = 'recommended' | 'minimal' | 'broken';
+
+/** 模型块的呈现分支（`hidden` = 不出现在第 2 步）。 */
+export type ModelBlockKind =
+  | 'hidden'
+  | 'incomplete'
+  | 'unreadable'
+  | 'downloading'
+  | 'failed'
+  | 'found'
+  | 'choose'
+  | 'later';
+
+export function modelBlock(input: {
+  pack: PackType;
+  coreReady: boolean;
+  /** 推荐包缺必需成员：只报“安装包不完整”，不给下载入口。 */
+  incomplete?: boolean;
+  /** 有下载/校验在跑：可继续后续步骤，这里只显示进度。 */
+  busy?: boolean;
+  /** 失败模型数：逐条列原因与动作。 */
+  failed?: number;
+  /** 用户在本步选了「稍后」：仍给出下载入口，不挡下一步。 */
+  later?: boolean;
+  /** 用户目录已有可用模型产物：确认后写计划即可用。 */
+  found?: boolean;
+}): ModelBlockKind {
+  if (input.pack === 'broken') return 'unreadable';
+  if (input.pack === 'recommended') return input.incomplete === true ? 'incomplete' : 'hidden';
+  if (input.busy === true) return 'downloading';
+  if ((input.failed ?? 0) > 0) return 'failed';
+  if (input.coreReady) return 'hidden';
+  if (input.found === true) return 'found';
+  if (input.later === true) return 'later';
+  return 'choose';
+}

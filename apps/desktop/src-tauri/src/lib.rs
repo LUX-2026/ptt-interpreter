@@ -34,6 +34,7 @@ pub mod loopback_analysis;
 pub mod meeting_detect;
 pub mod meeting_ux;
 pub mod notify_user;
+pub mod onboarding_entry;
 pub mod onboarding_runtime;
 pub mod overlay;
 pub mod overlay_auto;
@@ -69,6 +70,73 @@ use ipc::AppState;
 fn onboarding_done<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
     app.try_state::<AppState>()
         .is_some_and(|s| s.services().config.onboarding_done())
+}
+
+/// 首启流程标志：自动开向导只看 `onboarding.guided`（spec §6.10）。
+fn onboarding_guided<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<AppState>()
+        .is_some_and(|s| s.services().config.onboarding_guided())
+}
+
+/// 四项地基实况（本地检查、无网络）：权限读平台状态，翻译看配置，模型看持久化计划的核心是否就绪。
+fn entry_foundations(
+    services: &composition::Services,
+) -> ptt_capability::wizard_steps::Foundations {
+    use ptt_platform::PermState;
+    let perm_ok = |kind| {
+        services
+            .perms
+            .get()
+            .is_some_and(|p| matches!(p.state(kind), PermState::Granted | PermState::NotApplicable))
+    };
+    let cfg = services.config.get();
+    ptt_capability::wizard_steps::Foundations {
+        system_audio: perm_ok(ptt_platform::PermKind::SystemAudio),
+        microphone: perm_ok(ptt_platform::PermKind::Microphone),
+        translate: crate::quick_run::ai_configured(&cfg),
+        models: crate::ipc_models::required_models_ok(&cfg, &services.model_roots).unwrap_or(false),
+    }
+}
+
+/// 启动/模型批次/权限变化共用的补齐入口（幂等）：重算 pending/done、写 `ui.pack_notice`、刷新横幅。
+/// `done` 由 false→true 时补起旁听（与 `onboarding_set` 同一条启动路径）。
+fn refresh_entry(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let services = state.services();
+    let was_done = services.config.onboarding_done();
+    let facts = entry_foundations(services);
+    if let Err(e) = onboarding_entry::refresh(&services.config, facts) {
+        tracing::warn!(target: "ptt::app", err = %e, "onboarding entry refresh failed");
+    }
+    let now_done = services.config.onboarding_done();
+    if !was_done && now_done {
+        let applied = state.listen_boot();
+        ipc::emit_applied(app, &applied);
+    }
+    // 包型只解释一次：推荐/最小才写；损坏包不写（schema 不允许）。
+    let pack = match services.model_roots.pack {
+        ptt_models::roots::Pack::Recommended => Some("recommended"),
+        ptt_models::roots::Pack::Minimal => Some("minimal"),
+        ptt_models::roots::Pack::Broken => None,
+    };
+    if let Some(pack) = pack {
+        if let Err(e) = services.config.note_pack_notice(pack) {
+            tracing::warn!(target: "ptt::app", err = %e, "pack notice write failed");
+        }
+    }
+    // 缺项横幅按最新模型/权限实况刷新（下载完成、权限变化后不必等下一次平台事件）。
+    if let (Some(perms), Some(vmic)) = (services.perms.get().cloned(), services.vmic.get().cloned())
+    {
+        let probe = crate::quick_banner::SystemBannerProbe {
+            perms,
+            vmic,
+            model_roots: services.model_roots.clone(),
+        };
+        probe.refresh(services);
+    }
+    sync_tray(app);
 }
 
 /// 托盘图标状态源接线：每次状态变化按最新 `TrayState` 刷新图标与 tooltip。
@@ -318,7 +386,7 @@ fn reopen<R: tauri::Runtime>(app: &AppHandle<R>, trigger: ReopenTrigger) {
     let st = WindowsState {
         main_visible: window_visible(app, WindowKind::Main),
         wizard_visible: window_visible(app, WindowKind::Wizard),
-        onboarded: onboarding_done(app),
+        guided: onboarding_guided(app),
     };
     for k in tray::decide_reopen(trigger, &st) {
         if let Err(e) = windows::open(app, k) {
@@ -747,18 +815,22 @@ pub fn run() -> tauri::Result<()> {
         quick.set_on_change(Arc::new(move || {
             refresh_tray(&h);
         }));
-        // 模型备齐批计数变化（准备中 done/total，N-280）→ 同样发布 `tray_state` 并刷新图标。
+        // 模型备齐批计数变化（准备中 done/total，N-280）→ 发布 `tray_state`、刷新图标，
+        // 并按最新核心就绪重算 onboarding（验收 25/36：下载完成自动写 done、横幅消失）。
         let h = app.handle().clone();
         root.state
             .services()
             .models
             .set_batch_hook(Arc::new(move || {
+                refresh_entry(&h);
                 refresh_tray(&h);
             }));
         app.manage(TrayStatePublisher::new());
         app.manage(root.state.clone());
         app.manage(root);
         spawn_heartbeat(app.handle());
+        // spec §6.10：启动时序里先重算 pending/done、写 pack_notice，再决定开窗与 listen_boot。
+        refresh_entry(app.handle());
         // G07/D57：应用启动即起旁听常开（内存态、不建库行）并套用 `scene_on_start`；记录由 `record_set` 另开。
         // F5：向导没走完（`onboarding.done=false`）不起旁听/直通，免得系统权限弹窗早于向导讲解；
         // 向导完成时由 `onboarding_set` 补起。
@@ -774,15 +846,15 @@ pub fn run() -> tauri::Result<()> {
         {
             tracing::warn!(target: "ptt::app", err = %e, "set activation policy failed");
         }
-        let onboarded = onboarding_done(app.handle());
+        let guided = onboarding_guided(app.handle());
         // N-1167：冷启动一律不弹主窗口（登录项 / Dock / 应用图标同一条路径）；只在首启创建向导。
         tracing::info!(
             target: "ptt::app",
             source = if login_launch { "login" } else { "manual" },
-            state = if onboarded { "onboarded" } else { "first_run" },
+            state = if guided { "guided" } else { "first_run" },
             "startup windows: main window stays closed until user summons it"
         );
-        for k in tray::startup_windows_for(onboarded) {
+        for k in tray::startup_windows_for(guided) {
             // F1：字幕窗只创建对象；是否显示由下一段的 `subtitle.enabled` 决定（2026-11-25 起默认显示）。
             windows::open_at_startup(app.handle(), k)?;
         }
@@ -923,7 +995,7 @@ mod tests {
         done.state::<AppState>()
             .services()
             .config
-            .set_patch(&serde_json::json!({ "onboarding": { "done": true } }))
+            .set_patch(&serde_json::json!({ "onboarding": { "guided": true, "done": true } }))
             .unwrap();
         reopen(done.handle(), ReopenTrigger::AppReopen);
         assert!(
@@ -951,7 +1023,7 @@ mod tests {
         app.state::<AppState>()
             .services()
             .config
-            .set_patch(&serde_json::json!({ "onboarding": { "done": true } }))
+            .set_patch(&serde_json::json!({ "onboarding": { "guided": true, "done": true } }))
             .unwrap();
         let startup = tray::startup_windows_for(true);
         assert!(

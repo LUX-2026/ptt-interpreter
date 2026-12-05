@@ -427,7 +427,7 @@ impl ModelSupply {
         tier: Option<&str>,
     ) -> Vec<String> {
         ptt_models::runnable_ids(&self.manifest, selection, tier, &self.arch).unwrap_or_else(|e| {
-            tracing::error!(target: "ptt::app", error = %e, "model plan invalid");
+            tracing::error!(target: "ptt::app", err = %e, "model plan invalid");
             Vec::new()
         })
     }

@@ -719,6 +719,12 @@ pub struct Persisted {
     /// 本次运行已走到完成页（`done` 或 `done-degraded`）；只放行本次运行的采集闸，不落盘（票 35，WA-13）。
     #[serde(default)]
     pub flow_finished: bool,
+    /// 流程层：到达完成页并选择出口。缺省 = 本次不改磁盘值（spec §6.10）。
+    #[serde(default)]
+    pub guided: Option<bool>,
+    /// 地基层未满足项；提交时后端派生 `done = pending.is_empty()`，前端不直接决定 done。
+    #[serde(default)]
+    pub pending: Option<Vec<String>>,
 }
 
 impl From<&Persisted> for OnboardingUpdate {
@@ -729,6 +735,8 @@ impl From<&Persisted> for OnboardingUpdate {
             ai_choice: p.ai_choice.as_ref().map(snake),
             done_steps: p.done_steps.iter().map(snake).collect(),
             later_steps: p.later_steps.iter().map(snake).collect(),
+            guided: p.guided,
+            pending: p.pending.clone(),
         }
     }
 }
@@ -1255,11 +1263,15 @@ mod tests {
             done_steps: vec![OptionalStep::Vmic],
             later_steps: vec![OptionalStep::Rehearsal, OptionalStep::Models],
             flow_finished: false,
+            guided: Some(true),
+            pending: Some(vec!["models".into()]),
         };
         let u = OnboardingUpdate::from(&p);
         assert_eq!(u.ai_choice.as_deref(), Some("later"));
         assert_eq!(u.done_steps, vec!["vmic"]);
         assert_eq!(u.later_steps, vec!["rehearsal", "models"]);
+        assert_eq!(u.guided, Some(true));
+        assert_eq!(u.pending, Some(vec!["models".into()]));
     }
 
     #[test]

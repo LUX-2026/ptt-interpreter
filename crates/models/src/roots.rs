@@ -372,7 +372,7 @@ mod tests {
             std::hint::black_box(&det);
             for id in &ids {
                 let e = m.get(id).expect("成员存在");
-                // 允许丢弃：只为计时成员探测，不关心 metadata 结果
+                // 允许丢弃：性能探针只测解析路径的读取耗时，不校验成员元数据结果。
                 let _ = std::fs::metadata(roots.resolve_member(&m, id).join(&e.name));
             }
             samples.push(t.elapsed());

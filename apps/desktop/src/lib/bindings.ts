@@ -265,6 +265,8 @@ export const commands = {
 	modelsDiskCheck: (ids: string[]) => typedError<DiskCheckResult, AppErrorDto>(__TAURI_INVOKE("models_disk_check", { ids })),
 	/**  各模型的安装状态、来源与备齐任务进度（廉价：只看文件在不在，不算哈希）。 */
 	modelsStatus: () => typedError<ModelRowDto[], AppErrorDto>(__TAURI_INVOKE("models_status")),
+	/**  包型 + 当前组合 + 核心就绪（只读；判据全在后端，向导按它分流）。 */
+	packStatus: () => typedError<PackStatusDto, AppErrorDto>(__TAURI_INVOKE("pack_status")),
 	/**  校验已装模型：单文件重算 sha256（不符标“已损坏”，不删文件）；`model` 省略 = 全部。返回完整列表。 */
 	modelsVerify: (model: string | null) => typedError<ModelRowDto[], AppErrorDto>(__TAURI_INVOKE("models_verify", { model })),
 	/**  修复一个模型：先校验；已就绪原样返回；缺失/损坏则重新备齐（随包复制或下载），进度走 `download_progress`。 */
@@ -1878,6 +1880,16 @@ export type PackPlanSlotDto = {
 	status: PlanSlotStatusDto,
 };
 
+/**  安装包/组合/核心就绪的只读快照（向导分流用；前端不猜包型）。 */
+export type PackStatusDto = {
+	/**  `recommended|minimal|broken` */
+	pack: string,
+	/**  当前落盘的有效组合：`recommended|minimal|custom` */
+	plan: string,
+	/**  vad/asr 两个核心槽在本机都就绪。 */
+	core_ready: boolean,
+};
+
 /**  安装包类型（验收 41）。 */
 export type PackTypeDto = "minimal" | "recommended" | "packbroken" | "unknown";
 
@@ -1956,6 +1968,10 @@ export type Persisted = {
 	later_steps: OptionalStep[],
 	/**  本次运行已走到完成页（`done` 或 `done-degraded`）；只放行本次运行的采集闸，不落盘（票 35，WA-13）。 */
 	flow_finished?: boolean,
+	/**  流程层：到达完成页并选择出口。缺省 = 本次不改磁盘值（spec §6.10）。 */
+	guided?: boolean | null,
+	/**  地基层未满足项；提交时后端派生 `done = pending.is_empty()`，前端不直接决定 done。 */
+	pending?: string[] | null,
 };
 
 export type PhaseDto = "idle" | "capturing" | "locked" | "recognizing" | "translating" | "await_confirm" | "synthesizing" | "holding" | "outputting";

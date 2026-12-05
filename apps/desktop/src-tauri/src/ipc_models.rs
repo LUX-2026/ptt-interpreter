@@ -159,6 +159,17 @@ fn plan_dto(e: &EffectivePlan) -> PlanDto {
     }
 }
 
+/// 安装包/组合/核心就绪的只读快照（向导分流用；前端不猜包型）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PackStatusDto {
+    /// `recommended|minimal|broken`
+    pub pack: String,
+    /// 当前落盘的有效组合：`recommended|minimal|custom`
+    pub plan: String,
+    /// vad/asr 两个核心槽在本机都就绪。
+    pub core_ready: bool,
+}
+
 impl From<plan_svc::PlanError> for AppErrorDto {
     fn from(e: plan_svc::PlanError) -> Self {
         match e {
@@ -585,10 +596,7 @@ fn current_tier(state: &AppState) -> Option<String> {
 }
 
 /// 旁听必需的模型是否都在（供自检）。读不到清单或计划无效时不下结论（`None`）。
-pub(crate) fn required_models_ok(
-    config: &ptt_core::Config,
-    roots: &ModelRoots,
-) -> Option<bool> {
+pub(crate) fn required_models_ok(config: &ptt_core::Config, roots: &ModelRoots) -> Option<bool> {
     Some(current_plan(config, roots)?.core_ready)
 }
 
@@ -666,6 +674,30 @@ async fn rows_blocking(
 #[specta::specta]
 pub async fn models_status(state: State<'_, AppState>) -> Res<Vec<ModelRowDto>> {
     rows_blocking(&state, false, None).await
+}
+
+/// 包型 + 当前组合 + 核心就绪（只读；判据全在后端，向导按它分流）。
+#[tauri::command]
+#[specta::specta]
+pub fn pack_status(state: State<'_, AppState>) -> Res<PackStatusDto> {
+    let services = state.services();
+    let cfg = services.config.get();
+    let manifest = services.models.manifest();
+    let roots = &services.model_roots;
+    let pack = match roots.pack {
+        Pack::Recommended => "recommended",
+        Pack::Minimal => "minimal",
+        Pack::Broken => "broken",
+    };
+    let plan = plan_svc::effective(&cfg, manifest, roots.pack)
+        .kind
+        .as_str();
+    let core_ready = current_plan(&cfg, roots).is_some_and(|p| p.core_ready);
+    Ok(PackStatusDto {
+        pack: pack.to_string(),
+        plan: plan.to_string(),
+        core_ready,
+    })
 }
 
 /// 校验已装模型：单文件重算 sha256（不符标“已损坏”，不删文件）；`model` 省略 = 全部。返回完整列表。
@@ -957,7 +989,7 @@ pub async fn models_delete(
         tracing::warn!(target: "ptt::app", code = e.code(), "models_delete failed");
         if let Some(p) = &prepared {
             if let Err(re) = p.rollback(&services.config) {
-                tracing::error!(target: "ptt::app", error = %re, "models_delete rollback failed");
+                tracing::error!(target: "ptt::app", err = %re, "models_delete rollback failed");
             }
         }
         return Err(AppErrorDto::rejected(
@@ -1619,11 +1651,8 @@ mod tests {
     fn required_roles_missing_dedupes_asr_and_keeps_manifest_order() {
         let d = tempfile::tempdir().unwrap();
         assert_eq!(
-            required_model_roles_missing(
-                &ptt_core::Config::default(),
-                &ModelRoots::new(d.path()),
-            )
-            .unwrap(),
+            required_model_roles_missing(&ptt_core::Config::default(), &ModelRoots::new(d.path()),)
+                .unwrap(),
             vec![
                 ModelRoleDto::Asr,
                 ModelRoleDto::Punct,

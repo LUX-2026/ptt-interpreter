@@ -13,14 +13,16 @@
   import Card from '$lib/components/Card.svelte';
   import HelpTip from '$lib/components/HelpTip.svelte';
   import type { PermEntry, PermKind, PermState } from './types';
-  import { permIsOk } from './flow';
+  import { permIsOk, type ModelBlockKind } from './flow';
 
   let {
     perms,
     sysAudioRestart,
     vmicInstalled,
     vmicInstallerOpened,
-    modelState,
+    modelBlock,
+    modelFailures,
+    plan,
     onAuthorize,
     onRetry,
     onRestartApp,
@@ -30,6 +32,9 @@
     onModelRetry,
     onModelMirror,
     onModelRecheck,
+    onModelLater,
+    onChoosePlan,
+    onUseFound,
   }: {
     perms: PermEntry[];
     /** 系统声音刚在本步授权：需要重启同传箱才生效（WA-5）。 */
@@ -38,19 +43,29 @@
     vmicInstalled: boolean | null;
     /** 已点过「去安装」：提示装完重启并给动作。 */
     vmicInstallerOpened: boolean;
-    /** 模型行的显示态：ready | working | failed | idle | unreadable（清单读不出来）。 */
-    modelState: 'ready' | 'working' | 'failed' | 'idle' | 'unreadable';
+    /** 模型块分支（按包型分流，工单 07）：隐藏 / 组合选择 / 下载中 / 失败 / 找到已下载 / 稍后 / 坏包。 */
+    modelBlock: ModelBlockKind;
+    /** 失败模型逐条原因（名称 + 白话原因）。 */
+    modelFailures: { id: string; name: string; reason: string }[];
+    /** 当前落盘组合（「找到已下载的模型」确认时写 minimal）。 */
+    plan: 'recommended' | 'minimal' | 'custom';
     onAuthorize: (k: PermKind) => void;
     onRetry: () => void;
     onRestartApp: () => void;
     onVmicInstall: () => void;
     onOpenSoundSettings: () => void;
-    /** 模型未就绪三动作（WA-10）：下载 / 重试 / 换镜像，与完成页同一套下载入口。 */
+    /** 模型未就绪三动作（WA-10）：下载 / 重试 / 换镜像。 */
     onModelDownload: () => void;
     onModelRetry: () => void;
     onModelMirror: () => void;
     /** 清单读不出来时的「重新检测」：重读清单（不下载）。 */
     onModelRecheck: () => void;
+    /** 最小包「稍后」：不挡下一步，主界面阻断横幅常驻。 */
+    onModelLater: () => void;
+    /** 最小包选组合并下载（只在用户显式点击时发生）。 */
+    onChoosePlan: (plan: 'recommended' | 'minimal') => void;
+    /** 用户目录已有模型：确认后只写计划，不重新下载。 */
+    onUseFound: () => void;
   } = $props();
 
   // 系统声音在前：没有它就没有字幕，是旁听的命脉。
@@ -166,32 +181,59 @@
     </Card>
   {/if}
 
-  <!-- 模型块只在未就绪（缺失 / 损坏 / 未备齐）时出现；已就绪整块不出现（引导 §六 / 帧卡 L5-02），
-       与虚拟麦块同一原则：就绪不是成就，不写「已准备好」。 -->
-  {#if modelState !== 'ready'}
+  <!-- 模型块按包型分流（工单 07）：推荐包不出现组合选择/下载入口；最小包未就绪才出现；
+       「稍后」不挡下一步，阻断横幅留在主界面，核心就绪后消失。 -->
+  {#if modelBlock !== 'hidden'}
     <Card padded={false} data-testid="wizard-optional">
-      <div class="srow {modelState === 'failed' ? 'tone-bad' : ''}" data-testid="wizard-model" data-state={modelState}>
+      <div class="srow {modelBlock === 'failed' ? 'tone-bad' : ''}" data-testid="wizard-model" data-state={modelBlock}>
         <div class="flex min-w-0 flex-1 flex-col gap-1">
           <b class="text-title-sm">{t('wizard.model.title')}</b>
-          {#if modelState === 'unreadable'}
+          {#if modelBlock === 'unreadable'}
             <span class="text-small text-[var(--bad)]">{t('wizard.model.unreadable')}</span>
             <span class="text-small text-[var(--ink-2)]">{t('wizard.model.unreadable_desc')}</span>
-          {:else if modelState === 'failed'}
+          {:else if modelBlock === 'incomplete'}
+            <span class="text-small text-[var(--bad)]" data-testid="wizard-model-incomplete">{t('wizard.model.incomplete')}</span>
+            <span class="text-small text-[var(--ink-2)]">{t('wizard.model.incomplete_desc')}</span>
+          {:else if modelBlock === 'failed'}
             <span class="text-small text-[var(--bad)]">{t('wizard.model.failed')}</span>
-            <span class="text-small text-[var(--ink-2)]">{t('wizard.model.failed_desc')}</span>
+            <ul class="m-0 list-none p-0" data-testid="wizard-model-failures">
+              {#each modelFailures as f (f.id)}
+                <li class="text-small text-[var(--ink-2)]" data-testid="wizard-model-failure-{f.id}">{f.name}：{f.reason}</li>
+              {/each}
+            </ul>
+          {:else if modelBlock === 'downloading'}
+            <span class="text-small text-[var(--ink-2)]" role="status" data-testid="wizard-model-downloading">{t('wizard.model.downloading')}</span>
+            <span class="text-small text-[var(--ink-2)]">{t('wizard.model.downloading_desc')}</span>
+          {:else if modelBlock === 'found'}
+            <span class="text-small" data-testid="wizard-model-found">{t('wizard.model.found')}</span>
+            <span class="text-small text-[var(--ink-2)]">{t('wizard.model.found_desc')}</span>
+          {:else if modelBlock === 'later'}
+            <span class="text-small text-[var(--ink-2)]" data-testid="wizard-model-later">{t('wizard.model.later')}</span>
+            <span class="text-small text-[var(--ink-2)]">{t('wizard.model.later_desc')}</span>
           {:else}
-            <!-- 引导不出现下载进度与体积（§六）：只给一句「后台准备，不用等」。 -->
-            <span class="text-small text-[var(--ink-2)]" role="status">{t('wizard.model.size')}</span>
+            <span class="text-small text-[var(--ink-2)]" data-testid="wizard-model-choose">{t('wizard.model.choose')}</span>
           {/if}
         </div>
-        {#if modelState === 'failed'}
+        {#if modelBlock === 'failed'}
           <div class="flex gap-2">
             <Button size="sm" variant="ghost" class="wizard-quiet" onclick={onModelDownload} data-testid="wizard-model-download">{t('wizard.done.action.download')}</Button>
             <Button size="sm" variant="ghost" class="wizard-quiet" onclick={onModelRetry} data-testid="wizard-model-retry">{t('wizard.done.action.retry')}</Button>
             <Button size="sm" variant="ghost" class="wizard-quiet" onclick={onModelMirror} data-testid="wizard-model-mirror">{t('wizard.done.action.mirror')}</Button>
           </div>
-        {:else if modelState === 'unreadable'}
+        {:else if modelBlock === 'unreadable' || modelBlock === 'incomplete'}
           <Button size="sm" variant="ghost" class="wizard-quiet" onclick={onModelRecheck} data-testid="wizard-model-recheck">{t('wizard.done.action.recheck')}</Button>
+        {:else if modelBlock === 'found'}
+          <Button size="sm" variant="ghost" class="wizard-quiet" onclick={onUseFound} data-testid="wizard-model-use-found">{t('wizard.model.use_found')}</Button>
+        {:else if modelBlock === 'choose'}
+          <div class="flex flex-wrap gap-2">
+            <Button size="sm" variant="ghost" class="wizard-quiet" onclick={() => onChoosePlan('minimal')} data-testid="wizard-model-plan-minimal">{t('wizard.model.plan_minimal')}</Button>
+            <Button size="sm" variant="ghost" class="wizard-quiet" onclick={() => onChoosePlan('recommended')} data-testid="wizard-model-plan-recommended">{t('wizard.model.plan_recommended')}</Button>
+            <Button size="sm" variant="ghost" class="wizard-quiet" onclick={onModelLater} data-testid="wizard-model-later-action">{t('wizard.model.later_action')}</Button>
+          </div>
+        {:else if modelBlock === 'later'}
+          <div class="flex gap-2">
+            <Button size="sm" variant="ghost" class="wizard-quiet" onclick={() => onChoosePlan(plan === 'custom' ? 'minimal' : plan)} data-testid="wizard-model-download">{t('wizard.done.action.download')}</Button>
+          </div>
         {/if}
       </div>
     </Card>
