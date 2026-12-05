@@ -220,6 +220,14 @@ pub enum Foundation {
 }
 
 impl Foundation {
+    /// 固定顺序（`pending` / `done` 的唯一顺序来源）。
+    pub const ALL: [Self; 4] = [
+        Self::SystemAudio,
+        Self::Microphone,
+        Self::Translate,
+        Self::Models,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::SystemAudio => "system_audio",
@@ -252,17 +260,21 @@ impl Foundations {
         self.system_audio && self.microphone && self.translate && self.models
     }
 
-    /// 未满足的地基，按固定顺序（系统声音 → 麦克风 → 翻译服务 → 随包组件）。
+    /// 某项地基是否已满足。
+    pub fn ok(self, f: Foundation) -> bool {
+        match f {
+            Foundation::SystemAudio => self.system_audio,
+            Foundation::Microphone => self.microphone,
+            Foundation::Translate => self.translate,
+            Foundation::Models => self.models,
+        }
+    }
+
+    /// 未满足的地基，按 [`Foundation::ALL`] 的固定顺序。
     pub fn missing(self) -> Vec<Foundation> {
-        let pairs = [
-            (Foundation::SystemAudio, self.system_audio),
-            (Foundation::Microphone, self.microphone),
-            (Foundation::Translate, self.translate),
-            (Foundation::Models, self.models),
-        ];
-        pairs
+        Foundation::ALL
             .into_iter()
-            .filter_map(|(f, ok)| (!ok).then_some(f))
+            .filter(|&f| !self.ok(f))
             .collect()
     }
 }
