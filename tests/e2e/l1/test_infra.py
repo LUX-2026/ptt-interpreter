@@ -290,36 +290,171 @@ def test_recording_xruns_are_counted_in_report_and_fail_the_case():
     assert c2.values["rec_priming"] == 1  # 预热单独记，不算 xrun
 
 
-def test_model_required_optional_classification_comes_from_manifest():
-    """T1：必需/可选只由 spec/models-manifest.json 的 delivery 决定，e2e 不手抄第二份清单。
-
-    这里不复制一份“哪些是必需”的清单（那正是 T1 要消灭的漂移源），只验证：
-    分类集合与原始 JSON 的 delivery 字段一一对应，且两类都不为空、安装名取自清单 name。
-    """
+def _manifest_raw() -> dict:
     import json
 
-    from ptt_e2e import models, paths
-
-    raw = json.loads((paths.REPO / "spec" / "models-manifest.json").read_text())
-    by_delivery = {"required": set(), "optional": set()}
-    for m in raw["models"]:
-        if m["id"] == "driver":
-            continue
-        by_delivery[str(m.get("delivery", "optional"))].add(m["id"])
-    assert {m.id for m in models.required()} == by_delivery["required"]
-    assert {m.id for m in models.optional()} == by_delivery["optional"]
-    assert models.required() and models.optional()
-    for m in models.all_models():
-        assert models.install_path(m).name == m.name
-
-
-def test_l3_blockers_ignore_optional_models_but_block_required():
-    """T1：可选模型缺失只让依赖它的用例 SKIP，不能阻塞整层 L3；必需模型缺失才是硬阻塞。"""
     from ptt_e2e import models
 
-    opt, req = models.optional()[0], models.required()[0]
-    checks = [env_check.Check(f"asset.model.{opt.id}", "可选", env_check.MISSING, "", "info"),
-              env_check.Check(f"asset.model.{req.id}", "必需", env_check.MISSING, "", "setup")]
-    blockers = {c.id for c in env_check.l3_blockers(checks)}
-    assert f"asset.model.{req.id}" in blockers
-    assert f"asset.model.{opt.id}" not in blockers
+    return json.loads(models.MANIFEST.read_text(encoding="utf-8"))
+
+
+def _ids(items) -> set[str]:  # noqa: ANN001
+    return {m.id for m in items}
+
+
+def _seed_model(m, root: Path) -> None:  # noqa: ANN001
+    """在指定模型根下造出该模型的最小可判定形态（文件型写文件，目录型写 marker）。"""
+    from ptt_e2e import models
+
+    p = models.install_path(m, root)
+    if m.kind == "file":
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+        return
+    p.mkdir(parents=True, exist_ok=True)
+    if m.marker_files:
+        for rel in m.marker_files:
+            f = p / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b"x")
+    else:
+        (p / "sentinel").write_bytes(b"x")
+
+
+def test_manifest_v2_profiles_are_the_model_truth_source():
+    """e2e 只从清单 v2 的 `profiles` 取计划，不手抄第二份模型清单。
+
+    两套计划都必须能逐槽解析到清单里的模型；最小包成员是旁听/发言地基，推荐包在其上
+    增加 `asr_stream` 与 TTS。
+    """
+    from ptt_e2e import models
+
+    raw = _manifest_raw()
+    assert raw["schema_version"] == 2
+    catalog = models.parse_manifest(raw)
+    by_id = {m.id: m for m in catalog.models}
+    for plan in (models.PROFILE_MINIMAL, models.PROFILE_RECOMMENDED):
+        profile = catalog.profile(plan)
+        assert profile.slots, f"{plan} 计划不能为空"
+        for slot in profile.slots:
+            assert slot.model_id in by_id, f"{plan}.{slot.name} 指向不存在的模型 {slot.model_id}"
+            assert catalog.profile_slot(plan, slot.name) is by_id[slot.model_id]
+    assert _ids(catalog.minimal_models()) == {
+        slot.model_id for slot in catalog.profile(models.PROFILE_MINIMAL).slots
+    }
+    assert _ids(catalog.recommended_models()) == {
+        slot.model_id for slot in catalog.profile(models.PROFILE_RECOMMENDED).slots
+    }
+    assert "asr" in _ids(catalog.minimal_models())
+    assert "asr_stream" in _ids(catalog.recommended_models())
+    assert "asr_stream" not in _ids(catalog.minimal_models())
+    assert "tts_fixed" in _ids(catalog.unplanned_models())
+
+
+def test_install_name_prefers_artifact_name():
+    """安装名取清单 `artifact.name`；过渡清单没有 `artifact` 时才回退 `name`。"""
+    from ptt_e2e import models
+
+    raw = _manifest_raw()
+    model = next(m for m in raw["models"] if m["id"] == "asr")
+    model["name"] = "legacy-name"
+    model["artifact"] = {"kind": "directory", "name": "artifact-name"}
+    m = models.parse_manifest(raw).by_id("asr")
+    assert m.name == "artifact-name"
+    assert m.kind == "directory"
+    assert models.install_path(m, Path("/models")).name == "artifact-name"
+
+
+def test_model_classification_ignores_the_delivery_field():
+    """e2e 的计划分类不得依赖过渡字段 `delivery`：翻转或删除它都不改变分类。
+
+    这里直接把清单里的值翻反、再整体删除，两次解析结果都必须与原始清单一致——
+    证明分类只来自 `profiles`。
+    """
+    from ptt_e2e import models
+
+    raw = _manifest_raw()
+    baseline = models.parse_manifest(raw)
+    expected_minimal = _ids(baseline.minimal_models())
+    expected_recommended = _ids(baseline.recommended_models())
+
+    flipped = _manifest_raw()
+    for m in flipped["models"]:
+        m["delivery"] = {"required": "optional", "optional": "required"}.get(m.get("delivery"), "bogus")
+    after_flip = models.parse_manifest(flipped)
+    assert _ids(after_flip.minimal_models()) == expected_minimal
+    assert _ids(after_flip.recommended_models()) == expected_recommended
+
+    removed = _manifest_raw()
+    for m in removed["models"]:
+        m.pop("delivery", None)
+    after_remove = models.parse_manifest(removed)
+    assert _ids(after_remove.minimal_models()) == expected_minimal
+    assert _ids(after_remove.recommended_models()) == expected_recommended
+
+
+def test_e2e_python_does_not_read_the_delivery_field():
+    """e2e 的 Python 模块里不得出现 `"delivery"` 字面量（计划分类只用 `profiles`）。"""
+    import ast
+
+    from ptt_e2e import paths
+
+    self_path = Path(__file__).resolve()
+    offenders = []
+    for p in sorted(paths.E2E_DIR.rglob("*.py")):
+        if p.resolve() == self_path:  # 本测试故意构造/翻转该字段
+            continue
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        if any(isinstance(n, ast.Constant) and n.value == "delivery" for n in ast.walk(tree)):
+            offenders.append(str(p.relative_to(paths.E2E_DIR)))
+    assert not offenders, f"e2e 仍在读取已弃用的清单字段 delivery：{offenders}"
+
+
+def test_minimal_and_recommended_packs_locate_every_slot(tmp_path: Path, monkeypatch):
+    """最小包与推荐包两种形态下，每个槽都能在各自模型根定位到模型，且不会误用另一包的内容。"""
+    from ptt_e2e import models
+
+    catalog = models.catalog()
+    plans = (models.PROFILE_MINIMAL, models.PROFILE_RECOMMENDED)
+    roots: dict[str, Path] = {}
+    for plan in plans:
+        root = tmp_path / plan
+        roots[plan] = root
+        for m in catalog.profile_models(plan):
+            _seed_model(m, root)
+        for slot in catalog.profile(plan).slots:
+            m = catalog.profile_slot(plan, slot.name)
+            assert m.id == slot.model_id
+            assert models.is_installed(m, root), f"{plan}.{slot.name} 没定位到模型 {m.name}"
+        # e2e 默认根跟随 PTT_MODELS_DIR：换成该包形态的根后仍能定位同一批模型。
+        monkeypatch.setenv("PTT_MODELS_DIR", str(root))
+        for slot in catalog.profile(plan).slots:
+            assert models.is_installed(catalog.profile_slot(plan, slot.name))
+        # 另一计划独有的成员不应在本根里被误判为已安装。
+        other = plans[1] if plan == plans[0] else plans[0]
+        only_other = {m.id for m in catalog.profile_models(other)} - {m.id for m in catalog.profile_models(plan)}
+        for model_id in only_other:
+            assert not models.is_installed(catalog.by_id(model_id), root)
+    m = catalog.by_id("asr")
+    assert models.install_path(m, roots[plans[0]]) != models.install_path(m, roots[plans[1]])
+
+
+def test_missing_asr_blocks_l3_but_recommended_only_member_does_not(tmp_path: Path, monkeypatch):
+    """最小包成员（asr）缺失必须阻断 L3；推荐包独有成员缺失只让用例 SKIP。"""
+    monkeypatch.setenv("PTT_MODELS_DIR", str(tmp_path))  # 空根 → 所有模型都缺
+    checks = {c.id: c for c in env_check.check_assets()}
+    asr = checks["asset.model.asr"]
+    assert asr.status == env_check.MISSING and asr.owner == "setup"
+    asr_stream = checks["asset.model.asr_stream"]
+    assert asr_stream.status == env_check.WARN and asr_stream.owner == "info"
+    blockers = {c.id for c in env_check.l3_blockers(list(checks.values()))}
+    assert "asset.model.asr" in blockers
+    assert "asset.model.asr_stream" not in blockers
+
+
+def test_env_check_titles_classify_by_profile():
+    """预检标题把最小包成员、推荐包独有成员与按需候选分开。"""
+    checks = {c.id: c for c in env_check.check_assets() if c.id.startswith("asset.model.")}
+    assert "最小包" in checks["asset.model.asr"].title
+    assert "推荐包" in checks["asset.model.asr_stream"].title
+    assert "按需" in checks["asset.model.tts_fixed"].title

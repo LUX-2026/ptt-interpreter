@@ -52,7 +52,7 @@ def require_l4(case, *, needs: tuple[str, ...], probe: bool = False,
     blockers = [c for c in checks if c.id in common and c.status != env_check.OK]
     blockers += env_check.l4_blockers(checks, needs)
     if need_models:
-        required = {f"asset.model.{m.id}" for m in models.required()}
+        required = {f"asset.model.{m.id}" for m in models.minimal_models()}
         blockers += [c for c in checks if c.id in required and c.status != env_check.OK]
     if need_host_mic:
         blockers += [c for c in checks if c.id == "perm.host.mic" and c.status != env_check.OK]

@@ -51,7 +51,7 @@ STUB = {
     "en_2_C.wav": "这个方案的风险主要在交付日期。",
 }
 STUB_DEFAULT = "Thank you. The meeting will start soon."
-# N-1126 起的默认槽（必需模型，目录名从 spec/models-manifest.json 取）；Kokoro 自 N-1126 起可选，不参与 M2 的前置判断。
+# N-1126 起的默认槽（推荐包成员，目录名从 spec/models-manifest.json 取）；Kokoro 不在计划内，不参与 M2 的前置判断。
 MELO_DIR = models.by_id("tts_melo").name
 VCTK_DIR = models.by_id("tts_vctk").name
 # 被测 app 启动后必须等**旁听链路就绪**（`listen_ready`：采集已开、VAD/识别/草稿引擎已装载、分段器已装好）
@@ -331,7 +331,7 @@ def test_m1b_peer_speaks_my_language_no_translation(case, thresholds, l3_env, ru
 
 
 def _has_tts_assets() -> bool:
-    """M2 朗读中文译文，需要默认中文槽的 melo 与（英文槽）vctk（均为必需模型，分类读 spec/models-manifest.json）。"""
+    """M2 朗读中文译文，需要默认中文槽的 melo 与（英文槽）vctk（均为推荐包成员，分类读 spec/models-manifest.json 的 profiles）。"""
     return models.is_installed(models.by_id("tts_melo")) and models.is_installed(models.by_id("tts_vctk"))
 
 
@@ -381,7 +381,7 @@ def _record_until_subtitle(drv: AppDriver, rec: Recorder, n: int, timeout: float
 @pytest.mark.scenario("M2-a")
 def test_m2a_listen_with_voice_is_audible_and_continuous(case, thresholds, l3_env, run_dir):
     """M2-a 旁听 + 朗读：字幕同 M1，且朗读的译文经虚拟输出录回转写≈桩译文、无 tts_underrun"""
-    transcribe.require_available()  # 录回转写依赖可选模型 asr_stream：缺失时 SKIP（不是 ERROR）
+    transcribe.require_available()  # 录回转写依赖推荐包模型 asr_stream：缺失时 SKIP（不是 ERROR）
     if not _has_tts_assets():
         pytest.skip(f"缺默认 TTS 模型 {paths.MODELS / MELO_DIR} 或 {paths.MODELS / VCTK_DIR}"
                     "（bash scripts/fetch-models.sh）；本用例未验证")

@@ -281,7 +281,7 @@ def test_m4a_auto_mode_translates_each_chinese_sentence_without_confirm(case, th
 @pytest.mark.scenario("M4-b")
 def test_m4b_auto_mode_english_skips_translation(case, thresholds, l3_env, run_dir):
     """M4-b 模式 B 说英文句 → 不调翻译（无 latency_speak_translate*）、译音≈原句"""
-    transcribe.require_available()  # 录回转写依赖可选模型 asr_stream：缺失时 SKIP（不是 ERROR）
+    transcribe.require_available()  # 录回转写依赖推荐包模型 asr_stream：缺失时 SKIP（不是 ERROR）
     bh = find_device("BlackHole 2ch", kind="input")
     name = "en_3_A.wav"
     src = paths.SYNTHETIC / name

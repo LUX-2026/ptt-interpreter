@@ -24,7 +24,7 @@ LONG_DST = (  # R2：约 20 秒的长译文（固定文本，保证可复现）
     "because the customer wants to see a demo next month and the engineering team has finished the integration."
 )
 # R2 的输入原文：把 6 句合成中文（tests/fixtures/synthetic 那批）串成一段 ~23 秒的话，由本地 TTS 现场合成
-# （Kokoro 可选、缺失时用必需模型 melo；见 `ptt_e2e/baseline.py`）。
+# （Kokoro 按需、缺失时用推荐包成员 melo；见 `ptt_e2e/baseline.py`）。
 # 必须让原文足够长：`ptt_translate::clean::clean_output` 会把“译文超过原文 4 倍 + 16 字”判为 Bad（防模型发散），
 # 17 字的 M3-a 原文配 331 字译文会被正当拒绝（不是 bug，是夹具不真实）；~90 字原文才与真实中→英长度相称。
 LONG_SRC = (
@@ -67,7 +67,7 @@ def _send_and_record(drv: AppDriver, rec: Recorder, req: dict, tail_s: float = 1
 @pytest.mark.scenario("M3-a")
 def test_m3a_press_to_translate(case, thresholds, l3_env, run_dir):
     """M3-a 按住说中文 → 确认窗（原文+桩译文）→ 发送 → 虚拟麦出译音（录回转写≈桩译文）"""
-    transcribe.require_available()  # 录回转写依赖可选模型 asr_stream：缺失时 SKIP（不是 ERROR）
+    transcribe.require_available()  # 录回转写依赖推荐包模型 asr_stream：缺失时 SKIP（不是 ERROR）
     bh = find_device("BlackHole 2ch", kind="input")
     wav = paths.GOLDEN / "m3a_zh_request.wav"
     x, sr = read_wav(wav)
@@ -127,7 +127,7 @@ def test_r2_synthesized_voice_is_continuous(case, thresholds, l3_env, run_dir):
 
     bh = find_device("BlackHole 2ch", kind="input")
     (run_dir / "r2").mkdir(parents=True, exist_ok=True)
-    # 长原文由本地 TTS 现场合成：Kokoro（可选）在就用它，缺失时退回必需模型 melo；不触发 clean_output 的长度护栏。
+    # 长原文由本地 TTS 现场合成：Kokoro（按需）在就用它，缺失时退回推荐包成员 melo；不触发 clean_output 的长度护栏。
     long_x, long_sr = baseline.synth_text(LONG_SRC)
     src_wav = run_dir / "r2" / "long_src.wav"
     write_wav(src_wav, long_x, long_sr)
@@ -164,13 +164,13 @@ def test_r2_synthesized_voice_is_continuous(case, thresholds, l3_env, run_dir):
         case.values["gap_windows_rec_ms"] = d.gap_windows_rec
         case.notes.append("基线用 Kokoro 离线合成；被测 app 的合成声可能是别的引擎/音色，差分只比连续性，不比音色。")
     else:
-        # T1：Kokoro 是可选模型（delivery=optional，发布包不随包）。基线只是差分测量的辅助 artifact，
-        # 不是产品必需——缺它时跳过差分判定，但仍用必需模型 melo/vctk 做可用性断言，
+        # Kokoro 不在最小/推荐计划内（按需下载）。基线只是差分测量的辅助 artifact，
+        # 不是产品必需——缺它时跳过差分判定，但仍用推荐包成员 melo/vctk 做可用性断言，
         # 证明 R2 要验证的东西（合成声经虚拟麦连续写出去、不欠载）没有被“干净安装”挡住。
-        case.values["baseline_skipped"] = "缺可选模型 tts_fixed（Kokoro）"
-        assert metrics.voiced_span_ms(long_x, long_sr) > 0, "必需模型 tts_melo 合成的 R2 输入没有有声段"
+        case.values["baseline_skipped"] = "缺按需模型 tts_fixed（Kokoro）"
+        assert metrics.voiced_span_ms(long_x, long_sr) > 0, "推荐包模型 tts_melo 合成的 R2 输入没有有声段"
         vx, vsr = baseline.synth_vctk(LONG_DST[:80])
-        assert metrics.has_audible_content(vx, vsr), "必需模型 tts_vctk 离线合成没有可听内容"
+        assert metrics.has_audible_content(vx, vsr), "推荐包模型 tts_vctk 离线合成没有可听内容"
         a = metrics.analyze(recording.samples, recording.rate)
         case.values["recorded_first_active_ms"] = a.first_active_ms
         case.values["recording_duration_ms"] = a.duration_ms
@@ -178,8 +178,8 @@ def test_r2_synthesized_voice_is_continuous(case, thresholds, l3_env, run_dir):
         assert metrics.has_audible_content(recording.samples, recording.rate), (
             f"录回没有可听内容（峰值 {a.peak_dbfs:.1f} / RMS {a.rms_dbfs:.1f} dBFS，"
             f"均需高于有声下限 {metrics.ACTIVE_FLOOR_DBFS:g}）")
-        case.notes.append("缺可选模型 tts_fixed（Kokoro）：跳过 Kokoro 差分基线判定（它不是产品必需）；"
-                          "R2 仍验证录回有声、无欠载与必需模型 melo/vctk 可用。")
+        case.notes.append("缺按需模型 tts_fixed（Kokoro）：跳过 Kokoro 差分基线判定（它不在计划内）；"
+                          "R2 仍验证录回有声、无欠载与推荐包成员 melo/vctk 可用。")
     case.values["tts_underrun_log_lines"] = len(under)
     case.values["tts_internal_wait_log_lines"] = len(waits)
     # N-1046：`tts_underrun` 只记真正可听断音（waited_ms ≥ ahead_ms，设备缓冲被吃空）；
