@@ -1,6 +1,7 @@
 // 设置二级页的真实 IPC（票 32）：快捷键走既有 hotkeys 服务；这里只包虚拟麦状态 / 打开安装包 /
 // 打开系统声音设置 / 版本号。页面测试可注入替身，不依赖 Tauri。
 import { commands } from '$lib/bindings';
+import type { PackPlanDto } from '$lib/bindings';
 import { unwrap } from '$lib/ipc';
 
 export interface VmicStatusView {
@@ -24,6 +25,8 @@ export interface SubpageServices {
   openSoundSettings(): Promise<void>;
   openLicenses(): Promise<void>;
   buildInfo(): Promise<BuildInfoView>;
+  /** 包型 / 计划 / 每槽来源（验收 41）；读不到时为 `null`，关于页显示“未知”。 */
+  packPlan(): Promise<PackPlanDto | null>;
 }
 
 export const realSubpageServices: SubpageServices = {
@@ -41,5 +44,8 @@ export const realSubpageServices: SubpageServices = {
   },
   async buildInfo() {
     return commands.buildInfo();
+  },
+  async packPlan() {
+    return unwrap(await commands.packPlanGet());
   },
 };

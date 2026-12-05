@@ -50,6 +50,8 @@ export const commands = {
 	selftestExplain: () => typedError<SelftestExplain, AppErrorDto>(__TAURI_INVOKE("selftest_explain")),
 	/**  一键体检：实时跑一遍全部检查，返回红黄绿结论 + 可复制的摘要全文。只读、不弹授权框、不出声、不落盘。 */
 	healthCheck: () => typedError<HealthReport, AppErrorDto>(__TAURI_INVOKE("health_check")),
+	/**  当前包型、计划与每槽来源（关于页与诊断共用；只读、不落盘、不含路径/文本/密钥）。 */
+	packPlanGet: () => typedError<PackPlanDto, AppErrorDto>(__TAURI_INVOKE("pack_plan_get")),
 	/**  本场延迟指标：读活动日志、取最后一次启动之后的样本，按口径汇聚。只读，不出声、不联网、不读文本。 */
 	diagMetrics: () => typedError<DiagMetricsDto, AppErrorDto>(__TAURI_INVOKE("diag_metrics")),
 	/**
@@ -1063,6 +1065,8 @@ export type DiagnosticsExport = {
 	revealed: boolean,
 	/**  `诊断摘要.md` 全文（界面“复制摘要”用；已脱敏，与包内文件一致）。 */
 	summary_md: string,
+	/**  包型 / 计划 / 每槽来源（验收 41）；导出入口直接展示，缺失时显示“未知”。 */
+	pack_plan?: PackPlanDto | null,
 };
 
 /**
@@ -1230,6 +1234,8 @@ export type HealthReport = {
 	/**  已按严重程度排序（问题在前）。 */
 	findings: HealthFinding[],
 	summary_md: string,
+	/**  包型 / 计划 / 每槽来源（验收 41）。旧数据或读不到清单时为 `None`，界面显示“未知”。 */
+	pack_plan?: PackPlanDto | null,
 };
 
 export type HeardWordData = {
@@ -1855,6 +1861,26 @@ export type OverlayModeReason =
 /**  用户主动切换。 */
 "user";
 
+/**  当前包型与计划解析结果（验收 41）；字段缺失时前端显示“未知”，不得猜。 */
+export type PackPlanDto = {
+	pack: PackTypeDto,
+	plan: PlanNameDto,
+	slots: PackPlanSlotDto[],
+};
+
+/**  计划里一个槽的来源与状态（验收 41）。只含清单 id 与固定枚举，不含路径/文件内容/密钥。 */
+export type PackPlanSlotDto = {
+	/**  槽：`vad` | `asr` | `asr_stream` | `punct` | `speaker` | `tts_zh` | `tts_en`。 */
+	slot: string,
+	/**  清单里的模型 id（不是落盘文件名）。 */
+	model_id: string,
+	origin: PlanSlotOriginDto,
+	status: PlanSlotStatusDto,
+};
+
+/**  安装包类型（验收 41）。 */
+export type PackTypeDto = "minimal" | "recommended" | "packbroken" | "unknown";
+
 /**  `panic_resume` 的返回：`resumed=false` = 本来就没在全停；`prev` = 这次还原所依据的快照。 */
 export type PanicResumeDto = {
 	resumed: boolean,
@@ -2035,12 +2061,21 @@ export type PlanDto = {
 	slots: PlanSlotDto[],
 };
 
+/**  当前计划名（验收 41；`custom` 由计划服务落地后使用）。 */
+export type PlanNameDto = "recommended" | "minimal" | "custom" | "unknown";
+
 /**  组合里的一个槽（`models_set_plan` 的输入与 `PlanDto` 的输出）。 */
 export type PlanSlotDto = {
 	/**  `vad|asr|asr_stream|punct|speaker|tts_zh|tts_en` */
 	slot: string,
 	model: string,
 };
+
+/**  槽的模型来源（spec §3.2）。 */
+export type PlanSlotOriginDto = "bundled" | "user";
+
+/**  槽的就绪状态；`unsupported` = 本机档位/架构不能运行。 */
+export type PlanSlotStatusDto = "ready" | "missing" | "corrupt" | "unsupported" | "unknown";
 
 /**  平台能力（spec/platform-abstraction.md §4 的前端需要的子集）。 */
 export type PlatformCapsDto = {

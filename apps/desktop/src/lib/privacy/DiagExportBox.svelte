@@ -1,5 +1,6 @@
 <script lang="ts" module>
   import HelpTip from '$lib/components/HelpTip.svelte';
+  import type { PackPlanDto } from '$lib/bindings';
   /** `export_diagnostics` 的结果（bindings `DiagnosticsExport` 的子集，测试好构造）。 */
   export interface ExportInfo {
     path: string;
@@ -7,6 +8,8 @@
     revealed: boolean;
     overall: string;
     summary_md: string;
+    /** 包型 / 计划 / 每槽来源（验收 41）；旧数据缺失时显示“未知”。 */
+    pack_plan?: PackPlanDto | null;
   }
 </script>
 
@@ -16,6 +19,7 @@
   import Button from '$lib/components/Button.svelte';
   import { t, tf } from '$lib/i18n';
   import { friendlyMessage } from './logic';
+  import PackPlanFacts from './PackPlanFacts.svelte';
 
   let {
     exporter,
@@ -96,6 +100,7 @@
         {#if reveal}<Button size="sm" onclick={() => void doReveal()} data-testid="{testid}-reveal">{t('diagx.reveal')}</Button>{/if}
         <Button size="sm" onclick={() => void copy(info!.path, 'diagx.copied_path')} data-testid="{testid}-copy-path">{t('diagx.copy_path')}</Button>
       </div>
+      <div class="mt-3"><PackPlanFacts plan={info.pack_plan ?? null} testid="{testid}-pack-plan" /></div>
     </div>
   {/if}
   {#if note}<p class="m-0 text-small" role="status" data-testid="{testid}-note">{note}</p>{/if}
