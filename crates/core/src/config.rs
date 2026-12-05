@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 use std::sync::OnceLock;
 
 /// 当前配置 schema 版本（migrations.md）。
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 const SCHEMA_SRC: &str = include_str!("../../../spec/config.schema.json");
 
@@ -448,7 +448,7 @@ mod tests {
     #[test]
     fn default_is_valid_and_versioned() {
         let c = Config::default();
-        assert_eq!(c.get_i64("schema_version"), Some(5));
+        assert_eq!(c.get_i64("schema_version"), Some(6));
         let again = Config::from_value(c.as_value().clone());
         assert!(again.is_ok(), "{:?}", again.err());
         assert_eq!(again.ok().as_ref(), Some(&c));
@@ -479,7 +479,7 @@ mod tests {
     /// （`spec/config.schema.json` 该键 `default: false`），且不报错。
     #[test]
     fn tap_to_lock_missing_key_loads_contract_default_false() {
-        let out = Config::load_str(r#"{"schema_version":5,"speak":{}}"#);
+        let out = Config::load_str(r#"{"schema_version":6,"speak":{}}"#);
         let LoadOutcome::Ok { config, .. } = out else {
             panic!("缺键配置应正常加载，实际: {out:?}");
         };
@@ -490,7 +490,7 @@ mod tests {
     /// 票 51 对照：显式 `true` 不得被默认值覆盖。
     #[test]
     fn tap_to_lock_explicit_true_is_kept() {
-        let c = Config::from_value(json!({"schema_version": 5, "speak": {"tap_to_lock": true}}))
+        let c = Config::from_value(json!({"schema_version": 6, "speak": {"tap_to_lock": true}}))
             .expect("显式 true 应可加载");
         assert!(c.step_cfg().tap_to_lock);
     }
@@ -500,7 +500,7 @@ mod tests {
     #[test]
     fn tap_to_lock_defensive_fallback_matches_contract_default_false() {
         let c = Config {
-            value: json!({"schema_version": 5, "speak": {}}),
+            value: json!({"schema_version": 6, "speak": {}}),
         };
         assert!(!c.step_cfg().tap_to_lock);
     }
@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(c.get("ui.window_frame.settings"), Some(&Value::Null));
         // 向导枚举只增不改：旧值与新值都合法
         let ok = |steps: Value| {
-            Config::from_value(json!({"schema_version": 5, "onboarding": {"done_steps": steps, "later_steps": steps}})).is_ok()
+            Config::from_value(json!({"schema_version": 6, "onboarding": {"done_steps": steps, "later_steps": steps}})).is_ok()
         };
         assert!(ok(json!(["models", "vmic", "voice", "guide", "rehearsal"])));
         assert!(ok(json!(["perms", "ai", "mode"])));
@@ -531,16 +531,16 @@ mod tests {
         assert!(!ok(json!(["nope"])));
         // speak.mode 三值合法，其它值拒绝；hotkeys.mute 空串合法
         for m in ["off", "hold", "auto"] {
-            assert!(Config::from_value(json!({"schema_version": 5, "speak": {"mode": m}})).is_ok());
+            assert!(Config::from_value(json!({"schema_version": 6, "speak": {"mode": m}})).is_ok());
         }
-        assert!(Config::from_value(json!({"schema_version": 5, "speak": {"mode": "x"}})).is_err());
-        assert!(Config::from_value(json!({"schema_version": 5, "hotkeys": {"mute": ""}})).is_ok());
+        assert!(Config::from_value(json!({"schema_version": 6, "speak": {"mode": "x"}})).is_err());
+        assert!(Config::from_value(json!({"schema_version": 6, "hotkeys": {"mute": ""}})).is_ok());
         // custom_mirrors 仅 https；peer_common ≤4
-        let mirror = |u: &str| json!({"schema_version": 5, "downloads": {"custom_mirrors": [{"name": "m", "url": u}]}});
+        let mirror = |u: &str| json!({"schema_version": 6, "downloads": {"custom_mirrors": [{"name": "m", "url": u}]}});
         assert!(Config::from_value(mirror("https://mirror.example/x")).is_ok());
         assert!(Config::from_value(mirror("http://mirror.example/x")).is_err());
         assert!(Config::from_value(
-            json!({"schema_version": 5, "lang": {"peer_common": ["a", "b", "c", "d", "e"]}})
+            json!({"schema_version": 6, "lang": {"peer_common": ["a", "b", "c", "d", "e"]}})
         )
         .is_err());
     }
@@ -558,7 +558,7 @@ mod tests {
     #[test]
     fn missing_keys_are_filled() {
         let c = Config::from_value(
-            json!({"schema_version": 5, "speak": {"mode": "hold", "trigger": "toggle"}}),
+            json!({"schema_version": 6, "speak": {"mode": "hold", "trigger": "toggle"}}),
         )
         .unwrap();
         assert_eq!(c.get_str("speak.trigger"), Some("toggle"));
@@ -573,13 +573,13 @@ mod tests {
             ("speak", "max_record_s", 120),
             ("speak", "context_turns", 20),
         ] {
-            let c = Config::from_value(json!({"schema_version": 5, k: {sub: v}}));
+            let c = Config::from_value(json!({"schema_version": 6, k: {sub: v}}));
             assert!(c.is_ok(), "{k}.{sub}={v}");
         }
-        let c = Config::from_value(json!({"schema_version": 5, "speak": {"confirm_timeout_s": 3}}));
+        let c = Config::from_value(json!({"schema_version": 6, "speak": {"confirm_timeout_s": 3}}));
         assert!(c.is_ok());
         let c =
-            Config::from_value(json!({"schema_version": 5, "speak": {"confirm_timeout_s": 60}}));
+            Config::from_value(json!({"schema_version": 6, "speak": {"confirm_timeout_s": 60}}));
         assert!(c.is_ok());
     }
 
@@ -587,35 +587,35 @@ mod tests {
     fn invalid_values_rejected_with_path() {
         let cases = [
             (
-                json!({"schema_version": 5, "speak": {"max_record_s": 9}}),
+                json!({"schema_version": 6, "speak": {"max_record_s": 9}}),
                 "/speak/max_record_s",
             ),
             (
-                json!({"schema_version": 5, "speak": {"max_record_s": 121}}),
+                json!({"schema_version": 6, "speak": {"max_record_s": 121}}),
                 "/speak/max_record_s",
             ),
             (
-                json!({"schema_version": 5, "speak": {"trigger": "bogus"}}),
+                json!({"schema_version": 6, "speak": {"trigger": "bogus"}}),
                 "/speak/trigger",
             ),
             (
-                json!({"schema_version": 5, "speak": {"undo_window_ms": 999}}),
+                json!({"schema_version": 6, "speak": {"undo_window_ms": 999}}),
                 "/speak/undo_window_ms",
             ),
             (
-                json!({"schema_version": 5, "speak": {"confirm_timeout_s": 2}}),
+                json!({"schema_version": 6, "speak": {"confirm_timeout_s": 2}}),
                 "/speak/confirm_timeout_s",
             ),
             (
-                json!({"schema_version": 5, "speak": {"confirm": "yes"}}),
+                json!({"schema_version": 6, "speak": {"confirm": "yes"}}),
                 "/speak/confirm",
             ),
             (
-                json!({"schema_version": 5, "duplex": {"yield_after_ms": 299}}),
+                json!({"schema_version": 6, "duplex": {"yield_after_ms": 299}}),
                 "/duplex/yield_after_ms",
             ),
             (
-                json!({"schema_version": 5, "subtitle": {"max_lines": 5}}),
+                json!({"schema_version": 6, "subtitle": {"max_lines": 5}}),
                 "/subtitle/max_lines",
             ),
         ];
@@ -632,7 +632,7 @@ mod tests {
     #[test]
     fn phrase_and_hotword_length_limits_are_enforced_by_schema() {
         let long = |n: usize| "字".repeat(n);
-        let phrase = |label: String, text: String| json!({"schema_version": 5, "speak": {"phrases": [{"id": "p1", "label": label, "text": text, "lang": "auto"}]}});
+        let phrase = |label: String, text: String| json!({"schema_version": 6, "speak": {"phrases": [{"id": "p1", "label": label, "text": text, "lang": "auto"}]}});
         assert!(
             Config::from_value(phrase(long(20), long(200))).is_ok(),
             "刚好到上限"
@@ -654,7 +654,7 @@ mod tests {
 
         let hw = |terms: Vec<String>| {
             let list: Vec<Value> = terms.into_iter().map(|t| json!({"term": t})).collect();
-            json!({"schema_version": 5, "hotwords": {"peer": list}})
+            json!({"schema_version": 6, "hotwords": {"peer": list}})
         };
         assert!(Config::from_value(hw(vec![long(40)])).is_ok());
         let issues = Config::from_value(hw(vec![long(41)]))
@@ -675,7 +675,7 @@ mod tests {
 
     #[test]
     fn unknown_key_and_wrong_version_rejected() {
-        assert!(Config::from_value(json!({"schema_version": 5, "nope": 1})).is_err());
+        assert!(Config::from_value(json!({"schema_version": 6, "nope": 1})).is_err());
         assert!(Config::from_value(json!({"schema_version": 4})).is_err());
     }
 
@@ -725,8 +725,8 @@ mod tests {
 
     #[test]
     fn load_newer_is_read_only() {
-        match Config::load_str(r#"{"schema_version":6,"whatever":1}"#) {
-            LoadOutcome::ReadOnlyNewer { found, .. } => assert_eq!(found, 6),
+        match Config::load_str(r#"{"schema_version":7,"whatever":1}"#) {
+            LoadOutcome::ReadOnlyNewer { found, .. } => assert_eq!(found, 7),
             other => panic!("{other:?}"),
         }
     }
@@ -758,7 +758,7 @@ mod tests {
                 migrated_from,
             } => {
                 assert_eq!(migrated_from, Some(1));
-                assert_eq!(config.get_i64("schema_version"), Some(5));
+                assert_eq!(config.get_i64("schema_version"), Some(6));
                 assert_eq!(
                     config.get_str("llm.backends.default.model"),
                     Some("deepseek-chat")
@@ -792,7 +792,7 @@ mod tests {
         assert!(d.listen_room_mic.is_none());
         assert_eq!(d.room_mic_block(), None);
 
-        let room = Config::from_value(json!({"schema_version": 5,
+        let room = Config::from_value(json!({"schema_version": 6,
             "link": {"listen": {"source": "room", "room_mic": "UID-1"}}}))
         .unwrap()
         .step_cfg();
@@ -804,7 +804,7 @@ mod tests {
         );
 
         // 空串/空白 = 未选（不回落默认输入），给“未选”原因。
-        let both = Config::from_value(json!({"schema_version": 5,
+        let both = Config::from_value(json!({"schema_version": 6,
             "link": {"listen": {"source": "both", "room_mic": "  "}}}))
         .unwrap()
         .step_cfg();
@@ -818,7 +818,7 @@ mod tests {
 
     #[test]
     fn step_cfg_reads_overrides() {
-        let c = Config::from_value(json!({"schema_version": 5,
+        let c = Config::from_value(json!({"schema_version": 6,
             "speak": {"confirm": false, "output": "both", "undo_window_ms": 0},
             "listen": {"voice": true},
             "duplex": {"on_interrupt": "ignore"},

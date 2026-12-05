@@ -30,6 +30,7 @@ function services(rows: ModelRowWire[]) {
     download: vi.fn(async () => cur),
     cancel: vi.fn(async () => undefined),
     remove: vi.fn(async () => cur),
+    setPlan: vi.fn(async () => undefined),
     onProgress: vi.fn(async (cb) => {
       push = cb;
       return () => {};

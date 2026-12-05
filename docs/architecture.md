@@ -126,6 +126,19 @@ core → platform（只用 trait 与 PlatformServices）
 
 `dev_override`（`PTT_MODELS_DIR` / `.cache/models`）置位时只读该目录，不回退 `user_root` / `bundled_root`。
 
+### 模型组合服务接线
+
+组合（`models.plan/slots/preferences`）只由 `composition/plan_svc.rs` 解释成有效计划，页面、向导、自检与下载守卫都读同一份结果：
+
+| 环 | 位置 |
+|---|---|
+| 入口 | `build_services` 装配后调用 `plan_svc::repair_and_persist`（丢弃悬空槽位/偏好，记 `plan_repaired`/`preference_repaired`；只读配置不写） |
+| 装配点 | `composition/plan_svc.rs` → `effective`/`set_plan`/`prepare_delete`；配置存取经 `ConfigService`，无直接写配置 |
+| 真实实现 | `ipc_models`（status/download/delete/set_plan）、`ipc_settings` 自检、`ipc_preflight`、`selftest::real_env`、设置页模型页/向导/音色槽 |
+| 断言 | `plan_svc` 单测、`ipc_models` 删除/暂停行测试、`e2e_wiring_models.rs`、前端模型页测试 |
+
+删除计划内非核心成员时先写新 `custom` 计划再删文件；删除失败把旧计划写回（显式补偿，不跨存储做事务）。随包有副本的用户副本、或计划外追加模型，删除不影响计划。
+
 ## 契约与真值
 
 | 对象 | 真值文件 | 生成/检查 |
@@ -137,6 +150,7 @@ core → platform（只用 trait 与 PlatformServices）
 | 数据库 | `spec/db.sql`、`spec/migrations.md` | 迁移测试 |
 | 模型清单 | `spec/models-manifest.json` | `scripts/fetch-models.sh`、`scripts/verify-models.sh` |
 | 模型计划（recommended/minimal） | `spec/models-manifest.json` 的 `profiles` + `crates/models/src/plan.rs` | `plan.rs` 单测、`scripts/check-model-plan.sh`、`scripts/lib/model-plan.sh` |
+| 模型计划持久化（plan/slots/preferences） | `spec/config.schema.json` 的 `models` + `composition/plan_svc.rs` | `plan_svc` 单测、配置迁移用例、`spec/ipc/04-settings-subpages.md` |
 | 前端 IPC 类型 | `apps/desktop/src/lib/bindings.ts`（生成物） | `scripts/gen-bindings.sh --check` |
 | 视觉令牌 | `docs/design/令牌.md`、`docs/design/DESIGN.md` | `scripts/check-tokens.py` |
 

@@ -12,6 +12,8 @@ export interface ModelRowWire {
   size_bytes: number | null;
   status: 'ready' | 'missing' | 'corrupt';
   note: string;
+  /** 是否为旁听核心（vad/asr）；旧后端没有。 */
+  core?: boolean;
   delivery: 'required' | 'optional';
   source: 'installed' | 'bundled' | 'download';
   job: {
@@ -58,7 +60,7 @@ export function normRow(r: ModelRowWire): ModelRow {
     if (job.state === 'verifying') status = 'verifying';
     else if (jobActive(job)) status = 'downloading';
   }
-  return { id: r.id, name: r.name, size_bytes: r.size_bytes, status, note: r.note, delivery: r.delivery, source: r.source, job, reason: r.reason ?? null };
+  return { id: r.id, name: r.name, size_bytes: r.size_bytes, status, note: r.note, core: r.core ?? false, delivery: r.delivery, source: r.source, job, reason: r.reason ?? null };
 }
 
 /** 后端事件信封里的 `data`。 */
@@ -77,8 +79,10 @@ export interface ModelsServices {
   download(ids: string[], switchMirror?: boolean): Promise<ModelRow[]>;
   /** 取消全部进行中/排队中的备齐（已下载的部分保留，下次续传）。 */
   cancel(): Promise<void>;
-  /** 删除一个可选模型（必需模型、会议中、下载中会被拒绝并抛白话错误）。 */
+  /** 删除一个模型（核心、随包、会议中、下载中会被拒绝并抛白话错误）。 */
   remove(id: string): Promise<ModelRow[]>;
+  /** 应用组合（最小包）；推荐包会抛 `plan_not_applicable`，只读配置抛 `config_read_only`。 */
+  setPlan(plan: 'recommended' | 'minimal' | 'custom', slots?: { slot: string; model: string }[]): Promise<void>;
   /** 订阅 `download_progress`；返回取消订阅函数（订阅在返回前已生效，不丢事件）。 */
   onProgress(cb: (e: DownloadProgressEvent) => void): Promise<() => void>;
 }
@@ -92,6 +96,9 @@ export const realModelsServices: ModelsServices = {
     unwrap(await commands.modelsCancel());
   },
   remove: async (id) => unwrap(await commands.modelsDelete(id)).map(normRow),
+  setPlan: async (plan, slots) => {
+    unwrap(await commands.modelsSetPlan(plan, slots ?? null));
+  },
   onProgress: async (cb) => {
     const un = await events.downloadProgress.listen((e) => cb((e.payload as ProgressEnvelope).data));
     return un;
@@ -106,5 +113,6 @@ export const idleModelsServices: ModelsServices = {
   download: async () => [],
   cancel: async () => undefined,
   remove: async () => [],
+  setPlan: async () => undefined,
   onProgress: async () => () => undefined,
 };

@@ -225,6 +225,12 @@ pub fn failure_of(err: &ModelError) -> Option<Failure> {
             short_bytes: None,
             message: "这个模型没有可用的下载源，请重新安装完整版应用。".into(),
         },
+        // 写入中途磁盘被占满（预检可用空间之后）：必须显示“空间不足”，不能落成普通下载失败。
+        ModelError::Io(e) if e.raw_os_error() == Some(28) => Failure {
+            kind: FailKind::DiskFull,
+            short_bytes: None,
+            message: "空间不足 · 已下载的部分会保留，请清理磁盘后点“重试”。".into(),
+        },
         ModelError::Extract(_) | ModelError::Io(_) => Failure {
             kind: FailKind::Download,
             short_bytes: None,
@@ -237,6 +243,23 @@ pub fn failure_of(err: &ModelError) -> Option<Failure> {
                 .into(),
         },
     })
+}
+
+/// ENOSPC 发生在写入中途：`failure_of` 没有剩余字节，用任务的 done/total 补齐。
+fn with_remaining(mut failure: Option<Failure>, done: u64, total: u64) -> Option<Failure> {
+    if let Some(f) = failure.as_mut() {
+        if f.kind == FailKind::DiskFull && f.short_bytes.is_none() {
+            let short = total.saturating_sub(done);
+            if short > 0 {
+                f.short_bytes = Some(short);
+                f.message = format!(
+                    "空间不足 · 还差约 {}。已下载的部分会保留，请清理磁盘后点“重试”。",
+                    human_bytes(short)
+                );
+            }
+        }
+    }
+    failure
 }
 
 /// 随包复制里“再下载也没用、必须直接告诉用户”的失败（磁盘不足/无写入权限）。
@@ -270,6 +293,21 @@ fn bundle_failure_of(err: &ModelError) -> Option<Failure> {
         }),
         _ => None,
     }
+}
+
+/// 目录内所有普通文件大小之和；目录不存在/读失败按 0 计（暂停态只是展示）。
+fn dir_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_bytes(&e.path()),
+            Ok(t) if t.is_file() => e.metadata().map_or(0, |m| m.len()),
+            _ => 0,
+        })
+        .sum()
 }
 
 impl ModelSupply {
@@ -363,15 +401,13 @@ impl ModelSupply {
         out
     }
 
-    /// 推荐计划在本机可运行的成员 id；按档位过滤（`tier` 未知则取所有档位的并集），按架构过滤，不含驱动。
-    pub fn required_ids(&self, tier: Option<&str>) -> Vec<String> {
-        ptt_models::runnable_ids(
-            &self.manifest,
-            &ptt_models::PlanSelection::Profile(ptt_models::PlanName::Recommended),
-            tier,
-            &self.arch,
-        )
-        .unwrap_or_else(|e| {
+    /// 指定计划在本机可运行的成员 id；按档位过滤（`tier` 未知则取所有档位的并集），按架构过滤，不含驱动。
+    pub fn plan_ids(
+        &self,
+        selection: &ptt_models::PlanSelection,
+        tier: Option<&str>,
+    ) -> Vec<String> {
+        ptt_models::runnable_ids(&self.manifest, selection, tier, &self.arch).unwrap_or_else(|e| {
             tracing::error!(target: "ptt::app", error = %e, "model plan invalid");
             Vec::new()
         })
@@ -411,6 +447,37 @@ impl ModelSupply {
         } else {
             Source::Download
         }
+    }
+
+    /// 该模型是否有可用的随包副本（duplicate 删除时组合保持不变）。
+    pub fn bundled_available(&self, id: &str) -> bool {
+        self.manifest
+            .get(id)
+            .ok()
+            .is_some_and(|e| self.bundle_path(e).is_some())
+    }
+
+    /// 数据目录里是否有这个模型的用户副本（文件或目录存在即可，不要求校验通过）。
+    pub fn user_copy_exists(&self, id: &str) -> bool {
+        self.manifest.get(id).ok().is_some_and(|e| {
+            let (name, _) = artifact(&self.manifest, e);
+            !name.is_empty() && self.install_dir.join(name).exists()
+        })
+    }
+
+    /// 已下载但未装好的暂存字节数（重启后没有 job 时界面据此显示暂停态）。
+    /// 单文件是 `.partial/<id>.part`；目录型（压缩包/仓库）是 `.partial/<id>.stage`
+    /// 里已校验的文件加上 `.partial/<id>.dirpart` 里下到一半的文件。
+    pub fn partial_bytes(&self, id: &str) -> u64 {
+        let partial = self.install_dir.join(".partial");
+        let single = partial.join(format!("{id}.part"));
+        if let Ok(m) = std::fs::metadata(&single) {
+            return m.len();
+        }
+        [format!("{id}.stage"), format!("{id}.dirpart")]
+            .iter()
+            .map(|name| dir_bytes(&partial.join(name)))
+            .sum()
     }
 
     /// 该模型是否有排队/进行中的备齐任务。
@@ -671,7 +738,14 @@ impl ModelSupply {
 
     fn fail(&self, id: &str, notify: &Notify, err: &ModelError) {
         tracing::warn!(target: "ptt::app", code = err.code(), "model supply failed: {id}");
-        let failure = failure_of(err);
+        // 写入中途 ENOSPC 时 `failure_of` 只看到 I/O 错误，拿不到“还差多少”；
+        // 用任务当前的 done/total 补上，行文案才能显示“空间不足 · 还差约 X”。
+        let snap = self.job(id);
+        let failure = with_remaining(
+            failure_of(err),
+            snap.as_ref().map_or(0, |j| j.done),
+            snap.as_ref().map_or(0, |j| j.total),
+        );
         self.finish(id, notify, |j| {
             j.phase = Phase::Failed;
             j.failure = failure;
@@ -1160,11 +1234,12 @@ mod tests {
     }
 
     #[test]
-    fn required_ids_follow_recommended_plan_tier_and_arch() {
+    fn plan_ids_follow_the_selection_tier_and_arch() {
         let m = Manifest::parse(crate::ipc_models::MANIFEST_JSON).expect("内嵌清单应可解析");
         let s = supply(m, Path::new("/nonexistent"));
+        let recommended = ptt_models::PlanSelection::Profile(ptt_models::PlanName::Recommended);
         assert_eq!(
-            s.required_ids(Some("A")),
+            s.plan_ids(&recommended, Some("A")),
             vec![
                 "vad",
                 "asr",
@@ -1175,10 +1250,10 @@ mod tests {
                 "tts_vctk"
             ]
         );
-        let tier_c = s.required_ids(Some("C"));
+        let tier_c = s.plan_ids(&recommended, Some("C"));
         assert_eq!(tier_c.len(), 6, "档位 C 不支持 asr_stream");
         assert!(!tier_c.iter().any(|id| id == "asr_stream"));
-        assert_eq!(s.required_ids(None).len(), 7, "未知档位取并集");
+        assert_eq!(s.plan_ids(&recommended, None).len(), 7, "未知档位取并集");
         assert_eq!(
             ModelSupply::expand_ids(&["a".into(), "x".into(), "a".into()]),
             vec!["a", "x"]
@@ -1289,6 +1364,14 @@ mod tests {
             (FailKind::DiskFull, Some(2_000_000_000))
         );
         assert!(d.message.contains("2.0 GB") && d.message.contains("重试"));
+        // 下载写入中途 ENOSPC：行必须转“空间不足”，不能落成普通下载失败。
+        let enospc = failure_of(&ModelError::Io(std::io::Error::from_raw_os_error(28))).unwrap();
+        assert_eq!(enospc.kind, FailKind::DiskFull);
+        assert!(enospc.message.contains("空间不足") && enospc.message.contains("保留"));
+        // 任务有 done/total 时补上“还差约 X”，行文案满足验收 38。
+        let filled = with_remaining(Some(enospc), 40_000_000, 100_000_000).unwrap();
+        assert_eq!(filled.short_bytes, Some(60_000_000));
+        assert!(filled.message.contains("还差约 60 MB"));
         let h = failure_of(&ModelError::HashMismatch {
             model_id: "x".into(),
             expected: "a".into(),

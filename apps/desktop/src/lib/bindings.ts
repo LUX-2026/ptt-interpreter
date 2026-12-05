@@ -276,8 +276,16 @@ export const commands = {
 	modelsDownload: (ids: string[], switchMirror: boolean | null) => typedError<ModelRowDto[], AppErrorDto>(__TAURI_INVOKE("models_download", { ids, switchMirror })),
 	/**  取消全部进行中与排队中的备齐任务（已下载的部分保留，下次续传）。 */
 	modelsCancel: () => typedError<null, AppErrorDto>(__TAURI_INVOKE("models_cancel")),
-	/**  删除一个可选模型。必需模型/会议中/下载中 → `rejected:*`。返回最新列表。 */
+	/**
+	 *  删除一个模型。核心模型/会议中/下载中 → `rejected:*`；只读配置 → `config_read_only`（在任何文件操作前）。
+	 *  组合内成员先写新计划再删文件，删失败回写旧计划（spec §6.6）。
+	 */
 	modelsDelete: (model: string) => typedError<ModelRowDto[], AppErrorDto>(__TAURI_INVOKE("models_delete", { model })),
+	/**
+	 *  应用组合（最小包）：`plan` 为 `recommended|minimal|custom`，`slots` 仅 custom 使用。
+	 *  推荐包返回 `rejected:plan_not_applicable`；只读配置返回 `config_read_only`；非法组合返回 `rejected:plan_invalid`。
+	 */
+	modelsSetPlan: (plan: string, slots: PlanSlotDto[] | null) => typedError<PlanDto, AppErrorDto>(__TAURI_INVOKE("models_set_plan", { plan, slots })),
 	/**  只读：将删除/保留哪些用户数据与大小。 */
 	uninstallPlan: () => typedError<UninstallPlanItem[], AppErrorDto>(__TAURI_INVOKE("uninstall_plan")),
 	/**  执行卸载清理（不删应用本体）。模型与不可恢复项须 `confirm_text == "清除"`；有会议进行时不得清理。 */
@@ -1704,6 +1712,8 @@ export type ModelRowDto = {
 	status: ModelStatusDto,
 	/**  用途归因：识别 / 合成 / 标点 / 说话人；设备状态行缺项时据此显示白话组件名。 */
 	role: ModelRoleDto,
+	/**  是否为旁听核心（vad/asr）。核心没有删除入口，后端也拒绝删除。 */
+	core: boolean,
 	/**  一句话：干什么用的、缺了影响什么（以“必需：/可选：”开头）。 */
 	note: string,
 	delivery: DeliveryDto,
@@ -2010,6 +2020,21 @@ export type PipelineStageEvent = {
 	ts: number,
 	type: string,
 	data: PipelineStageData,
+};
+
+/**  `models_set_plan` 的返回：落盘后的有效组合。 */
+export type PlanDto = {
+	/**  `recommended|minimal|custom` */
+	plan: string,
+	/**  规范槽顺序；`plan` 不是 custom 时也给出该预置计划的槽。 */
+	slots: PlanSlotDto[],
+};
+
+/**  组合里的一个槽（`models_set_plan` 的输入与 `PlanDto` 的输出）。 */
+export type PlanSlotDto = {
+	/**  `vad|asr|asr_stream|punct|speaker|tts_zh|tts_en` */
+	slot: string,
+	model: string,
 };
 
 /**  平台能力（spec/platform-abstraction.md §4 的前端需要的子集）。 */

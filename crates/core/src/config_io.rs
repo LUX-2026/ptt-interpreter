@@ -722,7 +722,7 @@ mod tests {
         // 老版本文件没有这些键：靠 schema 默认值补齐，不升 schema_version
         let a = applied(config_import(
             &Config::default(),
-            r#"{"schema_version":5,"preset":"fast"}"#,
+            r#"{"schema_version":6,"preset":"fast"}"#,
         ));
         assert_eq!(a.config.get("scenes"), Some(&json!([])));
         assert_eq!(a.config.get("last_scene"), Some(&Value::Null));
@@ -779,7 +779,7 @@ mod tests {
     #[test]
     fn config_import_applies_voice_engine_migration_and_keeps_kokoro_choice() {
         // 同版本旧文件：没有 `voice.engine`，旧用户用 speak.voice=fixed（Kokoro）并显式选了 46。
-        let text = r#"{"schema_version":5,"speak":{"voice":"fixed"},"voice":{"fixed_voice":"46"}}"#;
+        let text = r#"{"schema_version":6,"speak":{"voice":"fixed"},"voice":{"fixed_voice":"46"}}"#;
         let a = applied(config_import(&Config::default(), text));
         assert_eq!(a.config.get_str("voice.engine"), Some("kokoro"));
         assert_eq!(a.config.get_str("voice.zh_kokoro_voice"), Some("46"));
@@ -788,12 +788,12 @@ mod tests {
         // 非 fixed 的老配置按新装默认 auto；已有 voice.engine 的文件不动。
         let auto = applied(config_import(
             &Config::default(),
-            r#"{"schema_version":5,"speak":{"voice":"cloned"}}"#,
+            r#"{"schema_version":6,"speak":{"voice":"cloned"}}"#,
         ));
         assert_eq!(auto.config.get_str("voice.engine"), Some("auto"));
         let explicit = applied(config_import(
             &Config::default(),
-            r#"{"schema_version":5,"voice":{"engine":"melo","zh_kokoro_voice":"82"}}"#,
+            r#"{"schema_version":6,"voice":{"engine":"melo","zh_kokoro_voice":"82"}}"#,
         ));
         assert_eq!(explicit.config.get_str("voice.engine"), Some("melo"));
         assert_eq!(explicit.config.get_str("voice.zh_kokoro_voice"), Some("82"));

@@ -1,7 +1,7 @@
 <script lang="ts">
   import HelpTip from '$lib/components/HelpTip.svelte';
   import { untrack } from 'svelte';
-  import { t } from '$lib/i18n';
+  import { t, tf } from '$lib/i18n';
   import { friendlyMessage } from '$lib/privacy/logic';
   import {
     actionLabel,
@@ -204,9 +204,9 @@
                     >{t('settings.models.repair')}</button
                   >
                 {/if}
-                {#if row.delivery === 'optional' && row.status === 'ready'}
+                {#if !row.core && ((row.source !== 'bundled' && row.status === 'ready') || (row.job?.state === 'cancelled' && row.job.done_bytes > 0))}
                   <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-delete-{row.id}" onclick={() => remove(row)}
-                    >{confirmDelete === row.id ? t('settings.models.delete_confirm') : t('settings.models.delete')}</button
+                    >{confirmDelete === row.id ? t('settings.models.delete_confirm') : row.status === 'ready' ? t('settings.models.delete') : t('settings.models.delete_partial')}</button
                   >
                   {#if confirmDelete === row.id}
                     <button type="button" class="rounded border px-2 py-1" style="border-color: var(--line-strong)" data-testid="md-delete-cancel-{row.id}" onclick={() => (confirmDelete = null)}
@@ -244,7 +244,7 @@
           {/if}
 
           {#if row.job?.state === 'cancelled' && row.status === 'missing' && !fail}
-            <p class="m-0 text-sm" style="color: var(--ink-2)" data-testid="md-cancelled-{row.id}">{t('settings.models.cancelled')}</p>
+            <p class="m-0 text-sm" style="color: var(--ink-2)" data-testid="md-cancelled-{row.id}">{tf('settings.models.cancelled', { x: formatBytes(row.job.done_bytes) })}</p>
           {/if}
 
           {#if fail && row.status !== 'downloading'}

@@ -100,7 +100,7 @@ fn scene_schema_rejects_non_whitelisted_values_via_config_validation() {
         json!({"lang": {"peer": "en", "extra": 1}}),
     ];
     for values in bad {
-        let r = Config::from_value(json!({"schema_version": 5, "scenes": [
+        let r = Config::from_value(json!({"schema_version": 6, "scenes": [
             {"id": "s1", "name": "x", "values": values.clone()}]}));
         assert!(r.is_err(), "应被拒绝：{values}");
     }

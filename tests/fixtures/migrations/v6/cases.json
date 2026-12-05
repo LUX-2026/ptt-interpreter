@@ -1,0 +1,66 @@
+{
+  "_note": "config v5 → v6 迁移夹具（spec/migrations.md §4；config.schema.json v6）。输入是 v5 配置片段，期望值按迁移后真实加载结果断言。",
+  "cases": [
+    {
+      "name": "done=true 视为到达过完成页，guided=true、pending=[]",
+      "input": {
+        "schema_version": 5,
+        "onboarding": { "done": true, "step": 4, "ai_choice": "local" }
+      },
+      "expect": {
+        "onboarding.done": true,
+        "onboarding.guided": true,
+        "onboarding.pending": [],
+        "onboarding.step": 4,
+        "onboarding.ai_choice": "local",
+        "models.plan": "recommended",
+        "models.slots": {},
+        "models.preferences": {},
+        "devices.virtual_mic_ack": false,
+        "ui.pack_notice": null
+      }
+    },
+    {
+      "name": "onboarding 整块缺失：视为早于引导的旧配置，guided=true，不补四步",
+      "input": { "schema_version": 5 },
+      "expect": {
+        "onboarding.guided": true,
+        "onboarding.done": false,
+        "onboarding.pending": [],
+        "models.plan": "recommended",
+        "models.slots": {},
+        "models.preferences": {},
+        "devices.virtual_mic_ack": false,
+        "ui.pack_notice": null
+      }
+    },
+    {
+      "name": "done=false 的新用户：guided 保持 false",
+      "input": { "schema_version": 5, "onboarding": { "done": false, "step": 2 } },
+      "expect": {
+        "onboarding.guided": false,
+        "onboarding.done": false,
+        "onboarding.pending": [],
+        "onboarding.step": 2
+      }
+    },
+    {
+      "name": "已有向导字段与其它配置原样保留",
+      "input": {
+        "schema_version": 5,
+        "onboarding": { "done": false, "step": 3, "done_steps": ["models"] },
+        "devices": { "virtual_mic": "BlackHole 16ch" },
+        "ui": { "rehearsal_done": true }
+      },
+      "expect": {
+        "onboarding.guided": false,
+        "onboarding.done_steps": ["models"],
+        "onboarding.pending": [],
+        "devices.virtual_mic": "BlackHole 16ch",
+        "devices.virtual_mic_ack": false,
+        "ui.rehearsal_done": true,
+        "ui.pack_notice": null
+      }
+    }
+  ]
+}

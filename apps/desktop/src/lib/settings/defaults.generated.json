@@ -41,6 +41,7 @@
     "tts_out": null,
     "tts_out_uid": "",
     "virtual_mic": "BlackHole 2ch",
+    "virtual_mic_ack": false,
     "virtual_mic_uid": ""
   },
   "downloads": {
@@ -208,8 +209,12 @@
     "session_token_cap": 200000,
     "sim_threshold": 0.6
   },
+  "models": {
+    "plan": "recommended"
+  },
   "onboarding": {
     "done": false,
+    "guided": false,
     "step": 1
   },
   "perf": {
@@ -344,6 +349,7 @@
   "ui": {
     "announce_subtitles": true,
     "auto_caption_hint_seen": false,
+    "pack_notice": null,
     "rehearsal_done": false,
     "subtitle_hint_shown": false,
     "window_frame": {
