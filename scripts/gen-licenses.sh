@@ -21,6 +21,8 @@
 #       LIC_ASSETS 覆盖 assets/licenses；LIC_DOC 覆盖人读文档路径；NOTICES_OUTPUT 同 --output（--output 优先）；
 #       LIC_FRONTEND_JSON 覆盖前端许可清单（自检用，跳过 pnpm）。
 set -uo pipefail
+# common.sh 的路径在运行时才确定，shellcheck 不跟随这种动态 source。
+# shellcheck disable=SC1091
 . "$(dirname "$0")/lib/common.sh"
 
 MODE=check
@@ -34,7 +36,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --help|-h) usage; exit 0 ;;
     --check) MODE=check; MODE_EXPLICIT=1 ;;
-    --write) MODE=write; MODE_EXPLICIT=1 ;;
+    --write) MODE="write"; MODE_EXPLICIT=1 ;;
     --check-docs) CHECK_DOCS=1 ;;
     --notices) NOTICES=1 ;;
     --output)
@@ -63,7 +65,6 @@ ADVISORY_CMD_TIMEOUT=240
 
 WORK_TMP=""
 ABOUT_FINAL=""
-TREE_FINAL=""
 COUNT=""
 prepare_work() { make_tmp_dir WORK_TMP; }
 
@@ -138,8 +139,12 @@ render_generated() { # 清单文件 计数 输出文件
   local list="$1" count="$2" out="$3"
   {
     printf '%s\n\n' '# 第三方许可证清单（自动生成，勿手改）'
+    # 生成文件里的反引号是 Markdown 字面量，不做命令替换。
+    # shellcheck disable=SC2016
     printf '%s\n' '> 生成入口：`bash scripts/gen-licenses.sh --write`。输入：`Cargo.lock`（--locked）+ `about.toml`。'
+    # shellcheck disable=SC2016
     printf '%s\n' '> 目标：`aarch64-apple-darwin`、`x86_64-apple-darwin`（macOS universal）；口径：name+version 去重，排除 workspace 成员。'
+    # shellcheck disable=SC2016
     printf '> 第三方包数量：%s（生产依赖 normal+build；与 `cargo tree` 同目标的 union 一致）。\n\n' "$count"
     printf '%s\n' '| 包 | 版本 | SPDX 许可证 |' '|---|---|---|'
     awk -F'\t' '{printf "| %s | %s | %s |\n", $1, $2, $3}' "$list"
@@ -183,7 +188,6 @@ run_collect() {
   tree_list "$members" "$tree_final" || return 1
   compare_sets "$about_final" "$tree_final" || return 1
   ABOUT_FINAL="$about_final"
-  TREE_FINAL="$tree_final"
   COUNT="$(wc -l < "$about_final" | tr -d ' ')"
 }
 
@@ -215,6 +219,8 @@ run_write() {
   local generated="$WORK_TMP/generated.md" dest tmp
   dest="$LIC_ROOT/$GENERATED_REL"; tmp="$dest.tmp.$$"
   render_generated "$ABOUT_FINAL" "$COUNT" "$generated" || return 1
+  # 这里的 A && B || C 是刻意的两步兜底：cp 或 mv 任一失败都报错退出。
+  # shellcheck disable=SC2015
   cp "$generated" "$tmp" && mv "$tmp" "$dest" || { warn "无法写入 $dest"; return 1; }
   write_doc_count "$DOC" "$COUNT" || return 1
   say "已写入 ${GENERATED_REL}；第三方包 ${COUNT}（cargo-about 与 cargo tree 一致）"
@@ -339,6 +345,8 @@ generate_frontend_notices() { # 输出文件
     ( cd "$LIC_ROOT/apps/desktop" && pnpm licenses list --prod --json ) > "$json" 2>/dev/null \
       || { warn "pnpm licenses list --prod --json 失败，无法生成前端许可正文"; return 1; }
   fi
+  # 非空且能解析为对象才继续；A && B || C 在这里等价于 if ! (A && B)。
+  # shellcheck disable=SC2015
   [ -s "$json" ] && jq -e 'type == "object"' "$json" >/dev/null 2>&1 \
     || { warn "前端许可清单不是有效 JSON：$json"; return 1; }
 
@@ -422,6 +430,8 @@ run_notices() {
 
   local tmp="$out.tmp.$$"
   mkdir -p "$(dirname "$out")" || { warn "无法创建输出目录 $(dirname "$out")"; return 1; }
+  # 整段先写入 $tmp，失败分支再删除它；不是对同一文件的并发读写。
+  # shellcheck disable=SC2094
   {
     cat <<'HTML'
 <!doctype html>
@@ -446,7 +456,7 @@ pre.license-text{white-space:pre-wrap;word-break:break-word;background:#f5f5f7;p
 <thead><tr><th>模型 / 组件</th><th>用途</th><th>许可证</th><th>版权与署名</th><th>来源</th><th>许可正文</th></tr></thead>
 <tbody>
 HTML
-    local id purpose lid lname copyright notice url files f link row_files
+    local id purpose lid lname copyright notice url files f link
     while IFS="$(printf '\t')" read -r id purpose lid lname copyright notice url; do
       [ -n "$id" ] || continue
       if [ -z "$(printf '%s' "$notice" | tr -d '[:space:]')" ]; then
@@ -599,6 +609,8 @@ FAKE
   {"id":"alpha","name":"alpha","purpose":"vad","license":{"id":"MIT","notice":"alpha notice"}},
   {"id":"beta","name":"beta","purpose":"punct","license":{"id":"Apache-2.0","notice":"beta notice"}}]}
 JSON
+  # 夹具文档里的反引号是 Markdown 字面量，不做命令替换。
+  # shellcheck disable=SC2016
   printf '# 第三方许可\n\n%s旧值 999%s\n\n## 2. 随包语音模型\n\n| 模型 / 组件 | 清单 id | 许可 | 用途与署名 |\n|---|---|---|---|\n| alpha | `alpha` | MIT | alpha notice |\n| beta | `beta` | Apache-2.0 | beta notice |\n\n## 3. 音频\n' "$MARK_BEGIN" "$MARK_END" > "$root/$DOC_REL"
 
   # shellcheck disable=SC2086
@@ -623,7 +635,7 @@ JSON
   printf 'gamma\t3.0.0\tISC\n' >> "$fx/about.tsv"
   out="$(lic --check 2>&1)"; rc=$?
   [ "$rc" = 1 ] || { echo "  FAIL about/tree 漂移应退出 1，实际 $rc"; ok=1; }
-  case "$out" in *"不一致"*) : ;; *) echo "  FAIL about/tree 漂移没有说明“不一致”"; ok=1 ;; esac
+  case "$out" in *"不一致"*) : ;; *) echo "  FAIL about/tree 漂移没有说明「不一致」"; ok=1 ;; esac
   # 恢复
   printf 'alpha\t1.0.0\tMIT\nbeta\t2.0.0\tApache-2.0\nptt-core\t1.0.0\tApache-2.0\n' > "$fx/about.tsv"
 
@@ -631,7 +643,7 @@ JSON
   printf 'stale\n' >> "$root/$GENERATED_REL"
   out="$(lic --check 2>&1)"; rc=$?
   [ "$rc" = 1 ] || { echo "  FAIL 清单过期应退出 1，实际 $rc"; ok=1; }
-  case "$out" in *"过期"*) : ;; *) echo "  FAIL 清单过期没有提示“过期”"; ok=1 ;; esac
+  case "$out" in *"过期"*) : ;; *) echo "  FAIL 清单过期没有提示「过期」"; ok=1 ;; esac
   out="$(lic --write 2>&1)"; rc=$?
   [ "$rc" = 0 ] || { echo "  FAIL 恢复过期清单失败：$out"; ok=1; }
 
@@ -640,13 +652,13 @@ JSON
   sed -e "s/数量：2/数量：7/" "$T/doc.bak" > "$root/$DOC_REL"
   out="$(lic --check 2>&1)"; rc=$?
   [ "$rc" = 1 ] || { echo "  FAIL 文档计数漂移应退出 1，实际 $rc"; ok=1; }
-  case "$out" in *"计数"*) : ;; *) echo "  FAIL 文档计数漂移没有提示“计数”"; ok=1 ;; esac
+  case "$out" in *"计数"*) : ;; *) echo "  FAIL 文档计数漂移没有提示「计数」"; ok=1 ;; esac
   cp "$T/doc.bak" "$root/$DOC_REL"
 
   # 无网络公告：退出 2 且明确“未检查”
   out="$(FAKE_DENY=offline lic --advisories 2>&1)"; rc=$?
   [ "$rc" = 2 ] || { echo "  FAIL advisories 无网络应退出 2，实际 $rc"; ok=1; }
-  case "$out" in *"未联网"*"未检查"*) : ;; *) echo "  FAIL advisories 无网络没有明确“未检查”：$out"; ok=1 ;; esac
+  case "$out" in *"未联网"*"未检查"*) : ;; *) echo "  FAIL advisories 无网络没有明确「未检查」：$out"; ok=1 ;; esac
   out="$(FAKE_DENY=ok lic --advisories 2>&1)"; rc=$?
   [ "$rc" = 0 ] || { echo "  FAIL advisories 绿路径退出码 ${rc}：$out"; ok=1; }
 
