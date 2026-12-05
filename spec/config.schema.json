@@ -1389,7 +1389,7 @@
             "notify"
           ],
           "default": "notify",
-          "description": "notify=只提示（唯一取值；自动开始/静音留 v1.1）"
+          "description": "notify=只提示（唯一取值）"
         }
       }
     },

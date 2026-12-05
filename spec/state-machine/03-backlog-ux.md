@@ -27,7 +27,7 @@
   **输出锁定**：`PanicStop` 同时给两条链路置 `output_locked`，speak 链路发 `UiEvent::OutputLocked`（只由 speak 宣告一次）。锁定期间：旁听不朗读、也不再出字幕（`listen_tts_allowed` 为假；停采集/识别、在途句作废）、`ReplayLast` 被拒（`handled=false`）；**speak 的 `PressStart/Toggle/LiveStart` 先解除锁定（发 `OutputUnlocked`）再按常规流程处理**，即“PTT 再按解除”并开始新一句。`Event::OutputUnlock` 供上层把解除同步给旁听链路（`output_locked=false` 才处理，否则 `handled=false`）。音频侧 `ptt_core::ptt_ux::panic::OutputGuard`：20ms 线性淡出、之后恒 0，触发到归零 ≤150ms（`zero_latency_ms = 淡出 + 设备已缓冲`，超限必须硬清缓冲——Actor 的 `StopPlayback` 即 `sink.clear()`）。
 - **串音横幅**：`TrOk` 带 `RiskReason::CrossTalk` 时，除强制确认外追加 `ShowBanner(E_DEVICE_SAME)`（提示戴耳机，非模态）；串音由 Actor 在 `on_translated` 以 `PeerTextWindow`（对方文本最近 5s，相似度 ≥0.6）判定，优先于数字不一致。
 **双向并发（第 5 条互斥）**：Outputting 期间 listen 的 VAD 检测到对方连续语音 ≥`duplex.yield_after_ms` → `PeerSpeech{dur_ms}`：按 `duplex.on_interrupt`（finish_sentence|stop_at_chunk|ignore）处理，stop_at_chunk 在下一个 TTS 块边界 20ms 淡出收尾，字幕该句标“被打断 · [重播全句]”；下一句按 `speak.correction_prefix` 自动加更正前缀（上句 sent=partial 且间隔<20s）。
-**新增外部事件**：`SystemSleep` / `SystemWake`（睡眠前停止采集与输出闸门关，唤醒后重探设备/网络并恢复 session，不重复朗读）；`NetworkPath{online,kind}`；`ThermalChanged{level}`（触发 `perf.adaptive` 降级阶梯：关克隆→关草稿→降 ASR 档）；`BackendSwitched{task,from,to}`；`BudgetExceeded{scope}`（按 `llm.budget.on_cap`）；`BacklogChanged{level}`。
+**新增外部事件**：`SystemSleep` / `SystemWake`（睡眠前停止采集与输出闸门关，唤醒后重探设备/网络并恢复 session，不重复朗读）；`NetworkPath{online,kind}`；`ThermalChanged{level}`（触发 `perf.adaptive` 降级阶梯：关草稿→降 ASR 档）；`BackendSwitched{task,from,to}`；`BudgetExceeded{scope}`（按 `llm.budget.on_cap`）；`BacklogChanged{level}`。
 **矩阵新增行**
 | 事件 | 状态 | 行为 |
 |---|---|---|

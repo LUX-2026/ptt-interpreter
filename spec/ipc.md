@@ -21,9 +21,9 @@
 | [04a-uninstall-and-subpages.md](ipc/04a-uninstall-and-subpages.md) | 模型卸载与设置二级页 | 0 | 5.8K |
 | [05-wizard-auto.md](ipc/05-wizard-auto.md) | 向导增强命令、自动选择与覆盖命令 | 1 | 12.1K |
 | [05a-auto-and-groundwork.md](ipc/05a-auto-and-groundwork.md) | 自动选择覆盖与地基就绪派生 | 2 | 9.4K |
-| [06-impl-status-a.md](ipc/06-impl-status-a.md) | 实现状态：已实现命令/事件表（上半，含表头） | 1 | 8.8K |
-| [06a-status-rest.md](ipc/06a-status-rest.md) | 实现状态（续，表头见 06） | 0 | 7.8K |
-| [07-impl-status-b-services.md](ipc/07-impl-status-b-services.md) | 实现状态：状态机权威、仍为 not_ready 的命令、服务装配与启动顺序 | 0 | 6.6K |
+| [06-core-commands-a.md](ipc/06-core-commands-a.md) | 核心命令与事件行为（上半，含表头） | 1 | 8.8K |
+| [06a-core-commands-rest.md](ipc/06a-core-commands-rest.md) | 核心命令与事件行为（续，表头见 06） | 0 | 7.8K |
+| [07-speak-authority-and-wiring.md](ipc/07-speak-authority-and-wiring.md) | 发言链路权威、服务装配与启动顺序 | 0 | 6.6K |
 | [08-history-listen-events.md](ipc/08-history-listen-events.md) | 历史详情/检索/纪要、旁听字幕事件与 UiEvent 映射 | 1 | 15.9K |
 | [08a-history-rest.md](ipc/08a-history-rest.md) | 历史详情（续，表头见 08） | 0 | 7.0K |
 | [08b-listen-events.md](ipc/08b-listen-events.md) | 旁听字幕事件与 UiEvent 映射 | 1 | 10.4K |
@@ -32,7 +32,7 @@
 | [09a-commands.md](ipc/09a-commands.md) | 命令 | 1 | 12.8K |
 | [09b-events-and-quit.md](ipc/09b-events-and-quit.md) | 事件与退出请求 | 5 | 8.5K |
 | [10-quick-ops-supplements-menu.md](ipc/10-quick-ops-supplements-menu.md) | 快捷操作体系：补充、增强原生菜单 | 2 | 13.5K |
-| [12-u6-settings-wizard-entry.md](ipc/12-u6-settings-wizard-entry.md) | 设置/向导/权限入口：落点细分、config://changed、音色键（Kokoro 固定音色，R7 起无克隆键）、套场景跳过项 | 1 | 3.6K |
+| [12-u6-settings-wizard-entry.md](ipc/12-u6-settings-wizard-entry.md) | 设置/向导/权限入口：落点细分、config://changed、音色键（voice.engine 四来源，R7 起无克隆键）、套场景跳过项 | 1 | 3.6K |
 | [12-u8-ux-skeleton.md](ipc/12-u8-ux-skeleton.md) | 会前自检与回环自测 15b、会议检测骨架 15c | 2 | 4.9K |
 | [13-window-key-regions.md](ipc/13-window-key-regions.md) | 窗口键盘“按需取得、用完归还”、字幕窗动态交互矩形、键盘入口事件、相关配置键与热键 | 1 | 10.6K |
 | [14-window-focus-behavior-rules.md](ipc/14-window-focus-behavior-rules.md) | 键盘焦点规则 F1–F6、`HudDriver` 前端驱动接口、拖动/缩放细节、契约层验收、窗口行为统一规则 | 4 | 5.5K |
@@ -59,14 +59,14 @@
 ## 平台能力（跨平台预留） → [02-addenda-platform.md](ipc/02-addenda-platform.md)
 ## 增补（积压/纪要/路由/小功能） → [02a-backlog-minutes-routing.md](ipc/02a-backlog-minutes-routing.md)
 ## 窗口管理与最小子集 → [03-window-diag-speaker-config.md](ipc/03-window-diag-speaker-config.md)
-## 诊断与隐私命令（app 层接线待办，接线前一律 `not_ready`） → [03-window-diag-speaker-config.md](ipc/03-window-diag-speaker-config.md)
-## 说话人、纪要面板、导出与历史搜索（app 层接线待办，接线前一律 `not_ready`） → [03a-speaker-config-export.md](ipc/03a-speaker-config-export.md)
-## 配置导入导出与预设（app 层接线待办，接线前一律 `not_ready`） → [03a-speaker-config-export.md](ipc/03a-speaker-config-export.md)
-## 设置子页：热键/热词/历史/模型/卸载（app 层接线待办，接线前一律 `not_ready`） → [04-settings-subpages.md](ipc/04-settings-subpages.md)
+## 诊断与隐私命令 → [03-window-diag-speaker-config.md](ipc/03-window-diag-speaker-config.md)
+## 说话人、纪要面板、导出与历史搜索 → [03a-speaker-config-export.md](ipc/03a-speaker-config-export.md)
+## 配置导入导出与预设 → [03a-speaker-config-export.md](ipc/03a-speaker-config-export.md)
+## 设置子页：热键/热词/历史/模型/卸载 → [04-settings-subpages.md](ipc/04-settings-subpages.md)
 ## 向导增强命令（已接 `translate_test`/`bench_run`/`driver_*`/`models_disk_check`，实现在 `ipc_wizard.rs`；模型下载见「设置子页·模型」，已接） → [05-wizard-auto.md](ipc/05-wizard-auto.md)
 ## 自动选择与覆盖命令（P3 补；实现在 `ipc_auto.rs`；前端 `settings/perf/AutoPage.svelte`） → [05a-auto-and-groundwork.md](ipc/05a-auto-and-groundwork.md)
 ## 地基就绪派生（G14） → [05a-auto-and-groundwork.md](ipc/05a-auto-and-groundwork.md)
-## 实现状态（W1：app 层组合根接线；以代码 `ipc.rs`/`ipc_settings.rs` 与 `bindings.ts` 为准） → [06-impl-status-a.md](ipc/06-impl-status-a.md)
+## 核心命令与事件行为（以代码 `ipc.rs`/`ipc_settings.rs` 与 `bindings.ts` 为准） → [06-core-commands-a.md](ipc/06-core-commands-a.md)
 ## 历史详情 / 检索 / 纪要 / 说话人回填（权威；实现见 `ipc_history.rs`、`composition/history_svc.rs`、`composition/minutes_svc.rs`） → [08-history-listen-events.md](ipc/08-history-listen-events.md)
 ## 旁听字幕事件与 UiEvent 事件名映射（W2，权威；实现见 `ipc_events.rs`、`listen/`） → [08b-listen-events.md](ipc/08b-listen-events.md)
 ## 旁听未念缓冲与字幕事实 → [08c-unread-buffer.md](ipc/08c-unread-buffer.md)
@@ -79,7 +79,7 @@
 ### 字幕窗关闭原因（与 13/17 册互引） → [08c-unread-buffer.md](ipc/08c-unread-buffer.md)
 ### 说话人标签映射与稳定性（D12） → [08c-unread-buffer.md](ipc/08c-unread-buffer.md)
 ### 说话并入字幕 → [08c-unread-buffer.md](ipc/08c-unread-buffer.md)
-## 快捷操作体系（场景 / 增强原生菜单 / 字幕内联 / 菜单栏弹层；实现前一律 `not_ready`） → [09-quick-ops-core.md](ipc/09-quick-ops-core.md)
+## 快捷操作体系（场景 / 增强原生菜单 / 字幕内联 / 菜单栏弹层） → [09-quick-ops-core.md](ipc/09-quick-ops-core.md)
 ### 类型 → [09-quick-ops-core.md](ipc/09-quick-ops-core.md)
 ### 命令 → [09a-commands.md](ipc/09a-commands.md)
 ### 事件 → [09b-events-and-quit.md](ipc/09b-events-and-quit.md)

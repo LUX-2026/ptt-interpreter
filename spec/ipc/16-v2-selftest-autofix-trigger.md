@@ -14,7 +14,7 @@
 - `selftest_fix`（事件，`chain:"speak"`）`{run_id, id, done, message, can_revert?}`；`message` 是 05 `selftest.fix.*` 白话文案，不含任何识别/译文文本；设备名可进（与 15 号 spec 载荷口径一致）。`selftest_done.fixes[]` = `[{id, message, can_revert?}]`（只含 `done:true` 的）。
 - `selftest_device_revert`（命令）`() -> bool`：[改回] 按钮。**只在用户点按钮时调用，自动修复从不调用**；没有可改回的（没在回落/PTT 录音中）= `false`。
 - `listen_resume` 只恢复系统/故障暂停；用户自己点的暂停（含清理期间的临时暂停）**绝不自动恢复**，作为「还差一步」[继续]（`listen_paused`）。当前生产路径里**没有**故障暂停的来源（`AppState::listen_pause_by_system` 先备好），所以现阶段 `listen_resume` 主要由断言覆盖。
-- **不会自动做**（各有"不会发生"的断言，`apps/desktop/src-tauri/tests/e2e_wiring_selftest_fix.rs`）：切麦克风、改系统声音输出、改 BlackHole 采样率/重开写端、改系统设置/权限、强开性能功能（克隆等）。`SelfTestFixer` trait 只有上面四项所需的方法。
+- **不会自动做**（各有"不会发生"的断言，`apps/desktop/src-tauri/tests/e2e_wiring_selftest_fix.rs`）：切麦克风、改系统声音输出、改 BlackHole 采样率/重开写端、改系统设置/权限、强开性能功能（如草稿）。`SelfTestFixer` trait 只有上面四项所需的方法。
 - **静音仅手动才报**：`muted` issue 只在 `manual|wizard` 触发时出（自动触发不替用户操心他自己的静音）。
 
 ## 自动触发（`selftest/trigger.rs`；窗口全关时也能跑，故在后端）

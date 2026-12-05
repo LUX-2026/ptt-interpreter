@@ -4,7 +4,7 @@
 | 文件 | 位置（`AppDirs.data_dir()`） | 版本字段 | 内容 |
 |---|---|---|---|
 | `config.json` | 数据目录根 | `schema_version`（整数，当前 5） | 用户设置（唯一真源 config.schema.json）；**不含运行期测得数据** |
-| `state.json` | 数据目录根 | `state_version`（当前 1） | 本机测得与运行记录：`benchmark`（首启/重测结果；含 `clone_rtf` 克隆 RTF，与克隆首句延迟并列；未测/NaN/Inf/负数按未测最差值）、`tier`（当前档位）、`first_run_done`、`last_migrated_from`、`reminders_dismissed`、`quick_mru`（快捷操作最近使用：最近场景/常用语排序，v1.1 命令面板亦用，≤30 条 `{id,last_used_ms,count}`，防抖写入；不进 config、不进导出；新增可选键不升 `state_version`）；可随时删除，删除后重新自检 |
+| `state.json` | 数据目录根 | `state_version`（当前 1） | 本机测得与运行记录：`benchmark`（首启/重测结果；含 `asr_rtf`、`embed_rtf`、`cpu_peak`、`kokoro_s`、`headroom_gb` 等；未测/NaN/Inf/负数按未测最差值）、`tier`（当前档位）、`first_run_done`、`last_migrated_from`、`reminders_dismissed`、`quick_mru`（快捷操作最近使用：最近场景/常用语排序，≤30 条 `{id,last_used_ms,count}`，防抖写入；不进 config、不进导出；新增可选键不升 `state_version`）；可随时删除，删除后重新自检 |
 | `session.db` | 数据目录根 | `PRAGMA user_version`（当前 14） | 会话历史（db.sql） |
 
 `device.benchmark`、`device.tier` 已从 config 移出，原因：它们是机器实测结果，不应随用户配置备份/迁移到别的机器，也避免频繁写 config。
@@ -13,7 +13,7 @@
 
 ### 1a. `state.json.benchmark` / `tier` 的写入时机
 - **只有一处会写**：`bench_run`（向导/设置·高级/自测"本机速度"手动重测）跑完且**至少一项实测成功**时写；自动触发路径、`capability_report`、启动流程都**不写、不触发**。被取消（`cancelled`）、系统不支持、一项都没测到（模型未装）→ 不写，不覆盖已有结果。
-- 形状（均为可选键，缺项 = 未测，不升 `state_version`）：`benchmark:{measured_at_ms?, clone_at_ms?, hw:{chip:"apple_silicon"|"intel", mem_gb:int, cores:int}, asr_rtf?, embed_rtf?, cpu_peak?, kokoro_s?, clone_s?, qwen3_s?, clone_rtf?, headroom_gb?, incomplete:bool}`（`incomplete` 由数据推导：识别/嵌入/合成/压力任一项缺，或克隆适用而克隆项缺；`scope:"clone"` 测齐克隆项且其余项都在时清除）；`tier:"A"|"B"|"C"` = 同次 `classify` 的结果（不含手动覆盖，覆盖在 `perf.tier_override`）。`measured_at_ms` 只由 `full` 刷新；`scope:"clone"` 只更新克隆项与 `clone_at_ms`。
+- 形状（均为可选键，缺项 = 未测，不升 `state_version`）：`benchmark:{measured_at_ms?, hw:{chip:"apple_silicon"|"intel", mem_gb:int, cores:int}, asr_rtf?, embed_rtf?, cpu_peak?, kokoro_s?, headroom_gb?, incomplete:bool}`（`incomplete` 由数据推导：识别/嵌入/合成/压力任一项缺）；`tier:"A"|"B"|"C"` = 同次 `classify` 的结果（不含手动覆盖，覆盖在 `perf.tier_override`）。`measured_at_ms` 只由 `full` 刷新。
 - **读取与失效**：读时先校验——`hw` 与当前机器不一致（芯片/内存 GB/物理核数）→ 视为无效（`rerun_reason=hardware_changed`）；`measured_at_ms` 缺失或距今 >30 天（或在未来 >1 天，时钟异常）→ 过期（`expired`）；`incomplete=true` → 仍可用但提示重跑（`incomplete`）。文件缺失/损坏/类型不对 = 没记录（`never`），不报错。NaN/Inf/负数按未测（同 `classify` 的 `sanitized`）。
 - 写入走 `STATE_FILE_LOCK` 下的读-改-写（与 `quick_mru`/`ui` 同锁），只动 `benchmark` 与 `tier` 两个键，其余原样保留；原子写 0600。数据迁移/降级：旧版本不认这些键但会原样保留（只读未知键）。
 

@@ -7,7 +7,7 @@
 | 当前 | 事件 | 条件 | 动作 | 下一状态 |
 |---|---|---|---|---|
 | Idle | `PhraseLive{text_src}` | 常用语未命中预翻译缓存（文本来自 `speak.phrases[]`，非用户键入） | `StartTranslate`（`correction_prefix` 同 PTT 规则）；预算封顶时按 `cap_mode` 处理，同 AsrOk | Translating（之后 `TrOk`/`TrErr`/确认/撤回窗口 全部同 PTT） |
-| Idle | `QuickPhraseSend{text_src,text_dst,risk}` | 命中预翻译缓存且 `text_dst` 非空 | 跳过翻译与 `speak.confirm`，`StartTts`（克隆音色）+ 撤回窗口（同 `TrOk` 无确认路径）；`risk=Number` 且 `auto_send_guard` → 强制确认出口（`EmitConfirmRequest{forced}`；所有待确认都不倒计时） | Synthesizing / AwaitConfirm |
+| Idle | `QuickPhraseSend{text_src,text_dst,risk}` | 命中预翻译缓存且 `text_dst` 非空 | 跳过翻译与 `speak.confirm`，`StartTts`（固定音色）+ 撤回窗口（同 `TrOk` 无确认路径）；`risk=Number` 且 `auto_send_guard` → 强制确认出口（`EmitConfirmRequest{forced}`；所有待确认都不倒计时） | Synthesizing / AwaitConfirm |
 | Recognizing/Translating/Synthesizing | 上述两事件 | — | **仅常用语现翻入口**：允许直接开始新一句——当前句转入后台槽继续跑完，按完成顺序进确认队列；新句按 Idle 行受理，全局相位随即只代表新句。**不丢前一句**。发言键（`PttPress/Toggle`）在同样相位按 01 册忽略并提示「上一句还在处理」 | Translating / Synthesizing（新句） |
 | Capturing/Locked/Holding/Outputting/Failed | 上述两事件 | — | **忽略**，发 `hotkey_busy{reason:"processing"}`；不打断当前句（Esc/再按 PTT 的既有规则不变） | 不变 |
 | AwaitConfirm | `PhraseLive{text_src}` | — | **说下一句顶掉旧句**：旧句按放弃处理（不发送、不落库，发 `DiscardedForRerecord`，前端固定区提示「上一句已丢弃」），随后按 Idle 行受理新句；`speak_muted` 时忽略新句并提示 `hotkey_busy{reason:"muted"}`，旧句保留 | Translating（新句） |

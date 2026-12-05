@@ -12,7 +12,6 @@
 - `Scene{id, name, builtin:bool, pinned?:bool, hotkey?:string|null, values:ConfigPatch}`：`builtin=true` 为只读内置场景（id `builtin.subtitle_only|listen_voice|careful|fast`，`values` 即预设表五个键）。`ConfigPatch` 形状=schema `scenes[].values`。
 - `SceneState{current_id:string|null, dirty:bool}`：`current_id`=`last_scene`；`dirty`=其 `values` 与当前配置不一致。
 - `QuickReceipt{op_id:u64, kind:"scene_apply"|"scene_delete"|"scene_save"|"lang_swap"|"toggle", label:string, expires_ms:10000}`：10 秒内可 `quick_undo`；`label` 为白话摘要（不含用户文本）。
-- `Change{key,before,after}` 同 `apply_preset`；`Skipped{key, reason:"backend_missing"|"voice_pack_missing"|"blocked_by_privacy"|"needs_ack"|"lang_unsupported"}`（白话文案由前端按 reason 映射，附出路按钮：`backend_missing`→[去 AI 服务]，`voice_pack_missing`→[去声音]，`blocked_by_privacy`→[去隐私设置]，`needs_ack`→无按钮仅说明，`lang_unsupported`→[去语言设置]）。
+- `Change{key,before,after}` 同 `apply_preset`；`Skipped{key, reason:"backend_missing"|"blocked_by_privacy"|"needs_ack"|"lang_unsupported"}`（白话文案由前端按 reason 映射，附出路按钮：`backend_missing`→[去 AI 服务]，`blocked_by_privacy`→[去隐私设置]，`needs_ack`→无按钮仅说明，`lang_unsupported`→[去语言设置]）。
 - `WindowKind`：**v1 增 `tray_popover`**（WebView 菜单栏弹层；非激活 NSPanel，经 `platform::PanelHost` 抽象——`show_anchored(rect)`、`hide`、`on_resign_key`、`set_level`；Noop/非 macOS 回落为普通置顶窗口，业务 crate 不得出现平台 API）。
-- `PanelKind`：v1 仅 `"tray_popover"`。用于 `panel_hide`/`panel_toggle`/`panel_visibility`。
 

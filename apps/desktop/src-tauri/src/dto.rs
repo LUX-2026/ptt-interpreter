@@ -946,7 +946,7 @@ pub enum ReassignScope {
     AllSame,
 }
 
-/// 说话人回填回执（spec/ipc.md `backfill_receipt` 同形）；`op_id` 是**后端**操作号，撤销用它。
+/// 说话人回填回执（`speakers_*` 与 `backfill_recent` 的返回元素）；`op_id` 是**后端**操作号，撤销用它。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct BackfillReceipt {
     /// `rename` / `merge` / `reassign` / `split`。
