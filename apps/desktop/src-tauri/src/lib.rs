@@ -450,14 +450,11 @@ fn build_services(app: &tauri::App) -> Services {
     let notice = opened.notice;
     // 会话库只读原因（版本更高 / 迁移失败）交给 `tray_state.read_only` 做启动提示（migration-truth/03）。
     let db_read_only = opened.read_only;
-    let mut services = Services::new(config, opened.store, data_dir, log_dir);
+    // 模型根在装配前探测包型：推荐包读 `<Resources>/models` 就地读，最小包照旧走用户目录。
+    let resource_dir = app.path().resource_dir().ok();
+    let roots = composition::model_roots::for_app(data_dir.as_deref(), resource_dir.as_deref());
+    let mut services = Services::with_model_roots(roots, config, opened.store, data_dir, log_dir);
     services.db_read_only = db_read_only;
-    // 完整包把模型随包放在 `<Resources>/models`（与模型根同构）；轻量包没有该目录，供给服务会改走下载。
-    if let Ok(res) = app.path().resource_dir() {
-        services
-            .models
-            .set_bundle_dir(res.join(composition::models_svc::BUNDLE_SUBDIR));
-    }
     // 配置落不了盘（内存配置）时同样挂一条“本次不保存”横幅（P3-v2-09-4）；会话库的提示优先（根因通常相同）。
     let notice = notice.or_else(|| {
         (!services.config.persistent()).then_some(quick_banner::StorageNotice::ConfigUnsaved)

@@ -18,6 +18,7 @@ use std::sync::Arc;
 use ptt_core::privacy::{self, CONFIRM_WORD};
 use ptt_models::manifest::{is_hf_directory, url_filename, Delivery, Manifest, ModelEntry};
 use ptt_models::plan::{build_plan as build_model_plan, member_ids, PlanName, PlanSelection};
+use ptt_models::roots::{ModelRoots, Pack};
 use ptt_models::verify::sha256_file;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -387,8 +388,9 @@ pub(crate) fn probe_model(
 }
 
 /// 全部要展示的行。`verify_hash` 同 [`probe_model`]；`only` 只对该模型做哈希校验（其余仍廉价探测）。
-pub(crate) fn model_rows(
-    root: &Path,
+/// 随包成员按成员各自的读取根探测，且不做哈希（包完整性由签名保证）。
+pub(crate) fn model_rows_for_roots(
+    roots: &ModelRoots,
     m: &Manifest,
     arch: &str,
     verify_hash: bool,
@@ -397,14 +399,15 @@ pub(crate) fn model_rows(
     shown_models(m, arch)
         .into_iter()
         .map(|e| {
-            let hash = verify_hash && only.is_none_or(|o| o == e.id);
+            let hash =
+                verify_hash && only.is_none_or(|o| o == e.id) && !roots.sealed_member(m, &e.id);
             let (name, note) = label(&e.id).map_or_else(
                 || (e.name.clone(), "可选：功能模型。".to_string()),
                 |(n, d)| (n.to_string(), d.to_string()),
             );
             #[allow(clippy::cast_precision_loss)]
             let size_bytes = e.size_bytes.map(|b| b as f64);
-            let probe = probe_model_detail(root, m, e, hash);
+            let probe = probe_model_detail(roots.resolve_member(m, &e.id), m, e, hash);
             let status = probe.status;
             ModelRowDto {
                 id: e.id.clone(),
@@ -430,6 +433,17 @@ pub(crate) fn model_rows(
         .collect()
 }
 
+/// 旧入口（单一根）：等价于最小包根上的 [`model_rows_for_roots`]。
+pub(crate) fn model_rows(
+    root: &Path,
+    m: &Manifest,
+    arch: &str,
+    verify_hash: bool,
+    only: Option<&str>,
+) -> Vec<ModelRowDto> {
+    model_rows_for_roots(&ModelRoots::new(root), m, arch, verify_hash, only)
+}
+
 fn job_dto(j: &JobSnap) -> ModelJobDto {
     #[allow(clippy::cast_precision_loss)]
     let f = |v: u64| v as f64;
@@ -443,6 +457,7 @@ fn job_dto(j: &JobSnap) -> ModelJobDto {
                 FailKind::Download => "download",
                 FailKind::Hash => "hash",
                 FailKind::DiskFull => "disk_full",
+                FailKind::Reinstall => "reinstall",
             }
             .to_string(),
             short_bytes: x.short_bytes.map(f),
@@ -485,14 +500,14 @@ fn current_tier(state: &AppState) -> Option<String> {
 }
 
 /// 旁听必需的模型是否都在（供自检）。读不到清单或计划无效时不下结论（`None`）。
-pub(crate) fn required_models_ok(root: &Path) -> Option<bool> {
-    Some(current_plan(root)?.core_ready)
+pub(crate) fn required_models_ok(roots: &ModelRoots) -> Option<bool> {
+    Some(current_plan(roots)?.core_ready)
 }
 
 /// 推荐计划里缺了哪些用途（去重、按槽顺序）。
 /// 与 [`required_models_ok`] 刻意分开：后者是「旁听起不起得来」（vad/asr），这里是设备状态「模型」行要显示的缺项归因。
-pub(crate) fn required_model_roles_missing(root: &Path) -> Option<Vec<ModelRoleDto>> {
-    let plan = current_plan(root)?;
+pub(crate) fn required_model_roles_missing(roots: &ModelRoots) -> Option<Vec<ModelRoleDto>> {
+    let plan = current_plan(roots)?;
     let mut roles = Vec::new();
     for row in plan.rows.iter().filter(|r| r.supported && !r.ready) {
         let role = ModelRoleDto::of_id(&row.model_id);
@@ -503,16 +518,18 @@ pub(crate) fn required_model_roles_missing(root: &Path) -> Option<Vec<ModelRoleD
     Some(roles)
 }
 
-/// 当前计划（推荐）在本机的解析结果：成员来自 `profiles.recommended`，就绪按根目录实际文件探测。
-fn current_plan(root: &Path) -> Option<ptt_models::Plan> {
+/// 当前计划（推荐）在本机的解析结果：成员来自 `profiles.recommended`，就绪按成员各自的读取根探测。
+fn current_plan(roots: &ModelRoots) -> Option<ptt_models::Plan> {
     let m = Manifest::parse(MANIFEST_JSON).ok()?;
     let selection = PlanSelection::Profile(PlanName::Recommended);
     let ready: std::collections::BTreeSet<String> = member_ids(&m, &selection)
         .ok()?
         .into_iter()
         .filter(|id| {
-            m.get(id)
-                .is_ok_and(|e| probe_model(root, &m, e, false) == ModelStatusDto::Ready)
+            m.get(id).is_ok_and(|e| {
+                let root = roots.resolve_member(&m, id);
+                probe_model(root, &m, e, false) == ModelStatusDto::Ready
+            })
         })
         .collect();
     build_model_plan(
@@ -537,11 +554,11 @@ async fn rows_blocking(
     only: Option<String>,
 ) -> Res<Vec<ModelRowDto>> {
     let supply = Arc::clone(&state.services().models);
-    let root = model_dir(state);
+    let roots = state.services().model_roots.clone();
     let tier = current_tier(state);
     tauri::async_runtime::spawn_blocking(move || {
-        let rows = model_rows(
-            &root,
+        let rows = model_rows_for_roots(
+            &roots,
             supply.manifest(),
             supply.arch(),
             verify_hash,
@@ -614,19 +631,30 @@ fn progress_notifier(app: AppHandle) -> Notify {
 /// 磁盘预检（复用 `models_disk_check` 的纯逻辑）：不够就拒绝并说清还差多少，不开始下载。
 async fn preflight_disk(state: &AppState, todo: &[String]) -> Result<(), AppErrorDto> {
     let supply = Arc::clone(&state.services().models);
-    let root = model_dir(state);
+    let roots = state.services().model_roots.clone();
+    // 整包资源读不出来：不先卡磁盘，交给供给服务给“重新安装应用”。
+    if roots.pack == Pack::Broken {
+        return Ok(());
+    }
     let ids = todo.to_vec();
     let r = tauri::async_runtime::spawn_blocking(move || {
         let installed = |id: &str| {
             supply.manifest().get(id).is_ok_and(|e| {
-                probe_model(&root, supply.manifest(), e, false) == ModelStatusDto::Ready
+                probe_model(
+                    roots.resolve_member(supply.manifest(), id),
+                    supply.manifest(),
+                    e,
+                    false,
+                ) == ModelStatusDto::Ready
             })
         };
         crate::ipc_wizard::disk_check(
             &ids,
             supply.manifest(),
             &installed,
-            &crate::composition::process::SysDiskProbe { dir: root.clone() },
+            &crate::composition::process::SysDiskProbe {
+                dir: roots.resolve().to_path_buf(),
+            },
         )
     })
     .await
@@ -1383,7 +1411,7 @@ mod tests {
     fn required_roles_missing_dedupes_asr_and_keeps_manifest_order() {
         let d = tempfile::tempdir().unwrap();
         assert_eq!(
-            required_model_roles_missing(d.path()).unwrap(),
+            required_model_roles_missing(&ModelRoots::new(d.path())).unwrap(),
             vec![
                 ModelRoleDto::Asr,
                 ModelRoleDto::Punct,
@@ -1560,7 +1588,7 @@ mod tests {
             );
         }
         assert!(rows.iter().all(|r| r.id != "driver"));
-        assert_eq!(required_models_ok(d.path()), Some(false));
+        assert_eq!(required_models_ok(&ModelRoots::new(d.path())), Some(false));
     }
 
     #[test]
@@ -1719,5 +1747,46 @@ mod tests {
                 p.path
             );
         }
+    }
+
+    /// 推荐包：状态行按成员各自的根探测；bundled 成员即使 `verify` 也不哈希。
+    #[test]
+    fn status_rows_read_bundled_members_in_place() {
+        let m = Manifest::parse(
+            r#"{
+              "schema_version": 2, "install_dir": "x",
+              "models": [
+                {"id":"vad","name":"silero_vad.onnx","delivery":"required","purpose":"vad","core":true,
+                 "license":{"id":"MIT","notice":"vad"},"tiers":["A"],"size_bytes":3,"sha256":"deadbeef",
+                 "urls":{"github":"https://h/x/silero_vad.onnx"}},
+                {"id":"asr","name":"sherpa-onnx-sense-voice-x","delivery":"required","purpose":"asr","core":true,
+                 "license":{"id":"MIT","notice":"asr"},"tiers":["A"],
+                 "urls":{"github":"https://h/x/sherpa-onnx-sense-voice-x.tar.bz2"}},
+                {"id":"asr_stream","name":"stream","purpose":"asr_stream",
+                 "license":{"id":"MIT","notice":"stream"},"tiers":["A"],
+                 "urls":{"github":"https://h/x/stream.tar.bz2"}}
+              ],
+              "profiles": {
+                "recommended": {"slots":{"vad":"vad","asr":"asr","asr_stream":"asr_stream"}},
+                "minimal": {"slots":{"vad":"vad","asr":"asr"}}
+              }
+            }"#,
+        )
+        .unwrap();
+        let user = tempfile::tempdir().unwrap(); // 首启：user 目录为空
+        let bundled = tempfile::tempdir().unwrap();
+        std::fs::write(bundled.path().join("silero_vad.onnx"), b"abc").unwrap();
+        let roots = ModelRoots {
+            user_root: user.path().to_path_buf(),
+            bundled_root: Some(bundled.path().to_path_buf()),
+            pack: ptt_models::roots::Pack::Recommended,
+            dev_override: None,
+        };
+        let rows = model_rows_for_roots(&roots, &m, "aarch64", false, None);
+        assert_eq!(rows[0].status, ModelStatusDto::Ready);
+        assert_eq!(rows[1].status, ModelStatusDto::Missing);
+        // 显式 verify 也不对随包成员做哈希（sha 在清单里是错的，仍 Ready）。
+        let rows = model_rows_for_roots(&roots, &m, "aarch64", true, None);
+        assert_eq!(rows[0].status, ModelStatusDto::Ready);
     }
 }

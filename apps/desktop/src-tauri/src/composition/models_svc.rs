@@ -1,10 +1,14 @@
 //! 模型供给（C6，波 5 P1）：把 `ptt-models` 的 `ModelStore` 装配进 app，统一回答“某个模型现在在哪、怎么备齐”。
 //!
 //! 备齐一个模型的顺序（`supply_one`）：
+//! 0. 注入了 `ModelRoots` 且该 id 是推荐包成员：只从 `<Resources>/models` 就地廉价校验（不哈希）；
+//!    就绪直接完成，缺失/损坏只给“重新安装应用”（不复制、不下载、不写 `.part`）。
+//!    `PackBroken`（标记在但资源不可读）时所有模型都直接失败给重装提示。
 //! 1. 数据目录里已有且校验通过（单文件重算 sha256；目录型确认非空）→ 跳过，只补安装标记（重装/升级不重复下载）；
-//! 2. 完整包：资源目录 `<Resources>/models/` 里有同名文件/目录 → 复制到数据目录（单文件复制后校验 sha256）；
-//!    同一卷上先做零成本克隆（macOS 上 `std::fs::copy` 走 `fclonefileat`，不支持时 std 内部回落普通复制）；
-//!    克隆/复制因磁盘不足或无权限失败 → 直接报“随包复制失败”（不再静默退到下载）；随包内容本身缺失/不符才退到下载。
+//! 2. 旧的最小包测试路径（构造时未注入 roots）：资源目录 `<Resources>/models/` 里有同名文件/目录 → 复制到数据目录
+//!    （单文件复制后校验 sha256）；同一卷上先做零成本克隆（macOS 上 `std::fs::copy` 走 `fclonefileat`，不支持时 std
+//!    内部回落普通复制）；克隆/复制因磁盘不足或无权限失败 → 直接报“随包复制失败”（不再静默退到下载）；
+//!    随包内容本身缺失/不符才退到下载。
 //! 3. 否则按清单镜像顺序下载（`ModelStore::ensure_opts`：续传、sha256/大小校验、解压、HF 仓库目录逐文件）。
 //!
 //! 约定：资源目录里的 `models/` 与模型根目录同构（单文件放文件，压缩包/仓库型放**已解压**的目录，目录名 =
@@ -19,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ptt_models::roots::ModelRoots;
+use ptt_models::roots::{ModelRoots, Pack};
 use ptt_models::store::DiskSpace;
 use ptt_models::verify::verify_file;
 use ptt_models::{
@@ -30,8 +34,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ipc_models::{artifact, probe_model, ModelStatusDto};
 
-/// 完整包里模型所在的资源子目录。
-pub const BUNDLE_SUBDIR: &str = "models";
+/// 完整包里模型所在的资源子目录（与 `ptt_models::roots` 同一约定）。
+pub const BUNDLE_SUBDIR: &str = ptt_models::roots::BUNDLE_SUBDIR;
 /// 同一个任务两次进度通知的最小间隔。
 const NOTIFY_EVERY: Duration = Duration::from_millis(200);
 /// 复制缓冲。
@@ -75,6 +79,8 @@ pub enum FailKind {
     Download,
     Hash,
     DiskFull,
+    /// 随包资源缺失/损坏或整包不可读：只给“重新安装应用”，重试/换镜像没有意义。
+    Reinstall,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +123,8 @@ pub struct ModelSupply {
     install_dir: PathBuf,
     arch: String,
     disk: Arc<dyn DiskSpace>,
+    /// 注入的包根；`None` = 旧的最小包测试路径（`install_dir` + 可选 `set_bundle_dir` 复制）。
+    roots: Option<ModelRoots>,
     bundle_dir: Mutex<Option<PathBuf>>,
     store: Mutex<Option<Arc<ModelStore>>>,
     jobs: Mutex<BTreeMap<String, JobSnap>>,
@@ -160,18 +168,20 @@ pub fn manifest_broken_of(json: &str) -> bool {
 }
 
 /// 构造本进程用的供给服务：清单内嵌，安装目录 = 注入的 [`ModelRoots`] 解析结果
-/// （与旁听/TTS/自测读模型同一处）。
+/// （与旁听/TTS/自测读模型同一处）。推荐包成员就地读 `bundled_root`，不复制。
 pub fn for_roots(roots: &ModelRoots) -> ModelSupply {
     let manifest = Manifest::parse(crate::ipc_models::MANIFEST_JSON).unwrap_or_else(|_| {
         tracing::error!(target: "ptt::app", "embedded models manifest invalid");
         Manifest::empty()
     });
-    ModelSupply::new(
+    let mut s = ModelSupply::new(
         manifest,
         roots.resolve().to_path_buf(),
         std::env::consts::ARCH,
         Arc::new(SysDisk),
-    )
+    );
+    s.roots = Some(roots.clone());
+    s
 }
 
 /// 镜像键 → 白话名。
@@ -239,6 +249,15 @@ pub fn failure_of(err: &ModelError) -> Option<Failure> {
     })
 }
 
+/// 随包模型缺失/损坏或整包资源读不出来：只给“重新安装应用”，不写、不下载。
+fn reinstall_failure() -> Failure {
+    Failure {
+        kind: FailKind::Reinstall,
+        short_bytes: None,
+        message: "随包模型缺失或损坏，请重新安装应用。".into(),
+    }
+}
+
 /// 随包复制里“再下载也没用、必须直接告诉用户”的失败（磁盘不足/无写入权限）。
 /// 返回 `None` 的（随包文件缺失、哈希不符等）仍按旧逻辑退到下载。
 fn bundle_failure_of(err: &ModelError) -> Option<Failure> {
@@ -284,6 +303,7 @@ impl ModelSupply {
             install_dir,
             arch: arch.into(),
             disk,
+            roots: None,
             bundle_dir: Mutex::new(None),
             store: Mutex::new(None),
             jobs: Mutex::new(BTreeMap::new()),
@@ -388,6 +408,11 @@ impl ModelSupply {
     }
 
     fn bundle_path(&self, e: &ModelEntry) -> Option<PathBuf> {
+        // 注入了 `ModelRoots` 时随包成员只走就地读（`supply_one` 的 sealed 分支）；
+        // 非成员不得因为 `<Resources>/models` 里恰好有同名文件而变成 bundled。
+        if self.roots.is_some() {
+            return None;
+        }
         let root = lock(&self.bundle_dir).clone()?;
         let (name, _) = artifact(&self.manifest, e);
         if name.is_empty() || name.contains(['/', '\\']) || name == ".." || name == "." {
@@ -402,8 +427,11 @@ impl ModelSupply {
         has.then_some(p)
     }
 
-    /// 界面“来源”：已在数据目录 / 随包可复制 / 需下载。
+    /// 界面“来源”：随包成员恒为 bundled（文件缺失/损坏不改来源）；其余按已装/可复制/需下载。
     pub fn source_of(&self, e: &ModelEntry, status: ModelStatusDto) -> Source {
+        if self.sealed(&e.id) {
+            return Source::Bundled;
+        }
         if status == ModelStatusDto::Ready {
             Source::Installed
         } else if self.bundle_path(e).is_some() {
@@ -411,6 +439,20 @@ impl ModelSupply {
         } else {
             Source::Download
         }
+    }
+
+    /// 注入推荐包时，该 id 是否只读取自 `bundled_root`。
+    fn sealed(&self, id: &str) -> bool {
+        self.roots
+            .as_ref()
+            .is_some_and(|r| r.sealed_member(&self.manifest, id))
+    }
+
+    /// 该 id 的读取根；没有注入 roots 时就是 `install_dir`（旧行为）。
+    fn read_root(&self, id: &str) -> &Path {
+        self.roots.as_ref().map_or(self.install_dir.as_path(), |r| {
+            r.resolve_member(&self.manifest, id)
+        })
     }
 
     /// 该模型是否有排队/进行中的备齐任务。
@@ -536,8 +578,11 @@ impl ModelSupply {
     }
 
     async fn probe(self: &Arc<Self>, e: &ModelEntry) -> ModelStatusDto {
+        let root = self.read_root(&e.id).to_path_buf();
+        // 推荐包成员只做 stat/marker 校验，不逐文件哈希（spec §3.1）。
+        let verify_hash = !self.sealed(&e.id);
         let (me, e) = (Arc::clone(self), e.clone());
-        tokio::task::spawn_blocking(move || probe_model(&me.install_dir, &me.manifest, &e, true))
+        tokio::task::spawn_blocking(move || probe_model(&root, &me.manifest, &e, verify_hash))
             .await
             .unwrap_or(ModelStatusDto::Missing)
     }
@@ -551,6 +596,30 @@ impl ModelSupply {
             return;
         }
         let size = e.size_bytes.unwrap_or(0);
+        if self.roots.as_ref().is_some_and(|r| r.pack == Pack::Broken) {
+            tracing::warn!(target: "ptt::app", "model pack resources unreadable: {id}");
+            self.finish(id, notify, |j| {
+                j.phase = Phase::Failed;
+                j.total = size;
+                j.failure = Some(reinstall_failure());
+            });
+            return;
+        }
+        if self.sealed(id) {
+            // 只读资源：就地校验；Ready 直接完成，缺失/损坏只给重装（不复制、不下载、不写 .part）。
+            let status = self.probe(&e).await;
+            self.finish(id, notify, |j| {
+                j.total = size;
+                if status == ModelStatusDto::Ready {
+                    j.phase = Phase::Done;
+                    j.done = size;
+                } else {
+                    j.phase = Phase::Failed;
+                    j.failure = Some(reinstall_failure());
+                }
+            });
+            return;
+        }
         self.finish(id, notify, |j| {
             j.phase = Phase::Running;
             j.total = size;
@@ -1300,5 +1369,189 @@ mod tests {
         let n = failure_of(&ModelError::AllSourcesFailed("x".into())).unwrap();
         assert!(n.message.contains("网络") && !n.message.contains("x"));
         assert_eq!(mirror_label("modelscope"), "国内镜像（魔搭）");
+    }
+
+    // ───────────── 推荐包就地读（04） ─────────────
+
+    /// 一个合法的 v2 清单：vad/asr 为核心，asr_stream 为 recommended 额外成员。
+    /// `vad` 故意带一个与随包文件不符的 sha256：推荐包探测不哈希，仍算就绪。
+    fn plan_manifest() -> Manifest {
+        Manifest::parse(
+            r#"{
+                "schema_version": 2,
+                "install_dir": "models",
+                "models": [
+                    { "id": "vad", "name": "vad.onnx", "delivery": "required", "purpose": "vad", "core": true, "license": { "id": "MIT", "notice": "vad" }, "size_bytes": 64, "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "tiers": ["A", "B", "C"], "urls": { "github": "http://127.0.0.1:1/vad.onnx" } },
+                    { "id": "asr", "name": "asr.onnx", "delivery": "required", "purpose": "asr", "core": true, "license": { "id": "MIT", "notice": "asr" }, "size_bytes": 64, "tiers": ["A", "B", "C"], "urls": { "github": "http://127.0.0.1:1/asr.onnx" } },
+                    { "id": "asr_stream", "name": "asr_stream.onnx", "purpose": "asr_stream", "license": { "id": "MIT", "notice": "stream" }, "size_bytes": 64, "tiers": ["A", "B"], "urls": { "github": "http://127.0.0.1:1/asr_stream.onnx" } },
+                    { "id": "extra", "name": "extra.onnx", "purpose": "punct", "license": { "id": "MIT", "notice": "extra" }, "size_bytes": 64, "tiers": ["A"], "urls": { "github": "http://127.0.0.1:1/extra.onnx" } }
+                ],
+                "profiles": {
+                    "recommended": { "slots": { "vad": "vad", "asr": "asr", "asr_stream": "asr_stream" } },
+                    "minimal": { "slots": { "vad": "vad", "asr": "asr" } }
+                }
+            }"#,
+        )
+        .expect("测试清单应可解析")
+    }
+
+    const MARKER: &str = r#"{ "pack": "recommended", "schema_version": 2 }"#;
+
+    fn recommended_dir() -> tempfile::TempDir {
+        let res = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(res.path().join("models")).unwrap();
+        std::fs::write(res.path().join("model-pack.json"), MARKER).unwrap();
+        res
+    }
+
+    fn rooted_supply(roots: &ModelRoots, user: &Path) -> Arc<ModelSupply> {
+        let mut s = ModelSupply::new(
+            plan_manifest(),
+            user.to_path_buf(),
+            "aarch64",
+            Arc::new(UnlimitedDisk),
+        );
+        s.roots = Some(roots.clone());
+        Arc::new(s)
+    }
+
+    #[tokio::test]
+    async fn recommended_pack_reads_core_in_place_without_writing_user_root() {
+        let res = recommended_dir();
+        std::fs::write(res.path().join("models/vad.onnx"), vec![1u8; 64]).unwrap();
+        let user = tempfile::tempdir().unwrap();
+        let roots = ModelRoots::with_resource_dir(user.path(), Some(res.path()));
+        let s = rooted_supply(&roots, user.path());
+        let (n, log) = notify();
+        s.run(vec!["vad".into()], CancellationToken::new(), n).await;
+
+        let ph = phases(&log, "vad");
+        assert_eq!(ph.last(), Some(&Phase::Done), "{ph:?}");
+        assert!(!ph.contains(&Phase::Copying), "推荐包就地读，不复制");
+        assert!(
+            std::fs::read_dir(user.path()).unwrap().next().is_none(),
+            "首启不往 user 目录写任何东西"
+        );
+        let e = s.manifest().get("vad").unwrap().clone();
+        assert_eq!(s.source_of(&e, ModelStatusDto::Ready), Source::Bundled);
+        assert_eq!(
+            s.source_of(&e, ModelStatusDto::Missing),
+            Source::Bundled,
+            "文件缺失不改变来源"
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_bundled_member_fails_with_reinstall_and_no_writes_or_download() {
+        let res = recommended_dir(); // models/ 里没有 vad.onnx
+        let user = tempfile::tempdir().unwrap();
+        let roots = ModelRoots::with_resource_dir(user.path(), Some(res.path()));
+        let s = rooted_supply(&roots, user.path());
+        let (n, log) = notify();
+        s.run(vec!["vad".into()], CancellationToken::new(), n).await;
+
+        assert_eq!(phases(&log, "vad").last(), Some(&Phase::Failed));
+        let j = s.job("vad").unwrap();
+        let f = j.failure.unwrap();
+        assert_eq!(f.kind, FailKind::Reinstall);
+        assert!(f.message.contains("重新安装"), "{}", f.message);
+        assert!(
+            std::fs::read_dir(user.path()).unwrap().next().is_none(),
+            "不得写入 user 目录"
+        );
+        assert!(!user.path().join(".partial").exists(), "不得留 .part");
+        assert!(
+            !phases(&log, "vad").contains(&Phase::Running),
+            "不得退到下载"
+        );
+    }
+
+    #[tokio::test]
+    async fn broken_pack_refuses_supply_without_download() {
+        let res = tempfile::tempdir().unwrap();
+        std::fs::write(res.path().join("model-pack.json"), MARKER).unwrap(); // 缺 models/
+        let user = tempfile::tempdir().unwrap();
+        let roots = ModelRoots::with_resource_dir(user.path(), Some(res.path()));
+        assert_eq!(roots.pack, ptt_models::Pack::Broken);
+        let s = rooted_supply(&roots, user.path());
+        let (n, log) = notify();
+        s.run(vec!["vad".into()], CancellationToken::new(), n).await;
+
+        assert_eq!(phases(&log, "vad").last(), Some(&Phase::Failed));
+        let f = s.job("vad").unwrap().failure.unwrap();
+        assert_eq!(f.kind, FailKind::Reinstall);
+        assert!(f.message.contains("重新安装"), "{}", f.message);
+        assert!(std::fs::read_dir(user.path()).unwrap().next().is_none());
+        assert!(!user.path().join(".partial").exists());
+        assert!(!phases(&log, "vad").contains(&Phase::Running));
+    }
+
+    #[tokio::test]
+    async fn user_copy_never_shadows_the_bundled_member() {
+        let res = recommended_dir();
+        let good = vec![2u8; 64];
+        std::fs::write(res.path().join("models/vad.onnx"), &good).unwrap();
+        let user = tempfile::tempdir().unwrap();
+        std::fs::write(user.path().join("vad.onnx"), vec![9u8; 64]).unwrap(); // 诱饵副本
+        let roots = ModelRoots::with_resource_dir(user.path(), Some(res.path()));
+        let s = rooted_supply(&roots, user.path());
+        let e = s.manifest().get("vad").unwrap().clone();
+
+        assert_eq!(
+            roots.resolve_member(s.manifest(), "vad"),
+            res.path().join("models"),
+            "解析必须走 Resources"
+        );
+        assert_eq!(
+            probe_model(user.path(), s.manifest(), &e, true),
+            ModelStatusDto::Corrupt,
+            "user 副本本身是坏的，证明后面不是用它"
+        );
+        assert_eq!(s.source_of(&e, ModelStatusDto::Missing), Source::Bundled);
+
+        let (n, log) = notify();
+        s.run(vec!["vad".into()], CancellationToken::new(), n).await;
+        assert_eq!(phases(&log, "vad").last(), Some(&Phase::Done));
+        assert_eq!(
+            std::fs::read(user.path().join("vad.onnx")).unwrap(),
+            vec![9u8; 64],
+            "user 诱饵不被改写或删除"
+        );
+        assert!(!user.path().join(".partial").exists());
+    }
+
+    #[test]
+    fn non_member_file_in_resources_is_not_bundled() {
+        let res = recommended_dir();
+        std::fs::write(res.path().join("models/extra.onnx"), vec![3u8; 64]).unwrap();
+        let user = tempfile::tempdir().unwrap();
+        let roots = ModelRoots::with_resource_dir(user.path(), Some(res.path()));
+        let s = rooted_supply(&roots, user.path());
+        // 就算有人把资源目录塞给旧复制路径，非成员也不得被当成 bundled。
+        s.set_bundle_dir(res.path().join("models"));
+        let e = s.manifest().get("extra").unwrap().clone();
+        assert!(!s.sealed(&e.id), "extra 不在 profiles.recommended");
+        assert_eq!(
+            roots.resolve_member(s.manifest(), "extra"),
+            user.path(),
+            "非成员只读用户根"
+        );
+        assert_eq!(
+            s.source_of(&e, ModelStatusDto::Missing),
+            Source::Download,
+            "非成员不得因 Resources 里有同名文件变成 bundled"
+        );
+        assert!(s.bundle_path(&e).is_none());
+    }
+
+    #[test]
+    fn install_dir_differs_from_bundle_dir_in_recommended_pack() {
+        let res = recommended_dir();
+        let user = tempfile::tempdir().unwrap();
+        let roots = ModelRoots::with_resource_dir(user.path(), Some(res.path()));
+        let s = rooted_supply(&roots, user.path());
+        assert_eq!(s.install_dir(), user.path());
+        assert_ne!(s.install_dir(), roots.bundled_read_root());
+        assert_eq!(roots.bundled_read_root(), res.path().join("models"));
     }
 }

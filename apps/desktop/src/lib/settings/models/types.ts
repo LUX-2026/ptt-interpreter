@@ -51,7 +51,7 @@ export interface DownloadProgressEvent {
 }
 
 /** 失败分类（由 `ModelError::code()` 与磁盘检查映射；不向用户展示错误码）。 */
-export type ModelFailureKind = 'download' | 'hash' | 'disk_full';
+export type ModelFailureKind = 'download' | 'hash' | 'disk_full' | 'reinstall';
 
 export interface ModelFailure {
   kind: ModelFailureKind;

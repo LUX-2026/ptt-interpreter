@@ -76,6 +76,9 @@ describe('settings 模型失败白话与磁盘提示', () => {
     const disk = failureView(failureFromCode('E_DISK_FULL', 2.3 * GB));
     expect(disk.text).toBe('磁盘空间不够，还差约 2.3 GB。');
     expect(disk.actions).toEqual(['retry', 'open_storage']);
+    const reinstall = failureView({ kind: 'reinstall', message: '随包模型缺失或损坏，请重新安装应用。' });
+    expect(reinstall.text).toContain('重新安装');
+    expect(reinstall.actions).toEqual([]);
   });
 
   it('剩余磁盘提示与修复前预检', () => {

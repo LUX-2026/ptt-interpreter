@@ -578,7 +578,7 @@ pub async fn rig(o: Opts) -> Rig {
     // 显式 `Opts.model_root` 时整份替换，供给/自测/横幅/TTS 共用这一份。
     let model_roots = match &o.model_root {
         Some(p) => ModelRoots::new(p.clone()),
-        None => ptt_app::composition::model_roots::for_app(None),
+        None => ptt_app::composition::model_roots::for_app(None, None),
     };
     let services = match (&o.config_dir, &tmp) {
         (Some(dir), _) => Services::with_model_roots(

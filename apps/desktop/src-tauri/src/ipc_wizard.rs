@@ -757,19 +757,26 @@ pub async fn models_disk_check(
 ) -> Res<DiskCheckResult> {
     // 与 `models_download` 同一个供给服务：“已安装”按实际文件判断（随包/脚本放入的没有安装标记也算）。
     let supply = std::sync::Arc::clone(&state.services().models);
-    let root = state.services().model_root().to_path_buf();
+    let roots = state.services().model_roots.clone();
     let r = tauri::async_runtime::spawn_blocking(move || {
         use crate::ipc_models::{probe_model, ModelStatusDto};
         let installed = |id: &str| {
             supply.manifest().get(id).is_ok_and(|e| {
-                probe_model(&root, supply.manifest(), e, false) == ModelStatusDto::Ready
+                probe_model(
+                    roots.resolve_member(supply.manifest(), id),
+                    supply.manifest(),
+                    e,
+                    false,
+                ) == ModelStatusDto::Ready
             })
         };
         disk_check(
             &ids,
             supply.manifest(),
             &installed,
-            &crate::composition::process::SysDiskProbe { dir: root.clone() },
+            &crate::composition::process::SysDiskProbe {
+                dir: roots.resolve().to_path_buf(),
+            },
         )
     })
     .await

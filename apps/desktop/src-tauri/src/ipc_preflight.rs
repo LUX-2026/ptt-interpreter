@@ -11,14 +11,14 @@ use crate::preflight::{self, Loop, PreflightLoopback, PreflightReport};
 #[specta::specta]
 pub async fn preflight_run(state: State<'_, AppState>) -> Res<PreflightReport> {
     let cfg = state.services().config.get();
-    let model_root = state.services().model_root().to_path_buf();
+    let model_roots = state.services().model_roots.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let p = crate::platform::services();
         let inputs = preflight::collect(
             p,
             p.caps.system_audio_perm_precheck,
             crate::platform::audio_inventory(),
-            crate::ipc_models::required_models_ok(&model_root),
+            crate::ipc_models::required_models_ok(&model_roots),
             preflight::last_loopback(),
         );
         preflight::evaluate(&inputs, &cfg)
