@@ -381,6 +381,7 @@
       "slots": {
         "vad": "vad",
         "asr": "asr",
+        "asr_stream": "asr_stream",
         "punct": "punct",
         "speaker": "spk_embed",
         "tts_zh": "tts_melo",

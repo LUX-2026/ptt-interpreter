@@ -56,8 +56,8 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 
 ### 过渡期规则（删除 `delivery` 前）
 
-- `delivery=required` 的模型集合（`driver` 除外）必须**等于** `recommended` 的成员集合；不相等即解析失败。这条只存在于过渡期，删除 `delivery` 时退役。
-- `recommended` 目前为今天完整包的 6 项（`vad`、`asr`、`punct`、`spk_embed`、`tts_melo`、`tts_vctk`）；`asr_stream` 仍为 `delivery=optional`，等删除 `delivery` 时一并进推荐。打包脚本在计划解析器落地前继续按 `delivery` 选成员，之后改为按 `profiles` 只读展开。
+- `delivery=required` 的模型（`driver` 除外）必须**全部在** `recommended` 内；`recommended` 只允许额外列出 `purpose=asr_stream` 的成员。任一不满足即解析失败。这条只存在于过渡期，删除 `delivery` 时退役。
+- `recommended` 现为 7 槽：今天完整包的 6 项（`vad`、`asr`、`punct`、`spk_embed`、`tts_melo`、`tts_vctk`）+ `asr_stream`；`asr_stream` 的 `delivery` 仍为 `optional`。`delivery` / `tiers` / `urls` 保留到删除 `delivery` 的契约变更；打包脚本在计划解析器落地前继续按 `delivery` 选成员，之后改为按 `profiles` 只读展开。
 - 清单由 `include_str!` 内嵌进应用；v2 解析失败与改造前一样走 `Manifest::empty()` 降级并记错误日志，不新增用户可见入口。
 
 ## 完整包与轻量包（`build-dmg.sh --full|--lite`）

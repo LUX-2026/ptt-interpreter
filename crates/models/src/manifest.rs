@@ -405,6 +405,9 @@ impl Manifest {
 
         validate_profile(self, "recommended", &profiles.recommended)?;
         validate_profile(self, "minimal", &profiles.minimal)?;
+        if profiles.recommended.slots.get(Slot::AsrStream).is_none() {
+            return Err(manifest_error("recommended 必须包含 asr_stream 槽"));
+        }
         validate_transitional(self, profiles)?;
         Ok(())
     }
@@ -649,7 +652,9 @@ fn validate_profile(manifest: &Manifest, name: &str, profile: &Profile) -> Resul
     Ok(())
 }
 
-/// 过渡期（删除 `delivery` 前）：`delivery=required`（`driver` 除外）必须等于 `recommended` 成员。
+/// 过渡期（删除 `delivery` 前）：`delivery=required`（`driver` 除外）必须全部在 `recommended` 内；
+/// `recommended` 只允许额外列出 `purpose=asr_stream` 的成员（当前为 `asr_stream`）。
+/// 推荐成员因此在删除 `delivery` 前就已是最终 7 槽，删除该字段时不改计划成员。
 fn validate_transitional(manifest: &Manifest, profiles: &Profiles) -> Result<(), ModelError> {
     let required: std::collections::BTreeSet<&str> = manifest
         .models
@@ -663,12 +668,24 @@ fn validate_transitional(manifest: &Manifest, profiles: &Profiles) -> Result<(),
         .iter()
         .map(|(_, id)| id)
         .collect();
-    if required != recommended {
-        let required: Vec<_> = required.into_iter().collect();
-        let recommended: Vec<_> = recommended.into_iter().collect();
+    let missing: Vec<_> = required.difference(&recommended).copied().collect();
+    if !missing.is_empty() {
         return Err(manifest_error(format!(
-            "过渡期不变量失败：delivery=required {required:?} 必须等于 recommended 成员 {recommended:?}"
+            "过渡期不变量失败：delivery=required 成员 {missing:?} 必须在 recommended 内"
         )));
+    }
+    let purposes: BTreeMap<&str, Purpose> = manifest
+        .models
+        .iter()
+        .filter_map(|m| m.purpose.map(|p| (m.id.as_str(), p)))
+        .collect();
+    for id in recommended.difference(&required).copied() {
+        if purposes.get(id) != Some(&Purpose::AsrStream) {
+            return Err(manifest_error(format!(
+                "过渡期不变量失败：recommended 额外成员 {id} 必须是 purpose=asr_stream；\
+                 其余成员都必须是 delivery=required"
+            )));
+        }
     }
     Ok(())
 }
@@ -1005,7 +1022,8 @@ mod tests {
     fn test_profiles() -> Value {
         json!({
             "recommended": {"slots": {
-                "vad": "vad", "asr": "asr", "punct": "punct", "speaker": "spk_embed",
+                "vad": "vad", "asr": "asr", "asr_stream": "asr_stream",
+                "punct": "punct", "speaker": "spk_embed",
                 "tts_zh": "tts_melo", "tts_en": "tts_vctk"
             }},
             "minimal": {"slots": {
@@ -1252,11 +1270,11 @@ mod tests {
     }
 
     #[test]
-    fn v2_transitional_required_set_must_equal_recommended() {
-        // 过渡期不变量：两个方向都要拦。
-        let mut models = base_models();
-        model_mut(&mut models, "tts_fixed")["delivery"] = json!("required");
-        let err = parse_value(&v2_value(models, test_profiles())).unwrap_err();
+    fn v2_transitional_recommended_must_cover_required() {
+        // 过渡期不变量：required 必须全部在 recommended，且 recommended 不得把 required 降级为可选。
+        let mut profiles = test_profiles();
+        slots_mut(&mut profiles, "recommended").remove("tts_en");
+        let err = parse_value(&v2_value(base_models(), profiles)).unwrap_err();
         assert!(err.to_string().contains("recommended"), "{err}");
 
         let mut models = base_models();
@@ -1302,6 +1320,7 @@ mod tests {
             std::collections::BTreeSet::from([
                 "vad",
                 "asr",
+                "asr_stream",
                 "punct",
                 "spk_embed",
                 "tts_melo",
@@ -1315,14 +1334,18 @@ mod tests {
             std::collections::BTreeSet::from(["vad", "asr", "punct", "spk_embed"])
         );
 
-        // 过渡期：required 集合 == recommended；asr_stream 仍为可选。
+        // 过渡期：required 全部在 recommended；asr_stream 仍为可选下载，是唯一额外成员。
         let required: std::collections::BTreeSet<&str> = m
             .models
             .iter()
             .filter(|e| e.id != "driver" && e.delivery == Delivery::Required)
             .map(|e| e.id.as_str())
             .collect();
-        assert_eq!(required, recommended);
+        assert!(required.is_subset(&recommended));
+        let extra: std::collections::BTreeSet<&str> =
+            recommended.difference(&required).copied().collect();
+        assert_eq!(extra, std::collections::BTreeSet::from(["asr_stream"]));
+        assert_eq!(m.get("asr_stream").unwrap().delivery, Delivery::Optional);
 
         for entry in &m.models {
             let license = entry
