@@ -838,7 +838,7 @@ pub fn collect_blocking<R: tauri::Runtime>(
         u32::try_from(sys.total_memory() / (1 << 30)).unwrap_or(u32::MAX)
     };
     let devices = p.output.list_devices().unwrap_or_default();
-    let vmic_present = matches!(p.vmic.detect(), Ok(ptt_platform::VmicState::Present { .. }));
+    let vmic_present = p.vmic.guide_state().is_ready();
     let tier = crate::ipc_auto::effective_tier(&cfg, svc.bench.cached().as_ref());
     let pack_plan = pack_plan_facts(
         &svc.model_roots,

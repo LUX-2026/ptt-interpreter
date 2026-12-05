@@ -18,7 +18,9 @@ function fakeApi(over: Partial<WizardApi> = {}): WizardApi {
     permsCheck: () => ok('granted'),
     permsRequest: () => ok('granted'),
     permsOpenSettings: () => ok(null),
-    virtualMicStatus: () => ok({ installed: true, display_name: '同传箱麦克风' } as never),
+    virtualMicStatus: () => ok(vmic()),
+    virtualMicSetTarget: () => ok(vmic({ state: 'ready' })),
+    virtualMicAcknowledge: () => ok(vmic({ state: 'ready', acknowledged: true, confirmation_pending: false })),
     virtualMicOpenInstaller: () => ok(null),
     appRestart: () => Promise.resolve(),
     onboardingSet: () => ok(null),
@@ -48,6 +50,26 @@ function fakeApi(over: Partial<WizardApi> = {}): WizardApi {
 }
 
 const drv = (phase: string, steps: string[] = []) => ({ phase, steps, needs_admin: true, display_name: 'BlackHole 2ch' });
+
+const vmic = (over: Record<string, unknown> = {}) => ({
+  state: 'not_installed',
+  display_name: '同传箱麦克风',
+  device_id: null,
+  device_name: null,
+  target_uid: '',
+  target_name: 'BlackHole 2ch',
+  acknowledged: false,
+  confirmation_pending: false,
+  selected_target_missing: false,
+  read_only: false,
+  devices: [],
+  suggestions: [],
+  steps: [],
+  needs_admin: false,
+  official_url: null,
+  restarts: [],
+  ...over,
+});
 
 function fakeAi(over: Partial<AiServices> = {}): AiServices {
   return {
@@ -391,34 +413,15 @@ describe('向导真实服务', () => {
     await expect(cmdErr.translateSample('hello')).rejects.toBeTruthy();
   });
 
-  it('虚拟麦：进入本步重新探测（fresh=true）、轮询不重置；引导步骤随状态带回；回环通过才到 ready', async () => {
-    const driverStatus = vi.fn((fresh: boolean) => ok(drv(fresh ? 'explain' : 'ready_to_test', fresh ? ['A', 'B'] : [])));
-    const s = createWizardServices(fakeApi({ driverStatus }), fakeAi());
-    expect(await s.vmicStart()).toBe('explain');
-    expect(s.vmicGuide?.()).toEqual(['A', 'B']);
-    expect(await s.vmicPoll()).toBe('ready_to_test');
-    expect(s.vmicGuide?.()).toEqual([]);
-    expect(driverStatus.mock.calls).toEqual([[true], [false]]);
-    expect(await s.vmicInstall()).toBe('waiting_device');
-    expect(await s.vmicRepair()).toBe('reboot_required');
-    expect(await s.vmicLoopback()).toBe('ready');
-    // 回环没信号：阶段是 loopback_failed（不打勾）；阶段不允许测试（skipped）时阶段原样返回。
-    const silent = createWizardServices(
-      fakeApi({ driverLoopbackTest: () => ok({ result: 'silent', peak_dbfs: null, phase: 'loopback_failed' }) }),
-      fakeAi(),
-    );
-    expect(await silent.vmicLoopback()).toBe('loopback_failed');
-    const skipped = createWizardServices(
-      fakeApi({ driverLoopbackTest: () => ok({ result: 'skipped', peak_dbfs: null, phase: 'explain' }) }),
-      fakeAi(),
-    );
-    expect(await skipped.vmicLoopback()).toBe('explain');
-    // 后端给了不认识的阶段：回到说明页，不卡空白。
-    const odd = createWizardServices(fakeApi({ driverInstall: () => ok(drv('???')) }), fakeAi());
-    expect(await odd.vmicInstall()).toBe('explain');
-    // 命令报错：抛出，界面显示白话错误。
-    const bad = createWizardServices(fakeApi({ driverStatus: () => err('没法检测') }), fakeAi());
-    await expect(bad.vmicStart()).rejects.toBeTruthy();
+  it('虚拟麦：状态、选择与确认都走类型化命令，返回同一份四态快照', async () => {
+    const virtualMicStatus = vi.fn(() => ok(vmic()));
+    const virtualMicSetTarget = vi.fn((uid: string, name: string) => ok(vmic({ target_uid: uid, target_name: name })));
+    const virtualMicAcknowledge = vi.fn(() => ok(vmic({ acknowledged: true, confirmation_pending: false })));
+    const s = createWizardServices(fakeApi({ virtualMicStatus, virtualMicSetTarget, virtualMicAcknowledge }), fakeAi());
+    expect((await s.virtualMicStatus?.())?.state).toBe('not_installed');
+    expect((await s.virtualMicSetTarget?.('lb', 'Loopback Audio'))?.target_uid).toBe('lb');
+    expect((await s.virtualMicAcknowledge?.())?.acknowledged).toBe(true);
+    expect(virtualMicSetTarget).toHaveBeenCalledWith('lb', 'Loopback Audio');
   });
 
   it('diskCheck：把后端结论映射成向导的 DiskVerdict（含空间不足与读不到）', async () => {

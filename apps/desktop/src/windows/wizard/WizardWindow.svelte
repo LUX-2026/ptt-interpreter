@@ -72,6 +72,7 @@
     RealtimeSaved,
     WizardServices,
     Persisted,
+    VmicStatusView,
   } from '$lib/wizard/types';
 
   let {
@@ -103,10 +104,12 @@
   let perms = $state<PermEntry[]>([]);
   /** 系统声音刚在本步授权：行内告知要重启同传箱（WA-5）。 */
   let sysAudioRestart = $state(false);
-  /** 同传箱麦克风是否已安装（IA-4 两态）；null = 还没读到。 */
-  let vmicInstalled = $state<boolean | null>(null);
+  /** 同传箱麦克风四态快照（工单 21）；null = 还没读到。 */
+  let vmicStatus = $state<VmicStatusView | null>(null);
   /** 已点过「去安装」：提示装完重启，并给重启动作。 */
   let vmicInstallerOpened = $state(false);
+  /** 完成页只关心“是否已可用”；读不到按未知处理（不误报未装）。 */
+  const vmicInstalled = $derived(vmicStatus ? vmicStatus.state === 'ready' : null);
   let trChoice = $state<TrChoice | null>(null);
   const defaultCloud = providerById(DEFAULT_PROVIDER_ID)!;
   let trProvider = $state(defaultCloud.id);
@@ -474,16 +477,33 @@
     }
   }
 
-  /** 同传箱麦克风：只看设备装没装（IA-4 两态），不读系统默认输入。 */
+  /** 同传箱麦克风：读后端四态快照（唯一判断），不在前端另判装没装。 */
   async function refreshVmic() {
     if (!services.virtualMicStatus) return;
     try {
-      const s = await services.virtualMicStatus();
-      vmicInstalled = s.installed;
-      if (s.installed) vmicInstallerOpened = false;
+      vmicStatus = await services.virtualMicStatus();
+      if (vmicStatus.state === 'ready') vmicInstallerOpened = false;
     } catch {
-      // 读不到设备不等于没装：不占位、不误报。
-      vmicInstalled = null;
+      // 读不到设备不等于没装：保留上次快照，首次则保持 null。
+    }
+  }
+
+  async function setVmicTarget(uid: string, name: string) {
+    try {
+      if (!services.virtualMicSetTarget) return;
+      vmicStatus = await services.virtualMicSetTarget(uid, name);
+      notice = null;
+    } catch (e) {
+      notice = friendlyMessage(e);
+    }
+  }
+
+  async function acknowledgeVmic() {
+    try {
+      if (!services.virtualMicAcknowledge) return;
+      vmicStatus = await services.virtualMicAcknowledge();
+    } catch (e) {
+      notice = friendlyMessage(e);
     }
   }
 
@@ -1485,7 +1505,7 @@
             <StepAuthorize
               {perms}
               {sysAudioRestart}
-              {vmicInstalled}
+              {vmicStatus}
               {vmicInstallerOpened}
               modelBlock={modelBlockKind}
               {modelFailures}
@@ -1494,6 +1514,9 @@
               onRetry={() => void refreshPerms()}
               onRestartApp={() => void restartApp()}
               onVmicInstall={() => void installVmic()}
+              onVmicSetTarget={(uid, name) => void setVmicTarget(uid, name)}
+              onVmicAcknowledge={() => void acknowledgeVmic()}
+              onVmicRecheck={() => void refreshVmic()}
               onOpenSoundSettings={() => void openSoundSettings()}
               onModelDownload={() => void modelsRun(() => mctl.downloadRequired())}
               onModelRetry={() => void modelsRun(() => mctl.download(modelFailedIds()))}

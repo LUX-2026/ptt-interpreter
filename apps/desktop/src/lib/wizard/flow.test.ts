@@ -23,7 +23,6 @@ import {
   realtimeCredentialProblem,
   realtimeReady,
   translateReady,
-  vmicView,
   WIZARD_STEP_IDS,
   WIZARD_TOTAL_STEPS,
 } from './flow';
@@ -96,34 +95,12 @@ describe('四项地基与 done / done-degraded（WA-1 / WA-3 / G13）', () => {
   });
 });
 
-describe('第 2 步：权限与 BlackHole', () => {
+describe('第 2 步：权限', () => {
   it('被拒的单列出来', () => {
     expect(deniedPerms([{ kind: 'microphone', state: 'denied' }, { kind: 'system_audio', state: 'needs_system_settings' }])).toEqual([
       'microphone',
       'system_audio',
     ]);
-  });
-
-  it('BlackHole 8 相位映射（A-WIZ-05）：只有 ready/ready_to_test/loopback_failed 算已检测到', () => {
-    const detected = (p: Parameters<typeof vmicView>[0]) => vmicView(p).detected;
-    expect(detected('ready')).toBe(true);
-    expect(detected('ready_to_test')).toBe(true);
-    expect(detected('loopback_failed')).toBe(true);
-    expect(detected('explain')).toBe(false);
-    expect(detected('waiting_device')).toBe(false);
-    expect(detected('device_missing')).toBe(false);
-    expect(detected('reboot_required')).toBe(false);
-    expect(detected('install_failed')).toBe(false);
-    expect(vmicView('explain').action).toBe('install');
-    expect(vmicView('device_missing').action).toBe('repair');
-    expect(vmicView('reboot_required').action).toBe('recheck');
-    expect(vmicView('install_failed').action).toBe('retry');
-    expect(vmicView('waiting_device').action).toBeNull();
-    expect(vmicView('ready').action).toBeNull();
-  });
-
-  it('安装中覆盖阶段显示（不改后端阶段）', () => {
-    expect(vmicView('explain', { installing: true }).titleKey).toBe('wizard.vmic.installing');
   });
 });
 

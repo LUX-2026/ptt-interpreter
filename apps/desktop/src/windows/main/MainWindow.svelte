@@ -512,7 +512,7 @@
         {:else if route.subpage === 'phrases'}
           <PhrasesPage />
         {:else if route.subpage === 'mic-guide'}
-          <MicGuidePage />
+          <MicGuidePage focus={route.focus} />
         {:else}
           <AboutPage />
         {/if}

@@ -9,6 +9,8 @@
   import SchemePicker from '$lib/link/SchemePicker.svelte';
   import type { CloudStatusDto } from '$lib/bindings';
   import { modeOf, type LinkConfigView, type Provider, type Scheme } from '$lib/link/scheme';
+  import VmicConfirmCard from '$lib/vmic/VmicConfirmCard.svelte';
+  import { showConfirmCard, type VmicStatus } from '$lib/vmic/logic';
 
   export type SpeakMode = 'off' | 'hold' | 'auto';
 
@@ -17,8 +19,10 @@
     holdKeys = '',
     toggleKeys = '',
     vmicMissing,
+    vmicStatus = null,
     onSetMode,
     onInstall,
+    onVmicAcknowledge,
     link = null,
     linkConsent = { gemini: false, doubao: false },
     cloudStatus = null,
@@ -40,10 +44,14 @@
     toggleKeys?: string;
     /** 同传箱麦克风没装（`tray_state.banner.kind === "vmic"`）。 */
     vmicMissing: boolean;
+    /** 后端四态快照；可用且未确认时给一次性确认卡。 */
+    vmicStatus?: VmicStatus | null;
     /** 切换发言方式（写 `speak.mode`）。 */
     onSetMode: (mode: SpeakMode) => void;
     /** 打开安装器（去安装）。 */
     onInstall: () => void;
+    /** 确认卡「知道了」：写 `devices.virtual_mic_ack`。 */
+    onVmicAcknowledge?: () => void;
     /** 双同传方案（票 05）：null = 不渲染方案控件。 */
     link?: LinkConfigView | null;
     linkConsent?: Record<Provider, boolean>;
@@ -145,6 +153,13 @@
           {t('panel.speak.install_action')}
         </button>
       </div>
+    {/if}
+
+    {#if mode !== 'off' && showConfirmCard(vmicStatus)}
+      <VmicConfirmCard
+        name={vmicStatus.display_name}
+        onAcknowledge={() => onVmicAcknowledge?.()}
+      />
     {/if}
   </div>
 

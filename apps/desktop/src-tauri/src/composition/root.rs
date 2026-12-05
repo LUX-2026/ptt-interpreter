@@ -293,7 +293,7 @@ impl MicSink for SpeakMicSink {
 
 /// 同传箱麦克风是否已安装（票 16）：`Installing`（装完未重启）也算“还没好”，下次真要发送仍出安装卡。
 fn virtual_mic_present(vmic: &dyn ptt_platform::VirtualMicProvider) -> bool {
-    matches!(vmic.detect(), Ok(ptt_platform::VmicState::Present { .. }))
+    vmic.guide_state().is_ready()
 }
 
 /// 把探测结果灌进发言状态机（前置门的事实源，票 16）。只更新事实，不自动补发被拦下的句子。

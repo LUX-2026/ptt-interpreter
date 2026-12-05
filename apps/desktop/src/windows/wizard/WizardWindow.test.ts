@@ -12,6 +12,30 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) })
 
 const ok = (over: Partial<AiTestOutcome> = {}): AiTestOutcome => ({ stage: 'translate', ok: true, translated_nonempty: true, ...over });
 
+const vmic = (over: Record<string, unknown> = {}) => ({
+  state: 'not_installed',
+  display_name: '同传箱麦克风',
+  device_id: null,
+  device_name: null,
+  target_uid: '',
+  target_name: 'BlackHole 2ch',
+  acknowledged: false,
+  confirmation_pending: false,
+  selected_target_missing: false,
+  read_only: false,
+  devices: [],
+  suggestions: [],
+  steps: ['安装虚拟麦克风', '装好后重启一次'],
+  needs_admin: true,
+  official_url: 'https://example.test/driver.pkg',
+  restarts: [
+    { kind: 'app', command: null, app_can_execute: true },
+    { kind: 'audio_service', command: 'sudo killall coreaudiod', app_can_execute: false },
+    { kind: 'computer', command: null, app_can_execute: false },
+  ],
+  ...over,
+});
+
 const persisted = (over: Partial<Persisted> = {}): Persisted => ({
   step: 1,
   done: false,
@@ -39,7 +63,11 @@ function fakeServices(over: Partial<WizardServices> = {}) {
         permChangedCb = undefined;
       };
     }),
-    virtualMicStatus: vi.fn(async () => ({ installed: true, display_name: '同传箱麦克风' })),
+    virtualMicStatus: vi.fn(async () =>
+      vmic({ state: 'ready', device_id: 'bh', device_name: 'BlackHole 2ch', steps: [], needs_admin: false }),
+    ),
+    virtualMicSetTarget: vi.fn(async (uid: string, name: string) => vmic({ state: 'ready', target_uid: uid, target_name: name })),
+    virtualMicAcknowledge: vi.fn(async () => vmic({ state: 'ready', acknowledged: true, confirmation_pending: false })),
     openVmicInstaller: vi.fn(async () => {}),
     openSoundSettings: vi.fn(async () => {}),
     restartApp: vi.fn(async () => {}),
@@ -76,11 +104,6 @@ function fakeServices(over: Partial<WizardServices> = {}) {
       },
     })),
     translateSample: vi.fn(async () => ''),
-    vmicStart: vi.fn(async () => 'ready' as const),
-    vmicInstall: vi.fn(async () => 'ready' as const),
-    vmicPoll: vi.fn(async () => 'ready' as const),
-    vmicRepair: vi.fn(async () => 'ready' as const),
-    vmicLoopback: vi.fn(async () => 'ready' as const),
     setSpeakMode: vi.fn(async () => {}),
     getSpeakMode: vi.fn(async () => 'hold' as const),
     setLanguages: vi.fn(async () => {}),
@@ -655,44 +678,47 @@ describe('权限步（票 36）', () => {
     expect(s.getPerms.mock.calls.length).toBe(before);
   });
 
-  it('虚拟麦未装：两态文案与动作不同，写「去安装」，不阻塞下一步', async () => {
-    const { s } = fakeServices({ virtualMicStatus: vi.fn(async () => ({ installed: false, display_name: '同传箱麦克风' })) });
+  it('虚拟麦未装：四态文案 + 安装步骤与动作，写「下载并安装」，不阻塞下一步', async () => {
+    const { s } = fakeServices({ virtualMicStatus: vi.fn(async () => vmic()) });
     mount(s);
     await start();
     const card = await screen.findByTestId('wizard-vmic');
-    expect(card).toHaveAttribute('data-installed', 'false');
-    expect(screen.getByTestId('wizard-vmic-status')).toHaveTextContent('还没装好');
-    expect(screen.getByText('要一边开会一边把自己的话送出去，需要先装同传箱麦克风')).toBeInTheDocument();
-    expect(screen.getByTestId('wizard-vmic-install')).toHaveTextContent('去安装');
+    expect(card).toHaveAttribute('data-state', 'not_installed');
+    expect(screen.getByTestId('vmic-state')).toHaveTextContent('还没装好虚拟麦克风');
+    expect(screen.getByTestId('vmic-steps')).toBeInTheDocument();
+    expect(screen.getByTestId('vmic-install')).toHaveTextContent('下载并安装');
     expect(screen.getByTestId('wizard-next')).toBeEnabled();
-    await fireEvent.click(screen.getByTestId('wizard-vmic-install'));
+    await fireEvent.click(screen.getByTestId('vmic-install'));
     expect(s.openVmicInstaller).toHaveBeenCalled();
     expect(await screen.findByTestId('wizard-vmic-after-install')).toBeInTheDocument();
   });
 
-  it('虚拟麦已装：写「已安装」+ 真实设备名选麦指引 +「打开声音设置」，不是「去安装」', async () => {
-    const { s } = fakeServices({ virtualMicStatus: vi.fn(async () => ({ installed: true, display_name: '同传箱麦克风' })) });
+  it('虚拟麦已就绪：写设备名与选麦指引 +「打开系统声音设置」，不是「去安装」', async () => {
+    const { s } = fakeServices({
+      virtualMicStatus: vi.fn(async () =>
+        vmic({ state: 'ready', device_id: 'bh', device_name: 'BlackHole 2ch', steps: [], needs_admin: false }),
+      ),
+    });
     mount(s);
     await start();
     const card = await screen.findByTestId('wizard-vmic');
-    expect(card).toHaveAttribute('data-installed', 'true');
-    expect(screen.getByTestId('wizard-vmic-status')).toHaveTextContent('已安装');
-    expect(screen.getByTestId('wizard-vmic-guidance')).toHaveTextContent('在会议软件的麦克风里选「BlackHole 2ch」（即同传箱麦克风）');
-    expect(screen.getByTestId('wizard-vmic-open-sound')).toHaveTextContent('打开声音设置');
-    expect(screen.queryByTestId('wizard-vmic-install')).toBeNull();
-    await fireEvent.click(screen.getByTestId('wizard-vmic-open-sound'));
+    expect(card).toHaveAttribute('data-state', 'ready');
+    expect(screen.getByTestId('vmic-state')).toHaveTextContent('同传箱麦克风 已可用');
+    expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent('在会议软件的麦克风设置里选「同传箱麦克风」');
+    expect(screen.getByTestId('vmic-open-sound')).toHaveTextContent('打开系统声音设置');
+    expect(screen.queryByTestId('vmic-install')).toBeNull();
+    await fireEvent.click(screen.getByTestId('vmic-open-sound'));
     expect(s.openSoundSettings).toHaveBeenCalled();
   });
 
-  it('选麦指引写真实设备名 BlackHole 2ch，但不出现虚拟声卡 / 驱动 / pkg，也不写「已接通」', async () => {
-    const { s } = fakeServices({ virtualMicStatus: vi.fn(async () => ({ installed: false, display_name: 'x' })) });
+  it('文案不出现虚拟声卡 / 驱动 / pkg，也不写「已接通」', async () => {
+    const { s } = fakeServices({ virtualMicStatus: vi.fn(async () => vmic()) });
     mount(s);
     await start();
     await screen.findByTestId('wizard-vmic');
     const body = screen.getByTestId('wizard-step-2').textContent ?? '';
-    expect(body).toContain('BlackHole 2ch');
-    expect(body).toContain('（即同传箱麦克风）');
-    for (const word of ['虚拟声卡', '驱动', 'pkg', '已接通']) expect(body).not.toContain(word);
+    expect(body).toContain('还没装好虚拟麦克风');
+    for (const word of ['虚拟声卡', '驱动', 'pkg', '已接通', 'BlackHole 2ch']) expect(body).not.toContain(word);
   });
 
   // N-1149 / 引导 §六 / 帧卡 L5-02：模型块只在未就绪时出现；就绪时整块不出现、不写「已准备好」。
@@ -848,7 +874,7 @@ describe('完成页四分支与关窗轻提示（票 37）', () => {
   });
 
   it('仅虚拟麦未装：仍是可以开会了 + 能力行 + 会前建议 + 就地「去安装」', async () => {
-    const { s } = fakeServices({ virtualMicStatus: vi.fn(async () => ({ installed: false, display_name: '同传箱麦克风' })) });
+    const { s } = fakeServices({ virtualMicStatus: vi.fn(async () => vmic()) });
     mount(s);
     await toCompletion();
     expect(screen.getByTestId('wizard-verdict-ready')).toHaveTextContent('可以开会了');
@@ -873,7 +899,7 @@ describe('完成页四分支与关窗轻提示（票 37）', () => {
 
   it('地基缺失 + 虚拟麦未装：能力行在，但不出现会前建议', async () => {
     const { s } = deniedSys();
-    s.virtualMicStatus.mockResolvedValue({ installed: false, display_name: '同传箱麦克风' });
+    s.virtualMicStatus.mockResolvedValue(vmic());
     mount(s);
     await toCompletion();
     expect(screen.getByTestId('wizard-verdict-todo')).toBeInTheDocument();
@@ -987,7 +1013,7 @@ describe('完成页 D5 分支语义（07 票）', () => {
       probeLocal: vi.fn(async () => ({ reachable: false, state: 'no_model', models: [], hint: '' })),
     });
   const vmicMissing = () =>
-    fakeServices({ virtualMicStatus: vi.fn(async () => ({ installed: false, display_name: '同传箱麦克风' })) });
+    fakeServices({ virtualMicStatus: vi.fn(async () => vmic()) });
 
   it('无阻塞（四项地基全通 + 虚拟麦已装）：设置完成 / 可以开会了 / 完成；没有去修与稍后再说', async () => {
     const { s } = fakeServices();

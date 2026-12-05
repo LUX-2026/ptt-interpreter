@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use ptt_models::roots::ModelRoots;
-use ptt_platform::{PermKind, PermState, PermissionManager, VirtualMicProvider, VmicState};
+use ptt_platform::{PermKind, PermState, PermissionManager, VirtualMicProvider};
 
 use crate::composition::Services;
 use crate::quick::{Banner, BannerAction, BannerKind};
@@ -147,8 +147,13 @@ impl SystemBannerProbe {
             manifest_broken: crate::composition::models_svc::manifest_broken_of(
                 crate::ipc_models::MANIFEST_JSON,
             ),
-            // 探测出错/平台不支持：不下结论，不报。
-            vmic_missing: speak_intended && matches!(self.vmic.detect(), Ok(VmicState::Missing)),
+            // 探测出错/平台不支持：不下结论，不报。四态来自 `vmic_guide`。
+            vmic_missing: speak_intended
+                && matches!(
+                    self.vmic.guide_state(),
+                    ptt_platform::vmic_guide::VirtualMicState::NotInstalled
+                        | ptt_platform::vmic_guide::VirtualMicState::DriverOnDiskNotVisible
+                ),
         }
     }
 
@@ -172,6 +177,7 @@ impl SystemBannerProbe {
 mod tests {
     use super::*;
     use ptt_platform::mock;
+    use ptt_platform::VmicState;
 
     fn all_missing() -> BannerInputs {
         BannerInputs {
@@ -310,7 +316,8 @@ mod tests {
         // 只看字幕的用户（没用发言）不报
         assert_eq!(kind(&p.inputs(true, false)), None);
         h.vmic.set_state(VmicState::Installing);
-        assert_eq!(kind(&p.inputs(true, true)), None);
+        // 驱动在盘但系统没枚举到（装完未重启）：同样要引导，不能当作已就绪。
+        assert_eq!(kind(&p.inputs(true, true)), Some(BannerKind::Vmic));
     }
 
     /// `dev_override` 置位时只查覆盖目录；用户根有内容也不回退。

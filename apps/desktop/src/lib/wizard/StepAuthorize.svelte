@@ -12,13 +12,15 @@
   import Button from '$lib/components/Button.svelte';
   import Card from '$lib/components/Card.svelte';
   import HelpTip from '$lib/components/HelpTip.svelte';
-  import type { PermEntry, PermKind, PermState } from './types';
+  import type { PermEntry, PermKind, PermState, VmicStatusView } from './types';
   import { permIsOk, type ModelBlockKind } from './flow';
+  import VmicStatusBlock from '$lib/vmic/VmicStatusBlock.svelte';
+  import VmicConfirmCard from '$lib/vmic/VmicConfirmCard.svelte';
 
   let {
     perms,
     sysAudioRestart,
-    vmicInstalled,
+    vmicStatus,
     vmicInstallerOpened,
     modelBlock,
     modelFailures,
@@ -27,6 +29,9 @@
     onRetry,
     onRestartApp,
     onVmicInstall,
+    onVmicSetTarget,
+    onVmicAcknowledge,
+    onVmicRecheck,
     onOpenSoundSettings,
     onModelDownload,
     onModelRetry,
@@ -39,8 +44,8 @@
     perms: PermEntry[];
     /** 系统声音刚在本步授权：需要重启同传箱才生效（WA-5）。 */
     sysAudioRestart: boolean;
-    /** 同传箱麦克风是否已安装；`null` = 还在检测/读不到，不占位。 */
-    vmicInstalled: boolean | null;
+    /** 同传箱麦克风四态快照；null = 还在检测/读不到，不占位。 */
+    vmicStatus: VmicStatusView | null;
     /** 已点过「去安装」：提示装完重启并给动作。 */
     vmicInstallerOpened: boolean;
     /** 模型块分支（按包型分流，工单 07）：隐藏 / 组合选择 / 下载中 / 失败 / 找到已下载 / 稍后 / 坏包。 */
@@ -53,6 +58,9 @@
     onRetry: () => void;
     onRestartApp: () => void;
     onVmicInstall: () => void;
+    onVmicSetTarget: (uid: string, name: string) => void;
+    onVmicAcknowledge: () => void;
+    onVmicRecheck: () => void;
     onOpenSoundSettings: () => void;
     /** 模型未就绪三动作（WA-10）：下载 / 重试 / 换镜像。 */
     onModelDownload: () => void;
@@ -152,30 +160,24 @@
     {/each}
   </Card>
 
-  {#if vmicInstalled !== null}
-    <Card padded={false} data-testid="wizard-vmic" data-installed={vmicInstalled}>
-      <div class="srow">
-        <div class="flex min-w-0 flex-1 flex-col">
-          <b class="text-title-sm">{t('wizard.vmic2.title')}</b>
-          {#if vmicInstalled}
-            <span class="text-small text-[var(--ink-2)]" data-testid="wizard-vmic-status">{t('wizard.vmic2.installed')}</span>
-            <span class="text-small text-[var(--ink-2)]" data-testid="wizard-vmic-guidance">{t('wizard.vmic2.pick_installed')}</span>
-          {:else}
-            <span class="text-small text-[var(--ink-2)]" data-testid="wizard-vmic-status">{t('wizard.vmic2.not_installed')}</span>
-            <span class="text-small text-[var(--ink-2)]">{t('wizard.vmic2.why')}</span>
-            <span class="text-small text-[var(--ink-2)]">{t('wizard.vmic2.restart')}</span>
-            <span class="text-small text-[var(--ink-2)]">{t('wizard.vmic2.pick')}</span>
-            {#if vmicInstallerOpened}
-              <span class="text-small text-[var(--ink-2)]" data-testid="wizard-vmic-after-install">{t('wizard.vmic2.after_install')}</span>
-            {/if}
-          {/if}
-        </div>
-        {#if vmicInstalled}
-          <Button size="sm" variant="secondary" onclick={onOpenSoundSettings} data-testid="wizard-vmic-open-sound">{t('wizard.vmic2.open_sound')}</Button>
-        {:else if vmicInstallerOpened}
-          <Button size="sm" onclick={onRestartApp} data-testid="wizard-vmic-restart">{t('perm.restart_action')}</Button>
-        {:else}
-          <Button size="sm" onclick={onVmicInstall} data-testid="wizard-vmic-install">{t('wizard.vmic2.install')}</Button>
+  {#if vmicStatus}
+    <Card padded={false} data-testid="wizard-vmic" data-state={vmicStatus.state}>
+      <div class="flex flex-col gap-2 px-3.5 py-3">
+        <VmicStatusBlock
+          status={vmicStatus}
+          compact
+          busy={false}
+          onRecheck={onVmicRecheck}
+          onInstall={onVmicInstall}
+          onSetTarget={onVmicSetTarget}
+          onOpenSound={onOpenSoundSettings}
+          onRestartApp={onRestartApp}
+        />
+        {#if vmicInstallerOpened && vmicStatus.state !== 'ready'}
+          <span class="text-small text-[var(--ink-2)]" data-testid="wizard-vmic-after-install">{t('wizard.vmic2.after_install')}</span>
+        {/if}
+        {#if vmicStatus.confirmation_pending}
+          <VmicConfirmCard name={vmicStatus.display_name} onAcknowledge={onVmicAcknowledge} />
         {/if}
       </div>
     </Card>

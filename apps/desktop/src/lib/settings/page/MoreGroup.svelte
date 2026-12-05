@@ -11,9 +11,7 @@
   import { VOICE_RANGES } from '../ranges';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import { getPath, getString } from '../logic';
-  import { realAutoServices } from '../perf/services';
   import { realSubpageServices, type VmicStatusView } from '../subpages/services';
-  import type { AutoDevices } from '../perf/types';
   import type { ConfigView, PatchFn } from '../types';
   import SettingRow from '../SettingRow.svelte';
   import LanCaptionsSettingsRow from '$lib/lan-captions/LanCaptionsSettingsRow.svelte';
@@ -30,17 +28,17 @@
     ready,
     patch,
     onNavigate,
-    devicesService = realAutoServices,
     virtualMicStatus = () => realSubpageServices.virtualMicStatus(),
+    virtualMicSetTarget = (uid, name) => realSubpageServices.virtualMicSetTarget(uid, name),
   }: {
     view: ConfigView | null;
     ready: boolean;
     patch: PatchFn;
     onNavigate?: (route: string) => void;
-    /** 设备候选（测试可注入）。 */
-    devicesService?: Pick<typeof realAutoServices, 'devices'>;
     /** 虚拟麦真实探测（测试可注入）：与设备状态页 / 麦克风指引同源，`devices.virtual_mic` 只是选中的设备名。 */
     virtualMicStatus?: () => Promise<VmicStatusView>;
+    /** 选另一台虚拟麦：走后端同一套 uid 解析与物理输出拦截。 */
+    virtualMicSetTarget?: (uid: string, name: string) => Promise<VmicStatusView>;
   } = $props();
 
   const disabled = $derived(!ready);
@@ -55,8 +53,6 @@
   ] as const;
 
   // ---- 同传箱麦克风（真实设备探测 + 设备选择）----
-  let devices = $state<AutoDevices | null>(null);
-  let devicesLoaded = $state(false);
   let micPhase = $state<'loading' | 'ready' | 'failed'>('loading');
   let micStatus = $state<VmicStatusView | null>(null);
 
@@ -73,26 +69,30 @@
 
   onMount(() => {
     void checkVirtualMic();
-    void (async () => {
-      try {
-        devices = (await devicesService.devices?.()) ?? null;
-      } catch {
-        devices = null;
-      }
-      devicesLoaded = true;
-    })();
   });
   const micName = $derived(getString(view, 'devices.virtual_mic'));
-  // 票 08：配置里的默认设备名不代表已安装；只有真实探测到才算装好。未探测到 / 读失败都不显示已安装。
-  const installed = $derived(micPhase === 'ready' && micStatus?.installed === true);
-  const micOptions = $derived.by(() => {
-    const list = (devices?.outputs ?? []).map((d) => ({ value: d.name, label: d.name }));
-    if (micName !== '' && !list.some((o) => o.value === micName)) list.push({ value: micName, label: micName });
-    return list;
-  });
-  function pickMic(name: string) {
-    const uid = devices?.outputs.find((d) => d.name === name)?.uid ?? '';
-    void patch('devices', { virtual_mic: name === '' ? null : name, virtual_mic_uid: uid }, 'set-more-mic');
+  // 唯一判断来自后端四态：只有 `ready` 才算装好；`device_on_disk`/读失败都不冒充。
+  const installed = $derived(micPhase === 'ready' && micStatus?.state === 'ready');
+  const micOptions = $derived.by(() =>
+    (micStatus?.devices ?? []).map((d) => ({
+      value: d.uid || d.name,
+      label: d.known_virtual ? `${d.name} · ${t('vmic.device.virtual')}` : d.name,
+    })),
+  );
+  let micError = $state<string | null>(null);
+  async function pickMic(value: string) {
+    micError = null;
+    const d = micStatus?.devices.find((x) => (x.uid || x.name) === value);
+    if (!d) return;
+    if (!d.known_virtual) {
+      micError = t('vmic.device.physical_blocked');
+      return;
+    }
+    try {
+      micStatus = await virtualMicSetTarget(d.uid, d.name);
+    } catch {
+      micError = t('vmic.selected_missing');
+    }
   }
 
   // ---- 朗读（票 23）：语速 / 追赶倍率 / 跳过旧句收拢到同一小节 ----
@@ -152,11 +152,14 @@
         class="w-56"
         aria-label={t('settings.v3.row.virtual_mic')}
         data-testid="set-more-mic-select"
-        disabled={disabled || !devicesLoaded}
+        disabled={disabled}
         value={micName}
         options={micOptions}
-        onchange={(e) => pickMic(e.currentTarget.value)}
+        onchange={(e) => void pickMic(e.currentTarget.value)}
       />
+      {#if micError}
+        <span class="text-small" style="color: var(--bad)" role="alert" data-testid="set-more-mic-error">{micError}</span>
+      {/if}
     {/if}
   </SettingRow>
 

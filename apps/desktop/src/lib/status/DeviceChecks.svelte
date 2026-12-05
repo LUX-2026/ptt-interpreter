@@ -150,6 +150,16 @@
             <span class="status" data-testid="check-status-{row.key}">{row.status}</span>
           </span>
           <span class="action-cell">
+            {#if row.key === 'vmic' && row.state !== 'checking' && row.state !== 'waiting'}
+              <button
+                type="button"
+                class="link"
+                data-testid="check-vmic-guide"
+                onclick={() => navigate?.('settings/sub/mic-guide?focus=vmic')}
+              >
+                {t('device.action.vmic_guide')}
+              </button>
+            {/if}
             {#if row.state === 'checking' || row.state === 'waiting'}
               <!-- 进行中不承诺该行结论，也不放可点动作。 -->
             {:else if row.action === 'restart'}

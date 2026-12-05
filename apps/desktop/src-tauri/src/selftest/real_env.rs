@@ -6,9 +6,7 @@
 use std::sync::Arc;
 
 use ptt_platform::device_events::DeviceInventory;
-use ptt_platform::{
-    BoxFuture, PermKind, PermState, PermissionManager, VirtualMicProvider, VmicState,
-};
+use ptt_platform::{BoxFuture, PermKind, PermState, PermissionManager, VirtualMicProvider};
 
 use super::engine::{
     CloudSchemes, DriverFact, ListenFact, MicFact, ModelsFact, OutputFact, PermFact, SelfTestEnv,
@@ -112,11 +110,12 @@ impl SelfTestEnv for RealEnv {
     }
 
     fn driver(&self) -> DriverFact {
-        match self.vmic.detect() {
-            Ok(VmicState::Present { .. }) => DriverFact::Present,
-            Ok(VmicState::Missing) => DriverFact::Missing,
-            Ok(VmicState::Installing) => DriverFact::NeedsRestart,
-            Err(_) => DriverFact::Unknown,
+        use ptt_platform::vmic_guide::VirtualMicState;
+        match self.vmic.guide_state() {
+            VirtualMicState::Ready { .. } => DriverFact::Present,
+            VirtualMicState::NotInstalled => DriverFact::Missing,
+            VirtualMicState::DriverOnDiskNotVisible => DriverFact::NeedsRestart,
+            VirtualMicState::ReadFailed => DriverFact::Unknown,
         }
     }
 

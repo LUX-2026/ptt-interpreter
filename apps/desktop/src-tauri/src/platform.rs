@@ -115,6 +115,31 @@ pub fn reveal_in_file_manager(path: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
+/// 用系统默认浏览器打开一个 URL（虚拟麦驱动官方下载页）。不等待、不读输出。
+/// 不接受文件路径，避免把本地路径当链接打开。
+pub fn open_url(url: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map(drop)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(url)
+            .spawn()
+            .map(drop)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = url;
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
+}
+
 /// 用系统默认方式打开一个文件（macOS `open`；Windows `start` 经 `cmd /C`）。不等待、不读输出。
 /// 用于“去安装”虚拟麦：交给系统安装器，由用户自己确认安装与授权（不静默、不代填密码）。
 pub fn open_path(path: &std::path::Path) -> std::io::Result<()> {

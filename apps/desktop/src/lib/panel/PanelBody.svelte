@@ -82,6 +82,8 @@
     onOpenLast = () => {},
     onQuit,
     onInstallVmic,
+    onVmicAcknowledge,
+    vmicStatus = null,
     onFixWarnings,
     onHeight,
     listenSource = null,
@@ -169,6 +171,10 @@
     onOpenLast?: (sessionId: number) => void;
     onQuit: () => void;
     onInstallVmic: () => void;
+    /** 首次发言一次性确认卡：确认后写 `devices.virtual_mic_ack`。 */
+    onVmicAcknowledge?: () => void;
+    /** 后端四态快照；null = 未接线/读不到，不显示确认卡。 */
+    vmicStatus?: import('$lib/vmic/logic').VmicStatus | null;
     /** 设备设反提醒的出口（打开系统声音设置）；按动作串分别打开输出页/输入页，只跳转不替用户改设备。 */
     onFixWarnings?: (action: string) => void;
     /** 内容高度（窗口据此收缩，票 47；上限与滚动归票 56）。 */
@@ -348,6 +354,8 @@
         sessionRunning={sessionActiveNow(derived)}
         onSetMode={onSetSpeakMode}
         onInstall={onInstallVmic}
+        {vmicStatus}
+        {onVmicAcknowledge}
         {onOpenPhrases}
         roomBlocked={listenSource !== null && speakBlockedByListenSource(listenSource.source)}
       />

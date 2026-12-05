@@ -78,10 +78,28 @@ describe('设置二级页的路由与返回（票 32）', () => {
   });
 
   it('麦克风指引：已安装态读 virtual_mic_status，不出现「已接通」', async () => {
-    handlers.virtual_mic_status = () => ({ installed: true, display_name: 'BlackHole 2ch' });
+    handlers.virtual_mic_status = () => ({
+      state: 'ready',
+      display_name: 'BlackHole 2ch',
+      device_id: 'bh',
+      device_name: 'BlackHole 2ch',
+      target_uid: '',
+      target_name: 'BlackHole 2ch',
+      acknowledged: true,
+      confirmation_pending: false,
+      selected_target_missing: false,
+      read_only: false,
+      devices: [{ id: 'bh', uid: 'bh-uid', name: 'BlackHole 2ch', transport: 'virtual', known_virtual: true }],
+      suggestions: [],
+      steps: [],
+      needs_admin: false,
+      official_url: null,
+      restarts: [],
+    });
     await open('settings/sub/mic-guide');
-    expect(await screen.findByTestId('mic-guide-installed')).toHaveTextContent('已安装');
-    expect(screen.getByTestId('mic-guide-uncertain')).toHaveTextContent('同传箱无法确认会议软件选用了哪个麦克风');
+    await waitFor(() => expect(screen.getByTestId('vmic-block')).toHaveAttribute('data-state', 'ready'));
+    expect(screen.getByTestId('vmic-state')).toHaveTextContent('BlackHole 2ch 已可用');
+    expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent('在会议软件的麦克风设置里选「BlackHole 2ch」');
     expect(document.body.textContent).not.toContain('已接通');
   });
 

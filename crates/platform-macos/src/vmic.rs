@@ -70,6 +70,10 @@ impl<T: DeviceTable> MacVirtualMic<T> {
 }
 
 impl<T: DeviceTable> VirtualMicProvider for MacVirtualMic<T> {
+    /// 覆盖默认映射：保留 `DriverOnDiskNotVisible` 与 `ReadFailed`，app 只消费这一份状态。
+    fn guide_state(&self) -> VirtualMicState {
+        MacVirtualMic::guide_state(self)
+    }
     fn detect(&self) -> PResult<VmicState> {
         match self.guide_state() {
             VirtualMicState::Ready { device_id, .. } => Ok(VmicState::Present { device_id }),

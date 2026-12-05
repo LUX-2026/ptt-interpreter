@@ -71,6 +71,9 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     "state",
     // 组合计划修复日志里的槽名（固定枚举 vad/asr/...，不含用户文本）。
     "slots",
+    // 包型与计划（固定枚举 recommended|minimal|custom，不含用户文本）。
+    "pack",
+    "plan",
     "reason",
     "kind",
     "rate",

@@ -161,11 +161,14 @@ export function parseRoute(payload: unknown): MainRoute | null {
       if (section === 'link-cloud') return route('settings', { tab: 'adv', section: 'link-cloud' });
       return route('settings', { section: section === 'more' || section === 'lang-pack' ? section : null });
     }
-    // 设置二级页 `settings/sub/<terms|phrases|mic-guide|about>`。
+    // 设置二级页 `settings/sub/<terms|phrases|mic-guide|about>`；`focus` 让落点高亮同一行（票 21）。
     if (second === 'sub') {
       const id = seg[2];
       if (seg.length === 3 && id === 'shortcuts') return route('settings', { tab: 'adv', section: 'keys' });
-      if (seg.length === 3 && id && isSettingsSubpage(id)) return route('settings', { subpage: id });
+      if (seg.length === 3 && id && isSettingsSubpage(id)) {
+        const focus = (params.get('focus') ?? '').trim();
+        return route('settings', { subpage: id, focus: focus !== '' ? focus : null });
+      }
       return null;
     }
     // 高级设置内部页：`settings/adv[/<section>]`；后端旧落点 `settings/advanced` 同一页。
@@ -194,7 +197,9 @@ export function routeString(r: MainRoute): string {
     return r.session !== null ? `hist?session=${r.session}` : 'hist';
   }
   if (r.page === 'settings') {
-    if (r.subpage) return `settings/sub/${r.subpage}`;
+    if (r.subpage) {
+      return `settings/sub/${r.subpage}${r.focus ? `?focus=${encodeURIComponent(r.focus)}` : ''}`;
+    }
     if (r.tab === 'adv') return r.section ? `settings/adv/${r.section}` : 'settings/adv';
     return r.section === 'more' || r.section === 'lang-pack' ? `settings?section=${r.section}` : 'settings';
   }
