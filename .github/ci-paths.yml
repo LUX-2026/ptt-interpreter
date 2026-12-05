@@ -1,5 +1,5 @@
 # Which pull-request changes may skip the macOS Rust CI jobs (rust-lint, rust-test, rust-realtime).
-# Read by scripts/ci-rust-needed.sh. A PR skips those jobs only when EVERY changed file matches a docs_only
+# Read by scripts/ci-changed-groups.sh. A PR skips the Rust jobs only when EVERY changed file matches a docs_only
 # pattern; any other path runs them. If unsure whether something belongs here, leave it out: a missing entry
 # costs one extra run, a wrong entry silently skips a check.
 
@@ -34,7 +34,29 @@ docs_only:
   - pattern: '\.github/dependabot\.yml$'
     reason: Dependabot config
 
-# Git pathspecs. scripts/ci-rust-needed.sh fails if a docs_only pattern matches any tracked file under these,
+# Which pull-request changes need the frontend job. A PR whose changed files match none of these skips it.
+# Same rule as above: when unsure, leave a path out and the job runs.
+frontend_paths:
+  - pattern: 'apps/desktop/src/'
+    reason: Svelte/TypeScript sources and their tests
+  - pattern: 'apps/desktop/package\.json$'
+    reason: frontend dependencies and scripts
+  - pattern: 'apps/desktop/pnpm-lock\.yaml$'
+    reason: locked frontend dependencies
+  - pattern: 'apps/desktop/(vite|svelte|tailwind|postcss|eslint)\.config\.[a-z]+$'
+    reason: frontend build/lint config
+  - pattern: 'apps/desktop/tsconfig[^/]*\.json$'
+    reason: TypeScript config
+  - pattern: 'apps/desktop/index\.html$'
+    reason: Vite entry document
+  - pattern: 'pnpm-workspace\.yaml$'
+    reason: workspace layout
+  - pattern: '\.nvmrc$'
+    reason: Node version used by the frontend job
+  - pattern: '\.github/workflows/ci\.yml$'
+    reason: the workflow itself
+
+# Git pathspecs. scripts/ci-changed-groups.sh fails if a docs_only pattern matches any tracked file under these,
 # so an over-broad pattern is caught instead of silently skipping a check.
 never_skip:
   - path: docs/design/
