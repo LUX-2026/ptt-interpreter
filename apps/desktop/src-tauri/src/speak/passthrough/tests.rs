@@ -348,6 +348,27 @@ fn prewarmed_resampler_is_used_for_a_rate_switch() {
 }
 
 #[test]
+fn a_frame_is_dropped_until_the_prewarmed_rate_arrives() {
+    let (c, _clk, _s) = started();
+    let sink = Arc::new(WavSink::new(FMT));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut w = Worker::new(c, sink.clone(), Arc::new(AtomicBool::new(false)), Some(rx));
+    // 预建件还没到：丢帧等待，不在音频线程现建（现建会把积压音频灌进设备、永久抬高延迟）。
+    w.frame(&tone(160), 16_000, 1);
+    assert!(sink.samples().is_empty(), "等待期间不写音频");
+    assert_eq!(w.prewarmed_hits, 0);
+    // 预建件到了：下一帧直接用它。
+    tx.send((
+        16_000,
+        StreamResampler::new(16_000, FMT.sample_rate, 10).unwrap(),
+    ))
+    .unwrap();
+    w.frame(&tone(160), 16_000, 1);
+    assert_eq!(w.prewarmed_hits, 1);
+    assert!(!sink.samples().is_empty());
+}
+
+#[test]
 fn muted_frames_are_never_written_and_fade_out_is_at_most_10ms() {
     let (mut w, c, sink, clk) = rig();
     feed(&mut w, 10);

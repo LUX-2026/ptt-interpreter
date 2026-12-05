@@ -7,9 +7,9 @@
 //! （`PassController::passing()` 为真时才写；译音在 `Translating` 之后才产生），写入端 `VmicWriter` 自身对 `push_pcm24k` 串行加锁。
 //! 直通帧不经 EchoGate、不进识别缓冲、不入历史（§14.4）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -79,6 +79,10 @@ pub(crate) struct Worker {
     ready: HashMap<u32, StreamResampler>,
     /// 预建通道；预热线程退出后 `try_recv` 只返回 `Disconnected`。
     prewarm: Option<Receiver<(u32, StreamResampler)>>,
+    /// 预热线程还开着（还会继续交件）。关闭后未命中的采样率只能同步构建。
+    prewarm_open: bool,
+    /// 已经交付过的输入采样率（交过一次就不会再交）。
+    prewarm_seen: HashSet<u32>,
     /// 测试用：命中预建件的次数。
     #[cfg(test)]
     pub(crate) prewarmed_hits: u32,
@@ -107,6 +111,8 @@ impl Worker {
             sink,
             rs: None,
             ready: HashMap::new(),
+            prewarm_open: prewarm.is_some(),
+            prewarm_seen: HashSet::new(),
             prewarm,
             #[cfg(test)]
             prewarmed_hits: 0,
@@ -185,7 +191,12 @@ impl Worker {
             .as_ref()
             .is_none_or(|r| r.in_rate() != rate || r.out_rate() != fmt.sample_rate)
         {
-            // 优先用后台预建好的（切换设备不再在音频线程构建 FFT 计划）；未命中才同步建。
+            // 换采样率：先把旧的重采样器收回缓存（切回来时还能命中），再取新的。
+            if let Some(old) = self.rs.take() {
+                if old.out_rate() == fmt.sample_rate {
+                    self.ready.insert(old.in_rate(), old);
+                }
+            }
             let prewarmed = self
                 .ready
                 .remove(&rate)
@@ -199,6 +210,16 @@ impl Worker {
                     }
                     tracing::info!(target: "ptt::app", rate, "passthrough: mic stream rate (prewarmed)");
                     Some(r)
+                }
+                // 预热线程还没交到这个采样率：**丢掉这一帧**，不在音频线程现建。
+                // 现建会让积压的音频灌进设备、把延迟永久抬高（§14.6 只给 40 ms）；
+                // 预建线程按常见度顺序交件，通常几十毫秒内就到。
+                None if self.prewarm_open
+                    && PREWARM_RATES.contains(&rate)
+                    && !self.prewarm_seen.contains(&rate) =>
+                {
+                    tracing::debug!(target: "ptt::app", rate, "passthrough: waiting for prewarmed resampler, frame dropped");
+                    return;
                 }
                 None => match StreamResampler::new(rate, fmt.sample_rate, 10) {
                     Ok(r) => {
@@ -241,13 +262,23 @@ impl Worker {
         }
     }
 
-    /// 收下后台已建好的重采样器（非阻塞；预热线程结束后为空）。
+    /// 收下后台已建好的重采样器（非阻塞；预热线程结束后关闸）。
     fn take_prewarmed(&mut self) {
         let Some(pr) = self.prewarm.as_ref() else {
             return;
         };
-        while let Ok((rate, rs)) = pr.try_recv() {
-            self.ready.insert(rate, rs);
+        loop {
+            match pr.try_recv() {
+                Ok((rate, rs)) => {
+                    self.prewarm_seen.insert(rate);
+                    self.ready.insert(rate, rs);
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.prewarm_open = false;
+                    break;
+                }
+            }
         }
     }
 
