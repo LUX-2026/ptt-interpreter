@@ -43,12 +43,14 @@ fn spawn_prewarm(out_rate: u32) -> Option<Receiver<(u32, StreamResampler)>> {
             for &rate in PREWARM_RATES {
                 match StreamResampler::new(rate, out_rate, 10) {
                     Ok(rs) => {
+                        eprintln!("[prewarm] built {rate}->{out_rate}");
                         if tx.send((rate, rs)).is_err() {
                             break; // 引擎已退出
                         }
                     }
                     Err(e) => {
-                        tracing::debug!(target: "ptt::app", rate, out_rate, error = %e, "passthrough: prewarm resampler failed");
+                        eprintln!("[prewarm] failed {rate}->{out_rate}: {e}");
+                        tracing::debug!(target: "ptt::app", rate, err = %e, "passthrough: prewarm resampler failed");
                     }
                 }
             }
@@ -204,6 +206,7 @@ impl Worker {
             self.rs = match prewarmed {
                 Some(mut r) => {
                     r.reset();
+                    eprintln!("[prewarm] hit {rate}->{}", fmt.sample_rate);
                     #[cfg(test)]
                     {
                         self.prewarmed_hits += 1;
@@ -218,23 +221,32 @@ impl Worker {
                     && PREWARM_RATES.contains(&rate)
                     && !self.prewarm_seen.contains(&rate) =>
                 {
+                    eprintln!("[prewarm] wait {rate} open seen={:?}", self.prewarm_seen);
                     tracing::debug!(target: "ptt::app", rate, "passthrough: waiting for prewarmed resampler, frame dropped");
                     return;
                 }
-                None => match StreamResampler::new(rate, fmt.sample_rate, 10) {
-                    Ok(r) => {
-                        tracing::info!(target: "ptt::app", rate, "passthrough: mic stream rate");
-                        Some(r)
-                    }
-                    Err(_) => {
-                        // 此前静默丢帧（整句没声音）：同一输入采样率只记一次。
-                        if self.bad_rate != Some(rate) {
-                            self.bad_rate = Some(rate);
-                            tracing::warn!(target: "ptt::app", rate, "passthrough: cannot resample mic rate, frames dropped");
+                None => {
+                    eprintln!(
+                        "[prewarm] sync {rate}->{} open={} seen={}",
+                        fmt.sample_rate,
+                        self.prewarm_open,
+                        self.prewarm_seen.contains(&rate)
+                    );
+                    match StreamResampler::new(rate, fmt.sample_rate, 10) {
+                        Ok(r) => {
+                            tracing::info!(target: "ptt::app", rate, "passthrough: mic stream rate");
+                            Some(r)
                         }
-                        None
+                        Err(_) => {
+                            // 此前静默丢帧（整句没声音）：同一输入采样率只记一次。
+                            if self.bad_rate != Some(rate) {
+                                self.bad_rate = Some(rate);
+                                tracing::warn!(target: "ptt::app", rate, "passthrough: cannot resample mic rate, frames dropped");
+                            }
+                            None
+                        }
                     }
-                },
+                }
             };
         }
         let Some(rs) = self.rs.as_mut() else { return };
