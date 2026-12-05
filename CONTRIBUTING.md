@@ -15,7 +15,7 @@
 | 检查平台隔离 | `bash scripts/check-platform-isolation.sh` |
 | 检查配置真值 | `bash scripts/check-config-truth.sh` |
 | 拉取 / 校验模型 | `bash scripts/fetch-models.sh`、`bash scripts/verify-models.sh` |
-| 打包 DMG | `bash scripts/build-dmg.sh`（可选 `--full`） |
+| 打包 DMG | `bash scripts/build-dmg.sh --pack minimal\|recommended`（默认两包） |
 | 创建本地签名证书 | `bash scripts/make-signing-cert.sh`（先预览，再 `--apply`） |
 | 本机环境自检 | `bash scripts/doctor.sh` |
 | 跑端到端测试（可选） | `bash scripts/e2e-setup.sh` → `e2e-doctor.sh` → `e2e.sh` |
@@ -204,12 +204,12 @@ Svelte / TypeScript：
 ### 1. 准备模型
 
 ```bash
-bash scripts/fetch-models.sh          # 必需模型（轻量包首启也会走同一套下载逻辑）
+bash scripts/fetch-models.sh          # 必需模型（最小包首启也会走同一套下载逻辑）
 bash scripts/fetch-models.sh --group all
 bash scripts/verify-models.sh         # 逐个复算 size / sha256
 ```
 
-模型清单是 `spec/models-manifest.json`。`delivery=required` 的模型缺失会阻塞完整包；`delivery=optional` 的模型缺失不会阻塞打包，应用会在需要时按需下载。
+模型清单是 `spec/models-manifest.json`。`profiles.recommended` 的成员缺失会阻塞推荐包；不在推荐计划内的可选模型缺失不会阻塞打包，应用会在需要时按需下载。
 
 ### 2. 构建应用（不打 DMG）
 
@@ -222,25 +222,28 @@ pnpm -C apps/desktop tauri build
 ### 3. 打包 DMG
 
 ```bash
-# 轻量包（默认）：不含模型，首启由应用下载
-bash scripts/build-dmg.sh
+# 最小包：不含模型，首启由应用下载
+bash scripts/build-dmg.sh --pack minimal
 
-# 完整包：必需模型随包
-bash scripts/build-dmg.sh --full
+# 推荐包：必需模型随包
+bash scripts/build-dmg.sh --pack recommended
+
+# 不带 --pack：一次构建两个包
+bash scripts/build-dmg.sh
 
 # 只预览将执行的步骤，不构建、不签名、不写 dist/
 bash scripts/build-dmg.sh --dry-run
 
-# 构建后覆盖安装到 /Applications
-bash scripts/build-dmg.sh --install
+# 构建后覆盖安装到 /Applications（一次只能装一个包）
+bash scripts/build-dmg.sh --pack recommended --install
 ```
 
-脚本默认生成轻量包；**v1 对外交付使用完整包（`--full`）**，轻量包仅用于开发与排查。
+`--full` / `--lite` 是兼容别名，分别等于 `--pack recommended` / `--pack minimal`。
 
-产物：
+产物（每包一个 DMG）：
 
-- `dist/TongChuanXiang.dmg`
-- `dist/TongChuanXiang.dmg.sha256`
+- `dist/minimal/TongChuanXiang-<版本>-minimal-<架构>.dmg` 与同名 `.sha256`
+- `dist/recommended/TongChuanXiang-<版本>-recommended-<架构>.dmg` 与同名 `.sha256`
 
 打包前可先跑统一就绪检查：
 
@@ -248,7 +251,7 @@ bash scripts/build-dmg.sh --install
 bash scripts/packaging-readiness.sh --no-fix
 ```
 
-它逐项检查模型、静态库、签名证书与随包许可文本，给出绿/黄/红；红项会阻塞完整包。
+它逐项检查模型、静态库、签名证书与随包许可文本，给出绿/黄/红；红项会阻塞推荐包。
 
 ### 4. 签名（打包默认需要固定证书）
 
@@ -274,7 +277,7 @@ bash scripts/allow-codesign.sh
 ### 5. 完整发布流程（可选）
 
 ```bash
-bash scripts/release.sh --lite      # 或 --full / --arch aarch64 / --arch x86_64
+bash scripts/release.sh --pack minimal      # 或 --pack recommended / --arch aarch64 / --arch x86_64
 ```
 
 `release.sh` 会先跑打包就绪检查与同提交的 e2e L1/L2 报告门禁，再调用 `build-dmg.sh`，最后校验 DMG、生成 `dist/release-manifest.json` 与 SBOM。没有 e2e 报告时发布会失败；只做本地安装包请直接用 `build-dmg.sh`。`--dry-run` 可预览门禁与构建计划。
@@ -284,21 +287,21 @@ bash scripts/release.sh --lite      # 或 --full / --arch aarch64 / --arch x86_6
 GitHub Actions 的发布工作流 `.github/workflows/release.yml` 除了 tag 推送，还支持手动与每周定时演练；两者都只构建、不发布。也可以直接在 Actions 页面选 `release` 点 `Run workflow`。
 
 ```bash
-# 指定版本，只构建轻量包
+# 指定版本，只构建最小包
 gh workflow run release.yml -f version=1.0.0
 
-# 指定版本，同时构建轻量包与完整包
+# 指定版本，同时构建最小包与推荐包
 gh workflow run release.yml -f version=1.0.0 -f full=true
 
-# 不填版本：沿用 apps/desktop/src-tauri/tauri.conf.json 的版本，并同时构建轻量包与完整包
+# 不填版本：沿用 apps/desktop/src-tauri/tauri.conf.json 的版本，并同时构建最小包与推荐包
 gh workflow run release.yml
 ```
 
-每周一 05:23 UTC 会自动跑一次定时演练（`schedule`），与不填版本的手动演练一样构建轻量包与完整包，且从不发布。`publish` 任务只在 tag 推送（`github.event_name == 'push'`）时执行，手动与定时运行的产物只作为本次 run 的 artifacts 保留，不会创建 release。
+每周一 05:23 UTC 会自动跑一次定时演练（`schedule`），与不填版本的手动演练一样构建最小包与推荐包，且从不发布。`publish` 任务只在 tag 推送（`github.event_name == 'push'`）时执行，手动与定时运行的产物只作为本次 run 的 artifacts 保留，不会创建 release。
 
-一次成功的演练必须：`verify`（完整 CI）通过，产出两个 DMG artifact：`TongChuanXiang-<version>-lite-universal.dmg` 与 `TongChuanXiang-<version>-full-universal.dmg`，并由 `Attest release artifacts` 任务生成 `SHA256SUMS`、SBOM（`sbom.spdx.json`）与 provenance 证明。这些文件以 `release-artifacts` artifact 随本次 run 保留，provenance 也可在 run 的 attestations 中查看。演练与 tag 发布的唯一区别是 `Draft GitHub release` 任务只在 tag 推送时执行；演练不会创建或发布 release。
+一次成功的演练必须：`verify`（完整 CI）通过，产出两个 DMG artifact：`TongChuanXiang-<version>-minimal-universal.dmg` 与 `TongChuanXiang-<version>-recommended-universal.dmg`，并由 `Attest release artifacts` 任务生成 `SHA256SUMS`、SBOM（`sbom.spdx.json`）与 provenance 证明。这些文件以 `release-artifacts` artifact 随本次 run 保留，provenance 也可在 run 的 attestations 中查看。演练与 tag 发布的唯一区别是 `Draft GitHub release` 任务只在 tag 推送时执行；演练不会创建或发布 release。
 
-预计耗时：`prepare` 约 1 分钟，`verify`（完整 CI）约 20–40 分钟；两个 DMG 并行构建，单个 job timeout 180 分钟，通常 40–90 分钟，完整包更久。在 Actions 的 `release` workflow run 页面查看日志与 artifacts；失败时按 job 名定位：`Resolve version and check notes`（版本一致性）、`Full CI on the release commit`（测试）、`Build <pack> DMG`（打包）。
+预计耗时：`prepare` 约 1 分钟，`verify`（完整 CI）约 20–40 分钟；两个 DMG 并行构建，单个 job timeout 180 分钟，通常 40–90 分钟，推荐包更久。在 Actions 的 `release` workflow run 页面查看日志与 artifacts；失败时按 job 名定位：`Resolve version and check notes`（版本一致性）、`Full CI on the release commit`（测试）、`Build <pack> DMG`（打包）。
 
 ### 7. 端到端测试（本地可选）
 

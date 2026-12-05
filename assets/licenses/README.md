@@ -1,6 +1,6 @@
 # 随包第三方许可文本
 
-本目录是**随应用安装包一起分发**的第三方模型/语料许可正文与署名。`scripts/build-dmg.sh` 在构建时把整个目录复制进 app bundle 的 `Contents/Resources/licenses/`，并在同一目录生成 `third-party-notices.html`（模型署名表 + 许可正文 + Rust 生产依赖正文）；轻量包与完整包都带。许可文本不随模型取舍，因为 `vits-vctk` 与 `MeloTTS` 是必需模型，且最小包也要能说明将来可下载的模型。
+本目录是**随应用安装包一起分发**的第三方模型/语料许可正文与署名。`scripts/build-dmg.sh` 在构建时把整个目录复制进 app bundle 的 `Contents/Resources/licenses/`，并在同一目录生成 `third-party-notices.html`（模型署名表 + 许可正文 + Rust 生产依赖正文）；最小包与推荐包都带。许可文本不随模型取舍，因为 `vits-vctk` 与 `MeloTTS` 是必需模型，且最小包也要能说明将来可下载的模型。
 
 | 文件 | 组件 | 许可 | 版权方 / 署名 | 来源 | 在本产品中的用途 |
 |---|---|---|---|---|---|

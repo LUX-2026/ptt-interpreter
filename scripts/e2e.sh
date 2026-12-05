@@ -11,7 +11,7 @@
 #   --list      列出场景（层级、位置、说明）后退出，不跑任何测试；可配 --level l4 只看 L4，也不需要 PTT_E2E_CLOUD。
 #   --real-input  启用需要 CGEvent 真实键鼠的用例（需辅助功能授权；P1 暂无此类用例）。
 #   --run-dir   指定产物目录（缺省 .cache/e2e/<时间戳>/；已存在的内容绝不删除）。
-#   --check-gate  只检查发布门禁（同提交 L1+L2 通过 + 24 小时内 L3 通过），不跑测试；build-dmg.sh --full 会调用同一检查。
+#   --check-gate  只检查发布门禁（同提交 L1+L2 通过 + 24 小时内 L3 通过），不跑测试；build-dmg.sh --pack recommended 会调用同一检查。
 # 产物（.cache/e2e/<时间戳>/）：report.json（机器可读）+ report.md（人读：数值/阈值/判定/缺项/留证）+ 各层分报告；
 #   失败自动留证：录回 wav、基线 wav、events.ndjson（H1 事件，含识别/翻译文本，仅本地）、app.stdout.txt、app.log 白名单计数。
 #   `.cache` 其余内容绝不删除；本脚本不删除任何文件。

@@ -96,14 +96,17 @@ bash scripts/check-config-truth.sh
 ## 打包 DMG
 
 ```bash
-# 轻量包（默认）：不含模型，首启由应用下载
-bash scripts/build-dmg.sh
+# 最小包：不含模型，首启由应用下载
+bash scripts/build-dmg.sh --pack minimal
 
-# 完整包：模型随包（先确保模型已拉取并通过校验）
-bash scripts/build-dmg.sh --full
+# 推荐包：模型随包（先确保模型已拉取并通过校验）
+bash scripts/build-dmg.sh --pack recommended
+
+# 默认（不带 --pack）一次构建两个包
+bash scripts/build-dmg.sh
 ```
 
-脚本默认生成轻量包；**v1 对外交付使用完整包（`--full`）**，轻量包仅用于开发与排查。产物在 `dist/TongChuanXiang.dmg`。默认使用本机固定的自签证书签名；没有证书时先创建：
+两个包分别输出到 `dist/minimal/` 与 `dist/recommended/`，文件名为 `TongChuanXiang-<版本>-<包>-<架构>.dmg`。`--full` / `--lite` 仍可用，分别是 `--pack recommended` / `--pack minimal` 的兼容别名。默认使用本机固定的自签证书签名；没有证书时先创建：
 
 ```bash
 bash scripts/make-signing-cert.sh        # 默认只预览
