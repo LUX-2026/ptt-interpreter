@@ -36,7 +36,7 @@ function fakeApi(over: Partial<WizardApi> = {}): WizardApi {
     driverLoopbackTest: () => ok({ result: 'level', peak_dbfs: -12, phase: 'ready' }),
     modelsDiskCheck: () => ok({ verdict: 'ok', need_bytes: 3, free_bytes: 10, short_by: null }),
     packStatus: () =>
-      ok({ pack: 'minimal', plan: 'recommended', core_ready: false, pack_change: null, pack_downgraded: false }),
+      ok({ pack: 'minimal', plan: 'recommended', core_ready: false, pack_change: null, pack_downgraded: false, disk_free_bytes: null }),
     rehearsalSet: () => ok(null),
     quickOpenMain: () => ok(null),
     wizardOpenPending: () => ok(null),
@@ -545,6 +545,7 @@ describe('向导真实服务', () => {
             core_ready: 1 as never,
             pack_change: null,
             pack_downgraded: false,
+            disk_free_bytes: null,
           }),
       }),
       fakeAi(),

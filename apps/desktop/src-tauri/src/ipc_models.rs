@@ -238,7 +238,7 @@ fn plan_dto(e: &EffectivePlan) -> PlanDto {
 }
 
 /// 安装包/组合/核心就绪的只读快照（向导分流用；前端不猜包型）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct PackStatusDto {
     /// `recommended|minimal|broken`
     pub pack: String,
@@ -250,6 +250,8 @@ pub struct PackStatusDto {
     pub pack_change: Option<String>,
     /// `pack_change == "downgraded"` 的布尔别名（阻断横幅选“推荐→最小”文案）。
     pub pack_downgraded: bool,
+    /// 模型目录所在卷的剩余字节；读不到为 `null`。
+    pub disk_free_bytes: Option<f64>,
 }
 
 impl From<plan_svc::PlanError> for AppErrorDto {
@@ -931,12 +933,20 @@ pub fn pack_status(state: State<'_, AppState>) -> Res<PackStatusDto> {
         .as_str();
     let core_ready = current_plan(&cfg, roots).is_some_and(|p| p.core_ready);
     let change = services.pack_change();
+    #[allow(clippy::cast_precision_loss)]
+    let disk_free_bytes = ptt_capability::wizard_steps::DiskProbe::free_bytes(
+        &crate::composition::process::SysDiskProbe {
+            dir: services.model_root().to_path_buf(),
+        },
+    )
+    .map(|b| b as f64);
     Ok(PackStatusDto {
         pack: pack.as_str().to_string(),
         plan: plan.to_string(),
         core_ready,
         pack_change: change.map(|c| c.as_str().to_string()),
         pack_downgraded: matches!(change, Some(ptt_models::roots::PackChange::Downgraded)),
+        disk_free_bytes,
     })
 }
 

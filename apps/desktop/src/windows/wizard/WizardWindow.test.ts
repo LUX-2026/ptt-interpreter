@@ -525,6 +525,9 @@ describe('权限步（票 36）', () => {
       download,
       cancel: vi.fn(async () => {}),
       remove: vi.fn(async () => []),
+      pack: vi.fn(async () => ({ pack: 'minimal' as const, plan: 'minimal' as const, diskFreeBytes: null, packChange: null, packDowngraded: false })),
+      leftovers: vi.fn(async () => ({ totalBytes: 0, items: [] })),
+      deleteLeftover: vi.fn(async () => ({ freedBytes: 0, totalBytes: 0, items: [] })),
       onProgress: vi.fn(async () => () => {}),
     }) as unknown as ModelsServices;
 
@@ -825,6 +828,9 @@ describe('完成页四分支与关窗轻提示（票 37）', () => {
       download,
       cancel: vi.fn(async () => {}),
       remove: vi.fn(async () => []),
+      pack: vi.fn(async () => ({ pack: 'minimal' as const, plan: 'minimal' as const, diskFreeBytes: null, packChange: null, packDowngraded: false })),
+      leftovers: vi.fn(async () => ({ totalBytes: 0, items: [] })),
+      deleteLeftover: vi.fn(async () => ({ freedBytes: 0, totalBytes: 0, items: [] })),
       onProgress: vi.fn(async () => () => {}),
     }) as unknown as ModelsServices;
   const deniedSys = () =>
@@ -1255,6 +1261,9 @@ describe('配置真值（票 07）', () => {
       download: vi.fn(async () => rows()),
       cancel: vi.fn(async () => {}),
       remove: vi.fn(async () => rows()),
+      pack: vi.fn(async () => ({ pack: 'minimal' as const, plan: 'minimal' as const, diskFreeBytes: null, packChange: null, packDowngraded: false })),
+      leftovers: vi.fn(async () => ({ totalBytes: 0, items: [] })),
+      deleteLeftover: vi.fn(async () => ({ freedBytes: 0, totalBytes: 0, items: [] })),
       onProgress: vi.fn(async () => () => {}),
     } as unknown as ModelsServices;
     mount(fakeServices().s, supply);

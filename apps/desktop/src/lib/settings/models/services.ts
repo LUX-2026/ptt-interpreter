@@ -3,7 +3,16 @@
 // 备齐顺序（后端）：数据目录已有且校验通过→跳过；完整包随包→复制；否则按镜像下载（续传、校验）。
 import { commands, events } from '$lib/bindings';
 import { unwrap } from '$lib/ipc';
-import type { DownloadProgressEvent, ModelFailureKind, ModelJob, ModelRow, ModelStatus } from './types';
+import type {
+  DownloadProgressEvent,
+  LeftoverDelete,
+  Leftovers,
+  ModelFailureKind,
+  ModelJob,
+  ModelRow,
+  ModelStatus,
+  PackInfo,
+} from './types';
 
 /** 后端 `ModelRowDto` 的形状（bindings 生成后可直接换成生成类型）。 */
 export interface ModelRowWire {
@@ -92,6 +101,38 @@ interface ProgressEnvelope {
   data: DownloadProgressEvent;
 }
 
+/** `pack_status` 的形状（bindings 生成后可直接换成生成类型）。 */
+export interface PackStatusWire {
+  pack: string;
+  plan: string;
+  core_ready: boolean;
+  disk_free_bytes?: number | null;
+  pack_change?: string | null;
+  pack_downgraded?: boolean;
+}
+
+export function normPack(r: PackStatusWire): PackInfo {
+  const pack = r.pack === 'recommended' || r.pack === 'minimal' || r.pack === 'broken' ? r.pack : 'broken';
+  const plan = r.plan === 'minimal' || r.plan === 'custom' || r.plan === 'recommended' ? r.plan : 'recommended';
+  return {
+    pack,
+    plan,
+    diskFreeBytes: typeof r.disk_free_bytes === 'number' ? r.disk_free_bytes : null,
+    packChange: r.pack_change === 'upgraded' || r.pack_change === 'downgraded' ? r.pack_change : null,
+    packDowngraded: r.pack_downgraded === true,
+  };
+}
+
+export function normLeftovers(r: { total_bytes: number | null; items: { id: string; name: string; bytes: number | null }[] }): Leftovers {
+  const items = r.items.map((i) => ({ id: i.id, name: i.name, bytes: i.bytes ?? 0 }));
+  return { totalBytes: r.total_bytes ?? items.reduce((sum, i) => sum + i.bytes, 0), items };
+}
+
+function normLeftoverDelete(r: { freed_bytes: number | null; total_bytes: number | null; items: { id: string; name: string; bytes: number | null }[] }): LeftoverDelete {
+  const left = normLeftovers({ total_bytes: r.total_bytes, items: r.items });
+  return { freedBytes: r.freed_bytes ?? 0, ...left };
+}
+
 export interface ModelsServices {
   /** 廉价：只看文件在不在，附带来源与备齐任务状态。 */
   status(): Promise<ModelRow[]>;
@@ -109,6 +150,12 @@ export interface ModelsServices {
   setPlan(plan: 'recommended' | 'minimal' | 'custom', slots?: { slot: string; model: string }[]): Promise<void>;
   /** 把声音槽的首选设为某个候选模型（同时写 `voice.<lang>_engine`）；返回最新清单。 */
   setPreference(slot: 'tts_zh' | 'tts_en', model: string): Promise<ModelRow[]>;
+  /** 包型 + 当前组合 + 模型卷剩余空间（状态行）。 */
+  pack(): Promise<PackInfo>;
+  /** 推荐包随包成员留在用户根、当前不再用于解析的旧副本。 */
+  leftovers(): Promise<Leftovers>;
+  /** 删除一条旧副本；返回释放字节与剩余组（计划不变）。 */
+  deleteLeftover(id: string): Promise<LeftoverDelete>;
   /** 订阅 `download_progress`；返回取消订阅函数（订阅在返回前已生效，不丢事件）。 */
   onProgress(cb: (e: DownloadProgressEvent) => void): Promise<() => void>;
 }
@@ -126,6 +173,9 @@ export const realModelsServices: ModelsServices = {
     unwrap(await commands.modelsSetPlan(plan, slots ?? null));
   },
   setPreference: async (slot, model) => unwrap(await commands.modelsSetPreference(slot, model)).map(normRow),
+  pack: async () => normPack(unwrap(await commands.packStatus())),
+  leftovers: async () => normLeftovers(unwrap(await commands.modelsLeftovers())),
+  deleteLeftover: async (id) => normLeftoverDelete(unwrap(await commands.modelsDeleteLeftover(id))),
   onProgress: async (cb) => {
     const un = await events.downloadProgress.listen((e) => cb((e.payload as ProgressEnvelope).data));
     return un;
@@ -142,5 +192,8 @@ export const idleModelsServices: ModelsServices = {
   remove: async () => [],
   setPlan: async () => undefined,
   setPreference: async () => [],
+  pack: async () => ({ pack: 'minimal', plan: 'minimal', diskFreeBytes: null, packChange: null, packDowngraded: false }),
+  leftovers: async () => ({ totalBytes: 0, items: [] }),
+  deleteLeftover: async () => ({ freedBytes: 0, totalBytes: 0, items: [] }),
   onProgress: async () => () => undefined,
 };

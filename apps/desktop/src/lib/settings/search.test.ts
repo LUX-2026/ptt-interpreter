@@ -116,6 +116,14 @@ describe('设置搜索', () => {
     expect(targets('备份')).toContain('backup-panel');
   });
 
+  it('票 09：搜索「本机模型」只命中二级页入口，不索引页内行', () => {
+    const hits = searchSettings('本机模型');
+    const routes = hits.map((h) => h.route);
+    expect(routes).toContain('settings/sub/models');
+    expect(routes.filter((r) => r === 'settings/sub/models')).toHaveLength(1);
+    expect(hits.every((h) => h.route === 'settings/sub/models')).toBe(true);
+  });
+
   it('票 74：用自动生成的标题也能命中并带所在分区', () => {
     for (const target of ['set-lang-config-text', 'set-subtitle-bar-font', 'set-keys-temp-confirm_send']) {
       const entry = SEARCH_INDEX.find((e) => e.target === target)!;

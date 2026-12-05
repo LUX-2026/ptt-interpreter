@@ -133,6 +133,19 @@ const ROW_STAGE: Record<CheckRowKey, string> = {
   permission: 'permission',
 };
 
+/** 模型行「查看模型」的深链锚点：按缺项 role 落到对应组，全就绪/读不到时落到「听懂」。 */
+export function modelsFocusTarget(models?: readonly ModelRowDto[] | null): string {
+  const groups = new Set(
+    (models ?? [])
+      .filter((r) => r.delivery !== 'optional' && (r.status === 'missing' || r.status === 'corrupt'))
+      .map((r) => (r.role === 'tts' ? 'speak' : r.role === 'other' ? 'helper' : 'listen')),
+  );
+  if (groups.has('listen')) return 'models-listen';
+  if (groups.has('speak')) return 'models-speak';
+  if (groups.has('helper')) return 'models-helper';
+  return 'models-listen';
+}
+
 function find(items: readonly CheckItem[], id: string): CheckItem | undefined {
   return items.find((i) => i.id === id);
 }

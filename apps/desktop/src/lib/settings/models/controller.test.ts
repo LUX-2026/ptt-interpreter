@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ModelsController } from './controller.svelte';
 import { failuresOf, requiredStatus } from './logic';
 import { normRow, type ModelRowWire, type ModelsServices } from './services';
-import type { DownloadProgressEvent, ModelRow } from './types';
+import type { DownloadProgressEvent, LeftoverDelete, Leftovers, ModelRow, PackInfo } from './types';
 
 const MB = 1024 ** 2;
 
@@ -51,6 +51,9 @@ function fake(initial: ModelRowWire[]): Fake {
     setPlan: vi.fn(async () => undefined),
     setPreference: vi.fn(async () => []),
     remove: vi.fn(async () => f.rows),
+    pack: vi.fn(async (): Promise<PackInfo> => ({ pack: 'minimal', plan: 'minimal', diskFreeBytes: null, packChange: null, packDowngraded: false })),
+    leftovers: vi.fn(async (): Promise<Leftovers> => ({ totalBytes: 0, items: [] })),
+    deleteLeftover: vi.fn(async (): Promise<LeftoverDelete> => ({ freedBytes: 0, totalBytes: 0, items: [] })),
     onProgress: vi.fn(async (c) => {
       f.calls.push('listen');
       cb = c;
@@ -161,6 +164,23 @@ describe('ModelsController', () => {
     c.stop();
     f.emit(ev('a', 'running'));
     expect(c.progress.a).toBeUndefined(); // 停止后不再响应
+  });
+
+  it('进度事件播报开始/完成/暂停/失败，失败用 assertive；停顿不播报中间百分比', async () => {
+    const f = fake([wire('a')]);
+    const c = new ModelsController(f);
+    await c.start();
+    f.emit(ev('a', 'running', 10 * MB));
+    expect(c.announcement).toMatchObject({ text: '开始下载 模型a，100 MB', assertive: false });
+    f.emit(ev('a', 'running', 50 * MB));
+    expect(c.announcement.text).toBe('开始下载 模型a，100 MB'); // 不逐百分比播报
+    f.emit(ev('a', 'cancelled', 50 * MB));
+    expect(c.announcement.text).toContain('已暂停');
+    f.rows = [wire('a', { job: { state: 'failed', done_bytes: 0, total_bytes: 100 * MB, mirror: null, failure: { kind: 'download', short_bytes: null, message: '网络断了' } } })].map(normRow);
+    await c.refresh();
+    f.emit(ev('a', 'failed', 50 * MB));
+    expect(c.announcement).toMatchObject({ text: '模型a下载失败：网络断了', assertive: true });
+    c.stop();
   });
 
   it('刚打开页面、任务已在跑：用清单里的任务快照补进度条', async () => {

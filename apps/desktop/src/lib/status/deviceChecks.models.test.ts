@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ModelRowDto } from '$lib/bindings';
 import { checkItem } from '$lib/selftest/testkit';
-import { deriveDeviceChecks } from './deviceChecks';
+import { deriveDeviceChecks, modelsFocusTarget } from './deviceChecks';
 
 const m = (
   id: string,
@@ -92,5 +92,13 @@ describe('模型行缺项按 models_status.role 归因（V4 / U-20）', () => {
       m('tts_fixed', 'tts', 'missing', 'optional'),
     ]);
     expect(r.components).toEqual(['识别']);
+  });
+
+  it('「查看模型」深链按必需缺项落到说话/听懂/辅助组', () => {
+    expect(modelsFocusTarget([m('vad', 'asr'), m('tts_melo', 'tts', 'missing')])).toBe('models-speak');
+    expect(modelsFocusTarget([m('vad', 'asr', 'missing'), m('tts_melo', 'tts', 'missing')])).toBe('models-listen');
+    expect(modelsFocusTarget([m('driver', 'other', 'missing')])).toBe('models-helper');
+    expect(modelsFocusTarget([m('vad', 'asr'), m('tts_fixed', 'tts', 'missing', 'optional')])).toBe('models-listen');
+    expect(modelsFocusTarget(null)).toBe('models-listen');
   });
 });

@@ -94,17 +94,17 @@ describe('settings 模型失败白话与磁盘提示', () => {
 });
 
 describe('settings 模型页面', () => {
-  it('清单：状态胶囊、[检查]、缺失/损坏才有 [修复]；全部就绪提示', async () => {
+  it('清单：状态胶囊、[检查]、缺失/损坏才有下载或修复；全部就绪提示', async () => {
     const onCheck = vi.fn();
     render(ModelsPage, { rows: [row('a', 'ready'), row('b', 'missing'), row('c', 'corrupt'), row('d', 'verifying')], onCheck });
-    expect(screen.getByTestId('md-status-a')).toHaveTextContent('已就绪');
+    expect(screen.getByTestId('md-status-a')).toHaveTextContent('就绪');
     expect(screen.getByTestId('md-status-b')).toHaveTextContent('缺失');
-    expect(screen.getByTestId('md-status-c')).toHaveTextContent('已损坏');
-    expect(screen.getByTestId('md-status-d')).toHaveTextContent('校验中');
+    expect(screen.getByTestId('md-status-c')).toHaveTextContent('文件损坏');
+    expect(screen.getByTestId('md-status-d')).toHaveTextContent('正在检查…');
     expect(screen.queryByTestId('md-repair-a')).toBeNull();
-    expect(screen.getByTestId('md-repair-b')).toBeInTheDocument();
+    expect(screen.getByTestId('md-download-b')).toBeInTheDocument();
     expect(screen.getByTestId('md-repair-c')).toBeInTheDocument();
-    expect(screen.getByTestId('md-check-d')).toBeDisabled();
+    expect(screen.queryByTestId('md-check-d')).toBeNull();
     expect(screen.queryByTestId('md-all-ready')).toBeNull();
     await fireEvent.click(screen.getByTestId('md-check-a'));
     expect(onCheck).toHaveBeenCalledWith('a');
@@ -142,7 +142,7 @@ describe('settings 模型页面', () => {
     const onOpenStorage = vi.fn();
     render(ModelsPage, { rows: [row('a', 'missing', 3 * GB)], diskFreeBytes: 1 * GB, onRepair, onOpenStorage });
     expect(screen.getByTestId('md-disk')).toHaveTextContent('还差约 2.0 GB');
-    await fireEvent.click(screen.getByTestId('md-repair-a'));
+    await fireEvent.click(screen.getByTestId('md-download-a'));
     expect(onRepair).not.toHaveBeenCalled();
     expect(screen.getByTestId('md-fail-a')).toHaveTextContent('还差约 2.0 GB');
     await fireEvent.click(screen.getByTestId('md-fail-open_storage-a'));
@@ -157,25 +157,31 @@ describe('settings 模型页面', () => {
     await waitFor(() => expect(onRepair).toHaveBeenCalledWith('a'));
     unmount();
     render(ModelsPage, { rows: [row('a', 'missing')] });
-    await fireEvent.click(screen.getByTestId('md-repair-a'));
+    await fireEvent.click(screen.getByTestId('md-download-a'));
     expect(screen.getByTestId('md-error')).toHaveTextContent(zh['common.not_ready']);
   });
 
-  it('必需缺失：摘要里有 [一键备齐必需模型]；有任务在跑时不再显示；只缺可选时没有该按钮', async () => {
-    const onDownloadRequired = vi.fn().mockResolvedValue(undefined);
-    const req = { ...row('a', 'missing'), note: '必需：x', delivery: 'required' as const };
-    const { unmount } = render(ModelsPage, { rows: [req], onDownloadRequired });
-    expect(screen.getByTestId('md-summary-next')).toHaveTextContent('一键备齐');
-    await fireEvent.click(screen.getByTestId('md-fetch-required'));
-    expect(onDownloadRequired).toHaveBeenCalledTimes(1);
+  it('状态行：组合内缺失显示需下载字节；没有一键备齐；只缺可选时不算需要下载', () => {
+    const req = { ...row('a', 'missing'), note: '必需：x', delivery: 'required' as const, in_plan: true };
+    const { unmount } = render(ModelsPage, { rows: [req] });
+    expect(screen.getByTestId('md-summary')).toHaveTextContent('还没有下载模型');
+    expect(screen.getByTestId('md-needs-download')).toHaveTextContent('需要下载 1.0 GB');
+    expect(screen.queryByTestId('md-fetch-required')).toBeNull();
     unmount();
-    render(ModelsPage, { rows: [{ ...req, status: 'downloading' }], progress: { a: ev('a', 1, 10) }, onDownloadRequired });
-    expect(screen.queryByTestId('md-fetch-required')).toBeNull();
-    cleanup();
-    const opt = { ...row('o', 'missing'), note: '可选：y', delivery: 'optional' as const };
-    render(ModelsPage, { rows: [opt], onDownloadRequired });
-    expect(screen.queryByTestId('md-fetch-required')).toBeNull();
-    expect(screen.getByTestId('md-summary-next')).toHaveTextContent('可选');
+    const opt = { ...row('o', 'missing'), note: '可选：y', delivery: 'optional' as const, in_plan: false };
+    render(ModelsPage, { rows: [opt] });
+    expect(screen.queryByTestId('md-needs-download')).toBeNull();
+  });
+
+  it('磁盘写满：行状态显示「空间不足 · 还差 X」，失败块给清理出口', () => {
+    const job = { state: 'failed' as const, done_bytes: 5 * MB, total_bytes: 400 * MB, mirror: null, failure: { kind: 'disk_full' as const, short_bytes: 2 * GB, message: '磁盘空间不够，还差约 2.0 GB。' } };
+    render(ModelsPage, {
+      rows: [{ ...row('a', 'missing', 400 * MB), job }],
+      failures: { a: { kind: 'disk_full', short_bytes: 2 * GB } },
+    });
+    expect(screen.getByTestId('md-status-a')).toHaveTextContent('空间不足 · 还差 2.0 GB');
+    expect(screen.getByTestId('md-fail-a')).toHaveTextContent('还差约 2.0 GB');
+    expect(screen.getByTestId('md-fail-open_storage-a')).toBeInTheDocument();
   });
 
   it('可选模型：缺失显示 [下载]（走 onDownload，没有 [修复]）；已装显示 [删除]，点两次才执行，可取消', async () => {
@@ -225,8 +231,7 @@ describe('settings 模型页面', () => {
     const cancelled: ModelRow = { ...row('d', 'missing'), job: { state: 'cancelled', done_bytes: 5 * MB, total_bytes: 400 * MB, mirror: null, failure: null } };
     const onDelete = vi.fn().mockResolvedValue(undefined);
     render(ModelsPage, { rows: [cancelled], onDelete });
-    expect(screen.getByTestId('md-cancelled-d')).toHaveTextContent('下次接着下');
-    expect(screen.getByTestId('md-cancelled-d')).toHaveTextContent('已下载 5 MB');
+    expect(screen.getByTestId('md-status-d')).toHaveTextContent('已暂停 · 已下载 5 MB');
     // 暂停/部分下载的行也要能删掉 `.part` 释放字节（唯一会丢已下载字节的动作）。
     expect(screen.getByTestId('md-delete-d')).toHaveTextContent('删除部分文件');
     await fireEvent.click(screen.getByTestId('md-delete-d'));
