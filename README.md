@@ -2,7 +2,7 @@
 
 macOS 上的双向会议翻译工具：旁听会议时显示双语字幕；按住快捷键说话，松手后用内置音色把译文送进会议。产品定位、目标用户与设计原则见 [产品说明](PRODUCT.md)。
 
-会议音频默认不出本机：语音活动检测、识别、说话人区分与语音合成全部在本地运行。唯一的外联是你自己配置的翻译服务，且只发送**文字**。
+会议音频默认不出本机：语音活动检测、识别、说话人区分与语音合成全部在本地运行。默认唯一的外联是你自己配置的翻译服务，且只发送**文字**；显式选择「云端实时同传」后，会议音频才会发给所选服务商。
 
 ## 功能
 
@@ -32,7 +32,7 @@ Rust 2021 + Tauri v2 + Svelte 5（TypeScript、Vite、Tailwind CSS v4）；本�
 ## 隐私承诺
 
 - 默认方案下，会议音频、识别、说话人区分、语音合成全部在本机完成。
-- 唯一外联是发往**你自己配置**的翻译服务的文字请求。
+- 默认外联是发往**你自己配置**的翻译服务的文字请求。
 - 只有显式选择「云端实时同传」时，会议音频才发送给所选服务商；首次选择会告知，界面常驻方案标识。
 - 局域网字幕页只在本机局域网内传文本，默认关闭。
 - 无遥测、无统计、无账号体系。
@@ -42,7 +42,7 @@ Rust 2021 + Tauri v2 + Svelte 5（TypeScript、Vite、Tailwind CSS v4）；本�
 
 - macOS ≥ 15.0。
 - Apple 芯片与 Intel 均支持；Intel 版本可构建，但未做完整实机验证，部分能力会按实测降级。
-- 从源码构建需要 Xcode 命令行工具、Rust（版本见 `rust-toolchain.toml`）、Node.js 22 与 pnpm。
+- 从源码构建需要 Xcode 命令行工具、Rust（版本见 `rust-toolchain.toml`）、Node.js 24 与 pnpm。
 - 发言写入会议需要 BlackHole 2ch 虚拟声卡（可选增强；不装也能旁听与原声直通）。
 
 ## 从源码构建与运行
@@ -75,7 +75,8 @@ bash scripts/verify-models.sh
 
 ```bash
 # Rust（推荐 nextest；没有则用 cargo test）
-# 与 CI 相同：跳过需要本机模型/合成夹具的用例和一条墙钟偶发用例
+# 本地无模型时的推荐跑法：跳过依赖本机模型/合成夹具的用例和一条墙钟偶发用例
+# （CI 会通过 speech-assets 拉取模型与夹具，排除项与这里不同）
 cargo nextest run --workspace -E 'not (binary(e2e_replay) | test(/e2e_wiring_selftest_auto_pass/) | test(/e2e_wiring_selftest_fix_net_retry/) | test(/system_mt::tests::timeout_kills_and_restarts_helper/))'
 # 跑全量前先准备模型与测试音频：bash scripts/fetch-models.sh && bash scripts/fetch-models.sh --only tts_fixed && bash scripts/gen-fixtures.sh
 # 缺前置时 e2e_replay_* 会失败并提示先生成 fixtures（不会自动 SKIP）；细节见 CONTRIBUTING.md「测试与检查」
@@ -83,14 +84,14 @@ cargo nextest run --workspace -E 'not (binary(e2e_replay) | test(/e2e_wiring_sel
 # 前端
 pnpm -C apps/desktop test
 
-# 提交前检查：格式、clippy、契约、平台隔离、配置真值、前端 check/test/build
+# 提交前检查：格式、clippy、绑定漂移、平台隔离、配置真值、文档清单、前端 check/test/build（契约另跑下一行）
 bash scripts/check.sh
 bash scripts/check-contracts.sh
 bash scripts/check-platform-isolation.sh
 bash scripts/check-config-truth.sh
 ```
 
-端到端测试需要模型、固定签名证书与真实音频设备，属本地可选，不在 CI 运行。准备与运行方式见 [tests/e2e/README.md](tests/e2e/README.md)。
+需要真实音频设备、固定签名证书或真实 Key 的 e2e（L2/L3）属本地可选，不在 CI 运行；纯 Python 的 L1 指标测试在 CI 运行。准备与运行方式见 [tests/e2e/README.md](tests/e2e/README.md)。
 
 ## 打包 DMG
 

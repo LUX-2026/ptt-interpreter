@@ -61,7 +61,7 @@
 
 ```text
 app → { core, platform, platform-*, audio, asr, tts, diar, langid, translate, link, store, models, capability, minutes }
-实现 crate → core（共享类型/常量）与 platform（trait）
+实现 crate 按需依赖 core（共享类型/常量）与 platform（trait）；audio、asr、diar、langid、models、minutes 不依赖二者
 platform-* → platform（只依赖 trait）
 core → platform（只用 trait 与 PlatformServices）
 ```
@@ -133,7 +133,7 @@ core → platform（只用 trait 与 PlatformServices）
 ## 关键取舍
 
 - **Tauri v2 而非 Electron**：包体小、内存低，Rust 可直接调用 CoreAudio 与 sherpa-onnx；代价是 macOS 私有 API 需通过 `tauri-nspanel` 等依赖实现。
-- **语音全本地、文本才上云**：满足隐私与离线可用；代价是安装包大、本地模型质量低于顶级云服务。
+- **默认语音全本地、文本才上云**：默认方案下音频不出本机，满足隐私与离线可用；云端实时同传是显式可选项，首次告知确认后才上行音频。代价是安装包大、本地模型质量低于顶级云服务。
 - **平台抽象而非条件编译**：业务 crate 与前端不感知平台；新增平台只需实现 `platform-*` 与工厂。
 - **契约先行**：IPC、配置、错误码、状态机以 `spec/` 为唯一真值，避免前后端与文档漂移。
 - **可选能力必须可见、可覆盖、可恢复**：设备分档、原声直通、云端方案都显示当前选择与原因，允许手动覆盖并恢复自动。
@@ -148,6 +148,8 @@ core → platform（只用 trait 与 PlatformServices）
 | `overlay` | 会中字幕窗（半透明、置顶、非激活） |
 | `panel` | 菜单栏快捷面板：状态、发言方式、常用方案、出口 |
 | `wizard` | 首启引导：权限、设备、虚拟麦克风、翻译服务 |
-| LAN 页面 | 手机浏览器看同网络字幕（静态资源随包，只读） |
+| `close-hint` | 首次关窗后的一次性轻提示（菜单栏图标下方，按需创建、关闭即销毁） |
+
+局域网字幕页（`apps/desktop/src-tauri/assets/lan-captions/index.html`）是随包静态资源，由本地 HTTP 服务提供给手机浏览器，不是 Tauri 窗口。
 
 视觉与组件规范见 [docs/design/DESIGN.md](design/DESIGN.md) 与 [docs/design/令牌.md](design/令牌.md)。

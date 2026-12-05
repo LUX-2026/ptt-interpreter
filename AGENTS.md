@@ -10,13 +10,13 @@
 
 ## 本机补充
 
-- 本地规则**只能用**仓根的 `CLAUDE.local.md` 或 `AGENTS.local.md` 定义（二选一或都用），不接受其他本地规则文件；两个文件已被 git 忽略，不入库。
-- 本机所有私人文档（个人规则、`.personal/scratch/`、`.personal/harness/` 安装件）统一放根目录 `.personal/`，它也已被忽略；两个 local 文件负责把 agent 引到 `.personal/README.md`。
+- 个人规则与过程产物由本机 harness 管理，不在仓库内；仓库只保留已实现状态。
+- 如需跨 worktree 共用个人文件和目录，自动生成并安装当前 agent 支持的 worktree setup 机制（agent 无此机制时用 git `post-checkout` 钩子）；新 worktree 创建时用系统符号链接接入，不复制，并把实际链接路径写入 `.git/info/exclude`，确保不被 git 跟踪。
 - 只对本机生效，冲突时以仓库规则为准；需要团队照做的改正式文档。
 
 ## 硬规则
 
-- 会议音频不上云；唯一外联是翻译 LLM 的文本请求。
+- 会议音频默认不出本机；默认外联是翻译与纪要的文本请求；仅当用户显式选择「云端实时同传」并完成首次告知后，音频才发给所选服务商。
 - 日志不写识别/翻译文本与密钥；密钥只存本地 0600 配置。
 - 业务 crate 不出现平台 API 或 `cfg(target_os)`；平台代码只在 `platform-*` 与 `app` 工厂。
 - 非测试代码不 `unwrap`；库 crate 用 `thiserror`，`app` 用 `anyhow`。

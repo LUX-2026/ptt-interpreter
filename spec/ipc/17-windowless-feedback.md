@@ -15,7 +15,7 @@
 - 后端收到 `disclosure_ask` 要发出时（`ipc_events::UiOut::emit` → `overlay_auto::on_disclosure_ask`）：字幕窗不可见就**无焦点** `show()`，并置“临时显示”标志；**不写** `subtitle.enabled`（`note_visibility` 在临时显示期间跳过写回）。
 - **显示失败降级**：`show_without_focus` 失败（窗口缺失/系统拒绝）时 `overlay_auto::on_disclosure_ask` 记 `warn` 日志并走 `notify_user::deliver(ask_unseen_feedback())`——系统通知（`always`，不限会议中；键 `disclosure_ask.unseen`，45 秒去重；文案 `notify.disclosure_ask_unseen`），不得让用户完全看不到询问；未答复本就不算已问，之后每 5 句仍会再问。
 - 用户回答（`disclosure_answer`）或 90 秒超时：若窗口是临时显示的且 `subtitle.enabled` 仍为 false → 收起；期间用户在设置里把字幕开了（`enabled=true`）→ 保留。用户自己 ✕ 掉 → 清临时标志。
-- **“已问”语义（`ptt_core::ptt_ux::disclosure::DisclosureState`）**：发出询问**不**把本场标为已处理；只有 `answer(Play|Skip)` 才是。没答复（超时/被忽略/没看见）时：不播预告语（任何句子都不带前缀）、不当作已问，之后每 `ASK_REPEAT_EVERY`=5 句克隆声发言再询问一次（询问卡本身是单实例，不叠）；`auto` 模式不变（自动播一次）；会话结束重置。
+- **“已问”语义（`ptt_core::ptt_ux::disclosure::DisclosureState`）**：发出询问**不**把本场标为已处理；只有 `answer(Play|Skip)` 才是。没答复（超时/被忽略/没看见）时：不播预告语（任何句子都不带前缀）、不当作已问，之后每 `ASK_REPEAT_EVERY`=5 句 AI 译音发言再询问一次（询问卡本身是单实例，不叠）；`auto` 模式不变（自动播一次）；会话结束重置。
 
 ## 字幕显隐
 - 设置里把“显示字幕”由关→开：`ipc_settings::after_change` 立即无焦点显示字幕窗（`subtitle_switch_turned_on`），与 ⌃⌥S 一致。

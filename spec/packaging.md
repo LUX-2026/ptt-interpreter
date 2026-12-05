@@ -13,8 +13,8 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 落地方式：`apps/desktop/src-tauri/Info.plist`（plist 文件，Tauri 与默认 Info.plist 合并）由 `tauri.conf.json` 的 `bundle.macOS.infoPlist`（值是**文件路径**，不是内联键值）引用；`minimumSystemVersion=15.0` 生成 `LSMinimumSystemVersion`；`entitlements` 指向 `src-tauri/Entitlements.plist`，`hardenedRuntime:false`。`build-dmg.sh` 构建后用 `plutil` 复核 bundle id 与两条用途描述。当前 Info.plist 含：`NSMicrophoneUsageDescription`、`NSAudioCaptureUsageDescription`、`NSLocalNetworkUsageDescription`（同网络看字幕）、`LSUIElement`、`NSHighResolutionCapable`；`NSAppleEventsUsageDescription` 暂不加（见下表“可能多余”，实测需要再加）。
 | 键 | 值（用户可见文案） | 用途 |
 |---|---|---|
-| `NSMicrophoneUsageDescription` | 用于录下你说的话并翻译（音频不会上传） | 麦克风（说话链路） |
-| `NSAudioCaptureUsageDescription` | 用于听取会议声音并生成字幕（音频不会上传） | Core Audio tap 系统音频录制（v1 运行环境 macOS ≥15.0） |
+| `NSMicrophoneUsageDescription` | 用于录下你说的话并翻译（默认只在本机处理；启用云端实时同传时会上传音频） | 麦克风（说话链路） |
+| `NSAudioCaptureUsageDescription` | 用于听取会议声音并生成字幕（默认只在本机处理；启用云端实时同传时会上传音频） | Core Audio tap 系统音频录制（v1 运行环境 macOS ≥15.0） |
 | `NSLocalNetworkUsageDescription` | 用于让同一网络下的手机查看字幕（只传文字） | 同网络看字幕（局域网字幕页；默认关，仅本机局域网传文本） |
 | `LSUIElement` | `true`（菜单栏常驻，无 Dock 图标；主窗口打开时临时切 Regular） | Accessory 策略 |
 | `LSMinimumSystemVersion` | `15.0` | 低于此系统 Finder 即拒绝启动。**这是「系统太旧」的唯一门禁**；运行时不弹窗、不阻断，只记一条 warn 日志（口径见 `spec/errors.md` E_OS_TOO_OLD 注） |
