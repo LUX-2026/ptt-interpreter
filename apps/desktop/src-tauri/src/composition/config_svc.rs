@@ -347,9 +347,8 @@ impl ConfigService {
             || self.get().get_bool("onboarding.guided").unwrap_or(false)
     }
 
-    /// 四项地基未满足项，按固定顺序（`system_audio`、`microphone`、`translate`、`models`）；未知值忽略。
+    /// 四项地基未满足项，按 `Foundation::ALL` 的固定顺序；未知值忽略。
     pub fn onboarding_pending(&self) -> Vec<String> {
-        const ORDER: [&str; 4] = ["system_audio", "microphone", "translate", "models"];
         let raw = self
             .get()
             .get("onboarding.pending")
@@ -357,10 +356,10 @@ impl ConfigService {
             .cloned()
             .unwrap_or_default();
         let has = |key: &str| raw.iter().any(|v| v.as_str() == Some(key));
-        ORDER
+        ptt_capability::wizard_steps::Foundation::ALL
             .into_iter()
-            .filter(|k| has(k))
-            .map(str::to_owned)
+            .filter(|k| has(k.as_str()))
+            .map(|k| k.as_str().to_owned())
             .collect()
     }
 
