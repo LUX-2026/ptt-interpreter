@@ -99,6 +99,8 @@
     "C-21": "core/rules/场景可执行.md",
     "C-22": "core/rules/测试先红.md",
     "C-23": "core/rules/工件放哪.md",
+    "C-24": "core/rules/主仓只写现状.md",
+    "C-25": "core/rules/自主推进.md",
     "CODE-16": "packs/coding/rules/双端校验共用金样例.md",
     "CODE-17": "packs/coding/rules/自动决策可见可改.md",
     "PLAN-07": "packs/planning/rules/领域词表与决策记录.md",
