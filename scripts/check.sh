@@ -27,7 +27,7 @@ FAILED=""
 
 # ---- 按改动范围选组（--all 强制全跑）----
 # 只用路径判断，任何不确定（git 不可用、取不到 baseline、diff 失败）都按“需要跑”处理。
-# 判定口径：Rust 组看 crate/app 源码、Cargo 清单、工具链配置、spec/（include_str! 与契约脚本）、assets/、tests/；
+# 判定口径：Rust 组看 crate/app 源码、Cargo 清单、工具链配置、spec/ 下的 JSON/SQL（include_str! 输入）、assets/、tests/；
 # 前端组看 apps/desktop/src/（不含 src-tauri）、package.json 与前端构建配置。
 # 测试钩子：CHECK_CHANGED_FILES 替换改动列表（换行分隔），便于验证选组逻辑。
 NEED_RUST=1
@@ -41,7 +41,7 @@ if [[ $ALL == 0 ]] && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   fi
   changed="$(printf '%s\n' "$changed" | sed '/^[[:space:]]*$/d')"
   if [ -n "$changed" ]; then
-    rust_re='^(crates/|apps/desktop/src-tauri/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$|rustfmt\.toml$|deny\.toml$|spec/|assets/|tests/)'
+    rust_re='^(crates/|apps/desktop/src-tauri/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$|rustfmt\.toml$|deny\.toml$|spec/.*\.(json|sql)$|assets/|tests/)'
     front_re='^(apps/desktop/src/|apps/desktop/package\.json$|apps/desktop/(vite|svelte|tailwind|postcss|eslint)\.config\.[a-z]+$|apps/desktop/tsconfig[^/]*\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$)'
     printf '%s\n' "$changed" | grep -qE "$rust_re" || NEED_RUST=0
     printf '%s\n' "$changed" | grep -qE "$front_re" || NEED_FRONT=0
