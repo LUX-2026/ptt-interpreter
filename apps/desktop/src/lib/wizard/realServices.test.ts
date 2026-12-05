@@ -35,7 +35,8 @@ function fakeApi(over: Partial<WizardApi> = {}): WizardApi {
     driverRepair: () => ok(drv('reboot_required')),
     driverLoopbackTest: () => ok({ result: 'level', peak_dbfs: -12, phase: 'ready' }),
     modelsDiskCheck: () => ok({ verdict: 'ok', need_bytes: 3, free_bytes: 10, short_by: null }),
-    packStatus: () => ok({ pack: 'minimal', plan: 'recommended', core_ready: false }),
+    packStatus: () =>
+      ok({ pack: 'minimal', plan: 'recommended', core_ready: false, pack_change: null, pack_downgraded: false }),
     rehearsalSet: () => ok(null),
     quickOpenMain: () => ok(null),
     wizardOpenPending: () => ok(null),
@@ -536,7 +537,16 @@ describe('向导真实服务', () => {
     const s = createWizardServices(fakeApi(), fakeAi());
     expect(await s.packStatus?.()).toEqual({ pack: 'minimal', plan: 'recommended', coreReady: false });
     const weird = createWizardServices(
-      fakeApi({ packStatus: () => ok({ pack: '???', plan: '???', core_ready: 1 as never }) }),
+      fakeApi({
+        packStatus: () =>
+          ok({
+            pack: '???',
+            plan: '???',
+            core_ready: 1 as never,
+            pack_change: null,
+            pack_downgraded: false,
+          }),
+      }),
       fakeAi(),
     );
     expect(await weird.packStatus?.()).toEqual({ pack: 'broken', plan: 'recommended', coreReady: false });

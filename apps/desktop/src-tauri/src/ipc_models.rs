@@ -24,7 +24,10 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager, State};
 
-use crate::composition::models_svc::{human_bytes, FailKind, JobSnap, ModelSupply, Notify, Source};
+use crate::composition::models_svc::{
+    human_bytes, safe_artifact_name, FailKind, JobSnap, LeftoverDeleteError, ModelSupply, Notify,
+    Source,
+};
 use crate::composition::plan_svc::{self, EffectivePlan, PlanKind};
 use crate::composition::privacy_svc::{AUDIO_DIR, SESSION_DB_FILE};
 use crate::ipc::{AppErrorDto, AppState, Res};
@@ -128,6 +131,61 @@ pub struct ModelRowDto {
     pub reason: Option<String>,
 }
 
+/// 一条可回收的用户旧副本（推荐包里随包成员的用户根同 artifact）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct LeftoverDto {
+    pub id: String,
+    /// 界面白话名（与 `models_status` 同一套）。
+    pub name: String,
+    /// 用户副本实际占用的字节（文件/目录递归）。
+    pub bytes: f64,
+}
+
+/// `models_leftovers` 的返回：旧副本组（总占用 + 逐条字节）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct LeftoversDto {
+    pub total_bytes: f64,
+    pub items: Vec<LeftoverDto>,
+}
+
+/// `models_delete_leftover` 的返回：本次释放字节 + 删除后的剩余组。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct LeftoverDeleteDto {
+    pub freed_bytes: f64,
+    pub total_bytes: f64,
+    pub items: Vec<LeftoverDto>,
+}
+
+fn friendly_name(id: &str, fallback: &str) -> String {
+    label(id).map_or_else(|| fallback.to_string(), |(n, _)| n.to_string())
+}
+
+fn leftovers_dto(supply: &ModelSupply) -> LeftoversDto {
+    let manifest = supply.manifest();
+    let mut items: Vec<LeftoverDto> = supply
+        .leftover_copies()
+        .into_iter()
+        .map(|l| {
+            let fallback = manifest
+                .get(&l.id)
+                .map_or_else(|_| l.id.clone(), |e| e.name.clone());
+            let name = friendly_name(&l.id, &fallback);
+            #[allow(clippy::cast_precision_loss)]
+            LeftoverDto {
+                id: l.id,
+                name,
+                bytes: l.bytes as f64,
+            }
+        })
+        .collect();
+    items.sort_by(|a, b| a.id.cmp(&b.id));
+    let total = items.iter().fold(0.0, |sum, i| sum + i.bytes);
+    LeftoversDto {
+        total_bytes: total,
+        items,
+    }
+}
+
 /// 组合里的一个槽（`models_set_plan` 的输入与 `PlanDto` 的输出）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PlanSlotDto {
@@ -168,6 +226,10 @@ pub struct PackStatusDto {
     pub plan: String,
     /// vad/asr 两个核心槽在本机都就绪。
     pub core_ready: bool,
+    /// 本次启动检测到的一次性包型变化：`upgraded|downgraded`；没有则为 `null`。
+    pub pack_change: Option<String>,
+    /// `pack_change == "downgraded"` 的布尔别名（阻断横幅选“推荐→最小”文案）。
+    pub pack_downgraded: bool,
 }
 
 impl From<plan_svc::PlanError> for AppErrorDto {
@@ -255,10 +317,6 @@ pub(crate) fn artifact(m: &Manifest, e: &ModelEntry) -> (String, bool) {
         // 压缩包/仓库目录：解压后的目录名 = 清单名的第一个词（“Qwen3-… (mlx-community)”→“Qwen3-…”）。
         (e.dir_name().to_string(), false)
     }
-}
-
-fn safe_name(n: &str) -> bool {
-    !n.is_empty() && n != "." && n != ".." && !n.contains(['/', '\\'])
 }
 
 // ───────────── 轻量内容校验 ─────────────
@@ -413,7 +471,7 @@ pub(crate) fn probe_model_detail(
     verify_hash: bool,
 ) -> ModelProbe {
     let (name, is_file) = artifact(m, e);
-    if !safe_name(&name) {
+    if !safe_artifact_name(&name) {
         return ModelProbe::of(ModelStatusDto::Missing);
     }
     let p = root.join(&name);
@@ -481,10 +539,9 @@ pub(crate) fn model_rows_for_roots(
         .map(|e| {
             let hash =
                 verify_hash && only.is_none_or(|o| o == e.id) && !roots.sealed_member(m, &e.id);
-            let (name, note) = label(&e.id).map_or_else(
-                || (e.name.clone(), "可选：功能模型。".to_string()),
-                |(n, d)| (n.to_string(), d.to_string()),
-            );
+            let name = friendly_name(&e.id, &e.name);
+            let note =
+                label(&e.id).map_or_else(|| "可选：功能模型。".to_string(), |(_, d)| d.to_string());
             #[allow(clippy::cast_precision_loss)]
             let size_bytes = e.size_bytes.map(|b| b as f64);
             let probe = probe_model_detail(roots.resolve_member(m, &e.id), m, e, hash);
@@ -676,6 +733,64 @@ pub async fn models_status(state: State<'_, AppState>) -> Res<Vec<ModelRowDto>> 
     rows_blocking(&state, false, None).await
 }
 
+/// 推荐包里随包成员留在用户根的旧副本：只列当前不再用于解析、可以回收的副本。
+#[tauri::command]
+#[specta::specta]
+pub async fn models_leftovers(state: State<'_, AppState>) -> Res<LeftoversDto> {
+    let supply = Arc::clone(&state.services().models);
+    tauri::async_runtime::spawn_blocking(move || leftovers_dto(&supply))
+        .await
+        .map_err(|_| ptt_core::AppError::internal("models_leftovers_join").into())
+}
+
+/// 删除一条旧副本（文件/目录 + 标记 + 暂存）；只调 `ModelSupply::delete_leftover`，不碰计划。
+pub(crate) fn delete_leftover_copy(supply: &ModelSupply, model: &str) -> Result<u64, AppErrorDto> {
+    match supply.delete_leftover(model) {
+        Ok(bytes) => Ok(bytes),
+        Err(LeftoverDeleteError::NotLeftover) => Err(AppErrorDto::rejected(
+            "not_leftover",
+            "这个模型没有可清理的旧副本（可能已经删掉，或随应用提供的副本不可用）。",
+        )),
+        Err(LeftoverDeleteError::Delete(e)) => {
+            tracing::warn!(target: "ptt::app", code = e.code(), "models_delete_leftover failed");
+            Err(AppErrorDto::rejected(
+                "delete_failed",
+                "没能删除旧副本，请退出应用后到应用数据目录里手动删除。",
+            ))
+        }
+    }
+}
+
+/// 删除一条旧副本：只落用户根、不改组合；返回释放字节与剩余旧副本组。
+#[tauri::command]
+#[specta::specta]
+pub async fn models_delete_leftover(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model: String,
+) -> Res<LeftoverDeleteDto> {
+    let services = state.services();
+    let supply = Arc::clone(&services.models);
+    ensure_known(supply.manifest(), supply.arch(), &model)?;
+    plan_svc::ensure_writable(&services.config)?;
+    let running = state.cleanup_busy();
+    guard_delete(false, running, supply.is_busy(&model))?;
+
+    let _pause = state.cleanup_pause(&app);
+    let s2 = Arc::clone(&supply);
+    let id = model.clone();
+    let freed = tauri::async_runtime::spawn_blocking(move || delete_leftover_copy(&s2, &id))
+        .await
+        .map_err(|_| ptt_core::AppError::internal("models_delete_leftover_join"))??;
+    let remaining = leftovers_dto(&supply);
+    #[allow(clippy::cast_precision_loss)]
+    Ok(LeftoverDeleteDto {
+        freed_bytes: freed as f64,
+        total_bytes: remaining.total_bytes,
+        items: remaining.items,
+    })
+}
+
 /// 包型 + 当前组合 + 核心就绪（只读；判据全在后端，向导按它分流）。
 #[tauri::command]
 #[specta::specta]
@@ -684,19 +799,18 @@ pub fn pack_status(state: State<'_, AppState>) -> Res<PackStatusDto> {
     let cfg = services.config.get();
     let manifest = services.models.manifest();
     let roots = &services.model_roots;
-    let pack = match roots.pack {
-        Pack::Recommended => "recommended",
-        Pack::Minimal => "minimal",
-        Pack::Broken => "broken",
-    };
+    let pack = roots.pack;
     let plan = plan_svc::effective(&cfg, manifest, roots.pack)
         .kind
         .as_str();
     let core_ready = current_plan(&cfg, roots).is_some_and(|p| p.core_ready);
+    let change = services.pack_change();
     Ok(PackStatusDto {
-        pack: pack.to_string(),
+        pack: pack.as_str().to_string(),
         plan: plan.to_string(),
         core_ready,
+        pack_change: change.map(|c| c.as_str().to_string()),
+        pack_downgraded: matches!(change, Some(ptt_models::roots::PackChange::Downgraded)),
     })
 }
 
@@ -954,12 +1068,14 @@ pub async fn models_delete(
     let running = state.cleanup_busy(); // D57：记录开∨翻译开才拒；仅字幕收听时自动暂停
     let pack = services.model_roots.pack;
     let cfg = services.config.get();
-    for id in &ids {
-        let core = plan_svc::is_core_member(&cfg, supply.manifest(), pack, id);
-        guard_delete(core, running, supply.is_busy(id))?;
-    }
     let bundled = supply.bundled_available(&model);
     let user_copy = supply.user_copy_exists(&model);
+    // 有随包副本的核心模型，用户根那份只是旧副本：允许删，计划不变。
+    let duplicate = bundled && user_copy;
+    for id in &ids {
+        let core = !duplicate && plan_svc::is_core_member(&cfg, supply.manifest(), pack, id);
+        guard_delete(core, running, supply.is_busy(id))?;
+    }
     // 只有随包副本、没有用户副本也没有 `.part`：没有可删的文件，按“随包无删除入口”拒绝。
     if bundled && !user_copy && supply.partial_bytes(&model) == 0 {
         return Err(AppErrorDto::rejected(
@@ -1343,6 +1459,76 @@ mod tests {
     const SHA_ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
     /// 模型页/卸载读的目录就是组合根注入的那一份（与供给安装目录同源）。
+    #[test]
+    fn leftovers_dto_reports_total_and_friendly_name() {
+        use ptt_models::roots::ModelRoots;
+
+        let res = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(res.path().join("models")).unwrap();
+        std::fs::write(
+            res.path().join("model-pack.json"),
+            r#"{ "pack": "recommended", "schema_version": 2 }"#,
+        )
+        .unwrap();
+        std::fs::write(res.path().join("models/silero_vad.onnx"), vec![1u8; 4]).unwrap();
+        let user = tempfile::tempdir().unwrap();
+        std::fs::write(user.path().join("silero_vad.onnx"), vec![2u8; 7]).unwrap();
+        let roots = ModelRoots::with_resource_dir(user.path(), Some(res.path()));
+        let supply = crate::composition::models_svc::for_roots(&roots);
+
+        let dto = leftovers_dto(&supply);
+        assert_eq!(dto.items.len(), 1, "{dto:?}");
+        assert_eq!(dto.items[0].id, "vad");
+        assert_eq!(dto.items[0].bytes, 7.0);
+        assert_eq!(dto.total_bytes, 7.0);
+        assert!(
+            !dto.items[0].name.contains(".onnx"),
+            "旧副本行用白话名：{}",
+            dto.items[0].name
+        );
+    }
+
+    /// 删除一条旧副本只落用户根：文件、标记、暂存一起清掉，返回值是实际释放字节。
+    #[test]
+    fn delete_leftover_copy_removes_only_the_user_copy() {
+        use ptt_models::roots::ModelRoots;
+
+        let res = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(res.path().join("models")).unwrap();
+        std::fs::write(
+            res.path().join("model-pack.json"),
+            r#"{ "pack": "recommended", "schema_version": 2 }"#,
+        )
+        .unwrap();
+        std::fs::write(res.path().join("models/silero_vad.onnx"), vec![1u8; 4]).unwrap();
+        let user = tempfile::tempdir().unwrap();
+        std::fs::write(user.path().join("silero_vad.onnx"), vec![2u8; 7]).unwrap();
+        std::fs::create_dir_all(user.path().join(".installed")).unwrap();
+        std::fs::write(user.path().join(".installed/vad"), b"marker").unwrap();
+        let roots = ModelRoots::with_resource_dir(user.path(), Some(res.path()));
+        let supply = crate::composition::models_svc::for_roots(&roots);
+
+        let freed = delete_leftover_copy(&supply, "vad").expect("旧副本应可删");
+        assert_eq!(freed, 7);
+        assert!(
+            !user.path().join("silero_vad.onnx").exists(),
+            "用户根旧副本已删"
+        );
+        assert!(
+            res.path().join("models/silero_vad.onnx").exists(),
+            "随包副本不能动"
+        );
+        assert!(
+            !user.path().join(".installed/vad").exists(),
+            "对应安装标记随旧副本清掉"
+        );
+        assert!(supply.leftover_copies().is_empty(), "删后不再列出");
+        assert!(
+            delete_leftover_copy(&supply, "vad").is_err(),
+            "重复删除按非旧副本拒绝"
+        );
+    }
+
     #[test]
     fn model_dir_uses_the_injected_services_root() {
         use crate::composition::config_svc::ConfigService;

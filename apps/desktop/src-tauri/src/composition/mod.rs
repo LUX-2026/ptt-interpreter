@@ -178,6 +178,8 @@ pub struct Services {
     pub terms: Arc<crate::listen::terms::TermsBoard>,
     /// 模型根（组合根构造一次并注入；供给、自测、设备状态、preflight、横幅、bench、卸载共用这一份）。
     pub model_roots: ModelRoots,
+    /// 本次启动检测到的包型变化（一次性说明用；不落盘）。
+    pack_change: Mutex<Option<ptt_models::roots::PackChange>>,
     /// 模型供给（备齐必需模型、可选模型按需下载、随包复制；`models_*` 命令与向导共用，波 5 P1）。
     pub models: Arc<models_svc::ModelSupply>,
     /// 界面记忆状态（`state.json.ui`，`ui_state_get/set`，V2-1A G05；不进 config、不进导出）。
@@ -273,6 +275,7 @@ impl Services {
             minutes: OnceLock::new(),
             terms: Arc::new(crate::listen::terms::TermsBoard::default()),
             model_roots,
+            pack_change: Mutex::new(None),
             models,
             ui_state,
             bench,
@@ -291,11 +294,43 @@ impl Services {
     pub fn model_root(&self) -> &Path {
         self.model_roots.resolve()
     }
+
+    /// 记录本次启动的包型变化（仅内存，不落新键）。
+    pub fn set_pack_change(&self, change: ptt_models::roots::PackChange) {
+        *self
+            .pack_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(change);
+    }
+
+    /// 本次启动检测到的包型变化；没有换包时为 `None`。
+    pub fn pack_change(&self) -> Option<ptt_models::roots::PackChange> {
+        *self
+            .pack_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pack_change_is_remembered_for_the_boot_only() {
+        let svc = Services::in_memory();
+        assert_eq!(svc.pack_change(), None);
+        svc.set_pack_change(ptt_models::roots::PackChange::Downgraded);
+        assert_eq!(
+            svc.pack_change(),
+            Some(ptt_models::roots::PackChange::Downgraded)
+        );
+        svc.set_pack_change(ptt_models::roots::PackChange::Upgraded);
+        assert_eq!(
+            svc.pack_change(),
+            Some(ptt_models::roots::PackChange::Upgraded)
+        );
+    }
 
     /// 注入的模型根同时驱动 `model_root()` 与供给安装目录，不再各自解析。
     #[test]

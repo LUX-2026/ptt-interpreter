@@ -308,7 +308,8 @@ pub fn prepare_delete(
 ) -> Result<PreparedDelete, PlanError> {
     ensure_writable(config)?;
     let e = effective(&config.get(), manifest, pack);
-    if occupies_core(&e.slots, model) {
+    // 核心槽成员只有在随包副本仍可用时，用户根那份才算可回收的旧副本。
+    if occupies_core(&e.slots, model) && !bundled_available {
         return Err(PlanError::CoreRequired);
     }
 
@@ -724,6 +725,74 @@ mod tests {
         let members = member_ids(&m, &repaired.selection()).unwrap();
         assert!(!members.contains(&"tts_melo".to_string()));
         assert!(!repaired.slots.values().any(|id| id == "tts_melo"));
+    }
+
+    #[test]
+    fn minimal_to_recommended_repairs_the_plan_to_recommended() {
+        let m = manifest();
+        let c = ConfigService::memory();
+        c.set_patch(&json!({
+            "models": {"plan": "minimal"},
+            "onboarding": {"guided": false, "done": true}
+        }))
+        .unwrap();
+        let e = repair_and_persist(&c, &m, Pack::Recommended).unwrap();
+        assert_eq!(e.kind, PlanKind::Recommended, "最小→推荐归为推荐");
+        assert!(e.plan_repaired, "包默认不一致要记 plan_repaired");
+        assert!(
+            !c.onboarding_guided(),
+            "升级不重开向导：onboarding.guided 保持 false"
+        );
+        assert!(c.onboarding_done(), "已有完成态不被组合修复改写");
+        let stored = c.get().get("models").cloned().unwrap();
+        assert_eq!(stored["plan"], "recommended");
+        assert_eq!(stored["slots"], json!({}), "预置计划不写全量槽");
+    }
+
+    #[test]
+    fn recommended_to_minimal_keeps_the_recommended_plan() {
+        let m = manifest();
+        let c = ConfigService::memory();
+        c.set_patch(&json!({
+            "models": {"plan": "recommended"},
+            "onboarding": {"guided": false, "done": true}
+        }))
+        .unwrap();
+        let e = repair_and_persist(&c, &m, Pack::Minimal).unwrap();
+        assert_eq!(e.kind, PlanKind::Recommended, "推荐→最小不改组合");
+        assert!(!e.plan_repaired, "不是悬空槽，不算修复");
+        assert!(
+            !c.onboarding_guided(),
+            "换包不重开向导：onboarding.guided 保持 false"
+        );
+        let stored = c.get().get("models").cloned().unwrap();
+        assert_eq!(stored["plan"], "recommended", "计划仍引用推荐成员");
+    }
+
+    #[test]
+    fn deleting_a_core_duplicate_user_copy_keeps_the_plan() {
+        let m = manifest();
+        let c = ConfigService::memory();
+        c.set_patch(&json!({"models": {"plan": "recommended"}}))
+            .unwrap();
+        let p = prepare_delete(&c, &m, Pack::Recommended, "vad", true).unwrap();
+        assert!(
+            p.new_models.is_none(),
+            "核心成员有随包副本时，删用户旧副本不改组合"
+        );
+    }
+
+    #[test]
+    fn deleting_a_core_user_copy_without_bundled_is_rejected() {
+        let m = manifest();
+        let c = ConfigService::memory();
+        c.set_patch(&json!({"models": {"plan": "recommended"}}))
+            .unwrap();
+        assert_eq!(
+            prepare_delete(&c, &m, Pack::Recommended, "vad", false),
+            Err(PlanError::CoreRequired),
+            "没有随包副本时核心用户副本不能删"
+        );
     }
 
     #[test]

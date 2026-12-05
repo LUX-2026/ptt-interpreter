@@ -3517,6 +3517,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::ipc_models::models_download,
             crate::ipc_models::models_cancel,
             crate::ipc_models::models_delete,
+            crate::ipc_models::models_leftovers,
+            crate::ipc_models::models_delete_leftover,
             crate::ipc_models::models_set_plan,
             crate::ipc_models::uninstall_plan,
             crate::ipc_models::uninstall_run,

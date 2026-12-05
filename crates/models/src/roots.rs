@@ -24,6 +24,48 @@ pub enum Pack {
     Broken,
 }
 
+impl Pack {
+    /// IPC / 诊断里的稳定名称。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Recommended => "recommended",
+            Self::Broken => "broken",
+        }
+    }
+}
+
+/// 一次启动检测到的包型变化（用于一次性说明；不落新键）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackChange {
+    /// 最小包 → 推荐包：模型随包提供，旧用户副本变成可回收的 duplicate。
+    Upgraded,
+    /// 推荐包 → 最小包：随包模型消失，计划仍引用推荐成员，进入 `Blocked`。
+    Downgraded,
+}
+
+impl PackChange {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Upgraded => "upgraded",
+            Self::Downgraded => "downgraded",
+        }
+    }
+}
+
+/// 比较上次已解释的包型（`ui.pack_notice`）与本次探测结果，只在真实换包时返回方向。
+///
+/// - 同包型、新装（旧值 `null`）、损坏包（`Pack::Broken`）→ `None`；
+/// - `recommended → minimal` → [`PackChange::Downgraded`]；
+/// - `minimal → recommended` → [`PackChange::Upgraded`]。
+pub fn pack_change(previous_notice: Option<&str>, current: Pack) -> Option<PackChange> {
+    match (previous_notice, current) {
+        (Some("recommended"), Pack::Minimal) => Some(PackChange::Downgraded),
+        (Some("minimal"), Pack::Recommended) => Some(PackChange::Upgraded),
+        _ => None,
+    }
+}
+
 /// 模型根。字段公开以便组合根构造；解析一律走 [`ModelRoots::resolve`]。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelRoots {
@@ -223,6 +265,44 @@ mod tests {
         std::fs::create_dir_all(d.path().join(BUNDLE_SUBDIR)).expect("建 models");
         write_marker(d.path(), marker);
         d
+    }
+
+    #[test]
+    fn pack_change_reports_only_real_switches() {
+        assert_eq!(
+            pack_change(Some("recommended"), Pack::Minimal),
+            Some(PackChange::Downgraded)
+        );
+        assert_eq!(
+            pack_change(Some("minimal"), Pack::Recommended),
+            Some(PackChange::Upgraded)
+        );
+        assert_eq!(
+            pack_change(Some("recommended"), Pack::Recommended),
+            None,
+            "同包型无一次性说明"
+        );
+        assert_eq!(pack_change(Some("minimal"), Pack::Minimal), None);
+        assert_eq!(pack_change(None, Pack::Recommended), None, "新装不产生换包");
+        assert_eq!(
+            pack_change(Some("minimal"), Pack::Broken),
+            None,
+            "损坏包不解释换包"
+        );
+        assert_eq!(pack_change(Some("bogus"), Pack::Recommended), None);
+    }
+
+    #[test]
+    fn pack_change_strings_are_stable_for_ipc() {
+        assert_eq!(PackChange::Upgraded.as_str(), "upgraded");
+        assert_eq!(PackChange::Downgraded.as_str(), "downgraded");
+    }
+
+    #[test]
+    fn pack_names_are_stable_for_ipc() {
+        assert_eq!(Pack::Recommended.as_str(), "recommended");
+        assert_eq!(Pack::Minimal.as_str(), "minimal");
+        assert_eq!(Pack::Broken.as_str(), "broken");
     }
 
     #[test]

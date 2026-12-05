@@ -107,6 +107,20 @@ pub struct JobSnap {
 /// 进度通知出口：`(模型 id, 当前快照)`。
 pub type Notify = Arc<dyn Fn(&str, &JobSnap) + Send + Sync>;
 
+/// 一条可回收的用户旧副本（推荐包成员在用户根留下的同 artifact 文件/目录）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftoverCopy {
+    pub id: String,
+    pub bytes: u64,
+}
+
+/// 删除旧副本的失败原因：不是当前列出的旧副本，或实际删除失败。
+#[derive(Debug)]
+pub enum LeftoverDeleteError {
+    NotLeftover,
+    Delete(ModelError),
+}
+
 /// 数据来源（界面显示用）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -314,6 +328,11 @@ fn bundle_failure_of(err: &ModelError) -> Option<Failure> {
 }
 
 /// 目录内所有普通文件大小之和；目录不存在/读失败按 0 计（暂停态只是展示）。
+/// artifact 落盘名能否安全拼进模型根：必须是单层名字，不能是 `.`/`..` 或带路径分隔符。
+pub(crate) fn safe_artifact_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['/', '\\']) && name != ".." && name != "."
+}
+
 fn dir_bytes(dir: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
@@ -450,7 +469,7 @@ impl ModelSupply {
         }
         let root = lock(&self.bundle_dir).clone()?;
         let (name, _) = artifact(&self.manifest, e);
-        if name.is_empty() || name.contains(['/', '\\']) || name == ".." || name == "." {
+        if !safe_artifact_name(&name) {
             return None;
         }
         let p = root.join(name);
@@ -490,12 +509,78 @@ impl ModelSupply {
         })
     }
 
+    /// 该 id 可用的随包副本（注入 roots 时只看 `bundled_root` 的推荐成员）。
+    fn bundled_artifact_path(&self, id: &str) -> Option<PathBuf> {
+        let e = self.manifest.get(id).ok()?;
+        let (name, is_file) = artifact(&self.manifest, e);
+        if !safe_artifact_name(&name) {
+            return None;
+        }
+        let p = if let Some(roots) = self.roots.as_ref() {
+            if !roots.sealed_member(&self.manifest, id) {
+                return None;
+            }
+            roots.bundled_root.as_deref()?.join(name)
+        } else {
+            lock(&self.bundle_dir).as_deref()?.join(name)
+        };
+        let has = if is_file {
+            p.is_file()
+        } else {
+            e.dir_complete(&p)
+        };
+        has.then_some(p)
+    }
+
     /// 该模型是否有可用的随包副本（duplicate 删除时组合保持不变）。
     pub fn bundled_available(&self, id: &str) -> bool {
+        self.bundled_artifact_path(id).is_some()
+    }
+
+    /// 推荐包成员在用户根留下的、当前不再用于解析的旧副本。
+    ///
+    /// 只看 `ModelRoots` + 实际文件：随包 artifact 实际可用，且用户模型根里同 artifact 实际存在。
+    /// 不读 `.installed` 标记，也不把 `.part` 当作副本。字节按实际文件/目录递归求和。
+    pub fn leftover_copies(&self) -> Vec<LeftoverCopy> {
+        let Some(roots) = self.roots.as_ref() else {
+            return Vec::new();
+        };
         self.manifest
-            .get(id)
-            .ok()
-            .is_some_and(|e| self.bundle_path(e).is_some())
+            .models
+            .iter()
+            .filter(|e| roots.sealed_member(&self.manifest, &e.id))
+            .filter(|e| self.bundled_artifact_path(&e.id).is_some())
+            .filter_map(|e| {
+                let (name, is_file) = artifact(&self.manifest, e);
+                if !safe_artifact_name(&name) {
+                    return None;
+                }
+                let p = self.install_dir.join(name);
+                let md = std::fs::symlink_metadata(&p).ok()?;
+                let bytes = if is_file {
+                    md.is_file().then_some(md.len())?
+                } else {
+                    md.is_dir().then(|| dir_bytes(&p))?
+                };
+                Some(LeftoverCopy {
+                    id: e.id.clone(),
+                    bytes,
+                })
+            })
+            .collect()
+    }
+
+    /// 删除一条当前列出的旧副本，返回释放字节；只落用户根，不改计划。
+    ///
+    /// 不在 `leftover_copies()` 里的 id 一律拒绝，避免把随包或计划内副本误删。
+    pub fn delete_leftover(&self, id: &str) -> Result<u64, LeftoverDeleteError> {
+        let copy = self
+            .leftover_copies()
+            .into_iter()
+            .find(|l| l.id == id)
+            .ok_or(LeftoverDeleteError::NotLeftover)?;
+        self.uninstall(id).map_err(LeftoverDeleteError::Delete)?;
+        Ok(copy.bytes)
     }
 
     /// 数据目录里是否有这个模型的用户副本（文件或目录存在即可，不要求校验通过）。
@@ -707,8 +792,7 @@ impl ModelSupply {
             let (name, is_file) = artifact(&self.manifest, &e);
             if is_file {
                 let _ = std::fs::remove_file(self.install_dir.join(name));
-            } else if !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])
-            {
+            } else if safe_artifact_name(&name) {
                 let _ = std::fs::remove_dir_all(self.install_dir.join(name));
             }
         }
@@ -1495,6 +1579,68 @@ mod tests {
         );
         s.roots = Some(roots.clone());
         Arc::new(s)
+    }
+
+    /// 11：随包成员在用户根还留着一份时才算旧副本；只看实际文件，不看 `.installed`。
+    #[test]
+    fn leftovers_are_actual_user_copies_of_available_bundled_members() {
+        let res = recommended_dir();
+        for id in ["vad", "asr", "asr_stream"] {
+            std::fs::write(
+                res.path().join("models").join(format!("{id}.onnx")),
+                vec![1u8; 64],
+            )
+            .unwrap();
+        }
+        let user = tempfile::tempdir().unwrap();
+        // 旧副本：vad 32 字节；asr 只有 `.installed` 标记，没有实际副本。
+        std::fs::write(user.path().join("vad.onnx"), vec![2u8; 32]).unwrap();
+        std::fs::create_dir_all(user.path().join(".installed")).unwrap();
+        std::fs::write(user.path().join(".installed/asr"), b"x").unwrap();
+        // 非推荐成员的用户副本不算旧副本（extra 不在 recommended）。
+        std::fs::write(user.path().join("extra.onnx"), vec![3u8; 8]).unwrap();
+        let roots = ModelRoots::with_resource_dir(user.path(), Some(res.path()));
+        let s = rooted_supply(&roots, user.path());
+
+        let leftovers = s.leftover_copies();
+        assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+        assert_eq!(leftovers[0].id, "vad");
+        assert_eq!(leftovers[0].bytes, 32);
+
+        // 删掉随包副本后 user 副本不再“可以回收”，不再列出。
+        std::fs::remove_file(res.path().join("models/vad.onnx")).unwrap();
+        assert!(s.leftover_copies().is_empty());
+    }
+
+    /// 11：注入 `ModelRoots` 后 bundled_available 仍按实际随包副本判断（旧实现恒 false）。
+    #[test]
+    fn bundled_available_uses_the_injected_bundle_root() {
+        let res = recommended_dir();
+        std::fs::write(res.path().join("models/vad.onnx"), vec![1u8; 64]).unwrap();
+        let user = tempfile::tempdir().unwrap();
+        let roots = ModelRoots::with_resource_dir(user.path(), Some(res.path()));
+        let s = rooted_supply(&roots, user.path());
+        assert!(s.bundled_available("vad"));
+        assert!(!s.bundled_available("asr"), "随包没有 asr 不算可用");
+        assert!(!s.bundled_available("extra"), "非推荐成员不读随包");
+    }
+
+    /// 11：`dev_override` 唯一可读，不把 bundled 当 duplicate。
+    #[test]
+    fn leftovers_are_empty_under_dev_override() {
+        let res = recommended_dir();
+        std::fs::write(res.path().join("models/vad.onnx"), vec![1u8; 64]).unwrap();
+        let user = tempfile::tempdir().unwrap();
+        std::fs::write(user.path().join("vad.onnx"), vec![2u8; 32]).unwrap();
+        let dev = tempfile::tempdir().unwrap();
+        let roots = ModelRoots {
+            user_root: user.path().to_path_buf(),
+            bundled_root: Some(res.path().join("models")),
+            pack: ptt_models::Pack::Recommended,
+            dev_override: Some(dev.path().to_path_buf()),
+        };
+        let s = rooted_supply(&roots, user.path());
+        assert!(s.leftover_copies().is_empty());
     }
 
     #[tokio::test]

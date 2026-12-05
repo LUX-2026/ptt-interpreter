@@ -55,6 +55,9 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     "queued",
     "backend",
     "model",
+    // 诊断/启动日志里的包型与计划名（固定枚举 recommended/minimal/custom 等，不含用户文本）。
+    "pack",
+    "plan",
     "ms",
     "cut_ms",
     "kept_ms",
