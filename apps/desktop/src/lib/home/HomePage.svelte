@@ -436,6 +436,7 @@
           {config}
           onConfig={(patch) => void home.patchConfig(patch)}
           onPreview={(args) => commands.voicePreview(args.lang, args.engine, args.voice, null)}
+          onOpenModels={(anchor) => navigate(`settings/sub/models?focus=${anchor}`)}
         />
       </div>
       {#if !runOn}

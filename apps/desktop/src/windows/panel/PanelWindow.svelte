@@ -334,8 +334,13 @@
     close();
   }
 
-  function installVmic(): void {
-    void commands.quickRun('cmd.window.vmic', null).catch(() => {});
+  /** 票 08：声音槽「去下载」深链到主窗口模型页「说出来」组并高亮。 */
+  function openModels(anchor: string): void {
+    void commands.quickOpenMain(`settings/sub/models?focus=${anchor}`).catch(() => {});
+    close();
+  }
+
+  function installVmic(): void {    void commands.quickRun('cmd.window.vmic', null).catch(() => {});
   }
 
   /** 出口「上次会议」（WB-13 / 票 06）：主窗口直达该场并收起面板。 */
@@ -412,6 +417,7 @@
   onSetOutput={(name) => void setOutput(name)}
   onSetConfig={(patch) => void setVoice(patch)}
   onPreviewVoice={(args) => commands.voicePreview(args.lang, args.engine, args.voice, null)}
+  onOpenModels={openModels}
   onToggleTranslate={(on) => void toggleTranslate(on)}
   onToggleSubtitle={(on) => void toggleSubtitle(on)}
   onToggleListenVoice={(on) => void toggleListenVoice(on)}

@@ -146,6 +146,11 @@ export class ModelsController {
     this.take(await this.svc.remove(id));
   }
 
+  /** 把声音槽首选设为候选模型（模型页「设为首选」）；返回后清单即为最新。 */
+  async setPreference(slot: 'tts_zh' | 'tts_en', model: string): Promise<void> {
+    this.take(await this.svc.setPreference(slot, model));
+  }
+
   /** 有任务在跑（界面可显示 [取消]）。 */
   get busy(): boolean {
     return this.rows.some(jobActiveRow);

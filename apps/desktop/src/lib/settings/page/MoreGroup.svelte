@@ -48,6 +48,7 @@
     { id: 'scenes', title: 'settings.v3.more.scenes', route: 'settings/sub/scenes' },
     { id: 'terms', title: 'settings.v3.more.terms', route: 'settings/sub/terms' },
     { id: 'phrases', title: 'settings.v3.more.phrases', route: 'settings/sub/phrases' },
+    { id: 'models', title: 'settings.v3.more.models', route: 'settings/sub/models' },
     { id: 'shortcuts', title: 'settings.v3.more.shortcuts', route: 'settings/adv/keys' },
     { id: 'advanced', title: 'settings.v3.more.advanced', route: 'settings/adv' },
     { id: 'mic-guide', title: 'settings.v3.more.mic_guide', route: 'settings/sub/mic-guide' },

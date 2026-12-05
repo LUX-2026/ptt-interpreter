@@ -279,6 +279,12 @@ pub struct ModelEntry {
     /// 是否为旁听核心（仅 `purpose=vad/asr` 可为 true）。
     #[serde(default)]
     pub core: bool,
+    /// TTS 模型能说的语言（`zh`/`en`）；`purpose=tts` 时必填且非空。
+    #[serde(default)]
+    pub languages: Vec<String>,
+    /// TTS 装配引擎（`melo`/`vctk`/`kokoro`）；`purpose=tts` 时必填。
+    #[serde(default)]
+    pub tts_engine: Option<String>,
     /// 结构化为 v2 对象；v1 旧清单为自由字符串，继续可读。
     #[serde(default)]
     pub license: Option<LicenseField>,
@@ -385,6 +391,41 @@ impl Manifest {
                         )));
                     }
                     *cores.entry(purpose.as_str()).or_default() += 1;
+                }
+                Purpose::Tts => {
+                    if entry.core {
+                        return Err(manifest_error(format!(
+                            "模型 {} core=true 但 purpose=tts 不是 vad/asr",
+                            entry.id
+                        )));
+                    }
+                    if entry.languages.is_empty() {
+                        return Err(manifest_error(format!(
+                            "模型 {} 缺 languages（purpose=tts 需要 zh/en）",
+                            entry.id
+                        )));
+                    }
+                    if entry.languages.iter().any(|l| l != "zh" && l != "en") {
+                        return Err(manifest_error(format!(
+                            "模型 {} 的 languages 只能是 zh/en: {:?}",
+                            entry.id, entry.languages
+                        )));
+                    }
+                    match entry.tts_engine.as_deref() {
+                        Some("melo" | "vctk" | "kokoro") => {}
+                        Some(other) => {
+                            return Err(manifest_error(format!(
+                                "模型 {} 的 tts_engine 未知: {other}",
+                                entry.id
+                            )));
+                        }
+                        None => {
+                            return Err(manifest_error(format!(
+                                "模型 {} 缺 tts_engine（melo/vctk/kokoro）",
+                                entry.id
+                            )));
+                        }
+                    }
                 }
                 _ => {
                     if entry.core {
@@ -993,7 +1034,7 @@ mod tests {
     }
 
     fn test_model(id: &str, purpose: &str, core: bool, delivery: &str) -> Value {
-        json!({
+        let mut v = json!({
             "id": id,
             "name": format!("{id}.bin"),
             "purpose": purpose,
@@ -1004,12 +1045,17 @@ mod tests {
             "sha256": "00",
             "urls": {"github": format!("https://example.test/{id}")},
             "license": test_license(&format!("{id} notice")),
-        })
+        });
+        if purpose == "tts" {
+            v["languages"] = json!(["zh", "en"]);
+            v["tts_engine"] = json!("melo");
+        }
+        v
     }
 
     /// 与仓库清单同形的 9 项：6 个 required、asr_stream/tts_fixed/driver 可选。
     fn base_models() -> Vec<Value> {
-        vec![
+        let mut models = vec![
             test_model("vad", "vad", true, "required"),
             test_model("asr", "asr", true, "required"),
             test_model("punct", "punct", false, "required"),
@@ -1019,7 +1065,11 @@ mod tests {
             test_model("asr_stream", "asr_stream", false, "optional"),
             test_model("tts_fixed", "tts", false, "optional"),
             test_model("driver", "driver", false, "optional"),
-        ]
+        ];
+        model_mut(&mut models, "tts_vctk")["languages"] = json!(["en"]);
+        model_mut(&mut models, "tts_vctk")["tts_engine"] = json!("vctk");
+        model_mut(&mut models, "tts_fixed")["tts_engine"] = json!("kokoro");
+        models
     }
 
     fn test_profiles() -> Value {
@@ -1079,6 +1129,45 @@ mod tests {
             .expect("v2 license 应为结构化对象");
         assert_eq!(lic.id, "MIT");
         assert_eq!(lic.notice, "vad notice");
+    }
+
+    #[test]
+    fn v2_tts_entries_carry_languages_and_engine() {
+        let m = parse_value(&valid_v2()).expect("带 languages/tts_engine 的 v2 应被接受");
+        let melo = m.get("tts_melo").unwrap();
+        assert_eq!(melo.languages, ["zh", "en"]);
+        assert_eq!(melo.tts_engine.as_deref(), Some("melo"));
+        let vctk = m.get("tts_vctk").unwrap();
+        assert_eq!(vctk.languages, ["en"]);
+        assert_eq!(vctk.tts_engine.as_deref(), Some("vctk"));
+    }
+
+    #[test]
+    fn v2_rejects_tts_without_languages_or_engine() {
+        let mut models = base_models();
+        let entry = model_mut(&mut models, "tts_melo");
+        entry.as_object_mut().unwrap().remove("languages");
+        let err = parse_value(&v2_value(models, test_profiles())).unwrap_err();
+        assert!(err.to_string().contains("languages"), "{err}");
+
+        let mut models = base_models();
+        let entry = model_mut(&mut models, "tts_melo");
+        entry.as_object_mut().unwrap().remove("tts_engine");
+        let err = parse_value(&v2_value(models, test_profiles())).unwrap_err();
+        assert!(err.to_string().contains("tts_engine"), "{err}");
+    }
+
+    #[test]
+    fn v2_rejects_unknown_tts_language_and_engine() {
+        let mut models = base_models();
+        model_mut(&mut models, "tts_melo")["languages"] = json!(["fr"]);
+        let err = parse_value(&v2_value(models, test_profiles())).unwrap_err();
+        assert!(err.to_string().contains("languages"), "{err}");
+
+        let mut models = base_models();
+        model_mut(&mut models, "tts_melo")["tts_engine"] = json!("qwen");
+        let err = parse_value(&v2_value(models, test_profiles())).unwrap_err();
+        assert!(err.to_string().contains("tts_engine"), "{err}");
     }
 
     #[test]

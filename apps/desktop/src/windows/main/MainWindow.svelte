@@ -22,6 +22,7 @@
   import MicGuidePage from '$lib/settings/subpages/MicGuidePage.svelte';
   import AboutPage from '$lib/settings/subpages/AboutPage.svelte';
   import ScenesPage from '$lib/settings/scenes/ScenesPage.svelte';
+  import ModelsPanel from '$lib/settings/models/ModelsPanel.svelte';
   import type { SettingsSubpageId } from '$lib/settings/types';
   import { deriveTranslateRealtime } from '$lib/settings/ai/logic';
   import { loadSetupState } from '$lib/settings/ai/services';
@@ -70,10 +71,11 @@
     settings: SettingsIcon,
   };
   const NAV_LABEL = { home: 'nav.device', hist: 'home.nav.history', settings: 'nav.settings' } as const;
-  const SUBPAGE_TITLE: Record<SettingsSubpageId, 'settings.v3.more.scenes' | 'settings.v3.more.terms' | 'settings.v3.more.phrases' | 'settings.v3.more.mic_guide' | 'settings.v3.more.about'> = {
+  const SUBPAGE_TITLE: Record<SettingsSubpageId, 'settings.v3.more.scenes' | 'settings.v3.more.terms' | 'settings.v3.more.phrases' | 'settings.v3.more.models' | 'settings.v3.more.mic_guide' | 'settings.v3.more.about'> = {
     scenes: 'settings.v3.more.scenes',
     terms: 'settings.v3.more.terms',
     phrases: 'settings.v3.more.phrases',
+    models: 'settings.v3.more.models',
     'mic-guide': 'settings.v3.more.mic_guide',
     about: 'settings.v3.more.about',
   };
@@ -511,6 +513,8 @@
           <TermsPage />
         {:else if route.subpage === 'phrases'}
           <PhrasesPage />
+        {:else if route.subpage === 'models'}
+          <ModelsPanel focus={route.focus} />
         {:else if route.subpage === 'mic-guide'}
           <MicGuidePage />
         {:else}

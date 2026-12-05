@@ -46,6 +46,8 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 
 - **`profiles`**：必填，含 `recommended` 与 `minimal` 两套计划；每套是 `slots` 对象，键为槽名、值为模型 id。槽集合固定为 `vad`、`asr`、`asr_stream`、`punct`、`speaker`、`tts_zh`、`tts_en`。槽与模型 `purpose` 按家族对应：`tts_zh`/`tts_en` ↔ `tts`，其余一一对应。
 - **`models[].purpose`**：必填，取值 `vad` / `asr` / `asr_stream` / `punct` / `speaker` / `tts` / `driver`。
+- **`models[].languages`**：`purpose=tts` 时必填，非空数组，取值为 `zh` / `en`，表示该声音模型能说的语言。声音槽只列语言匹配的候选；换同布局模型只改清单即可，不在前端写死模型 id。
+- **`models[].tts_engine`**：`purpose=tts` 时必填，取值 `melo` / `vctk` / `kokoro`，表示装配时使用的 TTS 引擎；同一引擎可被不同模型 id 复用。非 TTS 模型忽略。
 - **`models[].core`**：v2 显式登记；缺省按 `false`（旧 schema 1 清单可省略）。只有 `purpose=vad` / `purpose=asr` 可为 `true`，且这两类必须为 `true`；同一 `purpose` 的 core 最多一个。
 - **`models[].installed_bytes`**：可选，解包/落盘后的安装体积；缺省时计划按 `size_bytes` 计。只用于计划与展示的体积口径，不参与 sha256 校验。
 - **`models[].license`**：必填对象 `{id,name,url,copyright,notice}`；`id`、`notice` 缺任一即解析失败。`id` 必须是常用 SPDX 标识（白名单见 `crates/models/src/manifest.rs` 的 `SPDX_IDS`）或以 `LicenseRef-` 开头；`notice` 非空，且对**所有**模型生效（含不在任何计划内的 `driver` 与可下载候选）。`name`/`url`/`copyright` 由清单逐项填全供署名生成使用；当前校验只强制 `id` / `notice`。
@@ -58,6 +60,7 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 - `supported` 按当前档位与架构判定（清单校验已拒绝计划成员的 `tiers` 为空，因此没有“不限档位”的分支）；`ready` 由调用方的就绪集合给出。`runnable` 即受支持的行（当前机器可跑的子集）。
 - `core_ready`：两个核心槽（`vad`/`asr`）行都受支持且就绪；`plan_complete`：全部受支持行就绪；`degraded`：`core_ready` 且未 `plan_complete`。三者互不等价。
 - `installed_bytes` 可选，缺省回落到 `size_bytes`；`origin` 区分随包（Bundled）与用户目录（User）。
+- **声音候选**（`purpose=tts`）：`languages` 含该槽语言、本机可运行（`supported`），且**在计划成员内或已可用（就绪 / 随包）**。候选多于一个时由 `models.preferences.<slot>` 决定用哪个；偏好只允许指向候选内 id，悬空或不在候选内时回落到该槽计划内模型并记 `preference_repaired`。候选外的模型不出现在声音槽下拉里，由模型页「设为首选」或下载后启用。
 - 槽候选与偏好解析是纯函数（`slot_candidates` / `resolve_slot_preference`）：多候选按偏好选择，偏好失效时回退并标记 `preference_repaired`。
 
 ### 校验（任一不满足 = 解析失败，应用进入“组件读不出来”，不半可用）

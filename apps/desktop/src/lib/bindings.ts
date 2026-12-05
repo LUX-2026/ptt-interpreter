@@ -290,6 +290,11 @@ export const commands = {
 	 *  推荐包返回 `rejected:plan_not_applicable`；只读配置返回 `config_read_only`；非法组合返回 `rejected:plan_invalid`。
 	 */
 	modelsSetPlan: (plan: string, slots: PlanSlotDto[] | null) => typedError<PlanDto, AppErrorDto>(__TAURI_INVOKE("models_set_plan", { plan, slots })),
+	/**
+	 *  把声音槽的首选持久化到 `models.preferences.<slot>`，并同批写 `voice.<lang>_engine`。
+	 *  候选判断复用 `models_status` 的同一份行结果；候选外/不可运行 → `rejected:preference_invalid`。
+	 */
+	modelsSetPreference: (slot: string, model: string) => typedError<ModelRowDto[], AppErrorDto>(__TAURI_INVOKE("models_set_preference", { slot, model })),
 	/**  只读：将删除/保留哪些用户数据与大小。 */
 	uninstallPlan: () => typedError<UninstallPlanItem[], AppErrorDto>(__TAURI_INVOKE("uninstall_plan")),
 	/**  执行卸载清理（不删应用本体）。模型与不可恢复项须 `confirm_text == "清除"`；有会议进行时不得清理。 */
@@ -1735,6 +1740,18 @@ export type ModelRowDto = {
 	job: ModelJobDto | null,
 	/**  状态为 `corrupt` 时的白话原因（如“关键文件缺失、损坏或大小不对”）；其它状态为空。 */
 	reason?: string | null,
+	/**  属于当前有效计划的成员（与是否在用分开）。 */
+	in_plan?: boolean,
+	/**  本机档位/架构可运行。 */
+	runnable?: boolean,
+	/**  `purpose=tts` 的装配引擎（melo/vctk/kokoro）；其它模型为空。 */
+	engine?: string | null,
+	/**  `purpose=tts` 能说的语言（zh/en）；其它模型为空。 */
+	languages?: string[],
+	/**  该模型是哪些声音槽的候选（`tts_zh`/`tts_en`）；候选判断只在后端。 */
+	voice_slots?: string[],
+	/**  当前实际生效的声音槽（该模型在用）。 */
+	in_use_slots?: string[],
 };
 
 /**  模型从哪来：已在数据目录 / 随包资源里有（复制即可）/ 需要下载。 */

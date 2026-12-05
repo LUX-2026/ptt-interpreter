@@ -1,27 +1,30 @@
-// 设备组「中文声音 / 英文声音」两槽的列表数据与纯逻辑（N-1155，契约见
-// docs/design/DESIGN.md §2.5「中文声音列表 / 英文声音列表 / Kokoro 是可选下载 / 来源失效的显示」，
-// docs/design/DESIGN.md §4.1「声音列表」）。**两槽互不覆盖**：只列能说该语言的声音。
+// 设备组「中文声音 / 英文声音」两槽的列表数据与纯逻辑（N-1155 / 票 08）。
 //
-// 名单与名称逐字来自契约：中文默认 `女声 · 快`（melo）、`中文男声 · 沉稳`（Kokoro 82）、
-// `温柔女声`（Kokoro 25）、`磁性女声`（Kokoro 46）；英文默认 `男声 · 中低音`（VCTK p259）、
-// `男声 · 低沉`（p330）、`男声 · 中音`（p254）、`女声 · 快`（melo）、`英文女声`（Kokoro 0）。
-// Kokoro 音色的名字/说明唯一真源仍是 spec/audio-pipeline/kokoro-voices.json（本文件不另造）。
+// 候选只来自后端 `models_status` 的 `voice_slots`（`purpose=tts` + 语言匹配 + 本机可运行 +
+// 在计划内或已可用/随包）；前端不再写死模型 id，也不自己判断候选。名单与名称逐字来自契约：
+// 中文默认 `女声 · 快`（melo）、`中文男声 · 沉稳`（Kokoro 82）、`温柔女声`（25）、`磁性女声`（46）；
+// 英文默认 `男声 · 中低音`（VCTK p259）、`男声 · 低沉`（p330）、`男声 · 中音`（p254）、
+// `女声 · 快`（melo）、`英文女声`（Kokoro 0）。Kokoro 音色名唯一真源仍是
+// spec/audio-pipeline/kokoro-voices.json。
 import voicesSpec from '../../../../../spec/audio-pipeline/kokoro-voices.json';
 
 /** 试听可指定的出声来源（`voice_preview.engine`）。 */
 export type VoiceEngine = 'melo' | 'vctk' | 'kokoro' | 'system';
 
+/** 声音槽 id（与后端 `models.preferences` 的键一致）。 */
+export type VoiceSlotId = 'tts_zh' | 'tts_en';
+
 /** 列表项：一个能说某门语言的声音。 */
 export interface VoiceItem {
-  /** 稳定 key：`melo` / `vctk-259` / `kokoro-82`；选中态与列表 key 都用它。 */
+  /** 稳定 key：`<模型 id>:<音色 key>`；选中态与列表 key 都用它。 */
   key: string;
   /** 直接展示的名字（逐字来自契约）。 */
   name: string;
   engine: VoiceEngine;
   /** VCTK 的 `pNNN` 数字串或 Kokoro 音色 id；melo 无。 */
   voice?: string;
-  /** 指向可选下载的 Kokoro 模型。 */
-  kokoro?: boolean;
+  /** 该声音来自哪个模型（清单 id，来自后端行）。 */
+  model: string;
 }
 
 interface FeaturedVoiceSpec {
@@ -40,18 +43,20 @@ const featuredById = new Map(spec.featured.map((v) => [String(v.id), v]));
 /** Kokoro 音色总数（0–102）。 */
 export const KOKORO_VOICE_COUNT = spec.voice_count ?? 103;
 
-// ───────────── 列表数据 ─────────────
+// ───────────── 引擎音色目录（与模型 id 无关） ─────────────
 
-/** 中文声音列表（默认收起）：推荐 + 精选，全部能说中文。 */
-export const ZH_VOICES: readonly VoiceItem[] = [
+type CatalogVoice = Omit<VoiceItem, 'model'>;
+
+/** 中文声音目录（默认收起）：推荐 + 精选，全部能说中文。 */
+export const ZH_VOICES: readonly CatalogVoice[] = [
   { key: 'melo', name: '女声 · 快', engine: 'melo' },
   kokoroItem(82, '中文男声 · 沉稳'),
   kokoroItem(25, '温柔女声'),
   kokoroItem(46, '磁性女声'),
 ];
 
-/** 英文声音列表（默认收起）：推荐 + 精选，全部能说英文。 */
-export const EN_VOICES: readonly VoiceItem[] = [
+/** 英文声音目录（默认收起）：推荐 + 精选，全部能说英文。 */
+export const EN_VOICES: readonly CatalogVoice[] = [
   vctkItem(259, '男声 · 中低音'),
   vctkItem(330, '男声 · 低沉'),
   vctkItem(254, '男声 · 中音'),
@@ -59,18 +64,17 @@ export const EN_VOICES: readonly VoiceItem[] = [
   kokoroItem(0, '英文女声'),
 ];
 
-function kokoroItem(id: number, name?: string): VoiceItem {
+function kokoroItem(id: number, name?: string): CatalogVoice {
   const idStr = String(id);
   return {
     key: `kokoro-${idStr}`,
     name: name ?? featuredById.get(idStr)?.name ?? kokoroMechanicalName(id),
     engine: 'kokoro',
     voice: idStr,
-    kokoro: true,
   };
 }
 
-function vctkItem(sid: number, name?: string): VoiceItem {
+function vctkItem(sid: number, name?: string): CatalogVoice {
   return {
     key: `vctk-${sid}`,
     name: name ?? `男声 · p${sid}`,
@@ -92,14 +96,14 @@ const VCTK_VERIFIED_MALES: readonly number[] = [
 ];
 
 /** 展开全部中文音色：Kokoro 3–102（100 个中文音色），精选用契约名，其余机械名。 */
-export function allZhVoices(): VoiceItem[] {
-  const out: VoiceItem[] = [];
+export function allZhVoices(): CatalogVoice[] {
+  const out: CatalogVoice[] = [];
   for (let id = 3; id < KOKORO_VOICE_COUNT; id += 1) out.push(kokoroItem(id));
   return out;
 }
 
 /** 展开全部英文音色：Kokoro 3 个精选（0–2）+ VCTK 其余已验证男声。 */
-export function allEnVoices(): VoiceItem[] {
+export function allEnVoices(): CatalogVoice[] {
   const kokoro = [kokoroItem(0), kokoroItem(1), kokoroItem(2)];
   const vctk = VCTK_VERIFIED_MALES.map((sid) =>
     vctkItem(sid, sid === 259 ? '男声 · 中低音' : sid === 330 ? '男声 · 低沉' : sid === 254 ? '男声 · 中音' : undefined),
@@ -107,20 +111,20 @@ export function allEnVoices(): VoiceItem[] {
   return [...kokoro, ...vctk];
 }
 
-/** 某语言的默认列表。 */
-export function voiceList(lang: 'zh' | 'en'): readonly VoiceItem[] {
+/** 某语言的默认目录。 */
+export function voiceList(lang: 'zh' | 'en'): readonly CatalogVoice[] {
   return lang === 'zh' ? ZH_VOICES : EN_VOICES;
 }
 
-/** 某语言的「展开全部」列表。 */
-export function expandedVoiceList(lang: 'zh' | 'en'): VoiceItem[] {
+/** 某语言的「展开全部」目录。 */
+export function expandedVoiceList(lang: 'zh' | 'en'): readonly CatalogVoice[] {
   return lang === 'zh' ? allZhVoices() : allEnVoices();
 }
 
 /** 全量（默认 + 展开）用于查名字，去重保序。 */
-export function fullVoiceList(lang: 'zh' | 'en'): VoiceItem[] {
+export function fullVoiceList(lang: 'zh' | 'en'): CatalogVoice[] {
   const seen = new Set<string>();
-  const out: VoiceItem[] = [];
+  const out: CatalogVoice[] = [];
   for (const v of [...voiceList(lang), ...expandedVoiceList(lang)]) {
     if (seen.has(v.key)) continue;
     seen.add(v.key);
@@ -129,180 +133,71 @@ export function fullVoiceList(lang: 'zh' | 'en'): VoiceItem[] {
   return out;
 }
 
-// ───────────── 配置解析（与 Rust engine::hub::VoiceConfig 同口径） ─────────────
+// ───────────── 计划驱动的候选（票 08） ─────────────
 
-type ConfigLike = Record<string, unknown> | null | undefined;
-
-function str(cfg: ConfigLike, key: string): string | undefined {
-  const voice = cfg && typeof cfg === 'object' ? (cfg['voice'] as Record<string, unknown> | undefined) : undefined;
-  const v = voice?.[key];
-  return typeof v === 'string' ? v : undefined;
-}
-
-function num(cfg: ConfigLike, key: string): number | undefined {
-  const voice = cfg && typeof cfg === 'object' ? (cfg['voice'] as Record<string, unknown> | undefined) : undefined;
-  const v = voice?.[key];
-  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
-}
-
-const AUTO = 'auto';
-
-function normSource(v: string | undefined): VoiceEngine | 'auto' {
-  return v === 'melo' || v === 'vctk' || v === 'kokoro' || v === 'system' ? v : 'auto';
-}
-
-function mainLang(tag: string): string {
-  return tag.split(/[-_]/)[0]?.toLowerCase() ?? '';
-}
-
-/** 某槽当前解析出的实际来源（vctk 不读中文 → system；ja/ko/yue 不在此 UI 范围）。 */
-export function resolveSlotEngine(cfg: ConfigLike, lang: 'zh' | 'en'): VoiceEngine {
-  const slot = normSource(str(cfg, lang === 'zh' ? 'zh_engine' : 'en_engine'));
-  const global = normSource(str(cfg, 'engine'));
-  let chosen: VoiceEngine;
-  if (slot !== AUTO) chosen = slot;
-  else if (global !== AUTO) chosen = global;
-  else chosen = lang === 'zh' ? 'melo' : 'vctk';
-  if (chosen === 'vctk' && lang === 'zh') return 'system';
-  return chosen;
-}
-
-function validKokoroId(v: string | undefined): string | null {
-  const raw = (v ?? '').trim();
-  if (!/^\d+$/.test(raw)) return null;
-  const n = Number(raw);
-  return n >= 0 && n < KOKORO_VOICE_COUNT ? String(n) : null;
-}
-
-/** 某槽实际使用的 Kokoro 音色 id：槽键 → `voice.fixed_voice` → zh 82 / en 0。 */
-export function kokoroVoiceId(cfg: ConfigLike, lang: 'zh' | 'en'): string {
-  const slot = validKokoroId(str(cfg, lang === 'zh' ? 'zh_kokoro_voice' : 'en_kokoro_voice'));
-  if (slot !== null) return slot;
-  const legacy = validKokoroId(str(cfg, 'fixed_voice'));
-  if (legacy !== null) return legacy;
-  return lang === 'zh' ? '82' : '0';
-}
-
-function vctkSid(cfg: ConfigLike): number {
-  const n = num(cfg, 'vctk_sid');
-  return n !== undefined && Number.isInteger(n) && n >= 0 && n <= 999 ? n : 259;
-}
-
-/** 当前选中项的 key；解析为 system 时返回 `system`（列表里没有 system 项）。 */
-export function selectedVoiceKey(cfg: ConfigLike, lang: 'zh' | 'en'): string {
-  switch (resolveSlotEngine(cfg, lang)) {
-    case 'melo':
-      return 'melo';
-    case 'vctk':
-      return `vctk-${vctkSid(cfg)}`;
-    case 'kokoro':
-      return `kokoro-${kokoroVoiceId(cfg, lang)}`;
-    case 'system':
-      return 'system';
-  }
-}
-
-/** 某 key 对应的声音名（查全量目录；找不到给机械名，system 由调用方换文案）。 */
-export function voiceNameForKey(lang: 'zh' | 'en', key: string): string | null {
-  const found = fullVoiceList(lang).find((v) => v.key === key);
-  if (found) return found.name;
-  const vctk = /^vctk-(\d+)$/.exec(key);
-  if (vctk) return `男声 · p${vctk[1] ?? ''}`;
-  const kokoro = /^kokoro-(\d+)$/.exec(key);
-  if (kokoro) {
-    const id = kokoro[1] ?? '0';
-    return featuredById.get(id)?.name ?? kokoroMechanicalName(Number(id));
-  }
-  return null;
-}
-
-/**
- * 行上显示的「实际在用的声音名」：选中来源缺模型（Kokoro 未下载 / 必需模型缺失或损坏）时
- * 如实显示系统声音（不改写用户选择）；返回 `null` 表示行上是 `system` 文案（调用方取 `voice.slot.system`）。
- */
-/** 本地来源就绪态：`null` = 模型状态还没读到 / 读失败，不能按「可用」显示（票 08）。 */
-export type VoiceReadiness = { melo: boolean | null; vctk: boolean | null; kokoro: boolean };
-
-/** 兼容旧调用：布尔 = 所有本地来源同一状态。 */
-export function actualVoiceName(
-  cfg: ConfigLike,
-  lang: 'zh' | 'en',
-  ready: VoiceReadiness | boolean,
-): string | null {
-  const engine = resolveSlotEngine(cfg, lang);
-  if (engine === 'system') return null;
-  // 只有真实 ready 才算可用；`null`（状态未知/读失败）不冒充就绪。
-  const isReady = typeof ready === 'boolean' ? ready : ready[engine] === true;
-  if (!isReady) return null;
-  return voiceNameForKey(lang, selectedVoiceKey(cfg, lang));
-}
-
-/** 选中项写入配置的 patch（中文槽写 zh_*，英文槽写 en_*；两槽互不覆盖）。 */
-export function slotConfigPatch(lang: 'zh' | 'en', item: VoiceItem): Record<string, unknown> {
-  if (lang === 'zh') {
-    if (item.engine === 'kokoro') {
-      return { voice: { zh_engine: 'kokoro', zh_kokoro_voice: item.voice ?? '82' } };
-    }
-    return { voice: { zh_engine: item.engine === 'vctk' ? 'melo' : item.engine } };
-  }
-  if (item.engine === 'vctk') {
-    return { voice: { en_engine: 'vctk', vctk_sid: Number(item.voice ?? '259') } };
-  }
-  if (item.engine === 'kokoro') {
-    return { voice: { en_engine: 'kokoro', en_kokoro_voice: item.voice ?? '0' } };
-  }
-  return { voice: { en_engine: item.engine } };
-}
-
-/** 试听参数（`voice_preview`）：只带该项的来源与音色。 */
-export function previewArgs(lang: 'zh' | 'en', item: VoiceItem): {
-  lang: 'zh' | 'en';
-  engine: VoiceEngine;
-  voice: string | null;
-} {
-  return { lang, engine: item.engine, voice: item.voice ?? null };
-}
-
-// ───────────── 模型就绪态 ─────────────
-
-export interface ModelRowLike {
+/** 后端 `models_status` 行里本模块用到的字段（其余字段原样保留）。 */
+export interface VoiceModelRow {
+  id: string;
+  name?: string;
   status: string;
-  job: { state: string; done_bytes: number | null; total_bytes: number | null } | null;
+  size_bytes?: number | null;
+  engine?: string | null;
+  languages?: readonly string[];
+  voice_slots?: readonly string[];
+  in_use_slots?: readonly string[];
+  runnable?: boolean;
+  job?: { state: string; done_bytes: number | null; total_bytes: number | null } | null;
 }
 
-/** 本地声音模型在清单里的 id（下载态与就绪态都按它查）。 */
-export const MODEL_IDS = {
-  kokoro: 'tts_fixed',
-  melo: 'tts_melo',
-  vctk: 'tts_vctk',
-} as const;
+export const slotId = (lang: 'zh' | 'en'): VoiceSlotId => (lang === 'zh' ? 'tts_zh' : 'tts_en');
 
-/** 某来源对应的模型 id（system 无模型）。 */
-export function modelIdFor(engine: VoiceEngine): string | null {
-  switch (engine) {
-    case 'kokoro':
-      return MODEL_IDS.kokoro;
-    case 'melo':
-      return MODEL_IDS.melo;
-    case 'vctk':
-      return MODEL_IDS.vctk;
-    case 'system':
-      return null;
-  }
+/** 该语言槽的候选模型（只认后端 `voice_slots`）。 */
+export function candidateRows(rows: readonly VoiceModelRow[], lang: 'zh' | 'en'): VoiceModelRow[] {
+  const slot = slotId(lang);
+  return rows.filter((r) => r.voice_slots?.includes(slot));
 }
 
-/** 模型行是否已就绪（与后端 `ModelStatusDto` 的 `ready` 同口径）。 */
-export function rowReady(row: ModelRowLike | null | undefined): boolean {
+/** 当前实际在用的模型行（后端 `in_use_slots`）。 */
+export function inUseRow(rows: readonly VoiceModelRow[], lang: 'zh' | 'en'): VoiceModelRow | null {
+  const slot = slotId(lang);
+  return rows.find((r) => r.in_use_slots?.includes(slot)) ?? null;
+}
+
+/** 能说该语言、本机可运行、但还不是候选的模型：显示「启用本地声音」。 */
+export function enableableRows(rows: readonly VoiceModelRow[], lang: 'zh' | 'en'): VoiceModelRow[] {
+  const slot = slotId(lang);
+  return rows.filter(
+    (r) =>
+      !!r.engine &&
+      r.languages?.includes(lang) === true &&
+      r.runnable !== false &&
+      !r.voice_slots?.includes(slot),
+  );
+}
+
+/** 能说该语言但本机不能运行的模型：只给原因，不提供下载。 */
+export function blockedRows(rows: readonly VoiceModelRow[], lang: 'zh' | 'en'): VoiceModelRow[] {
+  return rows.filter(
+    (r) => !!r.engine && r.languages?.includes(lang) === true && r.runnable === false,
+  );
+}
+
+/** 某模型在某语言下可选的音色项（引擎目录 × 模型 id）。 */
+export function voiceItemsFor(
+  row: VoiceModelRow,
+  lang: 'zh' | 'en',
+  expanded: boolean,
+): VoiceItem[] {
+  // 「展开全部」是默认目录的超集：melo 只在默认目录里，展开后仍要能选到。
+  const catalog = expanded ? fullVoiceList(lang) : voiceList(lang);
+  return catalog
+    .filter((v) => v.engine === row.engine)
+    .map((v) => ({ ...v, key: `${row.id}:${v.key}`, model: row.id }));
+}
+
+/** 某模型的下载态（沿用 `models_status` 的 job）。 */
+export function rowReady(row: VoiceModelRow | null | undefined): boolean {
   return row?.status === 'ready';
-}
-
-/** 从 `models_status` 行（按模型 id 索引）得出三个本地来源的就绪态。 */
-export function voiceReadiness(rows: Partial<Record<string, ModelRowLike>> | null | undefined): VoiceReadiness {
-  return {
-    kokoro: rowReady(rows?.[MODEL_IDS.kokoro]),
-    melo: rowReady(rows?.[MODEL_IDS.melo]),
-    vctk: rowReady(rows?.[MODEL_IDS.vctk]),
-  };
 }
 
 export type KokoroState =
@@ -311,8 +206,8 @@ export type KokoroState =
   | { kind: 'downloading'; percent: number }
   | { kind: 'failed' };
 
-/** `models_status` 的 `tts_fixed` 行 → Kokoro 行尾状态。 */
-export function kokoroState(row: ModelRowLike | null | undefined): KokoroState {
+/** `models_status` 行 → 下载/就绪行尾状态（对任意 TTS 模型通用；名字保留 Kokoro 兼容）。 */
+export function kokoroState(row: VoiceModelRow | null | undefined): KokoroState {
   if (!row) return { kind: 'download' };
   if (row.status === 'ready') return { kind: 'downloaded' };
   const job = row.job;
@@ -331,9 +226,78 @@ export function kokoroState(row: ModelRowLike | null | undefined): KokoroState {
   return { kind: 'downloading', percent };
 }
 
-/** 列表项是否指向 Kokoro（行尾要显示下载态）。 */
-export function needsKokoro(item: VoiceItem): boolean {
-  return item.kokoro === true;
+// ───────────── 配置解析（音色 id 与写入 patch） ─────────────
+
+type ConfigLike = Record<string, unknown> | null | undefined;
+
+function str(cfg: ConfigLike, key: string): string | undefined {
+  const voice = cfg && typeof cfg === 'object' ? (cfg['voice'] as Record<string, unknown> | undefined) : undefined;
+  const v = voice?.[key];
+  return typeof v === 'string' ? v : undefined;
 }
 
-export { mainLang };
+function num(cfg: ConfigLike, key: string): number | undefined {
+  const voice = cfg && typeof cfg === 'object' ? (cfg['voice'] as Record<string, unknown> | undefined) : undefined;
+  const v = voice?.[key];
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+function validKokoroId(v: string | undefined): string | null {
+  const raw = (v ?? '').trim();
+  if (!/^\d+$/.test(raw)) return null;
+  const n = Number(raw);
+  return n >= 0 && n < KOKORO_VOICE_COUNT ? String(n) : null;
+}
+
+/** 某槽实际使用的 Kokoro 音色 id：槽键 → `voice.fixed_voice` → zh 82 / en 0。 */
+export function kokoroVoiceId(cfg: ConfigLike, lang: 'zh' | 'en'): string {
+  const slot = validKokoroId(str(cfg, lang === 'zh' ? 'zh_kokoro_voice' : 'en_kokoro_voice'));
+  if (slot !== null) return slot;
+  const legacy = validKokoroId(str(cfg, 'fixed_voice'));
+  if (legacy !== null) return legacy;
+  return lang === 'zh' ? '82' : '0';
+}
+
+export function vctkSid(cfg: ConfigLike): number {
+  const n = num(cfg, 'vctk_sid');
+  return n !== undefined && Number.isInteger(n) && n >= 0 && n <= 999 ? n : 259;
+}
+
+/** 某引擎当前配置的音色 id；melo/system 无。 */
+export function currentVoiceId(cfg: ConfigLike, lang: 'zh' | 'en', engine: string): string | null {
+  if (engine === 'kokoro') return kokoroVoiceId(cfg, lang);
+  if (engine === 'vctk') return String(vctkSid(cfg));
+  return null;
+}
+
+/** 选中项写入配置的 patch（中文槽写 zh_*，英文槽写 en_*；两槽互不覆盖）。 */
+export function voicePatch(lang: 'zh' | 'en', item: VoiceItem): Record<string, unknown> {
+  const engineKey = lang === 'zh' ? 'zh_engine' : 'en_engine';
+  if (item.engine === 'kokoro') {
+    const voiceKey = lang === 'zh' ? 'zh_kokoro_voice' : 'en_kokoro_voice';
+    return { voice: { [engineKey]: 'kokoro', [voiceKey]: item.voice ?? (lang === 'zh' ? '82' : '0') } };
+  }
+  if (item.engine === 'vctk') {
+    return { voice: { [engineKey]: 'vctk', vctk_sid: Number(item.voice ?? '259') } };
+  }
+  return { voice: { [engineKey]: item.engine } };
+}
+
+/** `models_set_preference` 的参数。 */
+export function preferenceArgs(lang: 'zh' | 'en', row: VoiceModelRow): { slot: VoiceSlotId; model: string } {
+  return { slot: slotId(lang), model: row.id };
+}
+
+/** 试听参数（`voice_preview`）：只带该项的来源与音色。 */
+export function previewArgs(lang: 'zh' | 'en', item: VoiceItem): {
+  lang: 'zh' | 'en';
+  engine: VoiceEngine;
+  voice: string | null;
+} {
+  return { lang, engine: item.engine, voice: item.voice ?? null };
+}
+
+/** 列表项是否指向 Kokoro（行尾要显示下载态）。 */
+export function needsKokoro(item: { engine: VoiceItem['engine'] }): boolean {
+  return item.engine === 'kokoro';
+}

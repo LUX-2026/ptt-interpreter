@@ -27,6 +27,7 @@
     onSetConfig,
     onPreviewVoice,
     onFixWarnings,
+    onOpenModels,
     onTouched,
   }: {
     runEnabled: boolean;
@@ -50,6 +51,8 @@
     onSetConfig: (patch: Record<string, unknown>) => void;
     /** 试听（`voice_preview`，只进本机耳机）。 */
     onPreviewVoice: (args: { lang: 'zh' | 'en'; engine: string; voice: string | null }) => void;
+    /** 深链到主窗口模型页「说出来」组（`models-speak`）。 */
+    onOpenModels?: (anchor: string) => void;
     /** 运行关着时改了设备（组尾提示）；只在真正写入时调用。 */
     onTouched?: () => void;
   } = $props();
@@ -107,7 +110,7 @@
   </div>
 
   <div class="voice">
-    <VoiceSlots {config} onConfig={onSetConfig} onPreview={onPreviewVoice} {onTouched} />
+    <VoiceSlots {config} onConfig={onSetConfig} onPreview={onPreviewVoice} {onTouched} {onOpenModels} />
   </div>
 
   {#if deviceHintVisible(runEnabled, deviceTouched)}
