@@ -597,6 +597,7 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
         ptt_app::ipc_wizard::models_disk_check(app.state(), Vec::new()).await
     );
     call!("models_status", ptt_app::ipc_models::models_status(app.state()).await);
+    skip!("open_storage_settings", "会真的拉起系统「存储」设置，禁止在测试里调用");
     call!("models_leftovers", ptt_app::ipc_models::models_leftovers(app.state()).await);
     call!("pack_status", ptt_app::ipc_models::pack_status(app.state()));
     call!("pack_plan_get", ptt_app::ipc_diag::pack_plan_get(app.state()));
