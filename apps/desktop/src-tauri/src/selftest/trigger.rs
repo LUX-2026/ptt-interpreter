@@ -409,12 +409,9 @@ impl TriggerHost for AppHost {
     }
     fn startup_wanted(&self) -> bool {
         let svc = self.state.services();
-        if !svc
-            .config
-            .get()
-            .get_bool("onboarding.done")
-            .unwrap_or(false)
-        {
+        // 引导已完成看 `guided`：`done` 是四项地基的当前值，权限被撤/模型缺失时会是 false，
+        // 但那次启动自测正是要把环境退化测出来，不能被它挡住（票 22）。
+        if !svc.config.onboarding_guided() {
             // 引导没完成：向导末步自己会测（trigger=wizard）。
             return false;
         }

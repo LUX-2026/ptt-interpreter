@@ -22,7 +22,7 @@
 
 | 触发源 | `trigger` | 挂钩点 | 节流 |
 |---|---|---|---|
-| 应用启动 | `startup` | `lib.rs` setup | 本进程一次；等 8 秒让服务就绪；仅当引导已完成（`onboarding.done`）且（从没测过 ∨ 上次 `verdict≠ok`）才测——覆盖「装完 BlackHole 重启 Mac 后自动再测」 |
+| 应用启动 | `startup` | `lib.rs` setup | 本进程一次；等 8 秒让服务就绪；仅当引导已完成（`onboarding.guided`）且（从没测过 ∨ 上次 `verdict≠ok`）才测——覆盖「装完 BlackHole 重启 Mac 后自动再测」；`done` 是四项地基的当前值，权限被撤时可为 false，不阻止启动自测 |
 | 设备变化 | `device` | `AppPumpSink::device_changed` | 去抖 3 秒（连续变化只在最后一次之后 3 秒测一次） |
 | 会议软件启动 | `meeting` | `meeting_detect::spawn_selftest_probe` | 同软件 10 分钟 ≤ 1 次；不同软件各算 |
 | 从全停恢复 | `resume` | 输出锁解除钩子（`panic_resume`/⌃⌥X/下一次说话键等所有恢复入口） | 每次都测 |

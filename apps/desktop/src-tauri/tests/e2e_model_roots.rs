@@ -9,6 +9,8 @@ mod common;
 use common::*;
 
 use ptt_app::dto::SelfCheckId;
+use ptt_platform::mock::MockHandles;
+
 use serde_json::json;
 use tauri::Manager;
 
@@ -20,6 +22,11 @@ async fn e2e_model_roots_injected_root_drives_supply_banner_and_selftest() {
     let r = rig(Opts {
         model_root: Some(models.path().to_path_buf()),
         grant_mic: true,
+        // 入口判定按四项地基取卡：系统声音也要满足，才轮到模型卡（票 22）。
+        before_compose_mock: Some(std::sync::Arc::new(|m: &MockHandles| {
+            m.perms
+                .set_state(ptt_platform::PermKind::SystemAudio, ptt_platform::PermState::Granted);
+        })),
         patch: json!({"onboarding": {"guided": true, "done": true, "pending": ["models"]}}),
         ..Opts::default()
     })

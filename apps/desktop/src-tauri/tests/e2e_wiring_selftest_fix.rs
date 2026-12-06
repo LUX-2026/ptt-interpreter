@@ -34,7 +34,7 @@ fn present(r: &Rig) {
 fn auto() -> Opts {
     Opts {
         // UX-8 起旁听默认关；触发源用例需要旁听真的 boot（显式打开）。
-        patch: json!({"speak": {"passthrough": "auto"}, "onboarding": {"done": true}, "listen": {"enabled": true}}),
+        patch: json!({"speak": {"passthrough": "auto"}, "onboarding": {"done": true, "guided": true}, "listen": {"enabled": true}}),
         grant_mic: true,
         auto_selftest: true,
         ..Opts::default()
@@ -231,7 +231,7 @@ async fn e2e_wiring_selftest_fix_mic_fallback_is_announced_and_revert_is_user_on
         transport: Transport::Usb,
     };
     let mut o = auto();
-    o.patch = json!({"speak": {"passthrough": "auto"}, "onboarding": {"done": true},
+    o.patch = json!({"speak": {"passthrough": "auto"}, "onboarding": {"done": true, "guided": true},
         "devices": {"mic_uid": "uid-usb"}});
     let r = rig(o).await;
     // 允许丢弃：等待后台任务/线程结束，结果不参与断言
@@ -552,9 +552,22 @@ async fn e2e_wiring_selftest_fix_never_does_the_five_forbidden_things() {
         writes0.0,
         "不向虚拟麦写样本"
     );
-    // ⑤ 不强开性能功能：一切用户配置原样（含 perf.*、devices.*、speak.*）
+    // ⑤ 不强开性能功能：一切用户配置原样（含 perf.*、devices.*、speak.*）。
+    // `onboarding.pending/done` 与 `ui.pack_notice` 是系统按事实重算的派生键（票 22），
+    // 权限被拒后自测期间的重算会更新它们，不属于“改用户配置”。
+    let strip_derived = |v: &serde_json::Value| {
+        let mut v = v.clone();
+        if let Some(o) = v.get_mut("onboarding").and_then(|x| x.as_object_mut()) {
+            o.remove("pending");
+            o.remove("done");
+        }
+        if let Some(u) = v.get_mut("ui").and_then(|x| x.as_object_mut()) {
+            u.remove("pack_notice");
+        }
+        v
+    };
     let cfg1 = svc_.config.get().as_value().clone();
-    assert_eq!(cfg0, cfg1, "自测不改任何用户配置");
+    assert_eq!(strip_derived(&cfg0), strip_derived(&cfg1), "自测不改任何用户配置");
     r.shutdown();
 }
 
