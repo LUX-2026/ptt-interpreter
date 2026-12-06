@@ -60,6 +60,12 @@ jobs:
           detect --source /repo --no-git --redact --verbose --config /repo/.gitleaks.toml
       - name: Design tokens
         run: python3 scripts/check-tokens.py
+      # Fast feedback for the registry↔traversal-table rule that the macOS e2e suite also enforces
+      # at runtime: a new command missing from the traversal table fails here in seconds.
+      - name: Command registry covered by e2e traversal
+        run: |
+          python3 scripts/check-command-coverage.py --selftest
+          python3 scripts/check-command-coverage.py
       - name: License and attribution docs match model manifest
         run: bash scripts/gen-licenses.sh --check-docs
       # Offline selftest (fake cargo): tampered committed JSON, byte compare, counts, determinism.
