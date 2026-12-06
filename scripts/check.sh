@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 提交前检查：本地手动运行，CI 也会执行同一套检查（spec/engineering.md §9）
-# 用法：bash scripts/check.sh [--all] [--require-frontend] [--help]
+# 用法：bash scripts/check.sh [--all] [--full] [--require-frontend] [--help]
 #   默认按本次改动涉及的路径选组：纯文档/纯前端/纯 Rust 改动不跑无关的组；--all 强制全组。
+#   --full 在 --all 基础上，三组结束后串行追加 scripts/check-contracts.sh，并要求前端依赖存在（缺依赖直接失败）。
 #   三组并行：①Rust 主线（fmt → clippy → 绑定漂移 → 许可，共用 cargo 锁，串行）②静态脚本组 ③前端组；
 #   组间无依赖，并行跑，失败时打印对应组日志。--require-frontend：缺前端依赖时失败。
 # 退出码：0 通过；1 某项检查失败；2 用法错误或缺工具（cargo/pnpm）。不联网、不改文件（cargo 可能写 target/）。
@@ -9,10 +10,12 @@ set -euo pipefail
 . "$(dirname "$0")/lib/common.sh"
 REQUIRE_FRONTEND=0
 ALL=0
+FULL=0
 for a in "$@"; do
   case "$a" in
     --help|-h) usage; exit 0 ;;
     --all) ALL=1 ;;
+    --full) ALL=1; FULL=1; REQUIRE_FRONTEND=1 ;;
     --require-frontend) REQUIRE_FRONTEND=1 ;;
     *) usage_err "未知参数：$a" ;;
   esac
@@ -140,6 +143,16 @@ for name in rust static front; do
     FAILED="${FAILED} ${name}"
   fi
 done
+
+# --full：三组结束后串行跑契约检查；不占 cargo 锁，也不因静态组提前失败而跳过。
+if [[ $FULL == 1 ]]; then
+  echo "==> 契约检查（check-contracts）"
+  if bash scripts/check-contracts.sh; then
+    :
+  else
+    FAILED="${FAILED} contracts"
+  fi
+fi
 
 if [ -n "$FAILED" ]; then
   echo "失败：${FAILED# } 组未通过（日志见上）"

@@ -322,18 +322,54 @@
   "spec": {
     "scope": "markdown",
     "top_level_indexes": [
-      "spec/audio-pipeline.md",
-      "spec/core-api.md",
-      "spec/engineering.md",
-      "spec/errors.md",
-      "spec/ipc.md",
-      "spec/migrations.md",
-      "spec/packaging.md",
-      "spec/platform-abstraction.md",
-      "spec/prompts-and-clustering.md",
-      "spec/state-machine.md",
-      "spec/testing.md",
-      "spec/translation-system-mt.md"
+      {
+        "path": "spec/audio-pipeline.md",
+        "purpose": "音频采集、VAD 断句、背压与朗读降级的管线规则。"
+      },
+      {
+        "path": "spec/core-api.md",
+        "purpose": "core::ports 业务 trait 与跨 crate 共享类型的契约。"
+      },
+      {
+        "path": "spec/engineering.md",
+        "purpose": "目录、依赖方向、编码、测试放置与 CI job 划分等工程化硬约定。"
+      },
+      {
+        "path": "spec/errors.md",
+        "purpose": "稳定错误码、AppError 结构与用户文案映射。"
+      },
+      {
+        "path": "spec/ipc.md",
+        "purpose": "IPC 命令、事件与信封的权威索引（正文在 spec/ipc/ 分册）。"
+      },
+      {
+        "path": "spec/migrations.md",
+        "purpose": "配置、数据库与状态文件的迁移规则。"
+      },
+      {
+        "path": "spec/packaging.md",
+        "purpose": "打包、签名、分发与发布产物的规则。"
+      },
+      {
+        "path": "spec/platform-abstraction.md",
+        "purpose": "平台 trait、能力模型与平台实现边界。"
+      },
+      {
+        "path": "spec/prompts-and-clustering.md",
+        "purpose": "翻译/纪要提示词、热词注入与聚类参数。"
+      },
+      {
+        "path": "spec/state-machine.md",
+        "purpose": "旁听与发言链路的共享状态机转移表。"
+      },
+      {
+        "path": "spec/testing.md",
+        "purpose": "测试策略、回放语料与量化验收门槛。"
+      },
+      {
+        "path": "spec/translation-system-mt.md",
+        "purpose": "Apple Translation 兜底的触发、失败与降级契约。"
+      }
     ]
   }
 }
