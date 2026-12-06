@@ -26,7 +26,7 @@
 - 新增或移动任何产品文档先改 `docs/manifest.json`（新文档先登记 `pending`），PR 需维护者 `docs-approved` 标签。
 - 仓库只保存已实现且当前有效的状态：计划、任务卡、过程记录、调研、临时设计、会议记录、未实现功能的文档都是“尚未实现的东西”，不得进入仓库、issue 或 PR（只留本机 `.personal/`）；文档不得描述已不存在或尚未发生的行为。
 - 改代码若影响 `spec/` 或设计文档，必须在同一 PR 内同步更新，未同步不得合入；冲突以 `spec/` 为准并当场修正；合入 `main` 的变更须让文档、契约、代码同版本。
-- 提交前跑 `bash scripts/check.sh`、`scripts/check-contracts.sh`、`scripts/check-platform-isolation.sh`。
+- 提交前跑 `bash scripts/check.sh`、`scripts/check-contracts.sh`、`scripts/check-platform-isolation.sh`；`check.sh` 默认按改动路径选组，`--all` 强制全跑。
 
 ## 可选
 
