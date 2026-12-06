@@ -74,13 +74,23 @@ fn try_http_get(address: &str, path: &str) -> Option<String> {
 fn try_http_request(address: &str, raw: &str) -> Option<String> {
     let mut stream =
         TcpStream::connect_timeout(&socket_addr(address), Duration::from_millis(500)).ok()?;
-    stream
-        .set_read_timeout(Some(Duration::from_millis(500)))
-        .ok()?;
+    // 一次性路由都以 `Connection: close` 结束，读到 EOF 就是完整响应。读超时与
+    // `lan_captions_svc` 的单测 helper 一致取 2s：CI 的 4 核 runner 并行跑 4 个装配
+    // 测试进程时，500ms 会把“服务线程还没被调度”误判成不可达（run 47651459460，
+    // `e2e_wiring_lan_captions` 在 `/health` 的 unwrap 处 None）。
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
     stream.write_all(raw.as_bytes()).ok()?;
-    let mut out = String::new();
-    stream.read_to_string(&mut out).ok()?;
-    (!out.is_empty()).then_some(out)
+    let mut out: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 1024];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => out.extend_from_slice(&buf[..n]),
+            // 超时不丢弃已读内容：响应头与正文已经到达时照样能断言。
+            Err(_) => break,
+        }
+    }
+    (!out.is_empty()).then(|| String::from_utf8_lossy(&out).into_owned())
 }
 
 /// 按字节累积后再整体解码：分块 `from_utf8_lossy` 会把跨块的多字节汉字替换成 U+FFFD，
