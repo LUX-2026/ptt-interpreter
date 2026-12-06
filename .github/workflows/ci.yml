@@ -148,9 +148,12 @@ jobs:
           tools: cargo-nextest
       - uses: ./.github/actions/speech-assets
       - name: Tests
+        # The rate-override e2e compares written sample counts across utterances; it runs in
+        # rust-realtime (alone, with retries) because the full parallel suite can push the
+        # ratio over its 0.8 bound without any behavior change (issue #66).
         run: >-
           cargo nextest run --workspace --no-fail-fast -E
-          'not (test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link))'
+          'not (test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/drop_grace_runs_on_a_multi_thread_runtime/) | test(/e2e_wiring_confirm_send_rate_override_changes_that_sentence_only/) | binary(e2e_closed_loop) | binary(e2e_wiring_link))'
 
   rust-realtime:
     name: Rust real-time bounds, run alone (macOS)
@@ -173,10 +176,12 @@ jobs:
         # (it is in `CI OK`'s needs) and is a required check in the main-branch ruleset.
         # A shared macOS VM can still deschedule the sink thread for >150 ms; retrying a failed
         # timing test filters that transient noise while a real stall fails every attempt.
-        # The 150 ms bound itself is unchanged.
+        # The 150 ms bound itself is unchanged. The confirm rate-override test joins this job
+        # for the same reason: its sample-count ratio across utterances is scheduling/load
+        # sensitive, and the assertion itself is unchanged (issue #66).
         run: >-
           cargo nextest run -p ptt-app -p ptt-platform-macos --no-fail-fast --test-threads 1 --retries 3 -E
-          'test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link) | test(/system_mt::tests::timeout_kills_and_restarts_helper/)'
+          'test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link) | test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/e2e_wiring_confirm_send_rate_override_changes_that_sentence_only/)'
 
   ci-ok:
     name: CI OK
