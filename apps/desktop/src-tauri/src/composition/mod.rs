@@ -180,6 +180,8 @@ pub struct Services {
     pub model_roots: ModelRoots,
     /// 本次启动检测到的包型变化（一次性说明用；不落盘）。
     pack_change: Mutex<Option<ptt_models::roots::PackChange>>,
+    /// C4 换包说明本次启动是否已经实际展示过（只存内存；展示一次后不再重复）。
+    pack_notice_shown: AtomicBool,
     /// 模型供给（备齐必需模型、可选模型按需下载、随包复制；`models_*` 命令与向导共用，波 5 P1）。
     pub models: Arc<models_svc::ModelSupply>,
     /// 界面记忆状态（`state.json.ui`，`ui_state_get/set`，V2-1A G05；不进 config、不进导出）。
@@ -276,6 +278,7 @@ impl Services {
             terms: Arc::new(crate::listen::terms::TermsBoard::default()),
             model_roots,
             pack_change: Mutex::new(None),
+            pack_notice_shown: AtomicBool::new(false),
             models,
             ui_state,
             bench,
@@ -301,6 +304,11 @@ impl Services {
             .pack_change
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(change);
+    }
+
+    /// 标记 C4 换包说明已展示；返回 true = 本次是第一次（可以展示）。
+    pub fn mark_pack_notice_shown(&self) -> bool {
+        !self.pack_notice_shown.swap(true, Ordering::SeqCst)
     }
 
     /// 本次启动检测到的包型变化；没有换包时为 `None`。
@@ -382,5 +390,123 @@ mod tests {
         assert!(flags.any(), "旁听恢复后发言仍在降级");
         flags.store(Direction::Speak, false);
         assert!(!flags.any());
+    }
+
+    /// 启动修复接线：组合根构造 `Services` 时必须丢弃悬空 `models.slots` 并写回配置（spec §6.5）。
+    /// 删掉 `with_model_roots` 里的 `repair_and_persist` 调用后本测试变红（槽仍指向不存在的模型）。
+    #[test]
+    fn startup_repairs_dangling_model_slot_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.json"),
+            serde_json::json!({
+                "schema_version": 6,
+                "models": {
+                    "plan": "custom",
+                    "slots": {"vad": "vad", "asr": "gone"}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let config = ConfigService::open(dir.path()).unwrap();
+        let roots = ModelRoots {
+            user_root: dir.path().to_path_buf(),
+            bundled_root: None,
+            pack: ptt_models::roots::Pack::Minimal,
+            dev_override: None,
+        };
+        let svc =
+            Services::with_model_roots(roots, config, Box::new(MemoryStore::new()), None, None);
+        let models = svc.config.get().get("models").cloned().expect("models 段");
+        assert_eq!(
+            models["plan"], "minimal",
+            "悬空槽使 custom 缺核心 → 回落到包默认"
+        );
+        assert_eq!(models["slots"], serde_json::json!({}), "悬空槽必须移除");
+
+        // 重新打开：修复结果已落盘，不是只在内存里。
+        let reopened = ConfigService::open(dir.path()).unwrap();
+        let stored = reopened.get().get("models").cloned().expect("models 段");
+        assert_eq!(stored["plan"], "minimal", "修复结果必须持久化");
+        assert_eq!(stored["slots"], serde_json::json!({}));
+    }
+
+    /// 入口刷新：损坏包不是合法的 `ui.pack_notice` 值，必须保留旧通知，也不产生一次性换包说明。
+    #[test]
+    fn startup_broken_pack_keeps_pack_notice_and_reports_no_change() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.json"),
+            serde_json::json!({
+                "schema_version": 6,
+                "ui": {"pack_notice": "recommended"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let config = ConfigService::open(dir.path()).unwrap();
+        let roots = ModelRoots {
+            user_root: dir.path().to_path_buf(),
+            bundled_root: None,
+            pack: ptt_models::roots::Pack::Broken,
+            dev_override: None,
+        };
+        let svc =
+            Services::with_model_roots(roots, config, Box::new(MemoryStore::new()), None, None);
+        crate::refresh_entry_core(&svc);
+        assert_eq!(
+            svc.config.get().get_str("ui.pack_notice"),
+            Some("recommended"),
+            "损坏包不得覆写旧通知"
+        );
+        assert_eq!(svc.pack_change(), None, "损坏包不产生一次性换包说明");
+    }
+
+    /// 引导未完成时换包方向只捕获、不推进 `ui.pack_notice`；引导完成后才写并供 C4 展示。
+    #[test]
+    fn guided_false_keeps_pack_notice_until_the_guide_is_finished() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.json"),
+            serde_json::json!({
+                "schema_version": 6,
+                "onboarding": {"guided": false},
+                "ui": {"pack_notice": "recommended"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let config = ConfigService::open(dir.path()).unwrap();
+        let roots = ModelRoots {
+            user_root: dir.path().to_path_buf(),
+            bundled_root: None,
+            pack: ptt_models::roots::Pack::Minimal,
+            dev_override: None,
+        };
+        let svc =
+            Services::with_model_roots(roots, config, Box::new(MemoryStore::new()), None, None);
+
+        crate::refresh_entry_core(&svc);
+        assert_eq!(
+            svc.config.get().get_str("ui.pack_notice"),
+            Some("recommended"),
+            "guided=false 时保留旧通知，等引导完成能展示 C4 后再推进"
+        );
+        assert_eq!(
+            svc.pack_change(),
+            Some(ptt_models::roots::PackChange::Downgraded),
+            "换包方向仍要捕获，供引导完成后的一次性说明"
+        );
+
+        svc.config
+            .set_patch(&serde_json::json!({"onboarding": {"guided": true}}))
+            .unwrap();
+        crate::refresh_entry_core(&svc);
+        assert_eq!(
+            svc.config.get().get_str("ui.pack_notice"),
+            Some("minimal"),
+            "引导完成后才把通知推进到当前包型"
+        );
     }
 }

@@ -6,7 +6,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { tick } from 'svelte';
 import '@testing-library/jest-dom/vitest';
 import { invoke } from '@tauri-apps/api/core';
-import type { AudioDevicesDto, TrayState } from '$lib/bindings';
+import type { AudioDevicesDto, CheckItem, TrayState } from '$lib/bindings';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}), emit: vi.fn(), once: vi.fn(), emitTo: vi.fn() }));
@@ -17,6 +17,8 @@ import trayIdle from '../../../../../tests/fixtures/quick/tray_state.idle.json';
 import HostHarness from './HomeHarness.test.svelte';
 import { HomeStore } from './home.svelte';
 import { fakeHome } from './testkit';
+import { SelfTestStore } from '$lib/selftest/store.svelte';
+import { checkItem, fakeSelfTest, result } from '$lib/selftest/testkit';
 
 const tray = (over: Record<string, unknown> = {}): TrayState =>
   ({ ...(trayIdle as unknown as TrayState), ai_unconfigured: false, banner: null, speak_mode: 'off', ...over }) as TrayState;
@@ -58,6 +60,8 @@ async function setup(
     vmicBlockedMode?: 'off' | 'hold';
     cloudStatus?: import('$lib/bindings').CloudStatusDto | null;
     sessionRunning?: boolean;
+    /** 只在这些用例里挂真实体检行：用于验证首页与检查行之间的去重。 */
+    selfTestItems?: CheckItem[];
   } = {},
 ) {
   const t0 = opts.tray ?? tray();
@@ -68,7 +72,16 @@ async function setup(
   const navigate = vi.fn();
   controller.state.applyTray(t0);
   home.applyTray(t0, 'idle');
-  const detach = await home.attach();
+  const detachHome = await home.attach();
+  let selftest: SelfTestStore | null = null;
+  let detachSelftest: (() => void) | null = null;
+  let selfTestActions: ReturnType<typeof fakeSelfTest>['actions'] | undefined;
+  if (opts.selfTestItems) {
+    const k = fakeSelfTest({ last: result({ items: opts.selfTestItems }) });
+    selftest = new SelfTestStore(k.api);
+    detachSelftest = selftest.attach();
+    selfTestActions = k.actions;
+  }
   render(HostHarness, {
     controller,
     home,
@@ -77,9 +90,11 @@ async function setup(
     aiConfigured: opts.aiConfigured === undefined ? true : opts.aiConfigured,
     onboardingGuided: opts.onboardingGuided ?? true,
     sessionRunning: opts.sessionRunning ?? false,
+    selftest,
+    selfTestActions,
   });
   await tick();
-  return { q, h, controller, home, navigate, detach };
+  return { q, h, controller, home, navigate, detach: () => { detachSelftest?.(); detachHome(); }, selftest };
 }
 
 beforeEach(() => {
@@ -264,9 +279,9 @@ describe('听组：暂停原因与「继续」（WB-11）', () => {
     s.detach();
   });
 
-  it('没填 Key 是一等状态：听组就地写「还没填 Key」并给去设置出口（不挡原文/直通）', async () => {
+  it('没填 Key 是一等状态：听组就地写「翻译服务还没配置」并给去设置出口（不挡原文/直通）', async () => {
     const s = await setup({ aiConfigured: false });
-    await waitFor(() => expect(screen.getByTestId('listen-no-key')).toHaveTextContent('还没填 Key'));
+    await waitFor(() => expect(screen.getByTestId('listen-no-key')).toHaveTextContent('翻译服务还没配置'));
     await fireEvent.click(screen.getByTestId('listen-go-settings'));
     expect(s.navigate).toHaveBeenCalledWith('settings/translate');
     expect(screen.getByTestId('subtitle-switch')).not.toBeDisabled();
@@ -309,6 +324,24 @@ describe('听组：暂停原因与「继续」（WB-11）', () => {
     await waitFor(() => expect(screen.getByTestId('listen-pause')).toHaveTextContent('系统音量是 0'));
     b.detach();
   });
+
+  it('多个暂停原因同时存在时全部写出，不互相盖掉（含「继续」出口）', async () => {
+    const s = await setup({
+      unread: {
+        count: 0,
+        first_utt_id: null,
+        first_seq: null,
+        pause_reasons: ['device_unavailable', 'output_volume_zero', 'unread'],
+      },
+    });
+    const pause = await screen.findByTestId('listen-pause');
+    await waitFor(() => expect(pause).toHaveTextContent('输出设备不可用'));
+    expect(pause).toHaveTextContent('系统音量是 0');
+    expect(pause).toHaveTextContent('暂停朗读');
+    expect(screen.getByTestId('listen-recheck')).toBeInTheDocument();
+    expect(screen.getByTestId('listen-continue')).toBeInTheDocument();
+    s.detach();
+  });
 });
 
 describe('说 / 记 / 语言', () => {
@@ -348,6 +381,32 @@ describe('说 / 记 / 语言', () => {
     // 就地入口打开同传箱麦克风指引（与面板「去安装」同一落点）。
     await fireEvent.click(screen.getByTestId('home-speak-vmic-blocked-install'));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('quick_run', { id: 'cmd.window.vmic', arg: null }));
+    s.detach();
+  });
+
+  it('虚拟麦缺失已在检查行报出时，说组不再重复同一条提示（triage：只留横幅 + 检查行）', async () => {
+    const s = await setup({
+      tray: tray({ speak_mode: 'off' }),
+      vmicBlockedMode: 'off',
+      selfTestItems: [
+        checkItem('env.vmic_driver', { state: 'fail', reason: 'missing' }),
+        checkItem('env.vmic_path', { state: 'fail', reason: 'missing' }),
+      ],
+    });
+    await waitFor(() => expect(s.selftest?.loaded).toBe(true));
+    await waitFor(() => expect(screen.getByTestId('check-status-vmic')).toHaveTextContent('需处理'));
+    await fireEvent.click(screen.getByTestId('segmented-auto'));
+    await waitFor(() => expect(s.h.api.speakModeSet).toHaveBeenCalledWith('auto'));
+    expect(screen.queryByTestId('home-speak-vmic-blocked')).toBeNull();
+    s.detach();
+  });
+
+  it('运行关闭时不出现试说卡：按住说话也不给可点的「试一试」', async () => {
+    const cfg = structuredClone(BASE_CONFIG);
+    cfg.run = { enabled: false };
+    const s = await setup({ config: cfg, tray: tray({ speak_mode: 'hold' }) });
+    await waitFor(() => expect(screen.getByTestId('home-groups')).toBeInTheDocument());
+    expect(screen.queryByTestId('home-try-slot')).toBeNull();
     s.detach();
   });
 
@@ -483,11 +542,11 @@ describe('说 / 记 / 语言', () => {
   });
 });
 
-describe('N-1165：待命时的一次性带路「打开字幕开始听」', () => {
+describe('N-1165：待命时的一次性带路「打开字幕窗」', () => {
   it('运行开、待命、从没用过字幕 → 出带路；点击后打开字幕并记下已看过', async () => {
     const s = await setup();
     await waitFor(() => expect(screen.getByTestId('run-subtitle-nudge')).toBeInTheDocument());
-    expect(screen.getByTestId('run-subtitle-nudge-action')).toHaveTextContent('打开字幕开始听');
+    expect(screen.getByTestId('run-subtitle-nudge-action')).toHaveTextContent('打开字幕窗');
     await fireEvent.click(screen.getByTestId('run-subtitle-nudge-action'));
     await waitFor(() => expect(s.q.api.setConfig).toHaveBeenCalledWith({ subtitle: { enabled: true } }));
     expect(s.h.api.uiStateSet).toHaveBeenCalledWith({ hints_seen: ['subtitle_discovery'] });

@@ -12,6 +12,8 @@ const base: CompletionView = {
   rows: [],
   vmicHint: false,
   vmicSuggestion: false,
+  vmicRestart: false,
+  vmicUnknown: false,
   reinstallModels: false,
   systemAudioRestart: false,
   translateProvider: null,
@@ -32,6 +34,7 @@ const actions = {
   onModelRecheck: vi.fn(),
   onModelsSettings: vi.fn(),
   onVmicInstall: vi.fn(),
+  onVmicRetry: vi.fn(),
   onOpenMain: vi.fn(),
   onRestartApp: vi.fn(),
 };
@@ -53,6 +56,78 @@ describe('完成页「现在用」事实（2026-11-22）', () => {  it('已配�
   });
 });
 
+describe('完成页主结论（2026-12-06）', () => {
+  it('有 N 个缺口时写「还差 N 项设置」，不再固定「还差一步」', () => {
+    render(StepFinish, { view: { ...base, ready: false, rows: ['microphone', 'translate', 'models'] }, ...actions });
+    expect(screen.getByTestId('wizard-verdict-todo')).toHaveTextContent('还差 3 项设置');
+    cleanup();
+    render(StepFinish, { view: { ...base, ready: false, rows: ['translate'] }, ...actions });
+    expect(screen.getByTestId('wizard-verdict-todo')).toHaveTextContent('还差 1 项设置');
+    expect(screen.getByTestId('wizard-verdict-todo')).not.toHaveTextContent('还差一步');
+  });
+
+  it('四项全通、仅虚拟麦未装：结论写「还差一步 · 只差会前装麦克风」，并只保留带安装按钮的会前建议', () => {
+    render(StepFinish, { view: { ...base, vmicHint: true, vmicSuggestion: true }, ...actions });
+    expect(screen.getByTestId('wizard-verdict-ready')).toHaveTextContent('还差一步 · 只差会前装麦克风');
+    expect(screen.queryByTestId('wizard-vmic-hint')).toBeNull();
+    expect(screen.getByTestId('wizard-vmic-suggest')).toBeInTheDocument();
+    expect(screen.getByTestId('wizard-vmic-install')).toHaveTextContent('去安装');
+  });
+
+  it('点「去安装」后在同一建议块里给重启 / 回来自检提示', async () => {
+    render(StepFinish, { view: { ...base, vmicHint: true, vmicSuggestion: true }, ...actions });
+    expect(screen.queryByTestId('wizard-vmic-after-install')).toBeNull();
+    await fireEvent.click(screen.getByTestId('wizard-vmic-install'));
+    const block = screen.getByTestId('wizard-vmic-suggest');
+    expect(block).toContainElement(screen.getByTestId('wizard-vmic-after-install'));
+    expect(screen.getByTestId('wizard-vmic-after-install')).toHaveTextContent('装完后重启电脑，回来会再检查。');
+  });
+
+  it('驱动已在盘、系统未加载：结论写重启后再检查，给「重新检查」而不是「去安装」', async () => {
+    const onVmicRetry = vi.fn();
+    render(StepFinish, { view: { ...base, vmicRestart: true }, ...actions, onVmicRetry });
+    expect(screen.getByTestId('wizard-verdict-ready')).toHaveTextContent('还差一步 · 重启电脑后再检查麦克风');
+    expect(screen.queryByTestId('wizard-vmic-install')).toBeNull();
+    expect(screen.queryByTestId('wizard-vmic-suggest')).toBeNull();
+    expect(screen.queryByTestId('wizard-vmic-hint')).toBeNull();
+    expect(screen.getByText('装好了，但系统还没加载它')).toBeInTheDocument();
+    expect(screen.getByText('先重启电脑一次，让系统认出这个麦克风。')).toBeInTheDocument();
+    await fireEvent.click(screen.getByTestId('wizard-vmic-recheck'));
+    expect(onVmicRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('设备读取失败：结论写「麦克风状态待确认」，给「重新检查」，不冒充未安装', async () => {
+    const onVmicRetry = vi.fn();
+    render(StepFinish, { view: { ...base, vmicUnknown: true }, ...actions, onVmicRetry });
+    expect(screen.getByTestId('wizard-verdict-ready')).toHaveTextContent('麦克风状态待确认');
+    expect(screen.queryByTestId('wizard-vmic-install')).toBeNull();
+    expect(screen.queryByTestId('wizard-vmic-suggest')).toBeNull();
+    expect(screen.queryByTestId('wizard-vmic-hint')).toBeNull();
+    expect(screen.getByText('现在读不到声音设备')).toBeInTheDocument();
+    expect(screen.getByText('这不代表没装；稍后重新检查一次。')).toBeInTheDocument();
+    await fireEvent.click(screen.getByTestId('wizard-vmic-recheck'));
+    expect(onVmicRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('四项全通、虚拟麦已装：结论仍是「可以开会了」，没有能力提示', () => {
+    render(StepFinish, { view: base, ...actions });
+    expect(screen.getByTestId('wizard-verdict-ready')).toHaveTextContent('可以开会了');
+    expect(screen.getByTestId('wizard-verdict-ready')).not.toHaveTextContent('旁听');
+    expect(screen.queryByTestId('wizard-vmic-hint')).toBeNull();
+    expect(screen.queryByTestId('wizard-vmic-suggest')).toBeNull();
+    expect(screen.queryByTestId('wizard-vmic-recheck')).toBeNull();
+    expect(screen.getByTestId('wizard-completion')).not.toHaveTextContent('麦克风状态待确认');
+    expect(screen.getByTestId('wizard-completion')).not.toHaveTextContent('重启电脑后再检查麦克风');
+  });
+
+  it('阻塞且虚拟麦未装：能力提示行保留（没有可点的安装建议）', () => {
+    render(StepFinish, { view: { ...base, ready: false, rows: ['system_audio'], vmicHint: true }, ...actions });
+    expect(screen.getByTestId('wizard-verdict-todo')).toHaveTextContent('还差 1 项设置');
+    expect(screen.getByTestId('wizard-vmic-hint')).toBeInTheDocument();
+    expect(screen.queryByTestId('wizard-vmic-suggest')).toBeNull();
+  });
+});
+
 describe('完成页本机 AI 缺口（2026-11-25）', () => {
   const gapView = (localGap: CompletionView['localGap'], localKind: CompletionView['localKind']) => ({
     ...base,
@@ -62,11 +137,11 @@ describe('完成页本机 AI 缺口（2026-11-25）', () => {
     localKind,
   });
 
-  it('未安装：写清缺口，给「去安装」，点开展开安装说明，并保留「稍后完成」退路', async () => {
+  it('未安装：写清缺口，给「查看安装方法」，点开展开安装说明，并保留「稍后完成」退路', async () => {
     render(StepFinish, { view: gapView('not_installed', 'ollama'), ...actions });
     expect(screen.getByTestId('wizard-verdict-todo')).toBeInTheDocument();
     expect(screen.getByTestId('wizard-missing-translate-local')).toHaveTextContent('本机 AI 还没装');
-    expect(screen.getByTestId('wizard-fix-translate-local')).toHaveTextContent('去安装');
+    expect(screen.getByTestId('wizard-fix-translate-local')).toHaveTextContent('查看安装方法');
     expect(screen.getByTestId('wizard-local-later')).toHaveTextContent('也可以稍后再说，之后在设置里补上。');
     await fireEvent.click(screen.getByTestId('wizard-fix-translate-local'));
     expect(screen.getByTestId('wizard-local-guide')).toHaveTextContent('brew install ollama');
@@ -82,10 +157,12 @@ describe('完成页本机 AI 缺口（2026-11-25）', () => {
     expect(actions.onLocalRecheck).toHaveBeenCalled();
   });
 
-  it('没模型：给「去下载模型」；未知：只给「重新检测」，点它直接重探', async () => {
+  it('没模型：给「查看下载方法」，点它展开下载说明；未知：只给「重新检测」，点它直接重探', async () => {
     render(StepFinish, { view: gapView('no_model', 'ollama'), ...actions });
     expect(screen.getByTestId('wizard-missing-translate-local')).toHaveTextContent('本机 AI 还没有可用模型');
-    expect(screen.getByTestId('wizard-fix-translate-local')).toHaveTextContent('去下载模型');
+    expect(screen.getByTestId('wizard-fix-translate-local')).toHaveTextContent('查看下载方法');
+    await fireEvent.click(screen.getByTestId('wizard-fix-translate-local'));
+    expect(screen.getByTestId('wizard-local-guide')).toHaveTextContent('ollama pull qwen3:4b');
     cleanup();
     const onLocalRecheck = vi.fn();
     render(StepFinish, {

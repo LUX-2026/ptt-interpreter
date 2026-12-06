@@ -40,6 +40,7 @@
     completionView,
     foundationCompletion,
     keyFailReason,
+    keyFingerprint,
     localGapOf,
     localProbeView,
     modelBlock,
@@ -74,6 +75,7 @@
     Persisted,
     VmicStatusView,
   } from '$lib/wizard/types';
+  import type { VmicState } from '$lib/vmic/logic';
 
   let {
     services = {
@@ -102,14 +104,16 @@
   let blocked = $state<string | null>(null);
   let notice = $state<string | null>(null);
   let perms = $state<PermEntry[]>([]);
+  /** 首次权限读取还没返回：权限行显示「读取中」，不给动作。 */
+  let permsLoading = $state(true);
   /** 系统声音刚在本步授权：行内告知要重启同传箱（WA-5）。 */
   let sysAudioRestart = $state(false);
   /** 同传箱麦克风四态快照（工单 21）；null = 还没读到。 */
   let vmicStatus = $state<VmicStatusView | null>(null);
   /** 已点过「去安装」：提示装完重启，并给重启动作。 */
   let vmicInstallerOpened = $state(false);
-  /** 完成页只关心“是否已可用”；读不到按未知处理（不误报未装）。 */
-  const vmicInstalled = $derived(vmicStatus ? vmicStatus.state === 'ready' : null);
+  /** 完成页按四态判断虚拟麦：null = 还没读到，按未知处理（不误报未装）。 */
+  const vmicState = $derived(vmicStatus ? (vmicStatus.state as VmicState) : null);
   let trChoice = $state<TrChoice | null>(null);
   const defaultCloud = providerById(DEFAULT_PROVIDER_ID)!;
   let trProvider = $state(defaultCloud.id);
@@ -201,6 +205,10 @@
       packStatus.plan === 'recommended' &&
       mctl.rows.some((r) => r.source === 'installed' && r.core && r.status === 'ready'),
   );
+  /** 暂停任务已下载字节：重启后没有后台任务但有 `.part`（spec/ipc/04:16），恢复「已暂停 / 继续」。 */
+  const modelPausedBytes = $derived(
+    mctl.rows.reduce((sum, r) => (r.job?.state === 'cancelled' ? sum + (r.job.done_bytes ?? 0) : sum), 0),
+  );
   /** 第 2 步模型块分支：包型判据来自后端，不在这里猜。 */
   const modelBlockKind = $derived<ModelBlockKind>(
     packStatus === null
@@ -210,13 +218,17 @@
           ? 'hidden'
           : modelState === 'failed'
             ? 'failed'
-            : 'choose'
+            : modelPausedBytes > 0
+              ? 'paused'
+              : 'choose'
       : modelBlock({
           pack: packStatus.pack as PackType,
           coreReady: packStatus.coreReady,
           incomplete: recommendedIncomplete,
+          unreadable: mctl.loadError !== null,
           busy: mctl.busy,
           failed: mctl.required.failed.length,
+          paused: modelPausedBytes > 0,
           later: modelLater,
           found: foundExisting,
         }),
@@ -253,6 +265,51 @@
     langNeedsAutoWrite = seedAuto;
   }
 
+  // ───── 云端 Key「测试通过」的指纹对账（spec/ipc/05-wizard-auto.md:10） ─────
+  // 只存 {provider, key_fingerprint}，不存明文、不进日志；换服务商或换 Key 即失效并自动重测。
+  const KEY_PROOF_STORAGE = 'ptt.wizard.key_proof';
+  type KeyProof = { provider: string; fingerprint: string };
+
+  function readKeyProof(): KeyProof | null {
+    try {
+      const raw = globalThis.localStorage?.getItem(KEY_PROOF_STORAGE);
+      if (!raw) return null;
+      const o = JSON.parse(raw) as Partial<KeyProof>;
+      return typeof o.provider === 'string' && typeof o.fingerprint === 'string'
+        ? { provider: o.provider, fingerprint: o.fingerprint }
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeKeyProof(provider: string, key: string): void {
+    if (key === '') return;
+    try {
+      globalThis.localStorage?.setItem(
+        KEY_PROOF_STORAGE,
+        JSON.stringify({ provider, fingerprint: keyFingerprint(provider, key) }),
+      );
+    } catch {
+      // 存不了只是下次重测，不影响本次通过。
+    }
+  }
+
+  /** 配置里该后端的已保存 Key（只在内存里做指纹，不发给 UI）；读不到为空串。 */
+  function savedApiKey(pid: string): string {
+    const raw = getPath(config, `llm.backends.${pid}.api_key`);
+    return typeof raw === 'string' ? raw : '';
+  }
+
+  /** 同一服务商 + 同一 Key 的旧通过态才可沿用；缺指纹（旧数据）也重测一次。 */
+  function savedKeyTrusted(pid: string): boolean {
+    if (!doneSteps.includes('ai')) return false;
+    const key = savedApiKey(pid);
+    const proof = readKeyProof();
+    return key !== '' && proof !== null && proof.provider === pid && proof.fingerprint === keyFingerprint(pid, key);
+  }
+
+
   /** 读真实配置：初始化第 3/4 步、恢复云端 Key、从设置返回后刷新完成判定（P1-2 / P1-3 / P1-4 / P1-6）。 */
   async function refreshConfig(applyForm = false): Promise<ConfigView | null> {
     if (!services.loadConfig) return null;
@@ -271,10 +328,13 @@
         trModel = entry?.model ?? p?.model ?? defaultCloud.model;
       }
       keySaved = backendEntry(cfg, trProvider)?.hasKey ?? false;
-      // 恢复云端测试态：曾走过第 3 步的直接沿用；只填了 Key 未走过（中断）的自动重测一次（契约 §七）。
+      // 恢复云端测试态：同一服务商 + 同一 Key 指纹才沿用；换 Key / 换服务商 / 旧数据无指纹都自动重测（契约 §七 / 05:10）。
       if (trChoice === 'cloud' && trProvider === pid && keySaved) {
-        if (doneSteps.includes('ai')) keyVerified = true;
-        else void verifySaved(pid);
+        if (savedKeyTrusted(pid)) keyVerified = true;
+        else {
+          keyVerified = null;
+          void verifySaved(pid);
+        }
       }
       return cfg;
     } catch (e) {
@@ -309,6 +369,7 @@
       if (mine !== verifying || trChoice !== 'cloud' || trProvider !== pid) return;
       keyVerified = o.ok && o.translated_nonempty;
       keyFail = keyVerified ? null : keyFailReason(o);
+      if (keyVerified) writeKeyProof(pid, savedApiKey(pid));
     } catch {
       if (mine !== verifying || trChoice !== 'cloud' || trProvider !== pid) return;
       keyVerified = false;
@@ -394,7 +455,7 @@
   const view = $derived(
     completionView({
       missing: completion.missing,
-      vmicInstalled,
+      vmicState,
       // 清单读不出来 = 模型文件损坏到无法识别：只有这一支才写「重新安装同传箱」。
       modelsUnreadable: mctl.loadError !== null,
       // 「现在用」以当前配置真值为准；配置还没接上时才回落到本次选择（与设置页同源，P1-1 / 走查 B P1-6）。
@@ -425,7 +486,7 @@
   const trFormProblem = $derived(formProblem(trProviderObj, { baseUrl: trBaseUrl, model: trModel }));
   const trFieldError = $derived(trFormProblem ? t(FORM_PROBLEM_KEY[trFormProblem] as MessageKey) : null);
 
-  function persistedNow(done: boolean, flowFinished: boolean, atStep: WizardStepNo = step): Persisted {
+  function persistedNow(done: boolean, flowFinished: boolean, atStep: WizardStepNo = step, guided = false): Persisted {
     return {
       step: atStep,
       // 重看引导不降级已完成的 onboarding.done（P2-7）。
@@ -434,17 +495,17 @@
       done_steps: doneSteps as Persisted['done_steps'],
       later_steps: laterSteps as Persisted['later_steps'],
       flow_finished: flowFinished,
-      // 到达完成页即写流程层 guided=true（即使模型未就绪）；中途保存省略该键，不抹掉已存值。
-      guided: flowFinished ? true : undefined,
+      // 流程层 guided 只在用户选择出口（完成 / 稍后）时写；进入完成页本身不写（spec 05:32）。
+      guided: guided ? true : undefined,
       // 完成页提交四项地基实况；后端据此派生 done（前端不直接决定 done）。
       pending: flowFinished ? completion.missing : undefined,
     };
   }
 
   /** 保存进度；返回是否成功（P2-5：完成时保存失败不得关窗，否则用户以为做完了、下次又被叫回来）。 */
-  async function save(done = false, flowFinished = false, atStep: WizardStepNo = step): Promise<boolean> {
+  async function save(done = false, flowFinished = false, atStep: WizardStepNo = step, guided = false): Promise<boolean> {
     try {
-      await services.saveProgress(persistedNow(done, flowFinished, atStep));
+      await services.saveProgress(persistedNow(done, flowFinished, atStep, guided));
       return true;
     } catch (e) {
       notice = friendlyMessage(e);
@@ -455,10 +516,13 @@
   // ───── 权限 / 同传箱麦克风 / 模型 ─────
   /** 读三项权限状态。回到本窗口（focus/可见）时静默复查，麦克风等授权后自动更新。 */
   async function refreshPerms() {
+    permsLoading = perms.length === 0;
     try {
       perms = await services.getPerms();
     } catch (e) {
       notice = friendlyMessage(e);
+    } finally {
+      permsLoading = false;
     }
   }
 
@@ -518,7 +582,8 @@
 
   /** 「重启同传箱」：先落盘进度，再让应用重启（系统声音/虚拟麦生效）。 */
   async function restartApp() {
-    const ok = await save(false);
+    // 重启不是“选择出口”：完成页只落盘完成状态，guided 保持 false，重开后回到完成页。
+    const ok = onCompletion ? await persistCompletion(true, false) : await save(false);
     if (!ok) return;
     try {
       await services.restartApp?.();
@@ -610,7 +675,7 @@
       keyVerified = null;
       keyFail = null;
     } else if (keySaved && keyVerified === null) {
-      if (doneSteps.includes('ai')) keyVerified = true;
+      if (savedKeyTrusted(trProvider)) keyVerified = true;
       else void verifySaved(trProvider);
     }
     if (c === 'local') {
@@ -853,7 +918,10 @@
       if (mine !== verifying || step !== 3 || trChoice !== 'cloud') return;
       keyVerified = o.ok && o.translated_nonempty;
       keyFail = keyVerified ? null : keyFailReason(o);
-      if (keyVerified) keySaved = keySaved || keyValue !== '';
+      if (keyVerified) {
+        keySaved = keySaved || keyValue !== '';
+        writeKeyProof(trProviderObj.id, keyValue !== '' ? keyValue : savedApiKey(trProviderObj.id));
+      }
     } catch {
       if (mine !== verifying || step !== 3 || trChoice !== 'cloud') return;
       keyVerified = false;
@@ -953,13 +1021,13 @@
   }
 
   /** 按当前地基把最新 done 落盘（进入完成页、页内补齐、点完成 / 关窗前都走这里）。 */
-  async function persistCompletion(force = false): Promise<boolean> {
+  async function persistCompletion(force = false, guided = false): Promise<boolean> {
     if (devPreview) return true;
     const c = completion;
     const signature = `${c.done}:${c.resume}:${c.missing.join(',')}:${doneSteps.join(',')}:${laterSteps.join(',')}`;
     if (!force && signature === lastCompletionSignature) return true;
     const at: WizardStepNo = c.done ? 4 : c.resume;
-    const ok = await save(c.done, true, at);
+    const ok = await save(c.done, true, at, guided);
     if (ok) lastCompletionSignature = signature;
     return ok;
   }
@@ -1163,7 +1231,8 @@
 
   /** 完成页「完成 / 稍后再说」：先按最新地基落盘 done，再关窗；保存失败不关窗（P1-4）。 */
   async function finish() {
-    const ok = await persistCompletion(true);
+    // 用户选择出口：这里才写 guided=true（进入完成页本身不写，避免提前开主窗口 / 抢焦点）。
+    const ok = await persistCompletion(true, true);
     if (!ok) return;
     await performClose();
   }
@@ -1315,6 +1384,8 @@
           originalDone = p.done;
           doneSteps = [...(p.done_steps as string[])];
           laterSteps = [...(p.later_steps as string[])];
+          // 「稍后」状态随 later_steps 恢复：重开第 2 步仍给下载入口，不回到选择组合。
+          modelLater = laterSteps.includes('models');
           if (
             p.ai_choice === 'cloud' ||
             p.ai_choice === 'local' ||
@@ -1328,6 +1399,13 @@
         // 第 3/4 步与完成判定都以真实配置初始化（P1-2 / P1-3 / P1-6）。
         await refreshConfig(true);
         pending = (await services.openPending?.()) ?? null;
+        // 到达过完成页但还没选择出口（guided=false，例如完成页重启同传箱）：重开直接回完成页。
+        // 有显式落点（缺项横幅 / 深链）时以落点为准，不抢到完成页。
+        if (p?.flow_finished === true && p.guided !== true && !pending) {
+          step = clampStepNo(p.step);
+          maxReached = step;
+          onCompletion = true;
+        }
         // 已走过完成页的用户从设置/菜单重开：默认是「重看」，从欢迎页开始且不降级 done（P2-7）。
         // 判据用流程层 guided；旧数据没有该键时回落到迁移后的 done。
         if ((p?.guided === true || (p?.guided == null && p?.done === true)) && !pending) {
@@ -1437,7 +1515,7 @@
 <main class="flex h-screen w-full min-w-0 flex-col overflow-hidden bg-[var(--bg)] text-body text-[var(--ink)]" data-testid="wizard-root" data-step={onCompletion ? 'done' : step} data-loaded={loaded}>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col" role="dialog" aria-modal="true" aria-labelledby="wiz-title" tabindex="-1" use:trap onkeydown={onKeydown} data-testid="wizard-dialog">
     <header class="flex shrink-0 flex-col gap-1 px-6 pt-5" data-testid="wizard-header">
-      <nav class="flex items-center gap-1.5" aria-label={progress}>
+      <nav class="flex items-center gap-1.5">
         {#each [1, 2, 3, 4] as n (n)}
           <i class="progress-seg {n <= maxReached ? 'on' : ''}" aria-hidden="true" data-testid="wizard-dot-{n}"></i>
         {/each}
@@ -1481,6 +1559,7 @@
               onModelRecheck={() => void modelsRun(() => mctl.refresh())}
               onModelsSettings={() => void openModelsSettings()}
               onVmicInstall={() => void installVmic()}
+              onVmicRetry={() => void refreshVmic()}
               onOpenMain={() => void openMainWindow()}
               onRestartApp={() => void restartApp()}
             />
@@ -1495,11 +1574,13 @@
           {:else if step === 2}
             <StepAuthorize
               {perms}
+              {permsLoading}
               {sysAudioRestart}
               {vmicStatus}
               {vmicInstallerOpened}
               modelBlock={modelBlockKind}
               {modelFailures}
+              {modelPausedBytes}
               plan={packStatus?.plan ?? 'recommended'}
               onAuthorize={(k) => void authorize(k)}
               onRetry={() => void refreshPerms()}
@@ -1577,7 +1658,6 @@
           <Button class="ml-auto" variant="primary" onclick={() => void finish()} data-testid="wizard-finish">{t('common.finish')}</Button>
         {:else}
           <Button variant="ghost" onclick={() => void finish()} data-testid="wizard-done-later">{t('wizard.done.later')}</Button>
-          <span class="text-small text-[var(--ink-3)]" data-testid="wizard-done-warning">{t('wizard.done.blocked_notice')}</span>
           <Button class="ml-auto" variant="primary" onclick={focusFirstGap} data-testid="wizard-done-fix">{t('wizard.done.action.fix')}</Button>
         {/if}
       {:else}

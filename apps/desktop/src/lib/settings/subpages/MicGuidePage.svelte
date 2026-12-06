@@ -87,6 +87,7 @@
     message={phase === 'failed' ? message : null}
     busy={acting}
     {focus}
+    showPickHint={!(status?.confirmation_pending && !confirmDismissed)}
     onRecheck={() => void check()}
     onInstall={() => void run(services.openInstaller)}
     onSetTarget={setTarget}

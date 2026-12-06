@@ -66,7 +66,7 @@ describe('设置二级页·同传箱麦克风指引（工单 21）', () => {
     const openInstaller = vi.fn(async () => {});
     render(MicGuidePage, { services: subpageServices({ openInstaller }) });
     await waitFor(() => expect(screen.getByTestId('vmic-block')).toHaveAttribute('data-state', 'not_installed'));
-    expect(screen.getByTestId('vmic-state')).toHaveTextContent('还没装好虚拟麦克风');
+    expect(screen.getByTestId('vmic-state')).toHaveTextContent('还没装好同传箱麦克风');
     expect(screen.getByTestId('vmic-steps')).toBeInTheDocument();
     expect(screen.getByTestId('vmic-steps-admin')).toHaveTextContent('管理员密码');
     expect(screen.getByTestId('vmic-step-0')).toHaveTextContent('安装虚拟麦克风');
@@ -130,13 +130,16 @@ describe('设置二级页·同传箱麦克风指引（工单 21）', () => {
         }),
       },
     );
-    expect(await screen.findByTestId('vmic-confirm-card')).toHaveTextContent('去会议软件里选「BlackHole 2ch」');
+    // 确认卡在场时，就地的选麦指引收起：同一动作只由卡片说一次。
+    expect(await screen.findByTestId('vmic-confirm-card')).toHaveTextContent('会议软件用上「BlackHole 2ch」了吗？');
+    expect(screen.queryByTestId('vmic-pick-hint')).toBeNull();
+    expect(document.body.textContent?.match(/在会议软件的麦克风设置里选/g) ?? []).toHaveLength(0);
     await fireEvent.click(screen.getByTestId('vmic-confirm-ok'));
     expect(virtualMicAcknowledge).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByTestId('vmic-confirm-card')).toBeNull());
   });
 
-  it('一次性卡「以后再说」可键盘关闭：卡片消失，不写 ack', async () => {
+  it('一次性卡「以后再说」可键盘关闭：卡片消失，不写 ack，选麦指引回来', async () => {
     const virtualMicAcknowledge = vi.fn();
     render(
       MicGuidePage,
@@ -153,6 +156,11 @@ describe('设置二级页·同传箱麦克风指引（工单 21）', () => {
     await fireEvent.click(screen.getByTestId('vmic-confirm-later'));
     await waitFor(() => expect(screen.queryByTestId('vmic-confirm-card')).toBeNull());
     expect(virtualMicAcknowledge).not.toHaveBeenCalled();
+    // 卡片收起后仍未确认：选麦指引只剩状态块这一处。
+    expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent(
+      '在会议软件的麦克风设置里选「BlackHole 2ch」',
+    );
+    expect(document.body.textContent?.match(/在会议软件的麦克风设置里选/g) ?? []).toHaveLength(1);
   });
 
   it('选物理输出就地解释「译文会外放」，不调用写配置', async () => {

@@ -171,6 +171,13 @@ export class ModelsController {
 
   async remove(id: string): Promise<void> {
     this.take(await this.svc.remove(id));
+    // 删除计划成员会把后端计划持久化为 `custom`：组合徽标 / [更改组合] 必须跟着重读，
+    // 否则页面继续显示旧包型（spec/ipc/04 19）。行清单已由删除响应带回。
+    try {
+      this.pack = await this.svc.pack();
+    } catch {
+      // 包状态读不到时保留旧值；行清单与删除结果仍然有效。
+    }
   }
 
   /** 把声音槽首选设为候选模型（模型页「设为首选」）；返回后清单即为最新。 */

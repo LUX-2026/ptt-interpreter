@@ -1,7 +1,6 @@
 <script lang="ts">
   // 虚拟麦状态块（工单 21）：向导第 2 步、完成页、设置 › 同传箱麦克风共用。
   // 唯一状态来源是后端 `virtual_mic_status` 的四态快照；这里只做呈现与动作。
-  import { onMount } from 'svelte';
   import { t, tf } from '$lib/i18n';
   import Button from '$lib/components/Button.svelte';
   import SelectField from '$lib/components/SelectField.svelte';
@@ -27,6 +26,7 @@
     busy = false,
     focus = null,
     compact = false,
+    showPickHint = true,
     onRecheck = () => {},
     onInstall = () => {},
     onSetTarget = () => {},
@@ -39,6 +39,8 @@
     busy?: boolean;
     focus?: string | null;
     compact?: boolean;
+    /** 已就绪时的就地选麦指引；同屏已有确认卡时可关掉，避免同一动作说两遍。 */
+    showPickHint?: boolean;
     onRecheck?: () => void;
     onInstall?: () => void;
     onSetTarget?: (uid: string, name: string) => void;
@@ -86,12 +88,15 @@
     }
   }
 
-  onMount(() => {
-    if (highlighted) queueMicrotask(() => row?.focus());
-  });
-
+  // 深链高亮只抢一次焦点：不是每次状态快照刷新都重新夺焦。
+  let focusedForHighlight = false;
   $effect(() => {
-    if (highlighted) row?.focus();
+    if (highlighted && !focusedForHighlight && row) {
+      row.focus();
+      focusedForHighlight = true;
+    } else if (!highlighted) {
+      focusedForHighlight = false;
+    }
   });
 </script>
 
@@ -130,7 +135,7 @@
             {tf(detailKey, { name: status.display_name })}
           </p>
         {/if}
-        {#if status.state === 'ready'}
+        {#if status.state === 'ready' && showPickHint}
           <p class="m-0 text-small" data-testid="vmic-pick-hint">
             {tf('vmic.pick_in_meeting', { name: status.display_name })}
           </p>
@@ -195,7 +200,7 @@
       </div>
     {/if}
 
-    {#if (status.devices ?? []).length > 0 && status.state !== 'read_failed'}
+    {#if status.state === 'ready' && (status.devices ?? []).length > 0}
       <div class="flex flex-col gap-1" data-testid="vmic-device-picker">
         <label class="text-small font-medium" for="vmic-device-select">{t('vmic.select_label')}</label>
         <SelectField
@@ -286,10 +291,10 @@
     padding: 8px;
   }
   .dot {
-    width: 9px;
-    height: 9px;
-    border-radius: 999px;
-    margin-top: 7px;
+    width: 6px;
+    height: 6px;
+    border-radius: 2px;
+    margin-top: 6px;
     flex-shrink: 0;
     background: var(--ink-3);
   }

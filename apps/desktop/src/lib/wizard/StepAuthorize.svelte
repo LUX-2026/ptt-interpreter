@@ -10,6 +10,7 @@
   // 引导步用户还没开过会，这里只给就地指引，不提前确认（否则 ack 写死后真正的首次发言提醒不再出现）。
   import './wizard.css';
   import { t, tf, type MessageKey } from '$lib/i18n';
+  import { formatBytes } from '$lib/settings/models/logic';
   import Alert from '$lib/components/Alert.svelte';
   import Button from '$lib/components/Button.svelte';
   import Card from '$lib/components/Card.svelte';
@@ -20,11 +21,13 @@
 
   let {
     perms,
+    permsLoading,
     sysAudioRestart,
     vmicStatus,
     vmicInstallerOpened,
     modelBlock,
     modelFailures,
+    modelPausedBytes,
     plan,
     onAuthorize,
     onRetry,
@@ -42,6 +45,8 @@
     onUseFound,
   }: {
     perms: PermEntry[];
+    /** 首次权限读取还没返回：两行都按「读取中」显示，不给动作。 */
+    permsLoading: boolean;
     /** 系统声音刚在本步授权：需要重启同传箱才生效（WA-5）。 */
     sysAudioRestart: boolean;
     /** 同传箱麦克风四态快照；null = 还在检测/读不到，不占位。 */
@@ -52,6 +57,8 @@
     modelBlock: ModelBlockKind;
     /** 失败模型逐条原因（名称 + 白话原因）。 */
     modelFailures: { id: string; name: string; reason: string }[];
+    /** 暂停任务已下载字节（恢复「已暂停 / 继续」）。 */
+    modelPausedBytes: number;
     /** 当前落盘组合（「找到已下载的模型」确认时写 minimal）。 */
     plan: 'recommended' | 'minimal' | 'custom';
     onAuthorize: (k: PermKind) => void;
@@ -108,6 +115,9 @@
     {#each ROWS as row (row.kind)}
       {@const st = stateOf(row.kind)}
       {@const ok = permIsOk(st)}
+      {@const known = perms.some((p) => p.kind === row.kind)}
+      {@const unknown = permsLoading || !known}
+      {@const restarting = row.kind === 'system_audio' && sysAudioRestart}
       <div class="row-wrap" data-testid="wizard-perm-{row.kind}" data-state={st}>
         <div class="srow">
           <div class="flex min-w-0 flex-1 flex-col">
@@ -116,11 +126,19 @@
               <HelpTip text={t(row.why)} testid="wizard-perm-why-{row.kind}" />
             </span>
             <span class="text-small text-[var(--ink-2)]">{t(row.desc)}</span>
-            {#if !ok}
+            {#if !ok && !unknown}
               <span class="text-small text-[var(--ink-2)]" data-testid="wizard-perm-consequence-{row.kind}">{t(row.consequence)}</span>
             {/if}
           </div>
-          {#if ok}
+          {#if unknown}
+            <span class="state loading" data-testid="wizard-perm-status-{row.kind}">
+              <span class="state-dot" aria-hidden="true"></span>{t('wizard.perm.status.loading')}
+            </span>
+          {:else if ok && restarting}
+            <span class="state warn" data-testid="wizard-perm-status-{row.kind}">
+              <span class="state-dot" aria-hidden="true"></span>{t('wizard.perm.status.restart')}
+            </span>
+          {:else if ok}
             <span class="state ok" data-testid="wizard-perm-status-{row.kind}">
               <span class="state-dot" aria-hidden="true"></span>{t('wizard.perm.status.ok')}
             </span>
@@ -151,8 +169,8 @@
         {/if}
         {#if row.kind === 'system_audio'}
           <div class="px-3.5 pb-3">
-            <span class="block text-small text-[var(--ink-3)]">{t('wizard.perm.sys_name_hint')}</span>
-            <span class="block text-small text-[var(--ink-3)]">{t('wizard.perm.sys_no_video')}</span>
+            <span class="block text-small text-[var(--ink-2)]">{t('wizard.perm.sys_name_hint')}</span>
+            <span class="block text-small text-[var(--ink-2)]">{t('wizard.perm.sys_no_video')}</span>
           </div>
         {/if}
       </div>
@@ -201,9 +219,12 @@
                 <li class="text-small text-[var(--ink-2)]" data-testid="wizard-model-failure-{f.id}">{f.name}：{f.reason}</li>
               {/each}
             </ul>
+            <span class="text-small text-[var(--ink-2)]" data-testid="wizard-model-failed-desc">{t('wizard.model.failed_desc')}</span>
           {:else if modelBlock === 'downloading'}
             <span class="text-small text-[var(--ink-2)]" data-testid="wizard-model-downloading">{t('wizard.model.downloading')}</span>
             <span class="text-small text-[var(--ink-2)]">{t('wizard.model.downloading_desc')}</span>
+          {:else if modelBlock === 'paused'}
+            <span class="text-small" data-testid="wizard-model-paused">{tf('settings.models.status.paused', { size: formatBytes(modelPausedBytes) })}</span>
           {:else if modelBlock === 'found'}
             <span class="text-small" data-testid="wizard-model-found">{t('wizard.model.found')}</span>
             <span class="text-small text-[var(--ink-2)]">{t('wizard.model.found_desc')}</span>
@@ -223,6 +244,8 @@
           </div>
         {:else if modelBlock === 'unreadable' || modelBlock === 'incomplete'}
           <Button size="sm" variant="ghost" class="wizard-quiet" onclick={onModelRecheck} data-testid="wizard-model-recheck">{t('wizard.done.action.recheck')}</Button>
+        {:else if modelBlock === 'paused'}
+          <Button size="sm" variant="ghost" class="wizard-quiet" onclick={onModelDownload} data-testid="wizard-model-resume">{t('settings.models.action.resume')}</Button>
         {:else if modelBlock === 'found'}
           <Button size="sm" variant="ghost" class="wizard-quiet" onclick={onUseFound} data-testid="wizard-model-use-found">{t('wizard.model.use_found')}</Button>
         {:else if modelBlock === 'choose'}
@@ -233,14 +256,14 @@
           </div>
         {:else if modelBlock === 'later'}
           <div class="flex gap-2">
-            <Button size="sm" variant="ghost" class="wizard-quiet" onclick={() => onChoosePlan(plan === 'custom' ? 'minimal' : plan)} data-testid="wizard-model-download">{t('wizard.done.action.download')}</Button>
+            <Button size="sm" variant="ghost" class="wizard-quiet" onclick={() => onChoosePlan(plan === 'custom' ? 'minimal' : plan)} data-testid="wizard-model-download">{t(plan === 'custom' ? 'wizard.model.plan_custom_download' : 'wizard.done.action.download')}</Button>
           </div>
         {/if}
       </div>
     </Card>
   {/if}
 
-  <p class="m-0 text-small text-[var(--ink-3)]" data-testid="wizard-perm-privacy">{t('wizard.perm.privacy')}</p>
+  <p class="m-0 text-small text-[var(--ink-2)]" data-testid="wizard-perm-privacy">{t('wizard.perm.privacy')}</p>
 </section>
 
 <style>
@@ -274,6 +297,9 @@
   }
   .state.ok .state-dot {
     background: var(--state-ok);
+  }
+  .state.loading .state-dot {
+    background: var(--ink-3);
   }
   .state.warn .state-dot {
     background: var(--state-warn);

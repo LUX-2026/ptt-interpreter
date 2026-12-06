@@ -5,7 +5,7 @@
   // 旧 7 步时代的「检查依据 / 看一段示例字幕 / 状态与诊断」块已删除。
   // 14 票：按 A · Console 收敛层级——主结论用状态条（状态点 + 文字），缺口动作降权为静默文字动作。
   import './wizard.css';
-  import { t, type MessageKey } from '$lib/i18n';
+  import { t, tf, type MessageKey } from '$lib/i18n';
   import Button from '$lib/components/Button.svelte';
   import Card from '$lib/components/Card.svelte';
   import type { CompletionView, FoundationKey, LocalGap, TrialState } from './flow';
@@ -24,6 +24,7 @@
     onModelRecheck,
     onModelsSettings,
     onVmicInstall,
+    onVmicRetry,
     onOpenMain,
     onRestartApp,
   }: {
@@ -47,11 +48,20 @@
     onModelsSettings: () => void;
     /** 仅虚拟麦未装分支：就地打开系统安装器（WA-12），不静默、不代填密码。 */
     onVmicInstall: () => void;
+    /** 麦克风状态重读：驱动在盘 / 读取失败分支只给「重新检查」。 */
+    onVmicRetry: () => void;
     /** 「试一试」可用分支：打开主窗口首页去验证说话链路（票 22 的退化实现，引导内不录音）。 */
     onOpenMain: () => void;
   } = $props();
 
   let guideOpen = $state(false);
+  /** 完成页点过「去安装」：在同一会前建议块里补一句重启 / 回来自检（spec 04a:14）。 */
+  let vmicInstallerOpened = $state(false);
+
+  function installVmic() {
+    vmicInstallerOpened = true;
+    onVmicInstall();
+  }
 
   const GAP_LABEL: Record<LocalGap, MessageKey> = {
     not_installed: 'wizard.done.fix.translate_local_not_installed',
@@ -132,7 +142,19 @@
     data-testid={view.ready ? 'wizard-verdict-ready' : 'wizard-verdict-todo'}
   >
     <span class="verdict-dot" aria-hidden="true"></span>
-    <span class="verdict-text">{t(view.ready ? 'wizard.done.ready' : 'wizard.done.todo')}</span>
+    <span class="verdict-text">
+      {#if view.ready && view.vmicRestart}
+        {t('wizard.done.vmic_restart_only')}
+      {:else if view.ready && view.vmicUnknown}
+        {t('wizard.done.vmic_unknown_only')}
+      {:else if view.ready && view.vmicSuggestion}
+        {t('wizard.done.vmic_only')}
+      {:else if view.ready}
+        {t('wizard.done.ready')}
+      {:else}
+        {tf('wizard.done.todo_count', { n: String(view.rows.length) })}
+      {/if}
+    </span>
   </div>
 
   {#if view.rows.length > 0}
@@ -226,7 +248,7 @@
     </Card>
   {/if}
 
-  {#if view.vmicHint}
+  {#if view.vmicHint && !view.vmicSuggestion}
     <p class="vmic-hint" data-testid="wizard-vmic-hint">
       <span class="vmic-dot" aria-hidden="true"></span>
       <span>{t('wizard.done.vmic_hint')}</span>
@@ -257,10 +279,39 @@
     </Card>
   {/if}
 
+  {#if view.vmicRestart}
+    <div class="suggest" data-testid="wizard-vmic-restart">
+      <div class="suggest-copy">
+        <p class="suggest-text">{t('vmic.state.driver_on_disk_not_visible')}</p>
+        <p class="suggest-hint">{t('vmic.state.driver_hint')}</p>
+      </div>
+      <Button size="sm" variant="secondary" class="shrink-0" onclick={onVmicRetry} data-testid="wizard-vmic-recheck">
+        {t('wizard.done.vmic_recheck')}
+      </Button>
+    </div>
+  {/if}
+
+  {#if view.vmicUnknown}
+    <div class="suggest" data-testid="wizard-vmic-unknown">
+      <div class="suggest-copy">
+        <p class="suggest-text">{t('vmic.state.read_failed')}</p>
+        <p class="suggest-hint">{t('vmic.state.read_failed_hint')}</p>
+      </div>
+      <Button size="sm" variant="secondary" class="shrink-0" onclick={onVmicRetry} data-testid="wizard-vmic-recheck">
+        {t('wizard.done.vmic_recheck')}
+      </Button>
+    </div>
+  {/if}
+
   {#if view.vmicSuggestion}
     <div class="suggest" data-testid="wizard-vmic-suggest">
-      <p class="suggest-text">{t('wizard.done.vmic_suggest')}</p>
-      <Button size="sm" variant="secondary" class="shrink-0" onclick={onVmicInstall} data-testid="wizard-vmic-install">{t('wizard.done.vmic_install')}</Button>
+      <div class="suggest-copy">
+        <p class="suggest-text">{t('wizard.done.vmic_suggest')}</p>
+        {#if vmicInstallerOpened}
+          <p class="suggest-hint" data-testid="wizard-vmic-after-install">{t('wizard.vmic2.after_install')}</p>
+        {/if}
+      </div>
+      <Button size="sm" variant="secondary" class="shrink-0" onclick={installVmic} data-testid="wizard-vmic-install">{t('wizard.done.vmic_install')}</Button>
     </div>
   {/if}
 </section>
@@ -412,8 +463,21 @@
     border: 1px solid var(--line);
     border-radius: var(--radius-lg);
   }
+  .suggest-copy {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+    gap: 4px;
+  }
   .suggest-text {
     flex: 1;
+    margin: 0;
+    font-size: var(--fs-small);
+    line-height: 1.5;
+    color: var(--ink-2);
+  }
+  .suggest-hint {
     margin: 0;
     font-size: var(--fs-small);
     line-height: 1.5;

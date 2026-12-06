@@ -97,11 +97,42 @@ describe('同传箱麦克风未装 = 需处理 · 还没装好（不是受限）
     expect(row.conclusion).not.toContain('已接通');
   });
 
+  it('读不到驱动：如实「无法确认」，给可用的重测，不冒充未安装', () => {
+    const items = [
+      checkItem('env.vmic_driver', { state: 'na', reason: 'probe_unavailable' }),
+      checkItem('env.vmic_path', { state: 'na', reason: 'not_running' }),
+    ];
+    const row = deriveDeviceChecks({ items }).find((r) => r.key === 'vmic')!;
+    expect(row.state).toBe('unknown');
+    expect(row.status).toBe('无法确认');
+    expect(row.conclusion).toBe('现在读不到，重测一次');
+    expect(row.action).toBe('retest');
+    expect(row.retestEnabled).toBe(true);
+    expect(row.retestLabel).toBe('device.action.retest');
+    expect(row.conclusion).not.toContain('还没装好');
+  });
+
   it('状态行「麦克风指引」进设置二级页并带 focus=vmic（键盘可点）', async () => {
     const { navigate } = await mount(vmicMissing);
     const guide = await screen.findByTestId('check-vmic-guide');
     await fireEvent.click(guide);
     expect(navigate).toHaveBeenCalledWith('settings/sub/mic-guide?focus=vmic');
+  });
+
+  it('行内修复执行期间焦点被移走，动作结束后仍回到该动作（键盘用户不丢位置）', async () => {
+    // 打开系统设置型动作不会触发再测，焦点回来时按钮仍可用。
+    const { k } = await mount([
+      checkItem('auth.microphone', { state: 'fail', reason: 'denied', fix: { label: '打开系统设置', action: 'open_settings:microphone' } }),
+      checkItem('auth.system_audio', { state: 'pass', reason: 'granted' }),
+    ]);
+    const fix = screen.getByTestId('check-fix-permission') as HTMLElement;
+    fix.focus();
+    k.actions.run.mockImplementation(async () => {
+      fix.blur();
+    });
+    await fireEvent.click(fix);
+    await waitFor(() => expect(k.actions.run).toHaveBeenCalled());
+    await waitFor(() => expect(document.activeElement).toBe(fix));
   });
 });
 
@@ -119,7 +150,7 @@ describe('权限读不到 = 无法确认 + 再检查', () => {
     expect(s.action).toBe('recheck');
   });
 
-  it('权限被拒：行写「受限」并展开具体缺项；输入监控不参与聚合', () => {
+  it('权限被拒：行写「受限」并展开具体缺项；父行「去修」走子项的授权动作，不是重启', () => {
     const items = [
       checkItem('auth.microphone', { state: 'fail', reason: 'denied', fix: { label: '打开系统设置', action: 'open_settings:microphone' } }),
       checkItem('auth.system_audio', { state: 'pass', reason: 'granted' }),
@@ -131,6 +162,24 @@ describe('权限读不到 = 无法确认 + 再检查', () => {
     expect(row.subrows.map((s) => s.key)).toEqual(['auth.microphone']);
     expect(row.subrows[0]!.conclusion).toBe('有权限被关掉了');
     expect(row.subrows[0]!.fix?.action).toBe('open_settings:microphone');
+    // 被拒的权限重启也修不好：父行必须给「去修」并带上子项的授权动作。
+    expect(row.action).toBe('fix');
+    expect(row.fix?.action).toBe('open_settings:microphone');
+    expect(row.fact).toBeNull();
+  });
+
+  it('权限已授权但需重启：行写「需处理 · 需重启」+ 重启动作与唯一一句提示，不给去授权', () => {
+    const items = [
+      checkItem('auth.microphone', { state: 'pass', reason: 'granted' }),
+      checkItem('auth.system_audio', { state: 'need_you', reason: 'need_restart_app' }),
+    ];
+    const row = deriveDeviceChecks({ items }).find((r) => r.key === 'permission')!;
+    expect(row.state).toBe('needs');
+    expect(row.status).toBe('需处理');
+    expect(row.conclusion).toBe('需重启');
+    expect(row.action).toBe('restart');
+    expect(row.fact).toBe('授权后要重启同传箱');
+    expect(row.subrows).toEqual([]);
   });
 
   it('票 23：父行按实际受限子项数汇总，子行保留具体原因（不重复同一句）', () => {
@@ -203,6 +252,18 @@ describe('模型行正常态不显示模型名', () => {
     expect(row.components).toEqual([]);
   });
 
+  it('模型下载中：「进行中 · 正在下载」，不写成「需处理」，也不给行内动作', () => {
+    const row = deriveDeviceChecks({
+      // 即便后端带了修复动作，下载中也只报进度；取消在模型页。
+      items: [checkItem('env.models', { state: 'need_you', reason: 'downloading', fix: { label: '去模型页', action: 'open_route:settings/sub/models' } })],
+    }).find((r) => r.key === 'models')!;
+    expect(row.state).not.toBe('needs');
+    expect(row.status).toBe('进行中');
+    expect(row.conclusion).toBe('正在下载');
+    expect(row.action).toBeNull();
+    expect(row.fix).toBeNull();
+  });
+
   it('界面正常态不渲染组件名，也不把后端标题/模型名带出来', async () => {
     await mount(healthy);
     expect(screen.queryByTestId('check-components-models')).toBeNull();
@@ -238,14 +299,15 @@ describe('翻译服务行带「现在用」只读事实（2026-11-22，票 76 �
       },
     };
     await tick();
-    expect(screen.queryByTestId('check-fact-translate')).toBeNull();
-    expect(screen.getByTestId('check-conclusion-translate')).toHaveTextContent('还没填 Key');
+    // 结论用「翻译服务还没配置」；实时配置文案仍作为事实行优先显示。
+    expect(screen.getByTestId('check-fact-translate')).toHaveTextContent('还没填 Key');
+    expect(screen.getByTestId('check-conclusion-translate')).toHaveTextContent('翻译服务还没配置');
     expect(screen.getByTestId('check-status-translate')).toHaveTextContent('需处理');
     expect(screen.getByTestId('check-status-translate')).not.toHaveTextContent('正常');
     expect(screen.getByTestId('check-conclusion-translate')).not.toHaveTextContent('能用了');
   });
 
-  it('配置尚未加载（home.config === null）时不把缓存 pass 误覆写成「需处理 · 还没填 Key」', async () => {
+  it('配置尚未加载（home.config === null）时不把缓存 pass 误覆写成「需处理 · 翻译服务还没配置」', async () => {
     const { home } = await mount(healthy);
     home.config = null;
     await tick();
@@ -274,16 +336,21 @@ describe('翻译服务行带「现在用」只读事实（2026-11-22，票 76 �
     expect(refilled.retestEnabled).toBe(true);
   });
 
-  it('自测旧结果仍为 pass 但实时配置为「还没填 Key / 没用通」时，不与「正常 · 能用了」共存', () => {
+  it('自测旧结果仍为 pass 但实时配置为「还没填 Key / 没用通」时，结论不写「还没填 Key」，也不与「正常 · 能用了」共存', () => {
     const missing = deriveDeviceChecks({ items: healthy, translateInline: '还没填 Key', translateKind: 'missing_key' }).find(
       (r) => r.key === 'translate',
     )!;
     expect(missing.state).toBe('needs');
     expect(missing.status).toBe('需处理');
-    expect(missing.conclusion).toBe('还没填 Key');
-    // 票 20：值行与描述行相同就只留一行，避免「还没填 Key」上下各出现一次。
-    expect(missing.fact).toBeNull();
+    expect(missing.conclusion).toBe('翻译服务还没配置');
+    // 实时配置文案有值时仍优先显示在事实行。
+    expect(missing.fact).toBe('还没填 Key');
     expect(missing.action).toBe('fix');
+
+    // 没有实时文案时用兜底事实；与结论同句则只留结论，不重复。
+    const fallback = deriveDeviceChecks({ items: healthy, translateKind: 'missing_key' }).find((r) => r.key === 'translate')!;
+    expect(fallback.conclusion).toBe('翻译服务还没配置');
+    expect(fallback.fact).toBeNull();
 
     const bad = deriveDeviceChecks({ items: healthy, translateInline: '没用通', translateKind: 'unusable' }).find(
       (r) => r.key === 'translate',
@@ -307,7 +374,7 @@ describe('翻译服务行带「现在用」只读事实（2026-11-22，票 76 �
       translateKind: 'missing_key',
     }).find((r) => r.key === 'translate')!;
     expect(byKindMissing.state).toBe('needs');
-    expect(byKindMissing.conclusion).toBe('还没填 Key');
+    expect(byKindMissing.conclusion).toBe('翻译服务还没配置');
     expect(byKindMissing.fact).toBe('自定义提示文案');
 
     const byKindBad = deriveDeviceChecks({
@@ -423,7 +490,7 @@ describe('设备设反提醒（票 71）', () => {
       devices: devices([{ code: 'system_output_is_virtual', action: 'open_settings:sound_output' }]),
     });
     expect(screen.getByTestId('device-warning-system_output_is_virtual')).toHaveTextContent(
-      '系统的声音输出被设成了虚拟设备。会议软件如果跟着系统走，你会听不到会议里的声音，对方还会听到回声。',
+      '系统的声音输出被设成了虚拟设备。会议软件如果跟着系统走，你会听不到会议里的声音，还可能把声音重复送回会议。',
     );
     const fix = screen.getByTestId('device-warning-fix-system_output_is_virtual');
     expect(fix).toHaveTextContent('打开声音设置');

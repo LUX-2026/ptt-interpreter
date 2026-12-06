@@ -120,19 +120,25 @@
 
   const installed = $derived(installedTotals(rows));
   const missingBytes = $derived(planMissingBytes(rows));
+  /** 修复/下载需要腾出的字节：磁盘提示与红色警告都用这一个来源，避免判定与文案各取一套。 */
+  const repairNeed = $derived(repairBytes(rows));
   const freeBytes = $derived(pack?.diskFreeBytes ?? diskFreeBytes);
   const packRecommended = $derived(pack?.pack === 'recommended');
   const packBroken = $derived(pack?.pack === 'broken');
+  /** 包型/组合读不到：只如实说「无法确认」，不按推荐、最小或损坏任何一边猜。 */
+  const packUnknown = $derived(pack !== null && (pack.pack === 'unknown' || pack.plan === 'unknown'));
   /** 推荐包缺了随包成员也算不完整：只给重装引导，不给下载/修复。 */
   const packIncomplete = $derived(
     packBroken ||
       (packRecommended && rows.some((r) => r.source === 'bundled' && (r.status === 'missing' || r.status === 'corrupt'))),
   );
-  const planLabel = $derived(pack ? t(`settings.models.combo.${pack.plan}` as const) : '');
+  /** 同时进行的任务数：后端 `models_cancel()` 取消全部，多于一条时不再伪装成“取消这一行”。 */
+  const activeJobs = $derived(rows.filter(rowBusy));
+  const planLabel = $derived(pack === null ? '' : packUnknown ? t('settings.models.combo.unknown') : t(`settings.models.combo.${pack.plan}` as const));
   const summaryText = $derived(
     installed.count === 0 ? t('settings.models.summary.empty') : tf('settings.models.summary', { count: String(installed.count), size: formatBytes(installed.bytes) }),
   );
-  const diskText = $derived(freeBytes === null ? '' : pack ? tf('settings.models.disk', { size: formatBytes(freeBytes) }) : diskHint(freeBytes, repairBytes(rows)));
+  const diskText = $derived(freeBytes === null ? '' : pack ? tf('settings.models.disk', { size: formatBytes(freeBytes) }) : diskHint(freeBytes, repairNeed));
 
   let highlighted = $state<string | null>(null);
   let highlightTimer: ReturnType<typeof setTimeout> | undefined;
@@ -167,10 +173,15 @@
   }
 
   // 深链到达后展开折叠区、滚动、聚焦组标题并播报；同一目标只应用一次。
+  // 路由把 focus 消费掉（置 null）后清掉记录：再次从面板点同一个「去下载」时，能重新定位。
   $effect(() => {
     const target = focus;
+    if (target === null) {
+      appliedFocus = null;
+      return;
+    }
     const ready = groups.length > 0;
-    if (!target || !ready || appliedFocus === target) return;
+    if (!ready || appliedFocus === target) return;
     appliedFocus = target;
     untrack(() => void applyFocus(target));
   });
@@ -209,7 +220,7 @@
     });
   });
 
-  const hintForMissing = $derived(diskHint(freeBytes, repairBytes(rows)));
+  const hintForMissing = $derived(diskHint(freeBytes, repairNeed));
 
   async function run(fn: (() => Promise<void> | void) | undefined): Promise<boolean> {
     error = null;
@@ -252,9 +263,12 @@
     }
   }
 
-  /** 取消后行会换成“继续/删除”，把焦点留在该行。 */
-  async function cancel(row: ModelRow): Promise<void> {
-    if (await run(onCancel ? () => onCancel(row.id) : undefined)) await focusRowName(row.id);
+  /** 后端 `models_cancel()` 取消全部进行中/排队任务；不传行 id，避免假装只停这一行。 */
+  async function cancel(): Promise<void> {
+    if (await run(onCancel ? () => onCancel() : undefined)) {
+      const first = activeJobs[0];
+      if (first) await focusRowName(first.id);
+    }
   }
 
   // 删除就地二次确认：第一次点把焦点放到确认按钮；Esc/取消复位并把焦点还给它。
@@ -490,7 +504,9 @@
       {#if row.runnable === false}
         <span class="text-sm" style="color: var(--ink-2)" data-testid="md-not-runnable-{row.id}">{t('settings.models.not_runnable')}</span>
       {:else if busy}
-        <button type="button" class="btn" data-testid="md-cancel-{row.id}" onclick={() => cancel(row)}>{t('settings.models.action.cancel')}</button>
+        {#if activeJobs.length <= 1}
+          <button type="button" class="btn" data-testid="md-cancel-{row.id}" onclick={() => cancel()}>{t('settings.models.action.cancel')}</button>
+        {/if}
       {:else if paused}
         <button type="button" class="btn" data-testid="md-resume-{row.id}" onclick={() => repair(row)}>{t('settings.models.action.resume')}</button>
         {#if canDelete(row)}
@@ -498,12 +514,13 @@
             type="button"
             class="btn"
             data-testid="md-delete-{row.id}"
+            aria-describedby={confirmDelete === row.id ? `md-delete-impact-${row.id}` : undefined}
             onclick={() => remove(row)}
             onkeydown={(e) => onDeleteKey(e, row)}
           >{confirmDelete === row.id ? t('settings.models.action.delete_confirm') : t('settings.models.delete_partial')}</button>
         {/if}
       {:else}
-        {#if packIncomplete}
+        {#if packIncomplete && (row.status === 'missing' || row.status === 'corrupt')}
           <span class="text-sm" style="color: var(--bad)" data-testid="md-pack-broken-{row.id}">{t('settings.models.error.pack_broken')}</span>
         {:else if row.status === 'missing'}
           <button type="button" class="btn" data-testid="md-download-{row.id}" onclick={() => repair(row)}>{t('settings.models.action.download')}</button>
@@ -518,6 +535,7 @@
             type="button"
             class="btn"
             data-testid="md-delete-{row.id}"
+            aria-describedby={confirmDelete === row.id ? `md-delete-impact-${row.id}` : undefined}
             onclick={() => remove(row)}
             onkeydown={(e) => onDeleteKey(e, row)}
           >{confirmDelete === row.id ? t('settings.models.action.delete_confirm') : t('settings.models.action.delete')}</button>
@@ -538,7 +556,7 @@
     </div>
 
     {#if confirmDelete === row.id}
-      <p class="m-0 text-sm" style="color: var(--bad)" data-testid="md-delete-impact-{row.id}">{deleteImpact(row)}</p>
+      <p id="md-delete-impact-{row.id}" class="m-0 text-sm" style="color: var(--bad)" data-testid="md-delete-impact-{row.id}">{deleteImpact(row)}</p>
       <div class="flex justify-end">
         <button type="button" class="btn" data-testid="md-delete-cancel-{row.id}" onclick={() => cancelDelete(row)} onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); cancelDelete(row); } }}>{t('common.cancel')}</button>
       </div>
@@ -582,8 +600,7 @@
   </li>
 {/snippet}
 
-<section aria-labelledby="models-title" class="subpage flex flex-col gap-3" data-testid="models-page">
-  <h2 id="models-title" class="m-0 text-lg font-medium" tabindex="-1">{t('settings.models.title')}</h2>
+<section id="models-title" tabindex="-1" aria-label={t('settings.models.title')} class="subpage flex flex-col gap-3" data-testid="models-page">
   <p class="m-0 flex items-center gap-1" style="color: var(--ink-2)" data-testid="md-intro">
     {t('settings.models.intro')}<HelpTip text={t('settings.models.intro.tip')} testid="md-intro-tip" />
   </p>
@@ -595,11 +612,12 @@
     {#if pack}
       <span class="badge badge-strong" data-testid="md-plan-badge">{planLabel}</span>
     {/if}
-    {#if packRecommended}
+    <!-- 包不完整时不能说“模型随应用提供”：那会和下面的「包不完整」横幅自相矛盾。 -->
+    {#if packRecommended && !packIncomplete && !packUnknown}
       <span data-testid="md-pack-bundled-note">{t('settings.models.pack_bundled_note')}</span>
-      <span class="text-sm" style="color: var(--ink-2)" data-testid="md-summary">{summaryText}</span>
-    {:else}
-      <span class="text-sm" style="color: var(--ink-2)" data-testid="md-summary">{summaryText}</span>
+    {/if}
+    <span class="text-sm" style="color: var(--ink-2)" data-testid="md-summary">{summaryText}</span>
+    {#if !packRecommended && !packUnknown}
       {#if missingBytes > 0 && !packIncomplete}
         <span class="text-sm" style="color: var(--ink-2)" data-testid="md-needs-download">{tf('settings.models.needs_download', { size: formatBytes(missingBytes) })}</span>
       {/if}
@@ -610,6 +628,10 @@
     {#if freeBytes !== null}
       <span class="text-sm" style="color: var(--ink-2)" data-testid="md-disk">{diskText}</span>
     {/if}
+    <!-- 后端 `models_cancel()` 取消全部任务：多于一条时只在页面级给一个取消，不挂在单行上骗人。 -->
+    {#if activeJobs.length > 1}
+      <button type="button" class="btn" aria-label={t('settings.models.action.cancel_all')} data-testid="md-cancel-all" onclick={() => cancel()}>{t('settings.models.action.cancel_all')}</button>
+    {/if}
     <button type="button" class="btn ml-auto" data-testid="md-check-all" onclick={() => run(onCheck ? () => onCheck() : undefined)}>{t('settings.models.check_all')}</button>
   </div>
 
@@ -619,16 +641,19 @@
     </div>
   {/if}
 
+  <!-- 有旧清单时刷新失败同样要可见：错误与重试放在列表之上，不只在空列表里出现。 -->
+  {#if loadError}
+    <div role="alert" class="flex flex-col gap-2" data-testid="md-load-failed" style="color: var(--bad)">
+      <p class="m-0">{loadError}</p>
+      {#if onReload}
+        <button type="button" class="btn self-start" data-testid="md-reload" onclick={() => run(onReload)}>{t('common.retry')}</button>
+      {/if}
+    </div>
+  {/if}
+
   {#if rows.length === 0}
     {#if loading}
       <p data-testid="md-loading" style="color: var(--ink-2)">{t('settings.models.loading')}</p>
-    {:else if loadError}
-      <div role="alert" class="flex flex-col gap-2" data-testid="md-load-failed" style="color: var(--bad)">
-        <p class="m-0">{loadError}</p>
-        {#if onReload}
-          <button type="button" class="btn self-start" data-testid="md-reload" onclick={() => run(onReload)}>{t('common.retry')}</button>
-        {/if}
-      </div>
     {:else}
       <p data-testid="md-empty" style="color: var(--ink-2)">{t('settings.models.empty')}</p>
     {/if}
@@ -691,6 +716,7 @@
                   type="button"
                   class="btn"
                   data-testid="md-leftover-delete-{item.id}"
+                  aria-describedby={confirmLeftover === item.id ? `md-leftover-impact-${item.id}` : undefined}
                   onclick={() => removeLeftover(item)}
                   onkeydown={(e) => onLeftoverKey(e, item)}
                 >{confirmLeftover === item.id ? t('settings.models.action.delete_copy_confirm') : t('settings.models.action.delete_copy')}</button>
@@ -698,7 +724,7 @@
                   <button type="button" class="btn" data-testid="md-leftover-cancel-{item.id}" onclick={() => cancelLeftover(item)} onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); cancelLeftover(item); } }}>{t('common.cancel')}</button>
                 {/if}
                 {#if confirmLeftover === item.id}
-                  <p class="m-0 w-full text-sm" style="color: var(--bad)" data-testid="md-leftover-impact-{item.id}">
+                  <p id="md-leftover-impact-{item.id}" class="m-0 w-full text-sm" style="color: var(--bad)" data-testid="md-leftover-impact-{item.id}">
                     {tf('settings.models.confirm.delete_copy', { size: formatBytes(item.bytes) })}
                   </p>
                 {/if}
@@ -712,7 +738,7 @@
     {#if rows.every((r) => r.status === 'ready') && !packIncomplete}
       <p class="m-0 text-sm" style="color: var(--ink-2)" data-testid="md-all-ready">{t('settings.models.all_ready')}</p>
     {/if}
-    {#if hintForMissing && freeBytes !== null && missingBytes > freeBytes}
+    {#if hintForMissing && freeBytes !== null && repairNeed > freeBytes}
       <p class="m-0 text-sm" style="color: var(--bad)" data-testid="md-disk-short">{hintForMissing}</p>
     {/if}
   {/if}

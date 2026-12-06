@@ -37,6 +37,7 @@
   const phaseLine = new LinkPhaseLine();
   let unsubLink: (() => void) | undefined;
   let unsubMic: (() => void) | undefined;
+  let unsubSpeakMic: (() => void) | undefined;
   let unsubDevices: (() => void) | undefined;
 
   let devices = $state<{ inputs: DeviceRow[]; outputs: DeviceRow[] }>({ inputs: [], outputs: [] });
@@ -49,6 +50,8 @@
   let cloudStatus = $state<CloudStatusDto | null>(null);
   /** 虚拟麦快照：首次发言时若可用且未确认，给一次性确认卡（验收 27/34）。 */
   let vmicStatus = $state<VirtualMicStatusDto | null>(null);
+  /** 真正发过言才允许出一次性确认卡（`speak_mic_state` 是唯一运行事实）。 */
+  let speakAttempted = $state(false);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let offToast: (() => void) | undefined;
   let lastHeight = 0;
@@ -57,6 +60,13 @@
     typeof window === 'undefined' ? 0 : (window.screen?.availHeight ?? 0),
   );
   const maxHeight = $derived(panelMaxHeight(available));
+
+  // 面板每次重新显示（获焦 / 从隐藏恢复）重读虚拟麦快照：
+  // 去安装或改系统声音后回到面板，状态不能停在打开时的旧值。
+  $effect(() => {
+    const seq = shared.displaySeq;
+    if (seq > 0) void refreshVmicStatus();
+  });
 
   const cfg = $derived(shared.config);
   const mic = $derived(cfgStr(cfg, 'devices.mic'));
@@ -159,6 +169,14 @@
       .then((off) => {
         unsubMic = off;
       });
+    // 发出过 `speak_mic_state` = 用户真正发过言；确认卡只在这之后出现。
+    void events.speakMicState
+      .listen(() => {
+        speakAttempted = true;
+      })
+      .then((off) => {
+        unsubSpeakMic = off;
+      });
   });
 
   onDestroy(() => {
@@ -166,6 +184,7 @@
     offToast?.();
     unsubLink?.();
     unsubMic?.();
+    unsubSpeakMic?.();
     unsubDevices?.();
     phaseLine.dispose();
     if (toastTimer !== undefined) clearTimeout(toastTimer);
@@ -363,7 +382,10 @@
     close();
   }
 
-  function installVmic(): void {    void commands.quickRun('cmd.window.vmic', null).catch(() => {});
+  function installVmic(): void {
+    // 先收起面板再深链：面板只是隐藏不销毁，装完回来要靠 displaySeq 重读状态。
+    close();
+    void commands.quickRun('cmd.window.vmic', null).catch(() => {});
   }
 
   /** 出口「上次会议」（WB-13 / 票 06）：主窗口直达该场并收起面板。 */
@@ -404,6 +426,7 @@
   derived={shared.derived}
   recording={shared.derived.recording}
   displaySeq={shared.displaySeq}
+  {speakAttempted}
   minutesOn={shared.derived.minutesOn}
   {translateOn}
   subtitleOn={subtitleVisible}

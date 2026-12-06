@@ -59,16 +59,18 @@ pub fn storage_banner(n: StorageNotice) -> Banner {
     )
 }
 
-/// 用户是否在用发言（克隆/虚拟麦）功能：向导的虚拟麦步骤只在“包含发言”的用法下出现，
-/// 所以 `onboarding.done_steps` / `later_steps` 里有 `vmic`，或已选了克隆声音包，都算“用发言”。
-/// 只看字幕的用户两者都没有，就不该被虚拟麦横幅常驻打扰（发言动作真失败时另有 `E_DRIVER_*` 错误提示）。
+/// 用户是否在用发言（虚拟麦）功能：旧步骤标记里有 `vmic`，或运行期 `speak.mode` 不是 `off`
+/// （`hold`/`auto` 都是用户主动选了发言），都算“用发言”。默认 `off` 的只看字幕用户仍不打扰
+/// （发言动作真失败时另有 `E_DRIVER_*` 错误提示）。
 pub fn speak_intended(cfg: &ptt_core::Config) -> bool {
     let listed = |path: &str| {
         cfg.get(path)
             .and_then(|v| v.as_array())
             .is_some_and(|a| a.iter().any(|s| s.as_str() == Some("vmic")))
     };
-    listed("onboarding.done_steps") || listed("onboarding.later_steps")
+    listed("onboarding.done_steps")
+        || listed("onboarding.later_steps")
+        || !matches!(cfg.speak_mode(), ptt_core::speak_mode::SpeakMode::Off)
 }
 
 /// 入口卡面 → 唯一横幅。优先级由 [`crate::onboarding_entry::entry_state`] 决定，这里只选文案与落点。
@@ -193,7 +195,13 @@ impl SystemBannerProbe {
         let manifest_broken =
             crate::composition::models_svc::manifest_broken_of(crate::ipc_models::MANIFEST_JSON);
         let i = self.inputs(svc, manifest_broken);
-        let card = crate::onboarding_entry::entry_state(i.clone()).card;
+        let mut card = crate::onboarding_entry::entry_state(i.clone()).card;
+        // C4 本次启动只展示一次：实际选中后记已展示，后续重算回到常规卡片（C2a 等）。
+        if card == Some(EntryCard::PackDowngraded) && !svc.mark_pack_notice_shown() {
+            let mut without_change = i.clone();
+            without_change.pack_change = None;
+            card = crate::onboarding_entry::entry_state(without_change).card;
+        }
         svc.quick.set_banner(banner_for(&i, card, manifest_broken))
     }
 }
@@ -230,6 +238,48 @@ mod tests {
             .unwrap();
         assert!(p.refresh(&svc));
         assert!(svc.quick.banner().is_none());
+    }
+
+    /// C4 换包说明：引导未完成不展示；引导完成后本次启动只展示一次，之后回到模型卡。
+    #[test]
+    fn pack_downgrade_card_shows_once_per_boot_and_only_after_guided() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, h) = probe(d.path().to_path_buf());
+        h.perms.set_state(PermKind::Microphone, PermState::Granted);
+        h.perms.set_state(PermKind::SystemAudio, PermState::Granted);
+        h.vmic.set_state(VmicState::Present {
+            device_id: ptt_platform::DeviceId("bh".into()),
+        });
+        let svc = Services::in_memory();
+        svc.config
+            .set_patch(&serde_json::json!({"onboarding": {"guided": false, "pending": ["models"]}}))
+            .unwrap();
+        svc.set_pack_change(ptt_models::roots::PackChange::Downgraded);
+        let c4 = text("quick.banner.pack_downgraded");
+
+        let _ = p.refresh(&svc);
+        assert!(
+            svc.quick.banner().is_none(),
+            "guided=false 不展示 C4（向导不空转）"
+        );
+
+        svc.config
+            .set_patch(&serde_json::json!({"onboarding": {"guided": true}}))
+            .unwrap();
+        assert!(p.refresh(&svc));
+        assert_eq!(
+            svc.quick.banner().map(|b| b.text),
+            Some(c4.clone()),
+            "引导完成后首次展示 C4"
+        );
+        assert!(p.refresh(&svc));
+        let second = svc.quick.banner();
+        assert_ne!(second.as_ref().map(|b| b.text.as_str()), Some(c4.as_str()));
+        assert_eq!(
+            second.map(|b| b.kind),
+            Some(BannerKind::Model),
+            "C4 展示过一次后回到模型卡"
+        );
     }
 
     /// X-15：内嵌清单损坏 → 最高优先级横幅，且向导没做完也要报；解析失败的判定来自真实 `Manifest::parse`。
@@ -431,6 +481,36 @@ mod tests {
             )
             .unwrap();
         assert!(speak_intended(&svc.config.get()));
+    }
+
+    /// 新向导只写 perms/ai，用户选了「按住说话/一直说」时靠运行期 `speak.mode` 判定为在用发言。
+    #[test]
+    fn quick_banner_speak_intended_reads_runtime_mode() {
+        let svc = Services::in_memory();
+        svc.config
+            .set_patch(&serde_json::json!({"speak": {"mode": "hold"}}))
+            .unwrap();
+        assert!(
+            speak_intended(&svc.config.get()),
+            "mode=hold 且无步骤标记 → 用发言"
+        );
+        svc.config
+            .set_patch(&serde_json::json!({
+                "speak": {"mode": "off"},
+                "onboarding": {"done_steps": [], "later_steps": []}
+            }))
+            .unwrap();
+        assert!(
+            !speak_intended(&svc.config.get()),
+            "mode=off 且无步骤标记 → 不算用发言"
+        );
+        svc.config
+            .set_patch(&serde_json::json!({"onboarding": {"done_steps": ["vmic"]}}))
+            .unwrap();
+        assert!(
+            speak_intended(&svc.config.get()),
+            "旧步骤标记 vmic 仍然有效"
+        );
     }
 
     /// G06（只增不改）：新值（perms|ai|mode）与旧值混写时，`vmic` 判定行为不变；单有新值不算“用发言”。

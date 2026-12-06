@@ -2,6 +2,7 @@ import zh from '$lib/i18n/zh-CN.json';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import ModelsPage from './ModelsPage.svelte';
+import { normPack } from './services';
 import {
   diskHint,
   failureFromCode,
@@ -66,6 +67,17 @@ describe('settings 模型格式化与进度', () => {
   });
 });
 
+describe('包型归一不猜', () => {
+  it('读不到的包型/组合归一为 unknown，已知值原样保留', () => {
+    const unknown = normPack({ pack: 'mystery', plan: 'mystery', core_ready: true });
+    expect(unknown.pack).toBe('unknown');
+    expect(unknown.plan).toBe('unknown');
+    const known = normPack({ pack: 'recommended', plan: 'custom', core_ready: true });
+    expect(known.pack).toBe('recommended');
+    expect(known.plan).toBe('custom');
+  });
+});
+
 describe('settings 模型失败白话与磁盘提示', () => {
   it('失败 → 一句白话 + 至多 2 个按钮，不含错误码', () => {
     const fails = [failureFromCode('E_DL_FAIL'), failureFromCode('E_MODEL_HASH'), failureFromCode('E_DISK_FULL', 2.3 * GB), failureFromCode(undefined)];
@@ -124,10 +136,22 @@ describe('settings 模型页面', () => {
     expect(screen.getByTestId('md-progress-a')).toHaveTextContent('已下 100 MB / 400 MB');
     expect(screen.getByTestId('md-progress-a')).toHaveTextContent('国内镜像 1');
     await fireEvent.click(screen.getByTestId('md-cancel-a'));
-    expect(onCancel).toHaveBeenCalledWith('a');
+    // `models_cancel()` 取消全部：只有一条任务时行内按钮等价，回调不带行 id。
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onCancel.mock.calls[0]).toEqual([]);
   });
 
-  it('后端报告失败 → 白话 + 两个按钮；[重试] 走修复，[换镜像] 走回调', async () => {
+  it('多条下载同时进行：页面级按钮叫「全部取消」并带同名 aria-label', () => {
+    render(ModelsPage, {
+      rows: [row('a', 'downloading', 400 * MB), row('b', 'downloading', 400 * MB)],
+      progress: { a: ev('a', 100 * MB, 400 * MB), b: ev('b', 200 * MB, 400 * MB) },
+    });
+    const all = screen.getByTestId('md-cancel-all');
+    expect(all).toHaveTextContent('全部取消');
+    expect(all).toHaveAttribute('aria-label', '全部取消');
+  });
+
+  it('后端报失败 → 白话 + 两个按钮；[重试] 走修复，[换镜像] 走回调', async () => {
     const onRepair = vi.fn().mockResolvedValue(undefined);
     const onSwitchMirror = vi.fn();
     render(ModelsPage, { rows: [row('a', 'missing')], failures: { a: { kind: 'download' } }, onRepair, onSwitchMirror });

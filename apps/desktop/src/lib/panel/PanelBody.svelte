@@ -30,6 +30,8 @@
     subtitleOn = false,
     listenVoiceOn = false,
     speakMode = 'off',
+    /** journey 审查：确认卡只在真正发言后出现；宿主据 `speak_mic_state` 置位。 */
+    speakAttempted = false,
     mic,
     ttsOut,
     config = null,
@@ -101,6 +103,8 @@
     /** 字幕窗可见性（`subtitle.enabled`）：不是翻译字幕的有效值。 */
     subtitleOn?: boolean;
     listenVoiceOn?: boolean;
+    /** journey 审查：`speak_mic_state` 出现过 = 真正发过言；确认卡据此出现。 */
+    speakAttempted?: boolean;
     /** 发言方式（`speak.mode`，面板三态分段控件同一份真值）。 */
     speakMode?: 'off' | 'hold' | 'auto';
     mic?: string | null;
@@ -257,7 +261,7 @@
   {#if configState !== 'ready'}
     <!-- 票 13：配置读不到 = unknown；不渲染按缺省值填出来的各组，只留一句事实 + 重试。 -->
     <div class="config-unknown" role="status" data-testid="panel-config-unknown">
-      <span>{t('config.read_unknown')}</span>
+      <span>{configState === 'loading' ? t('common.loading') : t('config.read_unknown')}</span>
       {#if configState === 'failed' && onRetryConfig}
         <button type="button" class="config-retry" data-testid="panel-config-retry" onclick={onRetryConfig}>
           {t('common.retry')}
@@ -342,6 +346,8 @@
     >
       <SpeakGroup
         mode={speakMode}
+        {displaySeq}
+        {speakAttempted}
         holdKeys={hotkeys.hold}
         toggleKeys={hotkeys.toggle}
         vmicMissing={derived.vmicMissing}

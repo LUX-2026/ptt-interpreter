@@ -72,8 +72,8 @@
     if (!controller || resetting) return;
     resetting = true;
     try {
-      // 重新引导必须同时清流程层 guided 与地基层 pending，否则下次启动不会自动打开向导（spec §6.10）。
-      const saved = await patch('onboarding', { step: 1, done: false, guided: false, pending: [], done_steps: [], later_steps: [] }, 'set-adv-general-onboard');
+      // 重新引导只清流程层与步骤进度，地基层由入口重算。
+      const saved = await patch('onboarding', { step: 1, guided: false, done_steps: [], later_steps: [] }, 'set-adv-general-onboard');
       if (saved === false) return;
       // 重置按新装口径回到「自动识别」；只写 per_sentence，peer 保持真实语言码。
       const langSaved = await patch('lang', { per_sentence: true }, 'set-adv-general-onboard');

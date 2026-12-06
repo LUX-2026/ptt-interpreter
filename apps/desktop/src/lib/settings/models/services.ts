@@ -110,8 +110,8 @@ export interface PackStatusWire {
 }
 
 export function normPack(r: PackStatusWire): PackInfo {
-  const pack = r.pack === 'recommended' || r.pack === 'minimal' || r.pack === 'broken' ? r.pack : 'broken';
-  const plan = r.plan === 'minimal' || r.plan === 'custom' || r.plan === 'recommended' ? r.plan : 'recommended';
+  const pack = r.pack === 'recommended' || r.pack === 'minimal' || r.pack === 'broken' ? r.pack : 'unknown';
+  const plan = r.plan === 'minimal' || r.plan === 'custom' || r.plan === 'recommended' ? r.plan : 'unknown';
   return {
     pack,
     plan,

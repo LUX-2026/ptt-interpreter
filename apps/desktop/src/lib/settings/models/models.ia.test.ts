@@ -108,6 +108,23 @@ describe('模型页 IA：状态行与组合', () => {
     expect(screen.getByTestId('md-pack-broken-vad')).toHaveTextContent('重新安装');
   });
 
+  it('包型读不到：徽标写「无法确认」，不冒充推荐/损坏，不给更改组合与下载结论', () => {
+    render(ModelsPage, {
+      rows: [row('asr', { status: 'missing', source: 'download', in_plan: true })],
+      pack: pack({ pack: 'unknown', plan: 'unknown' }),
+      leftovers: noLeftovers,
+      onDownload: vi.fn(),
+    });
+    const badge = screen.getByTestId('md-plan-badge');
+    expect(badge).toHaveTextContent('无法确认');
+    expect(badge).not.toHaveTextContent('推荐组合');
+    expect(badge).not.toHaveTextContent('最小组合');
+    expect(screen.queryByTestId('md-change-combo')).toBeNull();
+    expect(screen.queryByTestId('md-needs-download')).toBeNull();
+    expect(screen.queryByTestId('md-pack-bundled-note')).toBeNull();
+    expect(screen.queryByTestId('md-pack-broken')).toBeNull();
+  });
+
   it('更改组合弹层：Esc 关闭并把焦点还给触发按钮', async () => {
     render(ModelsPage, {
       rows: [row('asr', { status: 'missing', source: 'download' })],
@@ -242,7 +259,9 @@ describe('模型页 IA：暂停、删除与旧副本', () => {
       onCancel,
     });
     await fireEvent.click(screen.getByTestId('md-cancel-tts_fixed'));
-    await waitFor(() => expect(onCancel).toHaveBeenCalledWith('tts_fixed'));
+    // 后端 `models_cancel()` 取消全部任务；只有一条任务时行内取消等价，但不传行 id 假装只停这一行。
+    await waitFor(() => expect(onCancel).toHaveBeenCalledTimes(1));
+    expect(onCancel.mock.calls[0]).toEqual([]);
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('md-name-tts_fixed')));
   });
 
@@ -403,5 +422,121 @@ describe('模型页 IA：行状态与不可运行', () => {
     });
     expect(screen.getByTestId('md-fail-tts_fixed')).toHaveTextContent('模型tts_fixed：下载失败');
     expect(screen.getByTestId('md-fail-retry-tts_fixed')).toBeInTheDocument();
+  });
+});
+
+describe('模型页 IA：包不完整、读失败与标题', () => {
+  it('包不完整时不再说「模型随应用提供」，避免与「包不完整」横幅自相矛盾', () => {
+    render(ModelsPage, {
+      rows: [row('vad', { status: 'missing', source: 'bundled' })],
+      pack: pack({ pack: 'recommended', plan: 'recommended' }),
+      leftovers: noLeftovers,
+    });
+    expect(screen.getByTestId('md-pack-broken')).toBeInTheDocument();
+    expect(screen.queryByTestId('md-pack-bundled-note')).toBeNull();
+  });
+
+  it('包不完整：只在真正缺失/损坏的行写重装引导，就绪行不背锅', () => {
+    render(ModelsPage, {
+      rows: [
+        row('vad', { source: 'bundled', status: 'ready' }),
+        row('asr', { source: 'download', status: 'missing', in_plan: true }),
+        row('tts_fixed', { source: 'bundled', status: 'missing', engine: 'kokoro' }),
+      ],
+      pack: pack({ pack: 'recommended', plan: 'recommended' }),
+      leftovers: noLeftovers,
+    });
+    expect(screen.getByTestId('md-pack-broken-asr')).toBeInTheDocument();
+    expect(screen.getByTestId('md-pack-broken-tts_fixed')).toBeInTheDocument();
+    expect(screen.queryByTestId('md-pack-broken-vad')).toBeNull();
+  });
+
+  it('刷新失败且有旧清单：错误与重试显示在列表之上，旧行仍可看', () => {
+    render(ModelsPage, {
+      rows: [row('vad')],
+      pack: pack(),
+      leftovers: noLeftovers,
+      loadError: '读不到模型清单',
+      onReload: vi.fn(),
+    });
+    const failed = screen.getByTestId('md-load-failed');
+    expect(failed).toHaveTextContent('读不到模型清单');
+    expect(screen.getByTestId('md-reload')).toBeInTheDocument();
+    const list = screen.getByTestId('md-list-listen');
+    expect(list).toBeInTheDocument();
+    expect(failed.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('磁盘提示与红色警告用同一份「待修复字节」：两处文字逐字相同', () => {
+    render(ModelsPage, {
+      rows: [row('asr', { status: 'missing', source: 'download', size_bytes: 100 * MB })],
+      pack: null,
+      diskFreeBytes: 50 * MB,
+      leftovers: noLeftovers,
+    });
+    const disk = screen.getByTestId('md-disk');
+    const short = screen.getByTestId('md-disk-short');
+    expect(short).toHaveTextContent('磁盘空间不够');
+    expect(short.textContent).toBe(disk.textContent);
+  });
+
+  it('二级页不重复页面头的「本机模型」标题：section 只用 aria-label 标注', () => {
+    render(ModelsPage, { rows: [row('vad')], pack: pack(), leftovers: noLeftovers });
+    expect(screen.queryByRole('heading', { name: '本机模型' })).toBeNull();
+    expect(screen.getByTestId('models-page')).toHaveAttribute('aria-label', '本机模型');
+  });
+
+  it('删除确认按钮带可访问的影响说明，不再只有旁边一段孤立文字', async () => {
+    render(ModelsPage, {
+      rows: [row('tts_fixed', { source: 'installed', engine: 'kokoro', languages: ['zh'] })],
+      pack: pack(),
+      leftovers: noLeftovers,
+      onDelete: vi.fn(),
+    });
+    const del = screen.getByTestId('md-delete-tts_fixed');
+    expect(del).not.toHaveAttribute('aria-describedby');
+    await fireEvent.click(del);
+    expect(del).toHaveAttribute('aria-describedby', 'md-delete-impact-tts_fixed');
+    const impact = document.getElementById('md-delete-impact-tts_fixed');
+    expect(impact).toHaveTextContent('删除');
+    expect(del).toHaveAccessibleDescription(impact?.textContent?.trim() ?? '');
+  });
+});
+
+describe('模型页 IA：取消全部与重复深链', () => {
+  it('多于一条任务时只在页面级给取消，不把「取消全部」挂在单行', async () => {
+    const onCancel = vi.fn().mockResolvedValue(undefined);
+    render(ModelsPage, {
+      rows: [
+        row('a', { status: 'downloading', source: 'download' }),
+        row('b', { status: 'downloading', source: 'download' }),
+      ],
+      progress: { a: ev('a', 10 * MB, 100 * MB), b: ev('b', 20 * MB, 100 * MB) },
+      pack: pack(),
+      leftovers: noLeftovers,
+      onCancel,
+    });
+    expect(screen.queryByTestId('md-cancel-a')).toBeNull();
+    expect(screen.queryByTestId('md-cancel-b')).toBeNull();
+    const all = screen.getByTestId('md-cancel-all');
+    await fireEvent.click(all);
+    await waitFor(() => expect(onCancel).toHaveBeenCalledTimes(1));
+    expect(onCancel.mock.calls[0]).toEqual([]);
+  });
+
+  it('同一目标清空 focus 后再次深链会重新聚焦（第二次「去下载」仍有效）', async () => {
+    const base = {
+      rows: [row('vad'), row('tts_melo', { engine: 'melo', languages: ['zh'], voice_slots: ['tts_zh'] })],
+      pack: pack(),
+      leftovers: noLeftovers,
+    };
+    const { rerender } = render(ModelsPage, { ...base, focus: 'models-speak' });
+    const heading = await screen.findByTestId('models-speak-title');
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    heading.blur();
+    await rerender({ ...base, focus: null });
+    expect(document.activeElement).not.toBe(heading);
+    await rerender({ ...base, focus: 'models-speak' });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
   });
 });

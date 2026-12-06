@@ -78,8 +78,9 @@ export type FailureAction = 'retry' | 'switch_mirror' | 'open_storage';
 
 /** 包型 + 当前组合 + 模型目录所在卷剩余空间（`pack_status`）。 */
 export interface PackInfo {
-  pack: 'recommended' | 'minimal' | 'broken';
-  plan: 'recommended' | 'minimal' | 'custom';
+  /** 后端读不到或给出未知值时为 `unknown`；不替用户猜成推荐/最小/损坏。 */
+  pack: 'recommended' | 'minimal' | 'broken' | 'unknown';
+  plan: 'recommended' | 'minimal' | 'custom' | 'unknown';
   /** 模型目录所在卷可用字节；读不到为 null。 */
   diskFreeBytes: number | null;
   /** 本次启动检测到的一次性包型变化；没有为 null。 */

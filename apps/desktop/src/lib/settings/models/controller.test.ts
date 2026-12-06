@@ -205,6 +205,32 @@ describe('ModelsController', () => {
     await expect(c.retry('a')).rejects.toThrow('磁盘不够');
   });
 
+  it('删除计划成员后重读 pack：后端持久化 custom 时组合徽标不滞留（spec/ipc/04:19）', async () => {
+    const f = fake([wire('a')]);
+    const c = new ModelsController(f);
+    await c.start();
+    expect(c.pack?.plan).toBe('minimal');
+    f.pack = vi.fn(async (): Promise<PackInfo> => ({ pack: 'minimal', plan: 'custom', diskFreeBytes: null, packChange: null, packDowngraded: false }));
+    f.remove = vi.fn(async () => [wire('a', { in_plan: false, status: 'ready' })].map(normRow));
+    await c.remove('a');
+    expect(f.remove).toHaveBeenCalledWith('a');
+    expect(c.pack?.plan).toBe('custom');
+  });
+
+  it('删除后包状态读不到：保留旧值，不把一次读取失败当成「没有组合」', async () => {
+    const f = fake([wire('a')]);
+    const c = new ModelsController(f);
+    await c.start();
+    const before = c.pack;
+    f.remove = vi.fn(async () => [wire('a', { in_plan: false, status: 'ready' })].map(normRow));
+    f.pack = vi.fn(async () => {
+      throw new Error('pack read failed');
+    });
+    await c.remove('a');
+    expect(c.rows[0]?.status).toBe('ready');
+    expect(c.pack).toBe(before);
+  });
+
   it('取消后重读清单；删除/修复/检查用返回的清单更新界面', async () => {
     const f = fake([wire('a', { in_plan: false, status: 'ready' })]);
     const c = new ModelsController(f);

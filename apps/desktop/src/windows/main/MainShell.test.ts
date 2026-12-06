@@ -145,15 +145,17 @@ describe('左栏骨架（D1）', () => {
     expect(h1).toHaveTextContent('设备状态');
   });
 
-  it('二级页左栏仍在，内容区出现「返回设置」并返回设置页', async () => {
+  it('二级页左栏收成「返回设置」，点击回到设置页', async () => {
     await mount();
     location.hash = '#/settings/sub/terms';
     window.dispatchEvent(new HashChangeEvent('hashchange'));
     await waitFor(() => expect(page()).toBe('settings/sub/terms'));
-    expect(screen.getByTestId('main-sidebar').querySelectorAll('nav button')).toHaveLength(3);
+    // spec/ipc/04a:18：二级页左栏收成单个「返回设置」，不并列三项一级导航。
+    expect(screen.getByTestId('main-sidebar').querySelectorAll('nav button')).toHaveLength(1);
     expect(screen.getAllByRole('navigation')).toHaveLength(1);
     const back = screen.getByTestId('nav-back-settings');
-    expect(screen.getByTestId('main-content').contains(back)).toBe(true);
+    expect(screen.getByTestId('main-content').contains(back)).toBe(false);
+    expect(screen.getByTestId('main-sidebar').contains(back)).toBe(true);
     await fireEvent.click(back);
     expect(page()).toBe('settings?section=more');
     expect(screen.getByTestId('main-sidebar')).toBeTruthy();

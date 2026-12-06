@@ -68,6 +68,10 @@
   let offProgress: (() => void) | undefined;
   /** 试听失败的行内原因（key = 声音项 key）。 */
   let previewError = $state<{ key: string; message: string } | null>(null);
+  /** 选中/下载失败的行内原因：失败时列表不收起，并说明下一步。 */
+  let slotError = $state<{ lang: 'zh' | 'en'; kind: 'save' | 'download'; message: string } | null>(null);
+  /** 打开列表的那个「更换」按钮，关闭/失败后把焦点还回去。 */
+  let openTrigger = $state<HTMLElement | null>(null);
 
   function setRows(next: readonly ModelRowDto[]): void {
     rows = next.map((r) => ({ ...r })) as VoiceModelRow[];
@@ -165,7 +169,7 @@
 
   function slotName(lang: 'zh' | 'en'): string {
     const inUse = lang === 'zh' ? zhInUse : enInUse;
-    if (phase === 'loading') return t('voice.slot.unknown_name');
+    if (phase === 'loading') return t('voice.slot.loading');
     if (!inUse || !rowReady(inUse)) return t('voice.slot.system');
     return itemName(inUse, lang);
   }
@@ -173,22 +177,40 @@
   const zhName = $derived(slotName('zh'));
   const enName = $derived(slotName('en'));
 
-  function toggle(lang: 'zh' | 'en'): void {
-    openLang = openLang === lang ? null : lang;
+  function focusTrigger(): void {
+    if (openTrigger?.isConnected) openTrigger.focus();
+  }
+
+  function toggle(lang: 'zh' | 'en', trigger: HTMLElement | null = null): void {
+    if (openLang === lang) {
+      openLang = null;
+      focusTrigger();
+    } else {
+      openTrigger = trigger;
+      openLang = lang;
+    }
     expanded = false;
     previewError = null;
+    slotError = null;
   }
 
   async function choose(lang: 'zh' | 'en', item: VoiceItem): Promise<void> {
     const row = rows.find((r) => r.id === item.model);
     if (!row) return;
+    slotError = null;
     // 先写计划偏好（后端校验候选并同批写 voice engine），再写音色 id；两条都成功才关闭。
     try {
       const r = await commands.modelsSetPreference(preferenceArgs(lang, row).slot, row.id);
-      if (r.status !== 'ok') return;
+      if (r.status !== 'ok') {
+        slotError = { lang, kind: 'save', message: t('voice.slot.save_failed') };
+        focusTrigger();
+        return;
+      }
       setRows(r.data);
     } catch {
-      /* 偏好失败仍写音色没有意义；保持列表打开，由后端原因说明 */
+      // 偏好失败仍写音色没有意义；列表保持打开，就地说明并归还焦点。
+      slotError = { lang, kind: 'save', message: t('voice.slot.save_failed') };
+      focusTrigger();
       return;
     }
     onConfig(voicePatch(lang, item));
@@ -196,6 +218,7 @@
     openLang = null;
     expanded = false;
     previewError = null;
+    focusTrigger();
   }
 
   function useSystem(lang: 'zh' | 'en'): void {
@@ -231,8 +254,9 @@
   }
 
   /** 下载声音模型：与模型页「下载」同一条命令。 */
-  function startDownload(id: string, switchMirror = false): void {
+  function startDownload(id: string, lang: 'zh' | 'en', switchMirror = false): void {
     cancelNotice = false;
+    slotError = null;
     if (cancelTimer) clearTimeout(cancelTimer);
     rows = rows.map((r) =>
       r.id === id ? { ...r, status: 'downloading', job: { state: 'queued', done_bytes: 0, total_bytes: r.size_bytes ?? 0 } } : r,
@@ -240,9 +264,16 @@
     void commands
       .modelsDownload([id], switchMirror)
       .then((r) => {
-        if (r.status === 'ok') setRows(r.data);
+        if (r.status === 'ok') {
+          setRows(r.data);
+        } else {
+          // 后端拒绝下载：不能停在“正在下载”的假状态，行上说明并让重试可再点。
+          slotError = { lang, kind: 'download', message: t('voice.slot.download_failed') };
+          void loadModels();
+        }
       })
       .catch(() => {
+        slotError = { lang, kind: 'download', message: t('voice.slot.download_failed') };
         void loadModels();
       });
   }
@@ -296,6 +327,18 @@
     if (inUse && !rowReady(inUse)) return true;
     return !inUse && candidates.length === 0 && blocked.length === 0;
   }
+
+  /** 当前配置的引擎；已经在用系统声音时不再重复给「改用系统声音」。 */
+  function engineOf(lang: 'zh' | 'en'): string | null {
+    const voice = config?.voice;
+    if (!voice || typeof voice !== 'object') return null;
+    const value = (voice as Record<string, unknown>)[lang === 'zh' ? 'zh_engine' : 'en_engine'];
+    return typeof value === 'string' ? value : null;
+  }
+
+  function showUseSystem(lang: 'zh' | 'en'): boolean {
+    return needsFallbackActions(lang) && engineOf(lang) !== 'system';
+  }
 </script>
 
 <div class="voice-slots" class:home={variant === 'home'} data-testid="voice-slots">
@@ -320,6 +363,13 @@
         {#if reason}
           <span class="status reason" role="status" data-testid={`voice-slot-${lang}-reason`}>{reason}</span>
         {/if}
+        {#if slotError?.lang === lang}
+          <span
+            class="status error"
+            role="status"
+            data-testid={`voice-slot-${lang}-${slotError.kind}-error`}
+          >{slotError.message}</span>
+        {/if}
         {#if needsFallbackActions(lang)}
           <button
             type="button"
@@ -329,14 +379,16 @@
           >
             {t('voice.slot.download')}
           </button>
-          <button
-            type="button"
-            class="link panel-link"
-            data-testid={`voice-slot-${lang}-system`}
-            onclick={() => useSystem(lang)}
-          >
-            {t('voice.slot.use_system')}
-          </button>
+          {#if showUseSystem(lang)}
+            <button
+              type="button"
+              class="link panel-link"
+              data-testid={`voice-slot-${lang}-system`}
+              onclick={() => useSystem(lang)}
+            >
+              {t('voice.slot.use_system')}
+            </button>
+          {/if}
         {/if}
         {#if activeRow && activeState && candidates.concat(enableable).some((r) => r.id === activeRow.id)}
           {#if activeState.kind === 'downloading'}
@@ -351,7 +403,7 @@
               type="button"
               class="link panel-link"
               data-testid={`voice-slot-${lang}-retry`}
-              onclick={() => activeRow && startDownload(activeRow.id)}
+              onclick={() => activeRow && startDownload(activeRow.id, lang)}
             >
               {t('voice.slot.retry')}
             </button>
@@ -359,7 +411,7 @@
               type="button"
               class="link panel-link"
               data-testid={`voice-slot-${lang}-mirror`}
-              onclick={() => activeRow && startDownload(activeRow.id, true)}
+              onclick={() => activeRow && startDownload(activeRow.id, lang, true)}
             >
               {t('voice.slot.switch_mirror')}
             </button>
@@ -377,7 +429,7 @@
         aria-expanded={openLang === lang}
         aria-controls={`voice-list-region-${lang}`}
         aria-label={tf('voice.slot.change_named', { slot: lang === 'zh' ? t('voice.slot.zh') : t('voice.slot.en') })}
-        onclick={() => toggle(lang)}
+        onclick={(e) => toggle(lang, e.currentTarget as HTMLElement)}
       >
         {t('voice.slot.change')}
       </button>
@@ -441,6 +493,11 @@
           >
             {lang === 'zh' ? t('voice.slot.expand_zh') : t('voice.slot.expand_en')}
           </button>
+        {/if}
+        {#if candidates.length === 0 && enableable.length === 0}
+          <p class="status reason" role="status" data-testid={`voice-list-${lang}-empty`}>
+            {t('voice.slot.open_empty')}
+          </p>
         {/if}
       </div>
       {/if}
@@ -536,7 +593,7 @@
 
   .status {
     flex: none;
-    color: var(--ink-3);
+    color: var(--ink-2);
     font-size: var(--fs-small);
     font-variant-numeric: tabular-nums;
   }

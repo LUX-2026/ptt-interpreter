@@ -61,6 +61,23 @@
         "ui.rehearsal_done": true,
         "ui.pack_notice": null
       }
+    },
+    {
+      "name": "已存在的 guided=false 与非空 pending 原样保留（不按 done 重写）",
+      "input": {
+        "schema_version": 5,
+        "onboarding": { "guided": false, "done": false, "pending": ["models"] }
+      },
+      "expect": {
+        "onboarding.guided": false,
+        "onboarding.done": false,
+        "onboarding.pending": ["models"],
+        "models.plan": "recommended",
+        "models.slots": {},
+        "models.preferences": {},
+        "devices.virtual_mic_ack": false,
+        "ui.pack_notice": null
+      }
     }
   ]
 }

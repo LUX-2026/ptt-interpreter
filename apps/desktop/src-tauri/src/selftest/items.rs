@@ -135,7 +135,7 @@ pub fn build(c: &Collected) -> Vec<CheckItem> {
 }
 
 fn vmic_driver(c: &Collected) -> CheckItem {
-    let t = "虚拟麦克风（BlackHole）";
+    let t = "虚拟麦克风";
     match c.driver {
         Some(DriverFact::Present) => it(
             "env.vmic_driver",
@@ -154,7 +154,7 @@ fn vmic_driver(c: &Collected) -> CheckItem {
             "driver_missing",
             "status",
             t,
-            "没检测到 BlackHole 2ch，声音送不进会议软件。",
+            "没检测到虚拟麦克风，声音送不进会议软件。",
             fix("安装", "driver_install"),
         ),
         Some(DriverFact::NeedsRestart) => it(
@@ -1185,5 +1185,27 @@ mod tests {
         let j = serde_json::to_string(&v).unwrap();
         let back: Vec<CheckItem> = serde_json::from_str(&j).unwrap();
         assert_eq!(v, back);
+    }
+
+    /// spec/ipc/04a:14：静态文案不写死 BlackHole（设备名可能是别的虚拟麦）。
+    #[test]
+    fn vmic_driver_copy_is_generic_and_never_names_blackhole() {
+        for driver in [
+            DriverFact::Present,
+            DriverFact::Missing,
+            DriverFact::NeedsRestart,
+            DriverFact::Unknown,
+        ] {
+            let item = vmic_driver(&Collected {
+                driver: Some(driver),
+                ..Collected::default()
+            });
+            assert_eq!(item.title, "虚拟麦克风");
+            assert!(
+                !item.message.contains("BlackHole"),
+                "文案不得写死设备名：{}",
+                item.message
+            );
+        }
     }
 }

@@ -2,6 +2,7 @@
 // 候选与在用只认后端 `models_status` 的 `voice_slots` / `in_use_slots`，前端不再写死模型 id。
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import zh from '$lib/i18n/zh-CN.json';
 
 type Row = Record<string, unknown>;
 
@@ -46,13 +47,18 @@ const baseRows = (): Row[] => [
 
 const h = vi.hoisted(() => ({
   modelsStatus: vi.fn(async (): Promise<{ status: 'ok'; data: Row[] }> => ({ status: 'ok', data: baseRows() })),
-  modelsDownload: vi.fn(async () => ({ status: 'ok' as const, data: [] as Row[] })),
+  modelsDownload: vi.fn(
+    async (): Promise<{ status: string; data?: Row[]; error?: { code?: string; user_message?: string } }> => ({
+      status: 'ok',
+      data: [],
+    }),
+  ),
   modelsCancel: vi.fn(async () => ({ status: 'ok' as const, data: null })),
   modelsSetPreference: vi.fn(
-    async (): Promise<
-      | { status: 'ok'; data: Row[] }
-      | { status: 'error'; error: { code: string; user_message: string } }
-    > => ({ status: 'ok', data: baseRows() }),
+    async (): Promise<{ status: string; data?: Row[]; error?: { code?: string; user_message?: string } }> => ({
+      status: 'ok',
+      data: baseRows(),
+    }),
   ),
   listen: vi.fn(async (cb: (e: unknown) => void) => {
     void cb;
@@ -309,7 +315,9 @@ describe('设备组 · 中文声音 / 英文声音两槽', () => {
     );
     await vi.waitFor(() => expect(listen).toHaveBeenCalled());
     progress?.({ payload: { data: { model: 'tts_fixed', file: 'model.onnx', done_bytes: 0, total_bytes: 100, mirror: '', state: 'failed' } } });
-    await vi.waitFor(() => expect(screen.getByTestId('voice-slot-zh-failed')).toHaveTextContent('下载失败'));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('voice-slot-zh-failed')).toHaveTextContent(zh['voice.slot.download_failed']),
+    );
     await fireEvent.click(screen.getByTestId('voice-slot-zh-retry'));
     expect(modelsDownload).toHaveBeenLastCalledWith(['tts_fixed'], false);
     progress?.({ payload: { data: { model: 'tts_fixed', file: 'model.onnx', done_bytes: 0, total_bytes: 100, mirror: '', state: 'failed' } } });
@@ -384,5 +392,134 @@ describe('设备组 · 中文声音 / 英文声音两槽', () => {
         '这个声音现在还不能用，先下载声音包',
       ),
     );
+  });
+});
+
+describe('声音槽 · 加载 / 失败 / 焦点（2026-12-06 审查）', () => {
+  it('读取中：槽名写「正在读取声音…」，打开列表显示空态说明而不是空白', async () => {
+    modelsStatus.mockImplementationOnce(() => new Promise<{ status: 'ok'; data: Row[] }>(() => {}));
+    render(DeviceGroup, props());
+    expect(screen.getByTestId('voice-slot-zh-label')).toHaveTextContent(zh['voice.slot.loading']);
+    expect(screen.getByTestId('voice-slot-en-label')).toHaveTextContent(zh['voice.slot.loading']);
+    await fireEvent.click(screen.getByTestId('voice-slot-zh-change'));
+    expect(screen.getByTestId('voice-list-zh')).toBeInTheDocument();
+    expect(screen.getByTestId('voice-list-zh-empty')).toHaveTextContent(zh['voice.slot.open_empty']);
+  });
+
+  it('切换声音被后端拒绝：行上给保存失败，列表保持打开，焦点回到触发按钮', async () => {
+    modelsSetPreference.mockResolvedValueOnce({
+      status: 'error',
+      error: { code: 'rejected', user_message: '这个模型现在不能当这个声音槽的首选' },
+    });
+    const onSetConfig = vi.fn();
+    render(DeviceGroup, props({ onSetConfig }));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('voice-slot-zh-label')).toHaveTextContent('中文声音 · 女声 · 快'),
+    );
+    const trigger = screen.getByTestId('voice-slot-zh-change');
+    await fireEvent.click(trigger);
+    await fireEvent.click(screen.getByTestId('voice-use-zh-tts_fixed:kokoro-46'));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('voice-slot-zh-save-error')).toHaveTextContent(zh['voice.slot.save_failed']),
+    );
+    expect(screen.getByTestId('voice-list-zh')).toBeInTheDocument();
+    expect(onSetConfig).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('切换声音抛错：同一行内给保存失败，不写配置', async () => {
+    modelsSetPreference.mockRejectedValueOnce(new Error('ipc down'));
+    const onSetConfig = vi.fn();
+    render(DeviceGroup, props({ onSetConfig }));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('voice-slot-zh-label')).toHaveTextContent('中文声音 · 女声 · 快'),
+    );
+    await fireEvent.click(screen.getByTestId('voice-slot-zh-change'));
+    await fireEvent.click(screen.getByTestId('voice-use-zh-tts_fixed:kokoro-46'));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('voice-slot-zh-save-error')).toHaveTextContent(zh['voice.slot.save_failed']),
+    );
+    expect(onSetConfig).not.toHaveBeenCalled();
+  });
+
+  it('点重试但没能开始下载：行上说明，不静默', async () => {
+    modelsStatus.mockResolvedValueOnce({
+      status: 'ok',
+      data: baseRows().map((r) =>
+        r.id === 'tts_fixed' ? { ...r, job: { state: 'failed', done_bytes: 1, total_bytes: 2 } } : r,
+      ),
+    });
+    modelsDownload.mockRejectedValueOnce(new Error('offline'));
+    render(DeviceGroup, props());
+    await vi.waitFor(() => expect(screen.getByTestId('voice-slot-zh-retry')).toBeInTheDocument());
+    await fireEvent.click(screen.getByTestId('voice-slot-zh-retry'));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('voice-slot-zh-download-error')).toHaveTextContent(
+        zh['voice.slot.download_failed'],
+      ),
+    );
+  });
+
+  it('modelsDownload 返回 error 也在行上说明', async () => {
+    modelsStatus.mockResolvedValueOnce({
+      status: 'ok',
+      data: baseRows().map((r) =>
+        r.id === 'tts_fixed' ? { ...r, job: { state: 'failed', done_bytes: 1, total_bytes: 2 } } : r,
+      ),
+    });
+    modelsDownload.mockResolvedValueOnce({ status: 'error', error: { code: 'E_DOWNLOAD', user_message: 'x' } });
+    render(DeviceGroup, props());
+    await vi.waitFor(() => expect(screen.getByTestId('voice-slot-zh-retry')).toBeInTheDocument());
+    await fireEvent.click(screen.getByTestId('voice-slot-zh-retry'));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('voice-slot-zh-download-error')).toHaveTextContent(
+        zh['voice.slot.download_failed'],
+      ),
+    );
+  });
+
+  it('当前已经在用系统声音：不给「改用系统声音」，只留去下载', async () => {
+    modelsStatus.mockResolvedValueOnce({
+      status: 'ok',
+      data: [
+        { ...baseRows()[0]!, voice_slots: [], in_use_slots: [] },
+        baseRows()[1]!,
+        { ...baseRows()[2]!, voice_slots: [], in_use_slots: [], status: 'missing' },
+      ],
+    });
+    render(
+      DeviceGroup,
+      props({ config: { voice: { zh_engine: 'system', en_engine: 'vctk', vctk_sid: 259 } } }),
+    );
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('voice-slot-zh-reason')).toHaveTextContent(zh['voice.slot.no_local']),
+    );
+    expect(screen.getByTestId('voice-slot-zh-download')).toBeInTheDocument();
+    expect(screen.queryByTestId('voice-slot-zh-system')).toBeNull();
+  });
+
+  it('再次点「更换」收起列表，焦点回到触发按钮', async () => {
+    render(DeviceGroup, props());
+    await vi.waitFor(() => expect(modelsStatus).toHaveBeenCalled());
+    const trigger = screen.getByTestId('voice-slot-zh-change');
+    await fireEvent.click(trigger);
+    expect(screen.getByTestId('voice-list-zh')).toBeInTheDocument();
+    await fireEvent.click(trigger);
+    expect(screen.queryByTestId('voice-list-zh')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('选中后收起列表，焦点回到触发按钮', async () => {
+    const onSetConfig = vi.fn();
+    render(DeviceGroup, props({ onSetConfig }));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('voice-slot-zh-label')).toHaveTextContent('中文声音 · 女声 · 快'),
+    );
+    const trigger = screen.getByTestId('voice-slot-zh-change');
+    await fireEvent.click(trigger);
+    await fireEvent.click(screen.getByTestId('voice-use-zh-tts_fixed:kokoro-46'));
+    await vi.waitFor(() => expect(onSetConfig).toHaveBeenCalled());
+    expect(screen.queryByTestId('voice-list-zh')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 });

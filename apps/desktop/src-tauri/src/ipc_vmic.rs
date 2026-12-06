@@ -298,6 +298,81 @@ pub fn virtual_mic_status(state: State<'_, AppState>) -> Res<VirtualMicStatusDto
     Ok(read_status(state.services()))
 }
 
+/// 选择并写入目标（命令的副作用核心，可单测）：物理输出/未知设备拒绝，且拒绝时不写任何键。
+pub(crate) fn write_target(
+    config: &crate::composition::config_svc::ConfigService,
+    uid: &str,
+    name: &str,
+    devices: &[AudioDevice],
+) -> Result<VirtualMicTarget, AppErrorDto> {
+    let cfg = config.get();
+    let previous = target_from_config(&cfg);
+    let previous_ack = cfg.get_bool("devices.virtual_mic_ack").unwrap_or(false);
+    let target = match choose_target(uid, name, devices) {
+        TargetChoice::Accepted(t) => t,
+        TargetChoice::PhysicalOutput => {
+            return Err(AppErrorDto::rejected(
+                "vmic_physical_output",
+                "选的是普通扬声器，译文会外放。请选一个虚拟麦克风。",
+            ))
+        }
+        TargetChoice::UnknownDevice => {
+            return Err(AppErrorDto::rejected(
+                "vmic_unknown_device",
+                "这台设备现在不在系统里，请重新选择。",
+            ))
+        }
+    };
+    let ack = ack_after_target_change(&previous, &target, previous_ack);
+    config
+        .set_patch(&serde_json::json!({
+            "devices": {
+                "virtual_mic_uid": target.uid,
+                "virtual_mic": target.name,
+                "virtual_mic_ack": ack,
+            }
+        }))
+        .map_err(AppErrorDto::from)?;
+    Ok(target)
+}
+
+/// 一次性确认写入（命令的副作用核心，可单测）：仅在待确认时写 `devices.virtual_mic_ack`。
+/// 不待确认 = 空操作，绝不把确认位从 false 翻成 true。
+pub(crate) fn write_ack(
+    config: &crate::composition::config_svc::ConfigService,
+    confirmation_pending: bool,
+) -> Result<(), AppErrorDto> {
+    if !confirmation_pending {
+        return Ok(());
+    }
+    config
+        .set_patch(&serde_json::json!({
+            "devices": { "virtual_mic_ack": true }
+        }))
+        .map_err(AppErrorDto::from)?;
+    Ok(())
+}
+
+/// 导入/恢复配置后校正一次性确认：设备身份变了就按 #18 规则复位（同 uid 保留导入值）。
+pub(crate) fn reconcile_ack_after_import(
+    config: &crate::composition::config_svc::ConfigService,
+    old: &Config,
+    new: &Config,
+) -> Result<(), AppErrorDto> {
+    let previous = target_from_config(old);
+    let current = target_from_config(new);
+    let acknowledged = new.get_bool("devices.virtual_mic_ack").unwrap_or(false);
+    let ack = ack_after_target_change(&previous, &current, acknowledged);
+    if ack != acknowledged {
+        config
+            .set_patch(&serde_json::json!({
+                "devices": { "virtual_mic_ack": ack }
+            }))
+            .map_err(AppErrorDto::from)?;
+    }
+    Ok(())
+}
+
 /// 选择目标：物理输出拦截；未知设备拒绝；已知虚拟麦立即生效。
 #[tauri::command]
 #[specta::specta]
@@ -316,34 +391,7 @@ pub fn virtual_mic_set_target(
                 "读不到系统的声音设备，请稍后再试。",
             )
         })?;
-    let cfg = svc.config.get();
-    let previous = target_from_config(&cfg);
-    let previous_ack = cfg.get_bool("devices.virtual_mic_ack").unwrap_or(false);
-    let target = match choose_target(&uid, &name, &devices) {
-        TargetChoice::Accepted(t) => t,
-        TargetChoice::PhysicalOutput => {
-            return Err(AppErrorDto::rejected(
-                "vmic_physical_output",
-                "选的是普通扬声器，译文会外放。请选一个虚拟麦克风。",
-            ))
-        }
-        TargetChoice::UnknownDevice => {
-            return Err(AppErrorDto::rejected(
-                "vmic_unknown_device",
-                "这台设备现在不在系统里，请重新选择。",
-            ))
-        }
-    };
-    let ack = ack_after_target_change(&previous, &target, previous_ack);
-    svc.config
-        .set_patch(&serde_json::json!({
-            "devices": {
-                "virtual_mic_uid": target.uid,
-                "virtual_mic": target.name,
-                "virtual_mic_ack": ack,
-            }
-        }))
-        .map_err(AppErrorDto::from)?;
+    let target = write_target(&svc.config, &uid, &name, &devices)?;
     crate::platform::set_virtual_mic_target(target);
     Ok(read_status(svc))
 }
@@ -353,11 +401,8 @@ pub fn virtual_mic_set_target(
 #[specta::specta]
 pub fn virtual_mic_acknowledge(state: State<'_, AppState>) -> Res<VirtualMicStatusDto> {
     let svc = state.services();
-    svc.config
-        .set_patch(&serde_json::json!({
-            "devices": { "virtual_mic_ack": true }
-        }))
-        .map_err(AppErrorDto::from)?;
+    let pending = read_status(svc).confirmation_pending;
+    write_ack(&svc.config, pending)?;
     Ok(read_status(svc))
 }
 
@@ -379,6 +424,7 @@ pub fn virtual_mic_open_installer() -> Res<()> {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    use crate::composition::config_svc::ConfigService;
     use ptt_platform::vmic_guide::AUDIO_SERVICE_RESTART_COMMAND;
     use ptt_platform::DeviceId;
     use serde_json::json;
@@ -615,5 +661,155 @@ mod tests {
             &bh_target,
             true
         ));
+    }
+
+    /// 导入配置换了虚拟麦目标：一次性确认必须复位。
+    #[test]
+    fn import_with_a_new_target_resets_ack() {
+        let (_d, cfg) = open_config(br#"{"schema_version": 6}"#);
+        cfg.set_patch(&serde_json::json!({
+            "devices": {
+                "virtual_mic_uid": "old-uid",
+                "virtual_mic": "Old Virtual Mic",
+                "virtual_mic_ack": true
+            }
+        }))
+        .unwrap();
+        let old = cfg.get();
+        cfg.set_patch(&serde_json::json!({
+            "devices": {
+                "virtual_mic_uid": "lb-uid",
+                "virtual_mic": "Loopback Audio",
+                "virtual_mic_ack": true
+            }
+        }))
+        .unwrap();
+        let new = cfg.get();
+        reconcile_ack_after_import(&cfg, &old, &new).unwrap();
+        assert!(
+            !cfg.get()
+                .get_bool("devices.virtual_mic_ack")
+                .unwrap_or(true),
+            "导入换了目标后必须重新确认"
+        );
+    }
+
+    /// 导入同一目标：保留导入里的确认位，不无故复位。
+    #[test]
+    fn import_with_the_same_target_keeps_ack() {
+        let (_d, cfg) = open_config(br#"{"schema_version": 6}"#);
+        cfg.set_patch(&serde_json::json!({
+            "devices": {
+                "virtual_mic_uid": "lb-uid",
+                "virtual_mic": "Loopback Audio"
+            }
+        }))
+        .unwrap();
+        let old = cfg.get();
+        cfg.set_patch(&serde_json::json!({
+            "devices": {
+                "virtual_mic_uid": "lb-uid",
+                "virtual_mic": "Loopback Audio",
+                "virtual_mic_ack": true
+            }
+        }))
+        .unwrap();
+        let new = cfg.get();
+        reconcile_ack_after_import(&cfg, &old, &new).unwrap();
+        assert!(
+            cfg.get()
+                .get_bool("devices.virtual_mic_ack")
+                .unwrap_or(false),
+            "同一设备目标的导入确认位应保留"
+        );
+    }
+
+    fn open_config(contents: &[u8]) -> (tempfile::TempDir, ConfigService) {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("config.json"), contents).unwrap();
+        let s = ConfigService::open(d.path()).unwrap();
+        (d, s)
+    }
+
+    /// 命令核心：`virtual_mic_acknowledge` 真的写 `devices.virtual_mic_ack=true`。
+    #[test]
+    fn acknowledge_core_writes_virtual_mic_ack() {
+        let (_d, cfg) = open_config(br#"{"schema_version": 6}"#);
+        assert!(!cfg
+            .get()
+            .get_bool("devices.virtual_mic_ack")
+            .unwrap_or(false));
+        write_ack(&cfg, true).unwrap();
+        assert!(
+            cfg.get()
+                .get_bool("devices.virtual_mic_ack")
+                .unwrap_or(false),
+            "点「知道了」后必须落 `devices.virtual_mic_ack=true`"
+        );
+    }
+
+    /// 不待确认时 `virtual_mic_acknowledge` 必须是空操作，不能凭空把确认位写 true。
+    #[test]
+    fn acknowledge_core_is_noop_when_not_pending() {
+        let (d, cfg) = open_config(br#"{"schema_version": 6}"#);
+        let before = std::fs::read(d.path().join("config.json")).unwrap();
+        write_ack(&cfg, false).unwrap();
+        assert!(
+            !cfg.get()
+                .get_bool("devices.virtual_mic_ack")
+                .unwrap_or(false),
+            "不待确认不得写确认位"
+        );
+        assert_eq!(
+            std::fs::read(d.path().join("config.json")).unwrap(),
+            before,
+            "不待确认不得写配置"
+        );
+    }
+
+    /// 命令核心：物理输出被拒，且拒绝时一个键都不写。
+    #[test]
+    fn set_target_core_rejects_physical_output_without_writing() {
+        let (d, cfg) = open_config(br#"{"schema_version": 6}"#);
+        let before = std::fs::read(d.path().join("config.json")).unwrap();
+        let err =
+            write_target(&cfg, "spk-uid", "MacBook Pro Speakers", &[bh(), speakers()]).unwrap_err();
+        assert_eq!(err.detail.as_deref(), Some("rejected:vmic_physical_output"));
+        assert_eq!(
+            std::fs::read(d.path().join("config.json")).unwrap(),
+            before,
+            "物理输出拒绝不得写配置"
+        );
+    }
+
+    /// 命令核心：只读配置写入被拒，原文件保持逐字节不变。
+    #[test]
+    fn acknowledge_core_writes_nothing_on_read_only_config() {
+        let (d, cfg) = open_config(br#"{"schema_version": 99}"#);
+        assert!(cfg.notes().read_only.is_some());
+        let before = std::fs::read(d.path().join("config.json")).unwrap();
+        let err = write_ack(&cfg, true).unwrap_err();
+        assert_eq!(err.detail.as_deref(), Some("config_read_only"));
+        assert_eq!(
+            std::fs::read(d.path().join("config.json")).unwrap(),
+            before,
+            "只读配置不得被改写"
+        );
+    }
+
+    /// 命令核心：选中的已知虚拟麦写 uid/name，并把一次性确认复位为 false。
+    #[test]
+    fn set_target_core_writes_uid_name_and_resets_ack() {
+        let (_d, cfg) = open_config(br#"{"schema_version": 6}"#);
+        write_ack(&cfg, true).unwrap();
+        let t = write_target(&cfg, "lb-uid", "Loopback Audio", &[bh(), loopback()]).unwrap();
+        assert_eq!(t.uid, "lb-uid");
+        let got = cfg.get();
+        assert_eq!(got.get_str("devices.virtual_mic_uid"), Some("lb-uid"));
+        assert_eq!(got.get_str("devices.virtual_mic"), Some("Loopback Audio"));
+        assert!(
+            !got.get_bool("devices.virtual_mic_ack").unwrap_or(true),
+            "换目标后必须重新确认"
+        );
     }
 }

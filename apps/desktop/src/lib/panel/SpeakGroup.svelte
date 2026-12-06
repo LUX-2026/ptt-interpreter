@@ -11,11 +11,16 @@
   import { modeOf, type LinkConfigView, type Provider, type Scheme } from '$lib/link/scheme';
   import VmicConfirmCard from '$lib/vmic/VmicConfirmCard.svelte';
   import { showConfirmCard, type VmicStatus } from '$lib/vmic/logic';
+  import { speakModeBlockedByVmic } from '$lib/speak/vmic';
 
   export type SpeakMode = 'off' | 'hold' | 'auto';
 
   let {
     mode,
+    /** 面板重新显示计数；每次隐藏→可见递增，用来重置「以后再说」。 */
+    displaySeq = 0,
+    /** 真正发言过（`speak_mic_state`）才给一次性确认卡，避免开面板就提前写 ack。 */
+    speakAttempted = false,
     holdKeys = '',
     toggleKeys = '',
     vmicMissing,
@@ -38,6 +43,10 @@
     roomBlocked = false,
   }: {
     mode: SpeakMode;
+    /** 面板重新显示计数；隐藏→可见递增时重置「以后再说」。 */
+    displaySeq?: number;
+    /** `speak_mic_state` 出现过 = 真正发过言；确认卡只在此时出现。 */
+    speakAttempted?: boolean;
     /** 按住说话当前键位（只读提示）。 */
     holdKeys?: string;
     /** 一直说当前键位（只读提示）。 */
@@ -73,8 +82,34 @@
     roomBlocked?: boolean;
   } = $props();
 
-  /** 「以后再说」只收起本次，不写 ack；重新打开面板仍会提醒。 */
+  /** 「以后再说」只收起本次，不写 ack；重新打开面板或换目标后仍会提醒。 */
   let confirmDismissed = $state(false);
+  /** 用户最近一次点的档位：后端拒绝时 mode 不变，用请求 vs 实际判定被拦。 */
+  let requestedMode = $state<SpeakMode | null>(null);
+  let lastSeq = -1;
+  let lastTarget: string | null = null;
+
+  // 面板每次重新显示、或目标设备变化后，重置本次收起；不把「以后再说」写死成整进程。
+  $effect(() => {
+    const seq = displaySeq;
+    const target = vmicStatus?.target_uid ?? '';
+    if (seq !== lastSeq || target !== lastTarget) {
+      confirmDismissed = false;
+      lastSeq = seq;
+      lastTarget = target;
+    }
+  });
+
+  const blockedByVmic = $derived(
+    vmicMissing &&
+      (mode === 'auto' ||
+        (requestedMode !== null && speakModeBlockedByVmic(requestedMode, mode))),
+  );
+
+  function requestMode(next: SpeakMode): void {
+    requestedMode = next;
+    onSetMode(next);
+  }
 
   const MODES = [
     { id: 'off', label: 'panel.speak.mode_off' },
@@ -86,7 +121,7 @@
   function onModeKeydown(e: KeyboardEvent): void {
     rovingKeydown(e, 'horizontal', (i) => {
       const next = MODES[i];
-      if (next) onSetMode(next.id);
+      if (next) requestMode(next.id);
     });
   }
 </script>
@@ -111,7 +146,7 @@
           tabindex={mode === item.id ? 0 : -1}
           disabled={roomBlocked}
           data-testid={`panel-speak-${item.id}`}
-          onclick={() => onSetMode(item.id)}
+          onclick={() => requestMode(item.id)}
           >{t(item.label)}</button
         >
       {/each}
@@ -149,7 +184,7 @@
       </span>
     </div>
 
-    {#if vmicMissing && mode === 'auto'}
+    {#if blockedByVmic}
       <div class="guide" data-testid="panel-speak-guide-install">
         <p class="hint">{t('panel.speak.install_step')}</p>
         <button type="button" class="link panel-link" data-testid="panel-speak-install" onclick={onInstall}>
@@ -158,7 +193,7 @@
       </div>
     {/if}
 
-    {#if mode !== 'off' && showConfirmCard(vmicStatus) && !confirmDismissed}
+    {#if mode !== 'off' && speakAttempted && showConfirmCard(vmicStatus) && !confirmDismissed}
       <VmicConfirmCard
         name={vmicStatus.display_name}
         onAcknowledge={() => onVmicAcknowledge?.()}
@@ -194,7 +229,7 @@
   }
   .room-outlet {
     margin-left: 8px;
-    color: var(--ink-3);
+    color: var(--ink-2);
   }
   /* A · Console：轨道是凹陷的 canvas 槽，选中项浮到 raised；反转原来的「选中更暗」。 */
   .modes {
@@ -260,7 +295,7 @@
   }
   .hint {
     margin: 0;
-    color: var(--ink-3);
+    color: var(--ink-2);
     font-size: var(--fs-small);
   }
   /* 命中区与皮肤在 styles/panel.css 的 .panel-link（票 18）；这里只留本组布局差异。 */

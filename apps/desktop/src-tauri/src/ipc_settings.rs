@@ -203,11 +203,28 @@ pub(crate) fn config_changed_payload(keys: &[String]) -> Option<Value> {
 }
 
 /// 广播 `config://changed`（只带路径，不带值）。`lan_captions_set` 与通用 `set_config` 共用。
-pub(crate) fn emit_config_changed(app: &AppHandle, keys: &[String]) {
+pub(crate) fn emit_config_changed<R: tauri::Runtime>(app: &AppHandle<R>, keys: &[String]) {
     if let Some(p) = config_changed_payload(keys) {
         if let Err(e) = tauri::Emitter::emit(app, CONFIG_CHANGED_EVENT, p) {
             tracing::warn!(target: "ptt::app", err = %e, "config_changed emit failed");
         }
+    }
+}
+
+/// 配置写入后的标准通知：广播 `config://changed` 并把变化键喂给两条链路。
+/// `after_change` 对只涉及模型/声音键的命令走同一组原语；运行时无关，便于 mock 验收。
+pub(crate) fn notify_config_change<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    old: &Config,
+    new: &Config,
+) -> crate::ipc::Applied {
+    let keys = changed_keys(old.as_value(), new.as_value());
+    emit_config_changed(app, &keys);
+    if keys.is_empty() {
+        state.dispatch_none()
+    } else {
+        state.config_changed(keys)
     }
 }
 
@@ -563,7 +580,12 @@ pub fn config_import(
     let out = svc.import_checked(&text, |old, new| {
         crate::meeting_ux::preflight_hotkeys(services.hotkey.get().map(|s| s.as_ref()), old, new)
     })?;
+    // 导入可能换了虚拟麦目标：一次性确认按同一设备身份规则复位。
+    let imported = svc.get();
+    crate::ipc_vmic::reconcile_ack_after_import(svc, &old, &imported)?;
     after_change(&app, &state, &old, &svc.get());
+    // 导入会改四项地基与待办：后台重算入口、刷新横幅与托盘。
+    crate::refresh_entry_in_background(&app);
     Ok(out.into())
 }
 
@@ -613,25 +635,48 @@ pub fn onboarding_set(app: AppHandle, state: State<'_, AppState>, args: Persiste
         crate::onboarding_runtime::mark_flow_finished();
     }
     after_change(&app, &state, &old, &new);
+    let applied = onboarding_set_impl(&app, &state, &old, &new, args.flow_finished)?;
+    if let Some(applied) = applied {
+        crate::ipc::emit_applied(&app, &applied);
+    }
+    Ok(())
+}
+
+/// `onboarding_set` 的完成段（运行时无关，mock 运行时可测）：向导完成/本次流程走完的副作用决策、
+/// 补起旁听、开主窗口前先按最新权限/模型实况重算入口并刷新横幅。
+///
+/// 命令包装负责配置写入、[`after_change`] 与事件发送（这些需要 Wry 运行时）；本函数只依赖
+/// `AppHandle<R>` 与 [`AppState`]，返回 `listen_boot` 产生的事件由包装发送。
+pub(crate) fn onboarding_set_impl<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    old: &Config,
+    new: &Config,
+    flow_finished: bool,
+) -> Res<Option<crate::ipc::Applied>> {
     // F5：向导完成（done 由 false 变 true）或本次流程走完才起旁听常开（启动时因未完成而跳过）；已起则幂等。
     let fx = onboarding_effects(
         old.get_bool("onboarding.guided").unwrap_or(false),
         new.get_bool("onboarding.guided").unwrap_or(false),
         old.get_bool("onboarding.done").unwrap_or(false),
         new.get_bool("onboarding.done").unwrap_or(false),
-        args.flow_finished,
+        flow_finished,
     );
-    if fx.listen_boot {
-        let applied = state.listen_boot();
-        crate::ipc::emit_applied(&app, &applied);
-    }
+    let applied = fx.listen_boot.then(|| state.listen_boot());
     // F8：首启只开了向导；向导完成后再开主窗口（已开则只是前置）。
     // 开窗前先按最新权限/模型实况重算入口（`guided` 刚由 false→true，此前横幅槽被向导期抑制），
     // 否则主窗口打开时缺项横幅还是旧快照，要等下一次平台事件才补上。
     if fx.open_main {
-        crate::finish_onboarding_entry(&app);
+        crate::finish_onboarding_entry(app);
+    } else if flow_finished {
+        // 重看引导走完（guided 早已 true）也要按最新权限/模型实况重算入口与横幅，但不重开主窗口。
+        // 重算可能补起旁听（done 由 false→true）：把事件带回命令包装一起发，不能丢。
+        let refreshed = crate::refresh_entry_with(app);
+        if applied.is_none() {
+            return Ok(refreshed);
+        }
     }
-    Ok(())
+    Ok(applied)
 }
 
 /// 向导完成要触发的副作用（纯决策，可单测）：采集闸由关到开才触发，重复保存幂等。
@@ -1304,8 +1349,12 @@ pub(crate) fn do_erase(
     // 放在库锁释放之后（`after_change` 会走串行分发队列，内部可能再读库）。
     let new_cfg = svc.config.get();
     if new_cfg != old_cfg {
-        after_change(app, state, &old_cfg, &new_cfg);
+        // 清设置会把虚拟麦目标恢复默认：确认位按同一设备身份规则校正。
+        crate::ipc_vmic::reconcile_ack_after_import(&svc.config, &old_cfg, &new_cfg)?;
+        after_change(app, state, &old_cfg, &svc.config.get());
     }
+    // 清除设置会改变地基与待办：后台重算入口、刷新横幅与托盘。
+    crate::refresh_entry_in_background(app);
     let report = result.map_err(|e| AppErrorDto::from(erase_error(&e)))?;
     // 用量/设置可能变了：广播用量快照，前端按需重新 get_config。
     let applied = crate::ipc::Applied {
@@ -2847,5 +2896,122 @@ mod model_list_tests {
         // 向导中途保存：什么都没变，幂等。
         let fx = onboarding_effects(false, false, false, false, false);
         assert!(!fx.open_main && !fx.listen_boot);
+    }
+
+    /// 接线回归：`onboarding_set` 的生产完成段（[`onboarding_set_impl`]）在 `guided` false→true 时
+    /// 必须先按最新权限实况重算入口/横幅，再开主窗口。删掉实现对 `finish_onboarding_entry` 的调用
+    /// 后本测试变红（主窗口没开、横幅仍是向导期的空槽）。
+    #[test]
+    fn onboarding_set_impl_refreshes_banner_before_opening_main() {
+        use crate::windows::WindowKind;
+        use ptt_platform::{PermKind, PermState};
+        use tauri::Manager;
+
+        let app = tauri::test::mock_app();
+        let svc = crate::composition::Services::in_memory();
+        let (platform, handles) = ptt_platform::mock::build();
+        handles
+            .perms
+            .set_state(PermKind::SystemAudio, PermState::Denied);
+        let perms: std::sync::Arc<dyn ptt_platform::PermissionManager> = platform.perms.clone();
+        let vmic: std::sync::Arc<dyn ptt_platform::VirtualMicProvider> = platform.vmic.clone();
+        assert!(svc.perms.set(perms).is_ok());
+        assert!(svc.vmic.set(vmic).is_ok());
+        app.manage(AppState::with_services(svc));
+        let h = app.handle().clone();
+        let state = h.state::<AppState>();
+        state
+            .services()
+            .config
+            .set_patch(&serde_json::json!({"onboarding": {"guided": false}}))
+            .unwrap();
+        crate::refresh_entry_with(&h);
+        assert_ne!(
+            state.services().quick.banner().map(|b| b.kind),
+            Some(crate::quick::BannerKind::Perm),
+            "向导期（guided=false）不占缺项横幅槽"
+        );
+
+        let old = state.services().config.get();
+        let persisted = crate::dto::Persisted {
+            step: 4,
+            done: false,
+            ai_choice: None,
+            done_steps: Vec::new(),
+            later_steps: Vec::new(),
+            flow_finished: false,
+            guided: Some(true),
+            pending: Some(vec!["system_audio".into(), "translate".into()]),
+        };
+        let new = state
+            .services()
+            .config
+            .set_onboarding(&(&persisted).into())
+            .unwrap();
+        let applied = onboarding_set_impl(&h, &state, &old, &new, persisted.flow_finished)
+            .expect("完成段不返回错误");
+        assert!(
+            applied.is_none(),
+            "guided 翻转但 done 仍 false：本次不补起旁听"
+        );
+        assert_eq!(
+            state.services().quick.banner().map(|b| b.kind),
+            Some(crate::quick::BannerKind::Perm),
+            "向导完成后、主窗口打开前，缺项横幅应已按最新权限刷新"
+        );
+        assert!(
+            h.get_webview_window(WindowKind::Main.spec().label)
+                .is_some(),
+            "完成段必须把主窗口带出来"
+        );
+    }
+
+    /// 重看引导走完（guided 早已 true）：仍要重算入口/待办，但不重开主窗口。
+    #[test]
+    fn onboarding_set_impl_refreshes_entry_on_rewatch_without_opening_main() {
+        use crate::windows::WindowKind;
+        use tauri::Manager;
+
+        let app = tauri::test::mock_app();
+        let svc = crate::composition::Services::in_memory();
+        app.manage(AppState::with_services(svc));
+        let h = app.handle().clone();
+        let state = h.state::<AppState>();
+        state
+            .services()
+            .config
+            .set_patch(&serde_json::json!({
+                "onboarding": {"guided": true, "done": false, "pending": []}
+            }))
+            .unwrap();
+
+        let old = state.services().config.get();
+        let persisted = crate::dto::Persisted {
+            step: 4,
+            done: false,
+            ai_choice: None,
+            done_steps: Vec::new(),
+            later_steps: Vec::new(),
+            flow_finished: true,
+            guided: Some(true),
+            pending: None,
+        };
+        let new = state
+            .services()
+            .config
+            .set_onboarding(&(&persisted).into())
+            .unwrap();
+        let _applied = onboarding_set_impl(&h, &state, &old, &new, persisted.flow_finished)
+            .expect("完成段不返回错误");
+
+        assert!(
+            !state.services().config.onboarding_pending().is_empty(),
+            "重看引导完成也要按最新权限/模型实况重算待办"
+        );
+        assert!(
+            h.get_webview_window(WindowKind::Main.spec().label)
+                .is_none(),
+            "guided 早已 true：重看完成不得再开主窗口"
+        );
     }
 }

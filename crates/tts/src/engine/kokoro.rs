@@ -1,6 +1,6 @@
 //! Kokoro 固定音色（sherpa-onnx `OfflineTts`）。
 //!
-//! - [`KokoroPaths::locate`]：纯文件系统、只读，永远可编译可测；缺文件 → `EngineError::ModelMissing`。
+//! - `KokoroPaths::from_dir`：纯文件系统、只读，永远可编译可测；缺文件 → `EngineError::ModelMissing`。
 //! - `KokoroEngine`：仅在 `feature = "sherpa"` 下编译（默认关，同 `ptt-asr` 的做法）。sherpa-onnx 尚未声明为依赖，
 //!   故该部分**未经编译/链接/真机验证**，只按 sherpa-onnx 2.0.0 源码与官方 Rust 示例
 //!   （`kokoro_tts_zh_en_lexicon.rs`）对照书写；联网启用步骤见 docs/pitfalls.md。

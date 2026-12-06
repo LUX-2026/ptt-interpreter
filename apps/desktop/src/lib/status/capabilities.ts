@@ -11,7 +11,7 @@ import { t, tf } from '$lib/i18n';
 
 export type CapabilityId = 'diarization' | 'denoise' | 'screen_share' | 'permission';
 
-export type CapabilityState = 'on' | 'degraded';
+export type CapabilityState = 'on' | 'degraded' | 'unknown';
 
 export interface CapabilityInput {
   /** 生效档位（`capability_report.tier`，手动覆盖优先）；只用于原因句，不要求已实测。 */
@@ -69,24 +69,28 @@ function str(cfg: Record<string, unknown> | null | undefined, path: readonly str
 
 const ON = (): string => t('device.cap.on');
 const DEGRADED = (): string => t('device.cap.degraded');
+/** 读不到 ≠ 已降级：输入不可读时如实写「无法确认」（spec/ipc/05a:22）。 */
+const UNKNOWN = (): string => t('device.state.unknown');
 
 function diarizationRow(input: CapabilityInput): CapabilityRow {
   const value = str(input.config, ['perf', 'diarization']);
   const on = value === 'high';
   const tier = tierName(input.tier);
+  // 配置读失败（null）或还没测出档位：不能写「已降级」，那是测量结论。
+  const unknown = !on && (input.config == null || tier === null);
   let reason: string;
   if (on) {
     reason = t('device.cap.diar.on_reason');
-  } else if (tier === null) {
+  } else if (unknown) {
     reason = t('device.cap.diar.unknown_reason');
   } else {
-    reason = tf('device.cap.diar.degraded_reason', { tier });
+    reason = tf('device.cap.diar.degraded_reason', { tier: tier ?? '' });
   }
   return {
     id: 'diarization',
     title: t('device.cap.diar.title'),
-    state: on ? 'on' : 'degraded',
-    status: on ? ON() : DEGRADED(),
+    state: on ? 'on' : unknown ? 'unknown' : 'degraded',
+    status: on ? ON() : unknown ? UNKNOWN() : DEGRADED(),
     reason,
     risk: t('device.cap.diar.risk'),
     manual: on ? null : t('device.cap.diar.enable'),
@@ -129,8 +133,8 @@ function permissionRow(input: CapabilityInput): CapabilityRow {
   return {
     id: 'permission',
     title: t('device.cap.permission.title'),
-    state: on ? 'on' : 'degraded',
-    status: on ? ON() : DEGRADED(),
+    state: on ? 'on' : denied ? 'degraded' : 'unknown',
+    status: on ? ON() : denied ? DEGRADED() : UNKNOWN(),
     reason: on
       ? t('device.cap.permission.on_reason')
       : denied

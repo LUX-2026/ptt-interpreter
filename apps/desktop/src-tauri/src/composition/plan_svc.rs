@@ -179,8 +179,12 @@ pub fn repair_and_persist(
             "preference_repaired"
         );
     }
-    if config.notes().read_only.is_none() && stored_models(config) != models_value(&e) {
-        write_models(config, models_value(&e))?;
+    let voice = voice_repairs_for(manifest, &e.slots, &e.preferences_repaired);
+    if config.notes().read_only.is_none() {
+        let models_changed = stored_models(config) != models_value(&e);
+        if models_changed || voice_needs_write(config, &voice) {
+            write_plan(config, models_changed.then(|| models_value(&e)), &voice)?;
+        }
     }
     Ok(e)
 }
@@ -248,9 +252,10 @@ pub fn set_plan(
         slots,
         preferences,
         plan_repaired: false,
-        preferences_repaired: Vec::new(),
+        preferences_repaired: preferences_repaired.clone(),
     };
-    write_models(config, models_value(&e))?;
+    let voice = voice_repairs_for(manifest, &e.slots, &e.preferences_repaired);
+    write_plan(config, Some(models_value(&e)), &voice)?;
     Ok(e)
 }
 
@@ -273,21 +278,43 @@ pub struct PreparedDelete {
     pub new_models: Option<Value>,
     /// 删除前的 `models` 值，删文件失败时回写。
     old_models: Value,
+    /// 同批要写的 `voice.<lang>_engine`（偏好回落）。
+    new_voice: VoicePatch,
+    /// 写之前的 `voice.<lang>_engine` 旧值，删文件失败时回滚。
+    old_voice: VoicePatch,
 }
 
 impl PreparedDelete {
-    /// 先写新计划（spec §6.6 的顺序）。
+    fn new(
+        new_models: Option<Value>,
+        old_models: Value,
+        new_voice: VoicePatch,
+        old_voice: VoicePatch,
+    ) -> Self {
+        Self {
+            new_models,
+            old_models,
+            new_voice,
+            old_voice,
+        }
+    }
+
+    fn touches_config(&self) -> bool {
+        self.new_models.is_some() || !self.new_voice.is_empty()
+    }
+
+    /// 先写新计划与回落后的语音引擎（spec §6.6 的顺序）。
     pub fn commit(&self, config: &ConfigService) -> Result<(), PlanError> {
-        if let Some(new) = &self.new_models {
-            write_models(config, new.clone())?;
+        if self.touches_config() {
+            write_plan(config, self.new_models.clone(), &self.new_voice)?;
         }
         Ok(())
     }
 
-    /// 删文件失败时回写旧计划；返回错误由调用方记日志，不覆盖原始删除错误。
+    /// 删文件失败时回写旧计划与旧语音引擎；返回错误由调用方记日志，不覆盖原始删除错误。
     pub fn rollback(&self, config: &ConfigService) -> Result<(), PlanError> {
-        if self.new_models.is_some() && self.old_models.is_object() {
-            write_models(config, self.old_models.clone())?;
+        if self.touches_config() && self.old_models.is_object() {
+            write_plan(config, Some(self.old_models.clone()), &self.old_voice)?;
         }
         Ok(())
     }
@@ -337,11 +364,7 @@ pub fn prepare_delete(
             plan_repaired: false,
             preferences_repaired: repaired,
         };
-        let new_models = models_value(&after);
-        return Ok(PreparedDelete {
-            new_models: (new_models != old_models).then_some(new_models),
-            old_models,
-        });
+        return Ok(prepared_delete(config, manifest, &after, old_models));
     }
 
     // duplicate 的用户副本：随包副本仍满足这些槽；组合外追加模型只删文件。
@@ -361,11 +384,7 @@ pub fn prepare_delete(
             plan_repaired: false,
             preferences_repaired: repaired,
         };
-        let new_models = models_value(&after);
-        return Ok(PreparedDelete {
-            new_models: (new_models != old_models).then_some(new_models),
-            old_models,
-        });
+        return Ok(prepared_delete(config, manifest, &after, old_models));
     }
 
     let mut slots = e.slots.clone();
@@ -384,11 +403,24 @@ pub fn prepare_delete(
         plan_repaired: false,
         preferences_repaired: repaired,
     };
-    let new_models = models_value(&after);
-    Ok(PreparedDelete {
-        new_models: (new_models != old_models).then_some(new_models),
+    Ok(prepared_delete(config, manifest, &after, old_models))
+}
+
+fn prepared_delete(
+    config: &ConfigService,
+    manifest: &Manifest,
+    after: &EffectivePlan,
+    old_models: Value,
+) -> PreparedDelete {
+    let new_models = models_value(after);
+    let new_voice = voice_repairs_for(manifest, &after.slots, &after.preferences_repaired);
+    let old_voice = old_voice_values(config, new_voice.keys().copied());
+    PreparedDelete::new(
+        (new_models != old_models).then_some(new_models),
         old_models,
-    })
+        new_voice,
+        old_voice,
+    )
 }
 
 fn default_kind(pack: Pack) -> PlanKind {
@@ -447,6 +479,67 @@ fn valid_slot_value(manifest: &Manifest, slot: Slot, id: &str) -> bool {
         .is_some_and(|p| slot.accepts(p))
 }
 
+/// TTS 模型是否服务该声音槽的语言（`zh`/`en`）。非 TTS 槽不限制。
+fn language_matches(manifest: &Manifest, slot: Slot, id: &str) -> bool {
+    let lang = match slot {
+        Slot::TtsZh => "zh",
+        Slot::TtsEn => "en",
+        _ => return true,
+    };
+    manifest
+        .get(id)
+        .is_ok_and(|e| e.languages.iter().any(|l| l == lang))
+}
+
+/// 偏好候选规则（spec 04:22）：purpose=tts、语言匹配、可运行、计划内或已下载。
+/// 这里只保证清单层（purpose/语言）；可运行与可用由命令层 `annotate_voice_plan` 判定。
+fn valid_preference_value(manifest: &Manifest, slot: Slot, id: &str) -> bool {
+    valid_slot_value(manifest, slot, id) && language_matches(manifest, slot, id)
+}
+
+/// 声音槽对应的 `voice.<lang>_engine` 叶子键。
+fn voice_key(slot: Slot) -> Option<&'static str> {
+    match slot {
+        Slot::TtsZh => Some("zh_engine"),
+        Slot::TtsEn => Some("en_engine"),
+        _ => None,
+    }
+}
+
+/// 一次写在配置里的语音引擎补丁；`None` = 删掉该键（回滚旧值缺失时用）。
+type VoicePatch = BTreeMap<&'static str, Option<String>>;
+
+/// 偏好回落后，同批写回的 `voice.<lang>_engine`：取该槽计划内模型的引擎；无回落模型 = `system`。
+fn voice_repairs_for(
+    manifest: &Manifest,
+    slots: &BTreeMap<Slot, String>,
+    repaired: &[Slot],
+) -> VoicePatch {
+    let mut out = BTreeMap::new();
+    for slot in repaired {
+        let Some(key) = voice_key(*slot) else {
+            continue;
+        };
+        let engine = slots
+            .get(slot)
+            .and_then(|id| manifest.get(id).ok())
+            .and_then(|e| e.tts_engine.clone())
+            .unwrap_or_else(|| "system".to_string());
+        out.insert(key, Some(engine));
+    }
+    out
+}
+
+/// 记下这些引擎键在配置里的旧值，供删除失败时回滚。
+fn old_voice_values(
+    config: &ConfigService,
+    keys: impl Iterator<Item = &'static str>,
+) -> VoicePatch {
+    let cfg = config.get();
+    keys.map(|k| (k, cfg.get_str(&format!("voice.{k}")).map(str::to_owned)))
+        .collect()
+}
+
 fn filter_preferences(
     manifest: &Manifest,
     slots: &BTreeMap<Slot, String>,
@@ -455,16 +548,14 @@ fn filter_preferences(
     let mut repaired = Vec::new();
     let mut kept = BTreeMap::new();
     for (slot, id) in preferences {
-        // 偏好只能指向计划内槽的候选；没有该槽就丢弃，模型不存在/家族不符则回落到该槽计划内的模型。
-        match slots.get(&slot) {
-            None => repaired.push(slot),
-            Some(_) if valid_slot_value(manifest, slot, &id) => {
-                kept.insert(slot, id);
-            }
-            Some(plan_id) => {
-                repaired.push(slot);
-                kept.insert(slot, plan_id.clone());
-            }
+        if valid_preference_value(manifest, slot, &id) {
+            // 计划内或已下载都可作候选；槽不在计划内也保留（spec 04:22）。
+            kept.insert(slot, id);
+        } else if let Some(plan_id) = slots.get(&slot) {
+            repaired.push(slot);
+            kept.insert(slot, plan_id.clone());
+        } else {
+            repaired.push(slot);
         }
     }
     (kept, repaired)
@@ -523,15 +614,39 @@ fn stored_models(config: &ConfigService) -> Value {
     config.get().get("models").cloned().unwrap_or(Value::Null)
 }
 
-/// 精确替换 `models` 段（`set_patch` 的深合并清不掉旧槽，profile 计划必须能写成 `slots:{}`）。
-fn write_models(config: &ConfigService, models: Value) -> Result<(), PlanError> {
+/// 精确替换 `models` 段，并在同一次配置写入里合并 `voice.<lang>_engine` 补丁。
+/// `set_patch` 的深合并清不掉旧槽，profile 计划必须能写成 `slots:{}`。
+fn write_plan(
+    config: &ConfigService,
+    models: Option<Value>,
+    voice: &VoicePatch,
+) -> Result<(), PlanError> {
     config
         .modify(|cur| {
             let mut v = cur.as_value().clone();
             let obj = v
                 .as_object_mut()
                 .ok_or_else(|| AppError::internal("config_invalid:/"))?;
-            obj.insert("models".to_string(), models.clone());
+            if let Some(models) = &models {
+                obj.insert("models".to_string(), models.clone());
+            }
+            if !voice.is_empty() {
+                let voice_obj = obj
+                    .entry("voice".to_string())
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+                    .ok_or_else(|| AppError::internal("config_invalid:voice"))?;
+                for (key, value) in voice {
+                    match value {
+                        Some(value) => {
+                            voice_obj.insert((*key).to_string(), Value::String(value.clone()));
+                        }
+                        None => {
+                            voice_obj.shift_remove(*key);
+                        }
+                    }
+                }
+            }
             let next = Config::from_value(v).map_err(|issues| {
                 let paths: Vec<String> = issues.into_iter().map(|i| i.path).collect();
                 AppError::internal(format!("config_invalid:{}", paths.join(",")))
@@ -539,6 +654,17 @@ fn write_models(config: &ConfigService, models: Value) -> Result<(), PlanError> 
             Ok((Some(next), ()))
         })
         .map_err(PlanError::Config)
+}
+
+fn voice_needs_write(config: &ConfigService, voice: &VoicePatch) -> bool {
+    let cfg = config.get();
+    voice.iter().any(|(key, value)| {
+        let current = cfg.get_str(&format!("voice.{key}"));
+        match value {
+            Some(value) => current != Some(value.as_str()),
+            None => current.is_some(),
+        }
+    })
 }
 
 #[cfg(test)]
@@ -725,6 +851,127 @@ mod tests {
         let members = member_ids(&m, &repaired.selection()).unwrap();
         assert!(!members.contains(&"tts_melo".to_string()));
         assert!(!repaired.slots.values().any(|id| id == "tts_melo"));
+    }
+
+    #[test]
+    fn recommended_delete_of_preferred_kokoro_falls_back_preference_and_voice() {
+        let m = manifest();
+        let c = ConfigService::memory();
+        c.set_patch(&json!({
+            "models": {
+                "plan": "recommended",
+                "preferences": {"tts_zh": "tts_fixed"}
+            },
+            "voice": {"zh_engine": "kokoro"}
+        }))
+        .unwrap();
+
+        let p = prepare_delete(&c, &m, Pack::Recommended, "tts_fixed", false).unwrap();
+        p.commit(&c).unwrap();
+
+        assert_eq!(
+            stored(&c)["preferences"]["tts_zh"],
+            "tts_melo",
+            "首选被删后偏好回落到计划内模型"
+        );
+        assert_eq!(
+            c.get().get_str("voice.zh_engine"),
+            Some("melo"),
+            "同一次写入必须把 voice.zh_engine 一起落到回落模型"
+        );
+    }
+
+    #[test]
+    fn recommended_delete_rollback_restores_the_voice_engine() {
+        let m = manifest();
+        let c = ConfigService::memory();
+        c.set_patch(&json!({
+            "models": {
+                "plan": "recommended",
+                "preferences": {"tts_zh": "tts_fixed"}
+            },
+            "voice": {"zh_engine": "kokoro"}
+        }))
+        .unwrap();
+
+        let p = prepare_delete(&c, &m, Pack::Recommended, "tts_fixed", false).unwrap();
+        p.commit(&c).unwrap();
+        assert_eq!(c.get().get_str("voice.zh_engine"), Some("melo"));
+
+        p.rollback(&c).unwrap();
+        assert_eq!(
+            c.get().get_str("voice.zh_engine"),
+            Some("kokoro"),
+            "删文件失败回滚必须恢复旧 voice.zh_engine"
+        );
+        assert_eq!(stored(&c)["preferences"]["tts_zh"], "tts_fixed");
+    }
+
+    #[test]
+    fn minimal_delete_of_downloaded_tts_preference_falls_to_system_voice() {
+        let m = manifest();
+        let c = ConfigService::memory();
+        c.set_patch(&json!({
+            "models": {
+                "plan": "minimal",
+                "preferences": {"tts_zh": "tts_melo"}
+            },
+            "voice": {"zh_engine": "melo"}
+        }))
+        .unwrap();
+
+        let p = prepare_delete(&c, &m, Pack::Minimal, "tts_melo", false).unwrap();
+        p.commit(&c).unwrap();
+
+        assert_eq!(
+            stored(&c)["preferences"],
+            json!({}),
+            "槽不在计划内且模型被删：偏好只能丢弃"
+        );
+        assert_eq!(
+            c.get().get_str("voice.zh_engine"),
+            Some("system"),
+            "无计划内回落模型时 voice.zh_engine 落到 system"
+        );
+    }
+
+    #[test]
+    fn minimal_pack_keeps_a_downloaded_tts_preference_across_reopen() {
+        let m = manifest();
+        let d = tempfile::tempdir().unwrap();
+        let c = ConfigService::open(d.path()).unwrap();
+        c.set_patch(&json!({
+            "models": {
+                "plan": "minimal",
+                "preferences": {"tts_zh": "tts_melo"}
+            },
+            "voice": {"zh_engine": "melo"}
+        }))
+        .unwrap();
+
+        let e = repair_and_persist(&c, &m, Pack::Minimal).unwrap();
+        assert!(
+            e.preferences_repaired.is_empty(),
+            "计划外但有效、已下载的 TTS 偏好不得被丢弃"
+        );
+        assert_eq!(
+            e.preferences.get(&Slot::TtsZh).map(String::as_str),
+            Some("tts_melo")
+        );
+        drop(c);
+
+        let again = ConfigService::open(d.path()).unwrap();
+        let e2 = effective(&again.get(), &m, Pack::Minimal);
+        assert_eq!(
+            e2.preferences.get(&Slot::TtsZh).map(String::as_str),
+            Some("tts_melo"),
+            "重开后偏好仍在"
+        );
+        assert_eq!(
+            again.get().get_str("voice.zh_engine"),
+            Some("melo"),
+            "偏好与 voice 保持一致"
+        );
     }
 
     #[test]

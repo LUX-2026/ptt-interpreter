@@ -55,8 +55,9 @@ describe('设置二级页的路由与返回（票 32）', () => {
     await open('settings/sub/terms');
     expect(await screen.findByTestId('terms-page')).toBeInTheDocument();
     expect(screen.getByTestId('nav-back-settings')).toBeInTheDocument();
-    expect(screen.getByTestId('nav-settings')).toBeInTheDocument();
-    expect(screen.getByTestId('nav-settings')).toHaveAttribute('aria-current', 'page');
+    // spec/ipc/04a:18：二级页左栏只有一个「返回设置」，不再并列三项一级导航。
+    expect(screen.queryByTestId('nav-settings')).toBeNull();
+    expect(screen.getByTestId('main-sidebar').querySelectorAll('nav button')).toHaveLength(1);
   });
 
   it('常用方案（票 25）：从 #/settings/sub/scenes 进入，页标题与返回设置都在，左栏不新增项', async () => {
@@ -65,7 +66,7 @@ describe('设置二级页的路由与返回（票 32）', () => {
     expect(await screen.findByTestId('scenes-page')).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('常用方案');
     expect(screen.getByTestId('nav-back-settings')).toBeInTheDocument();
-    expect(screen.getByTestId('nav-settings')).toHaveAttribute('aria-current', 'page');
+    expect(screen.queryByTestId('nav-settings')).toBeNull();
     expect(screen.getByTestId('preset-bar')).toBeInTheDocument();
     await fireEvent.click(screen.getByTestId('nav-back-settings'));
     expect(await screen.findByTestId('settings-page')).toBeInTheDocument();

@@ -131,7 +131,8 @@ pub(crate) fn refresh_entry_core(services: &composition::Services) -> bool {
         services.set_pack_change(change);
     }
     let pack = services.model_roots.pack;
-    if pack != ptt_models::roots::Pack::Broken {
+    // 引导未完成（guided=false）时保留旧值：等引导完成、C4 能展示后再推进（spec 05:25）。
+    if pack != ptt_models::roots::Pack::Broken && services.config.onboarding_guided() {
         if let Err(e) = services.config.note_pack_notice(pack.as_str()) {
             tracing::warn!(target: "ptt::app", err = %e, "pack notice write failed");
         }
@@ -147,9 +148,19 @@ fn refresh_entry(app: &AppHandle) {
     }
 }
 
+/// 命令写配置后（导入/清除设置/应用组合）：后台重算入口、刷新横幅与托盘，不阻塞命令返回。
+pub(crate) fn refresh_entry_in_background(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Some(applied) = refresh_entry_with(&app) {
+            ipc::emit_applied(&app, &applied);
+        }
+    });
+}
+
 /// `refresh_entry` 的运行时无关部分：补齐核心、补起旁听、刷新缺项横幅与托盘。
 /// 返回 `done` 由 false→true 时补起的旁听（由 Wry 包装发事件；mock 运行时用于验收“开主窗口前横幅已就绪”）。
-fn refresh_entry_with<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<ipc::Applied> {
+pub(crate) fn refresh_entry_with<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<ipc::Applied> {
     let state = app.try_state::<AppState>()?;
     let services = state.services();
     let applied = refresh_entry_core(services).then(|| state.listen_boot());

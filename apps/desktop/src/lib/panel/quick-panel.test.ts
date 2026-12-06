@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveSharedState, type SharedDerivedInput } from '$lib/stores/shared-derived';
 import { DEFAULT_LINK_CONFIG } from '$lib/link/scheme';
 import zh from '$lib/i18n/zh-CN.json';
+import type { VmicStatus } from '$lib/vmic/logic';
 import PanelBody from './PanelBody.svelte';
 
 import {
@@ -172,9 +173,10 @@ describe('票 13：面板配置读不到', () => {
     expect(onRetryConfig).toHaveBeenCalledTimes(1);
   });
 
-  it('读取中：同一句 unknown，但不给重试（还没失败）', () => {
+  it('读取中：显示「加载中」，不冒充读取失败、不给重试（还没失败）', () => {
     render(PanelBody, props({ configState: 'loading' }));
-    expect(screen.getByTestId('panel-config-unknown')).toHaveTextContent('暂时读不到配置');
+    expect(screen.getByTestId('panel-config-unknown')).toHaveTextContent(zh['common.loading']);
+    expect(screen.getByTestId('panel-config-unknown')).not.toHaveTextContent(zh['config.read_unknown']);
     expect(screen.queryByTestId('panel-config-retry')).toBeNull();
   });
 });
@@ -1061,5 +1063,97 @@ describe('设备设反提醒（票 07）', () => {
       props({ warnings: [{ code: 'unknown_future_code', action: 'open_settings:sound_output' }] }),
     );
     expect(screen.queryByTestId('panel-device-warnings')).toBeNull();
+  });
+});
+
+const vmicReady = (over: Partial<VmicStatus> = {}): VmicStatus => ({
+  state: 'ready',
+  display_name: 'BlackHole 2ch',
+  device_id: 'bh',
+  device_name: 'BlackHole 2ch',
+  target_uid: 'bh-uid',
+  target_name: 'BlackHole 2ch',
+  acknowledged: false,
+  confirmation_pending: true,
+  selected_target_missing: false,
+  read_only: false,
+  devices: [],
+  suggestions: [],
+  steps: [],
+  needs_admin: false,
+  official_url: null,
+  restarts: [],
+  ...over,
+});
+
+describe('说组 · 确认卡只在真正发言后出现（spec/ipc/04a:14）', () => {
+  it('面板打开但还没发言：不出确认卡，不能提前写 ack', () => {
+    const onVmicAcknowledge = vi.fn();
+    render(PanelBody, props({ speakMode: 'hold', vmicStatus: vmicReady(), onVmicAcknowledge }));
+    expect(screen.queryByTestId('vmic-confirm-card')).toBeNull();
+    expect(onVmicAcknowledge).not.toHaveBeenCalled();
+  });
+
+  it('首次发言后才出确认卡', () => {
+    render(PanelBody, props({ speakMode: 'hold', vmicStatus: vmicReady(), speakAttempted: true }));
+    expect(screen.getByTestId('vmic-confirm-card')).toHaveTextContent('会议软件用上「BlackHole 2ch」了吗？');
+  });
+
+  it('「还没选，以后再说」在面板重新显示后重置提醒', async () => {
+    const { rerender } = render(
+      PanelBody,
+      props({ speakMode: 'hold', vmicStatus: vmicReady(), speakAttempted: true, displaySeq: 0 }),
+    );
+    await fireEvent.click(screen.getByTestId('vmic-confirm-later'));
+    expect(screen.queryByTestId('vmic-confirm-card')).toBeNull();
+    await rerender(
+      props({ speakMode: 'hold', vmicStatus: vmicReady(), speakAttempted: true, displaySeq: 1 }),
+    );
+    expect(screen.getByTestId('vmic-confirm-card')).toBeInTheDocument();
+  });
+
+  it('目标设备变了也重置「以后再说」', async () => {
+    const { rerender } = render(
+      PanelBody,
+      props({ speakMode: 'hold', vmicStatus: vmicReady(), speakAttempted: true, displaySeq: 0 }),
+    );
+    await fireEvent.click(screen.getByTestId('vmic-confirm-later'));
+    expect(screen.queryByTestId('vmic-confirm-card')).toBeNull();
+    await rerender(
+      props({
+        speakMode: 'hold',
+        speakAttempted: true,
+        displaySeq: 0,
+        vmicStatus: vmicReady({
+          display_name: 'Loopback Audio',
+          target_uid: 'lb-uid',
+          target_name: 'Loopback Audio',
+        }),
+      }),
+    );
+    expect(screen.getByTestId('vmic-confirm-card')).toHaveTextContent('Loopback Audio');
+  });
+});
+
+describe('说组 · 切「一直说」被虚拟麦拦下（任务 5）', () => {
+  it('点「一直说」后端没切成：不静默，就地给原因与安装入口', async () => {
+    const onSetSpeakMode = vi.fn();
+    const onInstallVmic = vi.fn();
+    render(
+      PanelBody,
+      props({
+        speakMode: 'hold',
+        derived: deriveSharedState(baseInput({ vmicMissing: true })),
+        onSetSpeakMode,
+        onInstallVmic,
+      }),
+    );
+    expect(screen.queryByTestId('panel-speak-guide-install')).toBeNull();
+    await fireEvent.click(screen.getByTestId('panel-speak-auto'));
+    expect(onSetSpeakMode).toHaveBeenCalledWith('auto');
+    const guide = screen.getByTestId('panel-speak-guide-install');
+    expect(guide).toHaveTextContent(zh['panel.speak.install_step']);
+    await fireEvent.click(screen.getByTestId('panel-speak-install'));
+    expect(onInstallVmic).toHaveBeenCalledTimes(1);
   });
 });

@@ -33,9 +33,11 @@
   function go() {
     if (kind === 'model') void controller.navigate('settings/models');
     else if (kind === 'storage') void controller.navigate('settings/history');
-    // B410：缺权限直达系统设置的麦克风页（不再绕向导）；虚拟麦进设置二级页并高亮设备行。
-    else if (kind === 'perm') void controller.openPermSettings('microphone');
-    else void controller.navigate('settings/sub/mic-guide?focus=vmic');
+    // spec/ipc/10 ⑬：权限横幅的唯一出路由后端动作给出（`cmd.window.permissions`，向导权限步骤同时覆盖
+    // 麦克风与系统声音）。前端不写死麦克风页，否则系统声音被拒时会把用户带错地方。
+    else if (kind === 'perm') {
+      if (banner) void controller.run(banner.action.cmd);
+    } else void controller.navigate('settings/sub/mic-guide?focus=vmic');
   }
 
   /** “稍后”会移除当前焦点按钮；把焦点交还页面标题或主内容区，键盘用户不从页面开头重找。 */
@@ -52,9 +54,11 @@
 {#if visible && banner && kind && dismissed !== kind}
   <Alert tone="warn" role="status" data-testid="banner-guide" data-kind={kind}>
     <p class="m-0 font-medium">{banner.text}</p>
-    <ol class="m-0 mt-1.5 flex list-decimal flex-col gap-0.5 pl-5 text-small text-[var(--ink-2)]">
-      {#each STEPS[kind] as k (k)}<li>{t(k)}</li>{/each}
-    </ol>
+    {#if STEPS[kind].length > 0}
+      <ol class="m-0 mt-1.5 flex list-decimal flex-col gap-0.5 pl-5 text-small text-[var(--ink-2)]">
+        {#each STEPS[kind] as k (k)}<li>{t(k)}</li>{/each}
+      </ol>
+    {/if}
     {#snippet actions()}
       <Button size="sm" variant="secondary" data-testid="banner-guide-go" onclick={go}>{t(GO[kind])}</Button>
       <Button size="sm" variant="ghost" data-testid="banner-guide-later" onclick={later}>{t('quick.guide.later')}</Button>

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import WizardWindow from './WizardWindow.svelte';
 import type { AiTestOutcome, PermEntry, PermKind, PermState, Persisted, WizardServices } from '$lib/wizard/types';
+import { keyFingerprint } from '$lib/wizard/flow';
 import { idleModelsServices, type ModelsServices } from '$lib/settings/models/services';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
@@ -161,6 +162,7 @@ async function toCompletion() {
 
 beforeEach(() => {
   location.hash = '';
+  localStorage.clear();
 });
 afterEach(cleanup);
 
@@ -181,6 +183,17 @@ describe('首启四步骨架（票 35）', () => {
     expect(screen.getByTestId('wizard-next')).toHaveTextContent('开始');
     expect(screen.getByTestId('wizard-next')).toHaveClass('w-full');
     expect(screen.queryByTestId('wizard-back')).toBeNull();
+  });
+
+  it('进度只播报一次：nav 不再用 aria-label 与 sr-only 重复同一句', async () => {
+    mount(fakeServices().s);
+    await loaded();
+    const nav = screen.getByTestId('wizard-header').querySelector('nav');
+    expect(nav).not.toBeNull();
+    expect(nav).not.toHaveAttribute('aria-label');
+    expect(nav!.querySelectorAll('.sr-only')).toHaveLength(1);
+    expect(nav!.querySelector('.sr-only')).toHaveTextContent('已走 1/4');
+    expect(screen.getByTestId('wizard-progress')).toHaveAttribute('aria-hidden', 'true');
   });
 
   it('标题区不参与正文滚动：内容超出 480 高时只滚正文，标题不被正文压住', async () => {
@@ -293,6 +306,41 @@ describe('首启四步骨架（票 35）', () => {
     await waitFor(() => expect(s.closeWindow).toHaveBeenCalled());
   });
 
+  it('进入完成页只写 flow_finished，不写 guided=true（不提前开主窗口）', async () => {
+    const { s } = fakeServices();
+    mount(s);
+    await toCompletion();
+    await waitFor(() =>
+      expect(s.saveProgress).toHaveBeenCalledWith(expect.objectContaining({ done: true, flow_finished: true, step: 4 })),
+    );
+    const last = s.saveProgress.mock.calls.at(-1)?.[0] as Persisted;
+    expect(last.guided).not.toBe(true);
+    expect(s.openStatusPage).not.toHaveBeenCalled();
+  });
+
+  it('点「完成」选择出口后才写 guided=true', async () => {
+    const { s } = fakeServices();
+    mount(s);
+    await toCompletion();
+    await fireEvent.click(screen.getByTestId('wizard-finish'));
+    await waitFor(() => expect(s.closeWindow).toHaveBeenCalled());
+    const last = s.saveProgress.mock.calls.at(-1)?.[0] as Persisted;
+    expect(last.guided).toBe(true);
+    expect(last.flow_finished).toBe(true);
+  });
+
+  it('flow_finished 且 guided=false 重开：直接回到完成页，不从头走', async () => {
+    const { s } = fakeServices({
+      loadPersisted: vi.fn(async () =>
+        persisted({ step: 4, done: true, ai_choice: 'later', flow_finished: true, guided: false }),
+      ),
+    });
+    mount(s);
+    expect(await screen.findByTestId('wizard-completion')).toBeInTheDocument();
+    expect(screen.queryByTestId('wizard-step-1')).toBeNull();
+    expect(s.openStatusPage).not.toHaveBeenCalled();
+  });
+
   it('权限被拒 → 降级完成：不写 done、写 flow_finished；下次从权限步续走', async () => {
     const { s } = fakeServices({
       getPerms: vi.fn(async (): Promise<PermEntry[]> => [
@@ -323,7 +371,7 @@ describe('首启四步骨架（票 35）', () => {
     await waitFor(() =>
       expect(s.saveProgress).toHaveBeenCalledWith(expect.objectContaining({ done: false, flow_finished: true, step: 3 })),
     );
-    expect(screen.getByTestId('wizard-verdict-todo')).toHaveTextContent('还差一步');
+    expect(screen.getByTestId('wizard-verdict-todo')).toHaveTextContent('还差 1 项设置');
     expect(screen.getByTestId('wizard-missing-translate')).toHaveTextContent('翻译服务还没接上');
     expect(screen.getByTestId('wizard-fix-translate')).toHaveTextContent('去设置');
     expect(screen.getByTestId('wizard-progress')).toHaveTextContent('已走 3/4');
@@ -475,7 +523,7 @@ describe('引导第 3 步本机 AI 探测与完成页判定（2026-11-25）', ()
     await toCompletion();
     expect(screen.getByTestId('wizard-verdict-todo')).toBeInTheDocument();
     expect(screen.getByTestId('wizard-missing-translate-local')).toHaveTextContent('本机 AI 还没有可用模型');
-    expect(screen.getByTestId('wizard-fix-translate-local')).toHaveTextContent('去下载模型');
+    expect(screen.getByTestId('wizard-fix-translate-local')).toHaveTextContent('查看下载方法');
     expect(screen.getByTestId('wizard-local-later')).toHaveTextContent('也可以稍后再说，之后在设置里补上。');
     await waitFor(() =>
       expect(s.saveProgress).toHaveBeenCalledWith(expect.objectContaining({ done: false, flow_finished: true, step: 3 })),
@@ -576,7 +624,56 @@ describe('权限步（票 36）', () => {
     expect(screen.getByTestId('wizard-next')).toBeEnabled();
   });
 
-  it('「去授权」先触发一次系统授权请求；通过后行内变「正常」，不再开系统设置', async () => {
+  it('首次加载权限未返回：两行都写「读取中」，不给刷新 / 去授权', async () => {
+    let resolvePerms!: (p: PermEntry[]) => void;
+    const pending = new Promise<PermEntry[]>((r) => (resolvePerms = r));
+    const { s } = fakeServices({ getPerms: vi.fn(() => pending) });
+    mount(s);
+    await loaded();
+    await fireEvent.click(screen.getByTestId('wizard-next'));
+    await expectStep('2');
+    for (const kind of ['system_audio', 'microphone']) {
+      expect(screen.getByTestId(`wizard-perm-status-${kind}`)).toHaveTextContent('读取中');
+      expect(screen.queryByTestId(`wizard-perm-allow-${kind}`)).toBeNull();
+      expect(screen.queryByTestId(`wizard-perm-retry-${kind}`)).toBeNull();
+    }
+    // 读不到时不冒充「会缺字幕 / 会缺说话」。
+    expect(screen.queryByTestId('wizard-perm-consequence-system_audio')).toBeNull();
+    expect(screen.queryByTestId('wizard-perm-consequence-microphone')).toBeNull();
+    resolvePerms([
+      { kind: 'system_audio', state: 'granted' },
+      { kind: 'microphone', state: 'granted' },
+    ]);
+    await waitFor(() => expect(screen.getByTestId('wizard-perm-status-system_audio')).toHaveTextContent('正常'));
+  });
+
+  it('权限读取失败且仍为空：保持「读取中」，不写成「需处理」也不给动作', async () => {
+    const { s } = fakeServices({
+      getPerms: vi.fn(async (): Promise<PermEntry[]> => {
+        throw new Error('读不到权限');
+      }),
+    });
+    mount(s);
+    await start();
+    await waitFor(() => expect(s.getPerms).toHaveBeenCalled());
+    for (const kind of ['system_audio', 'microphone']) {
+      expect(screen.getByTestId(`wizard-perm-status-${kind}`)).toHaveTextContent('读取中');
+      expect(screen.getByTestId(`wizard-perm-status-${kind}`)).not.toHaveTextContent('需处理');
+      expect(screen.queryByTestId(`wizard-perm-allow-${kind}`)).toBeNull();
+      expect(screen.queryByTestId(`wizard-perm-retry-${kind}`)).toBeNull();
+    }
+  });
+
+  it('已授权且无需重启：行内写「正常」，不给权限动作，也不出现重启提示', async () => {
+    mount(fakeServices().s);
+    await start();
+    expect(screen.getByTestId('wizard-perm-status-system_audio')).toHaveTextContent('正常');
+    expect(screen.queryByTestId('wizard-perm-allow-system_audio')).toBeNull();
+    expect(screen.queryByTestId('wizard-perm-retry-system_audio')).toBeNull();
+    expect(screen.queryByTestId('wizard-perm-restart')).toBeNull();
+  });
+
+  it('「去授权」先触发一次系统授权请求；通过后行内进入「需重启」，不再开系统设置', async () => {
     const { s, setPerms } = fakeServices();
     setPerms([
       { kind: 'system_audio', state: 'not_determined' },
@@ -590,8 +687,10 @@ describe('权限步（票 36）', () => {
     ]);
     await fireEvent.click(await screen.findByTestId('wizard-perm-allow-system_audio'));
     expect(s.authorize).toHaveBeenCalledWith('system_audio');
-    await waitFor(() => expect(screen.getByTestId('wizard-perm-system_audio')).toHaveAttribute('data-state', 'granted'));
-    expect(screen.getByTestId('wizard-perm-status-system_audio')).toHaveTextContent('正常');
+    await waitFor(() => expect(screen.getByTestId('wizard-perm-status-system_audio')).toHaveTextContent('需重启'));
+    expect(screen.getByTestId('wizard-perm-system_audio')).toHaveAttribute('data-state', 'granted');
+    expect(screen.queryByTestId('wizard-perm-allow-system_audio')).toBeNull();
+    expect(screen.queryByTestId('wizard-perm-retry-system_audio')).toBeNull();
     expect(s.openSystemSettings).not.toHaveBeenCalled();
   });
 
@@ -609,6 +708,10 @@ describe('权限步（票 36）', () => {
     ]);
     await fireEvent.click(await screen.findByTestId('wizard-perm-allow-system_audio'));
     expect(await screen.findByTestId('wizard-perm-restart')).toHaveTextContent('授权后要重启同传箱');
+    // 已授权但未重启：状态是「需重启」，不再给「去授权 / 再试」。
+    expect(screen.getByTestId('wizard-perm-status-system_audio')).toHaveTextContent('需重启');
+    expect(screen.queryByTestId('wizard-perm-allow-system_audio')).toBeNull();
+    expect(screen.queryByTestId('wizard-perm-retry-system_audio')).toBeNull();
     await fireEvent.click(screen.getByTestId('wizard-perm-restart-app'));
     await waitFor(() => expect(s.restartApp).toHaveBeenCalled());
     // 重启前先落盘进度，别把本次引导丢了。
@@ -680,15 +783,85 @@ describe('权限步（票 36）', () => {
     expect(s.getPerms.mock.calls.length).toBe(before);
   });
 
+  it('模型下载失败：三个动作上方写明「下载 / 重试 / 换镜像」的区别', async () => {
+    const failed = {
+      ...modelRow('corrupt'),
+      job: {
+        state: 'failed',
+        done_bytes: 0,
+        total_bytes: 1,
+        mirror: null,
+        failure: { kind: 'download', short_bytes: null, message: '网络中断' },
+      },
+    } as ModelRows[number];
+    mount(fakeServices().s, modelsSupplyOf(vi.fn(async () => [failed])));
+    await start();
+    const card = await screen.findByTestId('wizard-model');
+    expect(card).toHaveAttribute('data-state', 'failed');
+    expect(card).toHaveTextContent('已自动试过 2 个下载源。检查网络后重试，或换一个源。');
+    expect(screen.getByTestId('wizard-model-download')).toBeInTheDocument();
+    expect(screen.getByTestId('wizard-model-retry')).toBeInTheDocument();
+    expect(screen.getByTestId('wizard-model-mirror')).toBeInTheDocument();
+  });
+
+  it('组合为 custom 时「稍后」分支的下载按钮写「改用最小组合下载」，并真的写最小组合', async () => {
+    const setPlan = vi.fn(async () => {});
+    const supply = { ...modelsSupplyOf(vi.fn(async () => [] as ModelRows)), setPlan };
+    const { s } = fakeServices({
+      packStatus: vi.fn(async () => ({ pack: 'minimal' as const, plan: 'custom' as const, coreReady: false })),
+    });
+    mount(s, supply as unknown as ModelsServices);
+    await start();
+    await fireEvent.click(await screen.findByTestId('wizard-model-later-action'));
+    const download = await screen.findByTestId('wizard-model-download');
+    expect(download).toHaveTextContent('改用最小组合下载');
+    await fireEvent.click(download);
+    await waitFor(() => expect(setPlan).toHaveBeenCalledWith('minimal'));
+  });
+
+  it('权限步的系统声音说明与隐私说明用正文色 ink-2，不用 ink-3', async () => {
+    mount(fakeServices().s);
+    await start();
+    const nameHint = screen.getByText('系统音频录制权限（macOS 可能显示在「屏幕录制」页）');
+    const noVideo = screen.getByText('我们只用声音，不录画面');
+    const privacy = screen.getByTestId('wizard-perm-privacy');
+    for (const el of [nameHint, noVideo, privacy]) {
+      expect(el).toHaveClass('text-[var(--ink-2)]');
+      expect(el).not.toHaveClass('text-[var(--ink-3)]');
+    }
+  });
+
+  it('最小包有暂停任务（job.state=cancelled + 已下载字节）：显示暂停态与「继续」，不回到选择组合', async () => {
+    const paused = {
+      ...modelRow('missing'),
+      job: { state: 'cancelled', done_bytes: 1024, total_bytes: 4096, mirror: null, failure: null },
+    } as ModelRows[number];
+    const download = vi.fn(async () => [paused]);
+    const supply = modelsSupplyOf(vi.fn(async () => [paused]), download);
+    const { s } = fakeServices({
+      packStatus: vi.fn(async () => ({ pack: 'minimal' as const, plan: 'minimal' as const, coreReady: false })),
+    });
+    mount(s, supply);
+    await start();
+    const card = await screen.findByTestId('wizard-model');
+    await waitFor(() => expect(card).toHaveAttribute('data-state', 'paused'));
+    expect(card).toHaveTextContent('已暂停');
+    const resume = screen.getByTestId('wizard-model-resume');
+    expect(resume).toHaveTextContent('继续');
+    const before = download.mock.calls.length;
+    await fireEvent.click(resume);
+    expect(download.mock.calls.length).toBe(before + 1);
+  });
+
   it('虚拟麦未装：四态文案 + 安装步骤与动作，写「下载并安装」，不阻塞下一步', async () => {
     const { s } = fakeServices({ virtualMicStatus: vi.fn(async () => vmic()) });
     mount(s);
     await start();
     const card = await screen.findByTestId('wizard-vmic');
     expect(card).toHaveAttribute('data-state', 'not_installed');
-    expect(screen.getByTestId('vmic-state')).toHaveTextContent('还没装好虚拟麦克风');
+    expect(screen.getByTestId('vmic-state')).toHaveTextContent('还没装好同传箱麦克风');
     expect(screen.getByTestId('vmic-steps')).toBeInTheDocument();
-    expect(screen.getByTestId('vmic-install')).toHaveTextContent('下载并安装');
+    expect(screen.getByTestId('vmic-install')).toHaveTextContent('去安装');
     expect(screen.getByTestId('wizard-next')).toBeEnabled();
     await fireEvent.click(screen.getByTestId('vmic-install'));
     expect(s.openVmicInstaller).toHaveBeenCalled();
@@ -734,7 +907,7 @@ describe('权限步（票 36）', () => {
     await start();
     await screen.findByTestId('wizard-vmic');
     const body = screen.getByTestId('wizard-step-2').textContent ?? '';
-    expect(body).toContain('还没装好虚拟麦克风');
+    expect(body).toContain('还没装好同传箱麦克风');
     for (const word of ['虚拟声卡', '驱动', 'pkg', '已接通', 'BlackHole 2ch']) expect(body).not.toContain(word);
   });
 
@@ -893,22 +1066,60 @@ describe('完成页四分支与关窗轻提示（票 37）', () => {
     for (const old of ['状态与诊断', '检查依据', '看一段示例字幕', '重新安装同传箱', '还差一步']) expect(body).not.toContain(old);
   });
 
-  it('仅虚拟麦未装：仍是可以开会了 + 能力行 + 会前建议 + 就地「去安装」', async () => {
+  it('仅虚拟麦未装：还差一步 · 只差会前装麦克风 + 会前建议 + 就地「去安装」；能力提示不再重复一行', async () => {
     const { s } = fakeServices({ virtualMicStatus: vi.fn(async () => vmic()) });
     mount(s);
     await toCompletion();
-    expect(screen.getByTestId('wizard-verdict-ready')).toHaveTextContent('可以开会了');
-    expect(screen.getByTestId('wizard-vmic-hint')).toHaveTextContent('同传箱麦克风还没装 · 会前装好就能送出');
+    expect(screen.getByTestId('wizard-verdict-ready')).toHaveTextContent('还差一步 · 只差会前装麦克风');
+    expect(screen.queryByTestId('wizard-vmic-hint')).toBeNull();
     expect(screen.getByTestId('wizard-vmic-suggest')).toHaveTextContent('建议现在把同传箱麦克风装好');
     await fireEvent.click(screen.getByTestId('wizard-vmic-install'));
     expect(s.openVmicInstaller).toHaveBeenCalled();
+  });
+
+  it('驱动已在盘、系统未加载：结论写重启后再检查，只给「重新检查」，点击重新读虚拟麦状态', async () => {
+    const { s } = fakeServices({ virtualMicStatus: vi.fn(async () => vmic({ state: 'driver_on_disk_not_visible' })) });
+    mount(s);
+    await toCompletion();
+    expect(screen.getByTestId('wizard-verdict-ready')).toHaveTextContent('还差一步 · 重启电脑后再检查麦克风');
+    expect(screen.queryByTestId('wizard-vmic-install')).toBeNull();
+    expect(screen.queryByTestId('wizard-vmic-suggest')).toBeNull();
+    expect(screen.getByTestId('wizard-vmic-recheck')).toHaveTextContent('重新检查');
+    const before = s.virtualMicStatus.mock.calls.length;
+    await fireEvent.click(screen.getByTestId('wizard-vmic-recheck'));
+    await waitFor(() => expect(s.virtualMicStatus.mock.calls.length).toBeGreaterThan(before));
+  });
+
+  it('设备读取失败：结论写「麦克风状态待确认」，不冒充未安装，只给「重新检查」', async () => {
+    const { s } = fakeServices({ virtualMicStatus: vi.fn(async () => vmic({ state: 'read_failed' })) });
+    mount(s);
+    await toCompletion();
+    expect(screen.getByTestId('wizard-verdict-ready')).toHaveTextContent('麦克风状态待确认');
+    expect(screen.queryByTestId('wizard-vmic-install')).toBeNull();
+    expect(screen.queryByTestId('wizard-vmic-suggest')).toBeNull();
+    expect(screen.queryByTestId('wizard-vmic-hint')).toBeNull();
+    expect(screen.getByTestId('wizard-vmic-recheck')).toBeInTheDocument();
+    const before = s.virtualMicStatus.mock.calls.length;
+    await fireEvent.click(screen.getByTestId('wizard-vmic-recheck'));
+    await waitFor(() => expect(s.virtualMicStatus.mock.calls.length).toBeGreaterThan(before));
+  });
+
+  it('虚拟麦状态读不到（null）：不声称未装，也不给安装 / 重启 / 待确认动作', async () => {
+    const { s } = fakeServices({ virtualMicStatus: vi.fn(async () => Promise.reject(new Error('read failed'))) });
+    mount(s);
+    await toCompletion();
+    expect(screen.getByTestId('wizard-verdict-ready')).toHaveTextContent('可以开会了');
+    expect(screen.queryByTestId('wizard-vmic-install')).toBeNull();
+    expect(screen.queryByTestId('wizard-vmic-suggest')).toBeNull();
+    expect(screen.queryByTestId('wizard-vmic-hint')).toBeNull();
+    expect(screen.queryByTestId('wizard-vmic-recheck')).toBeNull();
   });
 
   it('地基缺失：还差一步 + 缺失行 + 去授权；点它触发一次系统授权请求', async () => {
     const { s } = deniedSys();
     mount(s);
     await toCompletion();
-    expect(screen.getByTestId('wizard-verdict-todo')).toHaveTextContent('还差一步');
+    expect(screen.getByTestId('wizard-verdict-todo')).toHaveTextContent('还差 1 项设置');
     expect(screen.queryByTestId('wizard-verdict-ready')).toBeNull();
     expect(screen.getByTestId('wizard-missing-system_audio')).toHaveTextContent('字幕还要授权才能用');
     expect(screen.getByTestId('wizard-fix-system_audio')).toHaveTextContent('去授权');
@@ -935,7 +1146,7 @@ describe('完成页四分支与关窗轻提示（票 37）', () => {
     mount(fakeServices().s, supply);
     await toCompletion();
     await waitFor(() => expect(screen.getByTestId('wizard-verdict-todo')).toBeInTheDocument());
-    expect(screen.getByTestId('wizard-missing-models')).toHaveTextContent('说话还用不了');
+    expect(screen.getByTestId('wizard-missing-models')).toHaveTextContent('字幕和说话还用不了');
     expect(screen.getByTestId('wizard-model-download')).toHaveTextContent('下载');
     expect(screen.getByTestId('wizard-model-retry')).toHaveTextContent('重试');
     expect(screen.getByTestId('wizard-model-mirror')).toHaveTextContent('换镜像');
@@ -954,7 +1165,7 @@ describe('完成页四分支与关窗轻提示（票 37）', () => {
     mount(s, supply);
     await toCompletion();
     await waitFor(() => expect(screen.getByTestId('wizard-fix-models-reinstall')).toBeInTheDocument());
-    expect(screen.getByTestId('wizard-fix-models-reinstall')).toHaveTextContent('说话还用不了 · 重新安装同传箱');
+    expect(screen.getByTestId('wizard-fix-models-reinstall')).toHaveTextContent('字幕和说话还用不了 · 重新安装同传箱');
     expect(screen.queryByTestId('wizard-model-download')).toBeNull();
     const before = statusSpy.mock.calls.length;
     await fireEvent.click(screen.getByTestId('wizard-model-recheck'));
@@ -1050,16 +1261,16 @@ describe('完成页 D5 分支语义（07 票）', () => {
     await waitFor(() => expect(s.closeWindow).toHaveBeenCalled());
   });
 
-  it('无阻塞 + 仅虚拟麦未装：仍是设置完成 / 可以开会了 / 完成，能力提示与就地去安装都在', async () => {
+  it('无阻塞 + 仅虚拟麦未装：设置完成 / 还差一步 · 只差会前装麦克风 / 完成，会前建议与就地去安装都在', async () => {
     const { s } = vmicMissing();
     mount(s);
     await toCompletion();
     expect(screen.getByTestId('wizard-title')).toHaveTextContent('设置完成');
-    expect(screen.getByTestId('wizard-verdict-ready')).toHaveTextContent('可以开会了');
+    expect(screen.getByTestId('wizard-verdict-ready')).toHaveTextContent('还差一步 · 只差会前装麦克风');
     expect(screen.getByTestId('wizard-finish')).toHaveTextContent('完成');
     expect(screen.queryByTestId('wizard-done-fix')).toBeNull();
     expect(screen.queryByTestId('wizard-done-later')).toBeNull();
-    expect(screen.getByTestId('wizard-vmic-hint')).toHaveTextContent('同传箱麦克风还没装 · 会前装好就能送出');
+    expect(screen.queryByTestId('wizard-vmic-hint')).toBeNull();
     expect(screen.getByTestId('wizard-vmic-suggest')).toBeInTheDocument();
     await fireEvent.click(screen.getByTestId('wizard-vmic-install'));
     expect(s.openVmicInstaller).toHaveBeenCalled();
@@ -1071,10 +1282,10 @@ describe('完成页 D5 分支语义（07 票）', () => {
     await toCompletion();
     // 票 22 去重：页标题统一「设置完成」，阻塞结论只在状态条说一次。
     expect(screen.getByTestId('wizard-title')).toHaveTextContent('设置完成');
-    expect(screen.getByTestId('wizard-verdict-todo')).toHaveTextContent('还差一步');
+    expect(screen.getByTestId('wizard-verdict-todo')).toHaveTextContent('还差 1 项设置');
     expect(screen.getByTestId('wizard-done-fix')).toHaveTextContent('去修');
     expect(screen.getByTestId('wizard-done-later')).toHaveTextContent('稍后再说');
-    expect(screen.getByTestId('wizard-done-warning')).toHaveTextContent('翻译 / 发言暂不可用，可到主窗口再修');
+    expect(screen.queryByTestId('wizard-done-warning')).toBeNull();
     expect(screen.queryByTestId('wizard-finish')).toBeNull();
 
     const firstRow = screen.getByTestId('wizard-missing-system_audio');
@@ -1095,10 +1306,10 @@ describe('完成页 D5 分支语义（07 票）', () => {
     await toCompletion();
     // 票 22 去重：页标题统一「设置完成」，阻塞结论只在状态条说一次。
     expect(screen.getByTestId('wizard-title')).toHaveTextContent('设置完成');
-    expect(screen.getByTestId('wizard-verdict-todo')).toHaveTextContent('还差一步');
+    expect(screen.getByTestId('wizard-verdict-todo')).toHaveTextContent('还差 1 项设置');
     expect(screen.getByTestId('wizard-done-fix')).toHaveTextContent('去修');
     expect(screen.getByTestId('wizard-done-later')).toHaveTextContent('稍后再说');
-    expect(screen.getByTestId('wizard-done-warning')).toHaveTextContent('翻译 / 发言暂不可用，可到主窗口再修');
+    expect(screen.queryByTestId('wizard-done-warning')).toBeNull();
     expect(screen.queryByTestId('wizard-finish')).toBeNull();
     expect(screen.getByTestId('wizard-missing-translate-local')).toHaveTextContent('本机 AI 还没有可用模型');
     expect(screen.getByTestId('wizard-local-later')).toHaveTextContent('也可以稍后再说，之后在设置里补上。');
@@ -1205,6 +1416,10 @@ describe('配置真值（票 07）', () => {
   });
 
   it('云端中断恢复：已保存 Key 显示掩码说明、已测试态恢复，下一步不再灰（P1-2）', async () => {
+    localStorage.setItem(
+      'ptt.wizard.key_proof',
+      JSON.stringify({ provider: 'openai', fingerprint: keyFingerprint('openai', '********') }),
+    );
     const { s } = fakeServices({
       loadPersisted: vi.fn(async () => persisted({ step: 3, ai_choice: 'cloud', done_steps: ['ai'] })),
       loadConfig: vi.fn(async () =>
@@ -1222,6 +1437,30 @@ describe('配置真值（票 07）', () => {
     expect(await screen.findByTestId('wizard-key-status')).toHaveTextContent('✓ 验证通过');
     await waitFor(() => expect(screen.getByTestId('wizard-next')).not.toBeDisabled());
     expect(s.testAi).not.toHaveBeenCalled();
+  });
+
+  it('已保存 Key 的指纹变了：旧「已验证」失效并自动重测', async () => {
+    localStorage.setItem(
+      'ptt.wizard.key_proof',
+      JSON.stringify({ provider: 'openai', fingerprint: keyFingerprint('openai', 'old-key') }),
+    );
+    const testAi = vi.fn(async (): Promise<AiTestOutcome> => ok());
+    const { s } = fakeServices({
+      loadPersisted: vi.fn(async () => persisted({ step: 3, ai_choice: 'cloud', done_steps: ['ai'] })),
+      loadConfig: vi.fn(async () =>
+        cfgWith({
+          llm: {
+            backends: { openai: { kind: 'openai_compat', base_url: 'https://custom/v1/', model: 'm', api_key: 'new-key' } },
+            tasks: { translate: { mode: 'cloud', primary: 'openai', fallback: 'deepseek' } },
+          },
+        }),
+      ),
+      testAi,
+    });
+    mount(s);
+    await expectStep('3');
+    await fireEvent.click(screen.getByTestId('wizard-tr-cloud'));
+    await waitFor(() => expect(testAi).toHaveBeenCalledWith(expect.objectContaining({ provider: 'openai', apiKey: '' })));
   });
 
   it('第 3 步按真实配置初始化地址/模型，不回到预设（P1-3）', async () => {
@@ -1288,9 +1527,13 @@ describe('配置真值（票 07）', () => {
     expect(screen.queryByTestId('wizard-verdict-ready')).toBeNull();
     await fireEvent.click(screen.getByTestId('wizard-fix-system_audio-restart'));
     await waitFor(() => expect(s.restartApp).toHaveBeenCalled());
+    // 重启不是“选择出口”：guided 仍为 false，重开后回到完成页而不是主窗口。
+    const last = s.saveProgress.mock.calls.at(-1)?.[0] as Persisted;
+    expect(last.flow_finished).toBe(true);
+    expect(last.guided).not.toBe(true);
   });
 
-  it('模型清单读不出来：第 2 步显示不可读 + 重新检测，不再整块隐藏冒充就绪（P2-6）', async () => {
+  it('模型清单读不出来：推荐包也显示不可读 + 重新检测，不静默隐藏冒充就绪（P2-6 / 05:25）', async () => {
     const rows = (): never[] => [];
     const supply = {
       status: vi.fn(async () => {
@@ -1306,7 +1549,12 @@ describe('配置真值（票 07）', () => {
       deleteLeftover: vi.fn(async () => ({ freedBytes: 0, totalBytes: 0, items: [] })),
       onProgress: vi.fn(async () => () => {}),
     } as unknown as ModelsServices;
-    mount(fakeServices().s, supply);
+    mount(
+      fakeServices({
+        packStatus: vi.fn(async () => ({ pack: 'recommended' as const, plan: 'recommended' as const, coreReady: true })),
+      }).s,
+      supply,
+    );
     await start();
     const card = await screen.findByTestId('wizard-model');
     expect(card).toHaveAttribute('data-state', 'unreadable');
