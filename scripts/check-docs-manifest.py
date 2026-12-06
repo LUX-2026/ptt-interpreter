@@ -3,7 +3,8 @@
 
 默认扫描「已跟踪 + 未跟踪但未被忽略」的文件，对照 docs/manifest.json：
 清单外文档、条目缺失、pending 提前出现、重复 topic、链接不可达、预算越界、
-过程路径/文件名、顶层结构越界、适配器缺失或超限、历史/流水账标题，均为红。
+过程路径/文件名、顶层结构越界、适配器缺失或超限、spec 顶层索引缺 purpose、
+历史/流水账标题，均为红。
 
 用法：
   python3 scripts/check-docs-manifest.py
@@ -347,12 +348,36 @@ def validate_manifest(data: object, root: Path) -> list[str]:
     if spec.get("scope") != "markdown":
         err("spec.scope 必须为 markdown（预算只统计 Markdown 分册）")
     indexes = spec.get("top_level_indexes")
-    if not isinstance(indexes, list) or not all(isinstance(x, str) and x for x in indexes):
-        err("spec.top_level_indexes 必须是非空字符串数组")
+    if not isinstance(indexes, list) or not indexes:
+        err("spec.top_level_indexes 必须是非空数组")
     else:
-        for path in indexes:
-            if not path.startswith("spec/") or path.count("/") != 1 or not path.endswith(".md"):
-                err(f"spec 顶层索引必须是 spec/<名>.md：{path}")
+        seen_indexes: set[str] = set()
+        for item in indexes:
+            if not isinstance(item, dict):
+                err(f"spec.top_level_indexes 条目必须是对象：{item!r}")
+                continue
+            required = {"path", "purpose"}
+            for key in sorted(required - set(item)):
+                err(f"spec.top_level_indexes 条目缺少字段 {key}")
+            for key in sorted(set(item) - required):
+                err(f"spec.top_level_indexes 条目含未知字段 {key}")
+            path = item.get("path")
+            if (
+                not isinstance(path, str)
+                or not path.startswith("spec/")
+                or path.count("/") != 1
+                or not path.endswith(".md")
+            ):
+                err(f"spec 顶层索引必须是 spec/<名>.md：{path!r}")
+                continue
+            if path in seen_indexes:
+                err(f"spec 顶层索引重复：{path}")
+            seen_indexes.add(path)
+            purpose = item.get("purpose")
+            if not isinstance(purpose, str) or not purpose.strip():
+                err(f"spec 顶层索引缺少 purpose：{path}")
+            if not (root / path).is_file():
+                err(f"spec 顶层索引指向的路径不存在：{path}")
 
     documents = data.get("documents")
     if not isinstance(documents, list) or not documents:
@@ -757,9 +782,9 @@ class Checker:
                 "合并分册或删减重复条款，先改预算需 docs-approved。",
             )
 
-        indexes = self.spec["top_level_indexes"]
-        index_set = set(indexes)
-        for path in indexes:
+        index_paths = [item["path"] for item in self.spec["top_level_indexes"]]
+        index_set = set(index_paths)
+        for path in index_paths:
             if path not in self.file_set:
                 self.problems.add(
                     f"spec 顶层索引缺失：{path}",
@@ -769,12 +794,12 @@ class Checker:
         for path in top_level:
             if path not in index_set:
                 self.problems.add(
-                    f"spec 顶层文件未登记为索引：{path}",
-                    "并入现有索引，或登记到 manifest.spec.top_level_indexes 并取得 docs-approved。",
+                    f"spec 顶层文件未登记为索引或缺少 purpose：{path}",
+                    "并入现有索引，或登记到 manifest.spec.top_level_indexes（含 purpose）并取得 docs-approved。",
                 )
 
         linked: set[str] = set()
-        for index in indexes:
+        for index in index_paths:
             if index in self.file_set:
                 linked |= extract_links(index, read_text(self.root, index))
         for path in spec_md:
@@ -1048,7 +1073,12 @@ def _st_manifest(documents: list[dict], pending: list[dict] | None = None) -> di
                 "(?i)\\bplan\\b",
             ],
         },
-        "spec": {"scope": "markdown", "top_level_indexes": ["spec/index.md"]},
+        "spec": {
+            "scope": "markdown",
+            "top_level_indexes": [
+                {"path": "spec/index.md", "purpose": "自测用 spec 索引。"}
+            ],
+        },
     }
 
 
@@ -1257,6 +1287,32 @@ def run_self_test() -> int:
         _st_build(root, commit=False)
         results.append(
             _st_check("无提交 --history 跳过", _st_run(root, "--history"), 0, "尚无提交")
+        )
+
+        # 15. spec 顶层索引缺 purpose 红
+        root = parent / "spec-no-purpose"
+        _st_build(root)
+        manifest = json.loads((root / "docs/manifest.json").read_text(encoding="utf-8"))
+        manifest["spec"]["top_level_indexes"][0].pop("purpose")
+        (root / "docs/manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        results.append(
+            _st_check("spec 顶层索引缺 purpose 红", _st_run(root), 1, "缺少 purpose")
+        )
+
+        # 16. spec 顶层索引指向不存在文件红
+        root = parent / "spec-ghost"
+        _st_build(root)
+        manifest = json.loads((root / "docs/manifest.json").read_text(encoding="utf-8"))
+        manifest["spec"]["top_level_indexes"].append(
+            {"path": "spec/ghost.md", "purpose": "不存在的索引。"}
+        )
+        (root / "docs/manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        results.append(
+            _st_check("spec 顶层索引路径不存在红", _st_run(root), 1, "不存在")
         )
     finally:
         shutil.rmtree(parent, ignore_errors=True)
