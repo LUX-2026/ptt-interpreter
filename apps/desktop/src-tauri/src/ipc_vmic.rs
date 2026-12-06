@@ -13,9 +13,9 @@ use std::sync::Arc;
 
 use ptt_core::{AppError, Config};
 use ptt_platform::vmic_guide::{
-    ack_after_target_change, confirmation_pending, known_virtual_mic, restart_actions,
-    selected_target_missing, selection_verdict, suggest_known_virtual_mics, RestartKind,
-    SelectionVerdict, VirtualMicState, VirtualMicTarget,
+    ack_after_target_change, ack_to_write, choose_target, confirmation_pending, known_virtual_mic,
+    restart_actions, selected_target_missing, suggest_known_virtual_mics, RestartKind,
+    TargetChoice, VirtualMicState, VirtualMicTarget,
 };
 use ptt_platform::{AudioDevice, InstallGuide, Transport, VirtualMicProvider};
 use serde::{Deserialize, Serialize};
@@ -76,14 +76,6 @@ pub struct VirtualMicStatusDto {
     pub restarts: Vec<VirtualMicRestartDto>,
 }
 
-/// 选择结果（纯函数，便于单测）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TargetChoice {
-    Accepted(VirtualMicTarget),
-    PhysicalOutput,
-    UnknownDevice,
-}
-
 /// 配置里的虚拟麦目标：uid 优先，名称兜底。
 pub fn target_from_config(cfg: &Config) -> VirtualMicTarget {
     VirtualMicTarget {
@@ -96,36 +88,6 @@ pub fn target_from_config(cfg: &Config) -> VirtualMicTarget {
             .unwrap_or_default()
             .to_string(),
     }
-}
-
-/// 用户选择的目标：必须命中一个输出设备；命中的是物理输出则拦截。
-///
-/// - uid 非空：只按 uid 匹配输出设备；不存在即 `UnknownDevice`，绝不按名称冒充。
-/// - uid 为空、名称非空：按名称（大小写不敏感）匹配输出设备。
-/// - uid 与名称都空：回落到推荐目标。
-pub fn choose_target(uid: &str, name: &str, devices: &[AudioDevice]) -> TargetChoice {
-    let uid = uid.trim();
-    let name = name.trim();
-    if uid.is_empty() && name.is_empty() {
-        return TargetChoice::Accepted(VirtualMicTarget::recommended());
-    }
-    let found = if !uid.is_empty() {
-        devices.iter().find(|d| d.is_output && d.uid == uid)
-    } else {
-        devices
-            .iter()
-            .find(|d| d.is_output && d.name.trim().eq_ignore_ascii_case(name))
-    };
-    let Some(d) = found else {
-        return TargetChoice::UnknownDevice;
-    };
-    if selection_verdict(d) == SelectionVerdict::PhysicalOutput {
-        return TargetChoice::PhysicalOutput;
-    }
-    TargetChoice::Accepted(VirtualMicTarget {
-        uid: d.uid.clone(),
-        name: d.name.clone(),
-    })
 }
 
 /// 平台四态 → 前端字符串。
@@ -337,17 +299,17 @@ pub(crate) fn write_target(
 }
 
 /// 一次性确认写入（命令的副作用核心，可单测）：仅在待确认时写 `devices.virtual_mic_ack`。
-/// 不待确认 = 空操作，绝不把确认位从 false 翻成 true。
+/// 写不写由 [`ptt_platform::vmic_guide::ack_to_write`] 决定；不待确认 = 空操作，绝不把确认位从 false 翻成 true。
 pub(crate) fn write_ack(
     config: &crate::composition::config_svc::ConfigService,
     confirmation_pending: bool,
 ) -> Result<(), AppErrorDto> {
-    if !confirmation_pending {
+    let Some(ack) = ack_to_write(confirmation_pending) else {
         return Ok(());
-    }
+    };
     config
         .set_patch(&serde_json::json!({
-            "devices": { "virtual_mic_ack": true }
+            "devices": { "virtual_mic_ack": ack }
         }))
         .map_err(AppErrorDto::from)?;
     Ok(())
@@ -467,56 +429,6 @@ mod tests {
             "driver_on_disk_not_visible"
         );
         assert_eq!(state_str(&VirtualMicState::ReadFailed), "read_failed");
-    }
-
-    #[test]
-    fn choose_target_uid_priority_and_no_name_impersonation() {
-        let devices = [bh(), loopback(), speakers()];
-        assert_eq!(
-            choose_target("lb-uid", "", &devices),
-            TargetChoice::Accepted(VirtualMicTarget {
-                uid: "lb-uid".into(),
-                name: "Loopback Audio".into()
-            })
-        );
-        // uid 不存在：不得按同名设备冒充。
-        assert_eq!(
-            choose_target("missing-uid", "BlackHole 2ch", &devices),
-            TargetChoice::UnknownDevice
-        );
-        // uid 为空才按名称兜底。
-        assert_eq!(
-            choose_target("", "blackhole 2CH", &devices),
-            TargetChoice::Accepted(VirtualMicTarget {
-                uid: "BlackHole2ch_UID".into(),
-                name: "BlackHole 2ch".into()
-            })
-        );
-    }
-
-    #[test]
-    fn choose_target_rejects_physical_outputs_and_accepts_other_virtual_mics() {
-        let devices = [bh(), loopback(), speakers()];
-        assert_eq!(
-            choose_target("spk-uid", "", &devices),
-            TargetChoice::PhysicalOutput
-        );
-        assert_eq!(
-            choose_target("", "MacBook Pro Speakers", &devices),
-            TargetChoice::PhysicalOutput
-        );
-        assert_eq!(
-            choose_target("", "Loopback Audio", &devices),
-            TargetChoice::Accepted(VirtualMicTarget {
-                uid: "lb-uid".into(),
-                name: "Loopback Audio".into()
-            })
-        );
-        // 空选择回落到推荐目标。
-        assert_eq!(
-            choose_target("", "", &devices),
-            TargetChoice::Accepted(VirtualMicTarget::recommended())
-        );
     }
 
     #[test]

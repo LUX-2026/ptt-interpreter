@@ -258,6 +258,44 @@ pub fn selection_verdict(d: &AudioDevice) -> SelectionVerdict {
     }
 }
 
+/// 用户选择的目标：必须命中一个输出设备；命中的是物理输出则拦截。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetChoice {
+    Accepted(VirtualMicTarget),
+    PhysicalOutput,
+    UnknownDevice,
+}
+
+/// 把界面传来的 uid/名称解析成一个真实存在的输出设备。
+///
+/// - uid 非空：只按 uid 匹配输出设备；不存在即 `UnknownDevice`，绝不按名称冒充。
+/// - uid 为空、名称非空：按名称（大小写不敏感）匹配输出设备。
+/// - uid 与名称都空：回落到推荐目标。
+pub fn choose_target(uid: &str, name: &str, devices: &[AudioDevice]) -> TargetChoice {
+    let uid = uid.trim();
+    let name = name.trim();
+    if uid.is_empty() && name.is_empty() {
+        return TargetChoice::Accepted(VirtualMicTarget::recommended());
+    }
+    let found = if !uid.is_empty() {
+        devices.iter().find(|d| d.is_output && d.uid == uid)
+    } else {
+        devices
+            .iter()
+            .find(|d| d.is_output && d.name.trim().eq_ignore_ascii_case(name))
+    };
+    let Some(d) = found else {
+        return TargetChoice::UnknownDevice;
+    };
+    if selection_verdict(d) == SelectionVerdict::PhysicalOutput {
+        return TargetChoice::PhysicalOutput;
+    }
+    TargetChoice::Accepted(VirtualMicTarget {
+        uid: d.uid.clone(),
+        name: d.name.clone(),
+    })
+}
+
 /// 安装闭环：打开官方下载页（来自清单 `driver.urls.official`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallAction {
@@ -416,6 +454,11 @@ pub fn ack_after_target_change(
     acknowledged && previous.same_device(current)
 }
 
+/// 一次性确认的写入决策：待确认才写 `true`；否则空操作（绝不把 `false` 翻成 `true`）。
+pub fn ack_to_write(confirmation_pending: bool) -> Option<bool> {
+    confirmation_pending.then_some(true)
+}
+
 /// 验收 33：用户先前显式选过、且不是推荐默认的设备，现在不可用 → 需要「之前选的设备不在了」并可重选。
 pub fn selected_target_missing(target: &VirtualMicTarget, state: &VirtualMicState) -> bool {
     !state.is_ready() && !target.same_device(&VirtualMicTarget::recommended())
@@ -471,5 +514,71 @@ mod tests {
             name: "a".into(),
         };
         assert!(a.same_device(&c), "一侧无 UID 时按名称");
+    }
+
+    fn bh() -> AudioDevice {
+        dev("bh", "BlackHole2ch_UID", BLACKHOLE_NAME, Transport::Virtual)
+    }
+    fn loopback() -> AudioDevice {
+        dev("lb", "lb-uid", "Loopback Audio", Transport::Virtual)
+    }
+    fn speakers() -> AudioDevice {
+        dev("spk", "spk-uid", "MacBook Pro Speakers", Transport::BuiltIn)
+    }
+
+    #[test]
+    fn choose_target_uid_priority_and_no_name_impersonation() {
+        let devices = [bh(), loopback(), speakers()];
+        assert_eq!(
+            choose_target("lb-uid", "", &devices),
+            TargetChoice::Accepted(VirtualMicTarget {
+                uid: "lb-uid".into(),
+                name: "Loopback Audio".into()
+            })
+        );
+        // uid 不存在：不得按同名设备冒充。
+        assert_eq!(
+            choose_target("missing-uid", BLACKHOLE_NAME, &devices),
+            TargetChoice::UnknownDevice
+        );
+        // uid 为空才按名称兜底。
+        assert_eq!(
+            choose_target("", "blackhole 2CH", &devices),
+            TargetChoice::Accepted(VirtualMicTarget {
+                uid: "BlackHole2ch_UID".into(),
+                name: BLACKHOLE_NAME.into()
+            })
+        );
+    }
+
+    #[test]
+    fn choose_target_rejects_physical_outputs_and_accepts_other_virtual_mics() {
+        let devices = [bh(), loopback(), speakers()];
+        assert_eq!(
+            choose_target("spk-uid", "", &devices),
+            TargetChoice::PhysicalOutput
+        );
+        assert_eq!(
+            choose_target("", "MacBook Pro Speakers", &devices),
+            TargetChoice::PhysicalOutput
+        );
+        assert_eq!(
+            choose_target("", "Loopback Audio", &devices),
+            TargetChoice::Accepted(VirtualMicTarget {
+                uid: "lb-uid".into(),
+                name: "Loopback Audio".into()
+            })
+        );
+        // 空选择回落到推荐目标。
+        assert_eq!(
+            choose_target("", "", &devices),
+            TargetChoice::Accepted(VirtualMicTarget::recommended())
+        );
+    }
+
+    #[test]
+    fn ack_is_written_only_when_pending() {
+        assert_eq!(ack_to_write(true), Some(true));
+        assert_eq!(ack_to_write(false), None, "不待确认时绝不写确认位");
     }
 }
