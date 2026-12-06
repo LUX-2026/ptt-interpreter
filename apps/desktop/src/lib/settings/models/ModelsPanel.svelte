@@ -32,6 +32,7 @@
   onDownload={(id) => ctl.download([id])}
   onDelete={(id) => ctl.remove(id)}
   onCancel={() => ctl.cancel()}
+  onOpenStorage={() => ctl.openStorage()}
   onSwitchMirror={(id) => ctl.switchMirror(id)}
   onSetPlan={(plan) => ctl.setPlan(plan)}
   onDeleteLeftover={(id) => ctl.deleteLeftover(id)}

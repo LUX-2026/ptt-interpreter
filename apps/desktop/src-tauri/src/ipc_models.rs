@@ -835,6 +835,13 @@ async fn rows_blocking(
     .map_err(|_| ptt_core::AppError::internal("models_join").into())
 }
 
+/// 打开系统「存储」设置：模型页磁盘不足时的出口。返回是否成功拉起系统设置。
+#[tauri::command]
+#[specta::specta]
+pub fn open_storage_settings() -> Res<bool> {
+    Ok(crate::platform::open_url("x-apple.systempreferences:com.apple.settings.Storage").is_ok())
+}
+
 /// 各模型的安装状态、来源与备齐任务进度（廉价：只看文件在不在，不算哈希）。
 #[tauri::command]
 #[specta::specta]

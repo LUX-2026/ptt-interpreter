@@ -1165,7 +1165,7 @@ describe('完成页四分支与关窗轻提示（票 37）', () => {
     mount(s, supply);
     await toCompletion();
     await waitFor(() => expect(screen.getByTestId('wizard-fix-models-reinstall')).toBeInTheDocument());
-    expect(screen.getByTestId('wizard-fix-models-reinstall')).toHaveTextContent('字幕和说话还用不了 · 重新安装同传箱');
+    expect(screen.getByTestId('wizard-fix-models-reinstall')).toHaveTextContent('字幕和说话还用不了 · 退出后双击安装包重装');
     expect(screen.queryByTestId('wizard-model-download')).toBeNull();
     const before = statusSpy.mock.calls.length;
     await fireEvent.click(screen.getByTestId('wizard-model-recheck'));

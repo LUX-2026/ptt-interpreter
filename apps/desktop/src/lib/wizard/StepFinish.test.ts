@@ -201,7 +201,7 @@ describe('完成页模型清单不可识别（N-1175）', () => {
       onModelRecheck,
       onModelsSettings,
     });
-    expect(screen.getByTestId('wizard-fix-models-reinstall')).toHaveTextContent('说话还用不了 · 重新安装同传箱');
+    expect(screen.getByTestId('wizard-fix-models-reinstall')).toHaveTextContent('字幕和说话还用不了 · 退出后双击安装包重装');
     expect(screen.queryByTestId('wizard-model-download')).toBeNull();
     await fireEvent.click(screen.getByTestId('wizard-model-recheck'));
     expect(onModelRecheck).toHaveBeenCalledTimes(1);

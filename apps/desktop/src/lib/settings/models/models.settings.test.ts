@@ -91,7 +91,7 @@ describe('settings 模型失败白话与磁盘提示', () => {
     const disk = failureView(failureFromCode('E_DISK_FULL', 2.3 * GB));
     expect(disk.text).toBe('磁盘空间不够，还差约 2.3 GB。');
     expect(disk.actions).toEqual(['retry', 'open_storage']);
-    const reinstall = failureView({ kind: 'reinstall', message: '随包模型缺失或损坏，请重新安装应用。' });
+    const reinstall = failureView({ kind: 'reinstall', message: '退出同传箱，再双击安装包重新安装；设置与历史会保留。' });
     expect(reinstall.text).toContain('重新安装');
     expect(reinstall.actions).toEqual([]);
   });
@@ -127,7 +127,7 @@ describe('settings 模型页面', () => {
     expect(onCheck).toHaveBeenLastCalledWith();
   });
 
-  it('下载中：进度条、已下/总量、镜像名、[取消]', async () => {
+  it('下载中：进度条、已下/总量、镜像名、[暂停]', async () => {
     const onCancel = vi.fn();
     render(ModelsPage, { rows: [row('a', 'downloading', 400 * MB)], progress: { a: ev('a', 100 * MB, 400 * MB) }, onCancel });
     const bar = screen.getByTestId('md-bar-a');
@@ -136,19 +136,19 @@ describe('settings 模型页面', () => {
     expect(screen.getByTestId('md-progress-a')).toHaveTextContent('已下 100 MB / 400 MB');
     expect(screen.getByTestId('md-progress-a')).toHaveTextContent('国内镜像 1');
     await fireEvent.click(screen.getByTestId('md-cancel-a'));
-    // `models_cancel()` 取消全部：只有一条任务时行内按钮等价，回调不带行 id。
+    // `models_cancel()` 暂停全部：只有一条任务时行内按钮等价，回调不带行 id。
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(onCancel.mock.calls[0]).toEqual([]);
   });
 
-  it('多条下载同时进行：页面级按钮叫「全部取消」并带同名 aria-label', () => {
+  it('多条下载同时进行：页面级按钮叫「全部暂停」并带同名 aria-label', () => {
     render(ModelsPage, {
       rows: [row('a', 'downloading', 400 * MB), row('b', 'downloading', 400 * MB)],
       progress: { a: ev('a', 100 * MB, 400 * MB), b: ev('b', 200 * MB, 400 * MB) },
     });
     const all = screen.getByTestId('md-cancel-all');
-    expect(all).toHaveTextContent('全部取消');
-    expect(all).toHaveAttribute('aria-label', '全部取消');
+    expect(all).toHaveTextContent('全部暂停');
+    expect(all).toHaveAttribute('aria-label', '全部暂停');
   });
 
   it('后端报失败 → 白话 + 两个按钮；[重试] 走修复，[换镜像] 走回调', async () => {
@@ -174,6 +174,14 @@ describe('settings 模型页面', () => {
     expect(screen.getByTestId('md-fail-a')).toHaveTextContent('还差约 2.0 GB');
     await fireEvent.click(screen.getByTestId('md-fail-open_storage-a'));
     expect(onOpenStorage).toHaveBeenCalled();
+  });
+
+  it('打开存储设置失败：界面提示手动打开系统设置', async () => {
+    const onOpenStorage = vi.fn().mockResolvedValue(false);
+    render(ModelsPage, { rows: [row('a', 'missing', 3 * GB)], diskFreeBytes: 1 * GB, onRepair: vi.fn(), onOpenStorage });
+    await fireEvent.click(screen.getByTestId('md-download-a'));
+    await fireEvent.click(screen.getByTestId('md-fail-open_storage-a'));
+    await waitFor(() => expect(screen.getByTestId('md-error')).toHaveTextContent('没能打开系统设置'));
   });
 
   it('空间够用时显示剩余空间并开始修复；未接线提示“还没准备好”', async () => {
