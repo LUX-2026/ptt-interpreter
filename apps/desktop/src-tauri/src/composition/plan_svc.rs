@@ -73,6 +73,22 @@ impl EffectivePlan {
             None => PlanSelection::Custom(self.slots.clone()),
         }
     }
+
+    /// 删除模型后的计划：组合本身已被验证，删除不记计划修复。
+    fn after_delete(
+        kind: PlanKind,
+        slots: BTreeMap<Slot, String>,
+        preferences: BTreeMap<Slot, String>,
+        repaired: Vec<Slot>,
+    ) -> Self {
+        Self {
+            kind,
+            slots,
+            preferences,
+            plan_repaired: false,
+            preferences_repaired: repaired,
+        }
+    }
 }
 
 /// 计划服务的 typed 错误；命令层映射为 `detail`（见 `ipc_models::From<PlanError>`）。
@@ -357,13 +373,7 @@ pub fn prepare_delete(
             (e.preferences, Vec::new())
         };
         log_preference_repair(&repaired);
-        let after = EffectivePlan {
-            kind: e.kind,
-            slots: e.slots,
-            preferences,
-            plan_repaired: false,
-            preferences_repaired: repaired,
-        };
+        let after = EffectivePlan::after_delete(e.kind, e.slots, preferences, repaired);
         return Ok(prepared_delete(config, manifest, &after, old_models));
     }
 
@@ -377,13 +387,7 @@ pub fn prepare_delete(
             preferences_after_delete(&e.slots, e.preferences, model)
         };
         log_preference_repair(&repaired);
-        let after = EffectivePlan {
-            kind: e.kind,
-            slots: e.slots,
-            preferences,
-            plan_repaired: false,
-            preferences_repaired: repaired,
-        };
+        let after = EffectivePlan::after_delete(e.kind, e.slots, preferences, repaired);
         return Ok(prepared_delete(config, manifest, &after, old_models));
     }
 
@@ -396,13 +400,7 @@ pub fn prepare_delete(
     }
     let (preferences, repaired) = preferences_after_delete(&slots, e.preferences, model);
     log_preference_repair(&repaired);
-    let after = EffectivePlan {
-        kind: PlanKind::Custom,
-        slots,
-        preferences,
-        plan_repaired: false,
-        preferences_repaired: repaired,
-    };
+    let after = EffectivePlan::after_delete(PlanKind::Custom, slots, preferences, repaired);
     Ok(prepared_delete(config, manifest, &after, old_models))
 }
 

@@ -265,6 +265,8 @@ export const commands = {
 	modelsDiskCheck: (ids: string[]) => typedError<DiskCheckResult, AppErrorDto>(__TAURI_INVOKE("models_disk_check", { ids })),
 	/**  各模型的安装状态、来源与备齐任务进度（廉价：只看文件在不在，不算哈希）。 */
 	modelsStatus: () => typedError<ModelRowDto[], AppErrorDto>(__TAURI_INVOKE("models_status")),
+	/**  打开系统「存储」设置：模型页磁盘不足时的出口。返回是否成功拉起系统设置。 */
+	openStorageSettings: () => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("open_storage_settings")),
 	/**  包型 + 当前组合 + 核心就绪（只读；判据全在后端，向导按它分流）。 */
 	packStatus: () => typedError<PackStatusDto, AppErrorDto>(__TAURI_INVOKE("pack_status")),
 	/**  校验已装模型：单文件重算 sha256（不符标“已损坏”，不删文件）；`model` 省略 = 全部。返回完整列表。 */

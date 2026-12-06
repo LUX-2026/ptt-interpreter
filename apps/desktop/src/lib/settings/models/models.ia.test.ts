@@ -257,7 +257,7 @@ describe('模型页 IA：暂停、删除与旧副本', () => {
       onCancel,
     });
     await fireEvent.click(screen.getByTestId('md-cancel-tts_fixed'));
-    // 后端 `models_cancel()` 取消全部任务；只有一条任务时行内取消等价，但不传行 id 假装只停这一行。
+    // 后端 `models_cancel()` 暂停全部任务；只有一条任务时行内暂停等价，但不传行 id 假装只停这一行。
     await waitFor(() => expect(onCancel).toHaveBeenCalledTimes(1));
     expect(onCancel.mock.calls[0]).toEqual([]);
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('md-name-tts_fixed')));
@@ -401,6 +401,32 @@ describe('模型页 IA：行状态与不可运行', () => {
     expect(screen.queryByTestId('md-repair-tts_fixed')).toBeNull();
   });
 
+  it('本机不可运行但已下载、非核心的行：仍可删除释放磁盘', async () => {
+    const onDelete = vi.fn().mockResolvedValue(undefined);
+    render(ModelsPage, {
+      rows: [row('tts_fixed', { status: 'ready', source: 'installed', runnable: false, engine: 'kokoro' })],
+      pack: pack(),
+      leftovers: noLeftovers,
+      onDelete,
+    });
+    expect(screen.getByTestId('md-not-runnable-tts_fixed')).toBeInTheDocument();
+    await fireEvent.click(screen.getByTestId('md-delete-tts_fixed'));
+    expect(screen.getByTestId('md-delete-tts_fixed')).toHaveTextContent('确认删除');
+    await fireEvent.click(screen.getByTestId('md-delete-tts_fixed'));
+    await waitFor(() => expect(onDelete).toHaveBeenCalledWith('tts_fixed'));
+  });
+
+  it('本机不可运行且没有下载副本的行：没有删除入口', () => {
+    render(ModelsPage, {
+      rows: [row('tts_fixed', { status: 'missing', source: 'download', runnable: false, engine: 'kokoro' })],
+      pack: pack(),
+      leftovers: noLeftovers,
+      onDelete: vi.fn(),
+    });
+    expect(screen.getByTestId('md-not-runnable-tts_fixed')).toBeInTheDocument();
+    expect(screen.queryByTestId('md-delete-tts_fixed')).toBeNull();
+  });
+
   it('声音行显示语言与影响槽', () => {
     render(ModelsPage, {
       rows: [row('tts_melo', { engine: 'melo', languages: ['zh'], voice_slots: ['tts_zh'], in_plan: true })],
@@ -501,8 +527,8 @@ describe('模型页 IA：包不完整、读失败与标题', () => {
   });
 });
 
-describe('模型页 IA：取消全部与重复深链', () => {
-  it('多于一条任务时只在页面级给取消，不把「取消全部」挂在单行', async () => {
+describe('模型页 IA：暂停全部与重复深链', () => {
+  it('多于一条任务时只在页面级给暂停，不把「暂停全部」挂在单行', async () => {
     const onCancel = vi.fn().mockResolvedValue(undefined);
     render(ModelsPage, {
       rows: [

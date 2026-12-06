@@ -150,6 +150,8 @@ export interface ModelsServices {
   leftovers(): Promise<Leftovers>;
   /** 删除一条旧副本；返回释放字节与剩余组（计划不变）。 */
   deleteLeftover(id: string): Promise<LeftoverDelete>;
+  /** 打开系统「存储」设置（磁盘不足时的出口）；返回是否成功拉起。 */
+  openStorage?(): Promise<boolean>;
   /** 订阅 `download_progress`；返回取消订阅函数（订阅在返回前已生效，不丢事件）。 */
   onProgress(cb: (e: DownloadProgressEvent) => void): Promise<() => void>;
 }
@@ -170,6 +172,7 @@ export const realModelsServices: ModelsServices = {
   pack: async () => normPack(unwrap(await commands.packStatus())),
   leftovers: async () => normLeftovers(unwrap(await commands.modelsLeftovers())),
   deleteLeftover: async (id) => normLeftoverDelete(unwrap(await commands.modelsDeleteLeftover(id))),
+  openStorage: async () => unwrap(await commands.openStorageSettings()),
   onProgress: async (cb) => {
     const un = await events.downloadProgress.listen((e) => cb((e.payload as ProgressEnvelope).data));
     return un;
@@ -189,5 +192,6 @@ export const idleModelsServices: ModelsServices = {
   pack: async () => ({ pack: 'minimal', plan: 'minimal', diskFreeBytes: null }),
   leftovers: async () => ({ totalBytes: 0, items: [] }),
   deleteLeftover: async () => ({ freedBytes: 0, totalBytes: 0, items: [] }),
+  openStorage: async () => false,
   onProgress: async () => () => undefined,
 };

@@ -83,7 +83,7 @@
     onDelete?: (id: string) => Promise<void> | void;
     onCancel?: (id?: string) => Promise<void> | void;
     onSwitchMirror?: (id: string) => Promise<void> | void;
-    onOpenStorage?: () => Promise<void> | void;
+    onOpenStorage?: () => Promise<boolean | void> | boolean | void;
     onSetPreferred?: (slot: 'tts_zh' | 'tts_en', model: string) => Promise<void> | void;
     onSetPlan?: (plan: 'recommended' | 'minimal') => Promise<void> | void;
     onDeleteLeftover?: (id: string) => Promise<number | void> | number | void;
@@ -325,7 +325,16 @@
     }
     // 打开系统存储设置会把前台交给别的应用，这时不要再把焦点抢回来。
     if (a === 'open_storage') {
-      await run(onOpenStorage);
+      error = null;
+      if (!onOpenStorage) {
+        error = t('common.not_ready');
+        return;
+      }
+      try {
+        if ((await onOpenStorage()) === false) error = t('settings.models.storage_open_failed');
+      } catch (e) {
+        error = friendlyMessage(e);
+      }
       return;
     }
     if (await run(onSwitchMirror ? () => onSwitchMirror(row.id) : undefined)) await focusRowName(row.id);
@@ -503,9 +512,19 @@
     <div class="flex flex-wrap items-center justify-end gap-2">
       {#if row.runnable === false}
         <span class="text-sm" style="color: var(--ink-2)" data-testid="md-not-runnable-{row.id}">{t('settings.models.not_runnable')}</span>
+        {#if canDelete(row)}
+          <button
+            type="button"
+            class="btn"
+            data-testid="md-delete-{row.id}"
+            aria-describedby={confirmDelete === row.id ? `md-delete-impact-${row.id}` : undefined}
+            onclick={() => remove(row)}
+            onkeydown={(e) => onDeleteKey(e, row)}
+          >{confirmDelete === row.id ? t('settings.models.action.delete_confirm') : t('settings.models.action.delete')}</button>
+        {/if}
       {:else if busy}
         {#if activeJobs.length <= 1}
-          <button type="button" class="btn" data-testid="md-cancel-{row.id}" onclick={() => cancel()}>{t('settings.models.action.cancel')}</button>
+          <button type="button" class="btn" data-testid="md-cancel-{row.id}" onclick={() => cancel()}>{t('settings.models.action.pause')}</button>
         {/if}
       {:else if paused}
         <button type="button" class="btn" data-testid="md-resume-{row.id}" onclick={() => repair(row)}>{t('settings.models.action.resume')}</button>
@@ -630,7 +649,7 @@
     {/if}
     <!-- 后端 `models_cancel()` 取消全部任务：多于一条时只在页面级给一个取消，不挂在单行上骗人。 -->
     {#if activeJobs.length > 1}
-      <button type="button" class="btn" aria-label={t('settings.models.action.cancel_all')} data-testid="md-cancel-all" onclick={() => cancel()}>{t('settings.models.action.cancel_all')}</button>
+      <button type="button" class="btn" aria-label={t('settings.models.action.pause_all')} data-testid="md-cancel-all" onclick={() => cancel()}>{t('settings.models.action.pause_all')}</button>
     {/if}
     <button type="button" class="btn ml-auto" data-testid="md-check-all" onclick={() => run(onCheck ? () => onCheck() : undefined)}>{t('settings.models.check_all')}</button>
   </div>

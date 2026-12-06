@@ -169,6 +169,11 @@ export class ModelsController {
     await this.refresh();
   }
 
+  /** 打开系统存储设置；返回是否成功拉起（页面据此给手动指引）。 */
+  async openStorage(): Promise<boolean> {
+    return this.svc.openStorage ? this.svc.openStorage() : false;
+  }
+
   async remove(id: string): Promise<void> {
     this.take(await this.svc.remove(id));
     // 删除计划成员会把后端计划持久化为 `custom`：组合徽标 / [更改组合] 必须跟着重读，
