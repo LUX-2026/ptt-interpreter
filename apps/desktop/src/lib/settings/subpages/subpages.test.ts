@@ -136,6 +136,25 @@ describe('设置二级页·同传箱麦克风指引（工单 21）', () => {
     await waitFor(() => expect(screen.queryByTestId('vmic-confirm-card')).toBeNull());
   });
 
+  it('一次性卡「以后再说」可键盘关闭：卡片消失，不写 ack', async () => {
+    const virtualMicAcknowledge = vi.fn();
+    render(
+      MicGuidePage,
+      {
+        services: subpageServices({
+          virtualMicAcknowledge,
+          virtualMicStatus: vi.fn(async () =>
+            vmicDto({ state: 'ready', confirmation_pending: true, acknowledged: false }),
+          ),
+        }),
+      },
+    );
+    expect(await screen.findByTestId('vmic-confirm-card')).toBeInTheDocument();
+    await fireEvent.click(screen.getByTestId('vmic-confirm-later'));
+    await waitFor(() => expect(screen.queryByTestId('vmic-confirm-card')).toBeNull());
+    expect(virtualMicAcknowledge).not.toHaveBeenCalled();
+  });
+
   it('选物理输出就地解释「译文会外放」，不调用写配置', async () => {
     const virtualMicSetTarget = vi.fn(async () => vmicDto());
     render(

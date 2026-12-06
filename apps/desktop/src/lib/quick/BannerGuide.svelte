@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import Alert from '$lib/components/Alert.svelte';
   import Button from '$lib/components/Button.svelte';
   import { t, type MessageKey } from '$lib/i18n';
@@ -36,6 +37,16 @@
     else if (kind === 'perm') void controller.openPermSettings('microphone');
     else void controller.navigate('settings/sub/mic-guide?focus=vmic');
   }
+
+  /** “稍后”会移除当前焦点按钮；把焦点交还页面标题或主内容区，键盘用户不从页面开头重找。 */
+  async function later(): Promise<void> {
+    dismissed = kind;
+    await tick();
+    const target =
+      (document.getElementById('page-title') as HTMLElement | null) ??
+      (document.querySelector('[data-testid="main-content"]') as HTMLElement | null);
+    target?.focus?.();
+  }
 </script>
 
 {#if visible && banner && kind && dismissed !== kind}
@@ -46,7 +57,7 @@
     </ol>
     {#snippet actions()}
       <Button size="sm" variant="secondary" data-testid="banner-guide-go" onclick={go}>{t(GO[kind])}</Button>
-      <Button size="sm" variant="ghost" data-testid="banner-guide-later" onclick={() => (dismissed = kind)}>{t('quick.guide.later')}</Button>
+      <Button size="sm" variant="ghost" data-testid="banner-guide-later" onclick={later}>{t('quick.guide.later')}</Button>
     {/snippet}
   </Alert>
 {/if}

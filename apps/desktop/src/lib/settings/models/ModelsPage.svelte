@@ -243,10 +243,18 @@
     const pre = preflightDisk(freeBytes, row.size_bytes ?? 0);
     if (pre) {
       localFail = { ...localFail, [row.id]: pre };
+      await focusRowName(row.id);
       return;
     }
     const useDownload = row.status === 'missing' && !!onDownload;
-    await run(useDownload ? () => onDownload?.(row.id) : onRepair ? () => onRepair(row.id) : undefined);
+    if (await run(useDownload ? () => onDownload?.(row.id) : onRepair ? () => onRepair(row.id) : undefined)) {
+      await focusRowName(row.id);
+    }
+  }
+
+  /** 取消后行会换成“继续/删除”，把焦点留在该行。 */
+  async function cancel(row: ModelRow): Promise<void> {
+    if (await run(onCancel ? () => onCancel(row.id) : undefined)) await focusRowName(row.id);
   }
 
   // 删除就地二次确认：第一次点把焦点放到确认按钮；Esc/取消复位并把焦点还给它。
@@ -277,6 +285,11 @@
     if (next) next.focus();
     else (document.querySelector('[data-testid="models-listen-title"], [data-testid="models-speak-title"], [data-testid="models-helper-title"]') as HTMLElement | null)?.focus();
   }
+  /** 行动作会换掉焦点所在的按钮；完成后把焦点放回行名，键盘用户不丢位置。 */
+  async function focusRowName(id: string): Promise<void> {
+    await tick();
+    (document.querySelector(`[data-testid="md-name-${id}"]`) as HTMLElement | null)?.focus();
+  }
   async function remove(row: ModelRow): Promise<void> {
     if (confirmDelete !== row.id) {
       await askDelete(row);
@@ -292,9 +305,16 @@
   }
 
   async function act(a: FailureAction, row: ModelRow): Promise<void> {
-    if (a === 'retry') await repair(row);
-    else if (a === 'switch_mirror') await run(onSwitchMirror ? () => onSwitchMirror(row.id) : undefined);
-    else await run(onOpenStorage);
+    if (a === 'retry') {
+      await repair(row);
+      return;
+    }
+    // 打开系统存储设置会把前台交给别的应用，这时不要再把焦点抢回来。
+    if (a === 'open_storage') {
+      await run(onOpenStorage);
+      return;
+    }
+    if (await run(onSwitchMirror ? () => onSwitchMirror(row.id) : undefined)) await focusRowName(row.id);
   }
 
   const failureOf = (row: ModelRow) => localFail[row.id] ?? failures[row.id];
@@ -327,12 +347,30 @@
       return;
     }
     error = null;
+    const index = leftovers.items.findIndex((x) => x.id === item.id);
     try {
       const freed = await onDeleteLeftover(item.id);
       announce(tf('settings.models.announce.leftover', { size: formatBytes(typeof freed === 'number' ? freed : item.bytes) }));
+      await tick();
+      focusAfterLeftover(index);
     } catch (e) {
       error = friendlyMessage(e);
+      await tick();
+      (document.querySelector(`[data-testid="md-leftover-delete-${item.id}"]`) as HTMLElement | null)?.focus();
     }
+  }
+  /** 删掉一项旧副本后，焦点落到同位置的下一项；没有则回到折叠开关或页标题。 */
+  function focusAfterLeftover(index: number): void {
+    const buttons = [...document.querySelectorAll('[data-testid^="md-leftover-delete-"]')] as HTMLElement[];
+    const next = buttons[index] ?? buttons[index - 1];
+    if (next) {
+      next.focus();
+      return;
+    }
+    (
+      (document.querySelector('[data-testid="md-leftovers-toggle"]') as HTMLElement | null) ??
+      (document.getElementById('models-title') as HTMLElement | null)
+    )?.focus();
   }
 
   // ── 组合弹层（最小包）──
@@ -352,7 +390,11 @@
   }
   function closeCombo(): void {
     comboOpen = false;
-    void tick().then(() => comboTrigger?.focus());
+    void tick().then(() => {
+      // 应用组合后触发按钮可能随状态行消失（如切到推荐包）；回到页标题，不把焦点丢到 body。
+      if (comboTrigger?.isConnected) comboTrigger.focus();
+      else document.getElementById('models-title')?.focus();
+    });
   }
   function comboKeydown(e: KeyboardEvent): void {
     if (e.key === 'Escape') {
@@ -448,7 +490,7 @@
       {#if row.runnable === false}
         <span class="text-sm" style="color: var(--ink-2)" data-testid="md-not-runnable-{row.id}">{t('settings.models.not_runnable')}</span>
       {:else if busy}
-        <button type="button" class="btn" data-testid="md-cancel-{row.id}" onclick={() => run(onCancel ? () => onCancel(row.id) : undefined)}>{t('settings.models.action.cancel')}</button>
+        <button type="button" class="btn" data-testid="md-cancel-{row.id}" onclick={() => cancel(row)}>{t('settings.models.action.cancel')}</button>
       {:else if paused}
         <button type="button" class="btn" data-testid="md-resume-{row.id}" onclick={() => repair(row)}>{t('settings.models.action.resume')}</button>
         {#if canDelete(row)}
@@ -541,7 +583,7 @@
 {/snippet}
 
 <section aria-labelledby="models-title" class="subpage flex flex-col gap-3" data-testid="models-page">
-  <h2 id="models-title" class="m-0 text-lg font-medium">{t('settings.models.title')}</h2>
+  <h2 id="models-title" class="m-0 text-lg font-medium" tabindex="-1">{t('settings.models.title')}</h2>
   <p class="m-0 flex items-center gap-1" style="color: var(--ink-2)" data-testid="md-intro">
     {t('settings.models.intro')}<HelpTip text={t('settings.models.intro.tip')} testid="md-intro-tip" />
   </p>
@@ -636,7 +678,7 @@
             aria-expanded={leftoversOpen}
             aria-controls="md-leftovers-list"
             onclick={() => (leftoversOpen = !leftoversOpen)}
-          >{tf('settings.models.group.leftovers_size', { size: formatBytes(leftovers.totalBytes) })}</button>
+          >{tf('settings.models.group.leftovers_toggle', { count: String(leftovers.items.length), size: formatBytes(leftovers.totalBytes) })}</button>
         </h3>
         <p class="m-0 text-sm" style="color: var(--ink-2)">{t('settings.models.group.leftovers_hint')}</p>
         <div id="md-leftovers-list" hidden={!leftoversOpen}>

@@ -310,15 +310,15 @@
         {lang === 'zh' ? t('voice.slot.zh') : t('voice.slot.en')} · {name}
       </span>
       {#if readyLang === lang}
-        <span class="ready" data-testid={`voice-slot-${lang}-ready`}>{t('voice.slot.ready_return')}</span>
+        <span class="ready" role="status" data-testid={`voice-slot-${lang}-ready`}>{t('voice.slot.ready_return')}</span>
       {:else if phase === 'failed'}
-        <span class="status" data-testid={`voice-slot-${lang}-unknown`}>{t('voice.slot.status_unknown')}</span>
+        <span class="status" role="status" data-testid={`voice-slot-${lang}-unknown`}>{t('voice.slot.status_unknown')}</span>
         <button type="button" class="link panel-link" data-testid={`voice-slot-${lang}-models-retry`} onclick={loadModels}>
           {t('voice.slot.retry')}
         </button>
       {:else}
         {#if reason}
-          <span class="status reason" data-testid={`voice-slot-${lang}-reason`}>{reason}</span>
+          <span class="status reason" role="status" data-testid={`voice-slot-${lang}-reason`}>{reason}</span>
         {/if}
         {#if needsFallbackActions(lang)}
           <button
@@ -340,12 +340,13 @@
         {/if}
         {#if activeRow && activeState && candidates.concat(enableable).some((r) => r.id === activeRow.id)}
           {#if activeState.kind === 'downloading'}
-            <span class="status" data-testid={`voice-slot-${lang}-progress`}>{downloadLabel(activeState)}</span>
+            <!-- 同一个下载任务同时出现在两槽；只在第一槽挂 live region，避免读屏重复播报。 -->
+            <span class="status" role={lang === 'zh' ? 'status' : undefined} data-testid={`voice-slot-${lang}-progress`}>{downloadLabel(activeState)}</span>
             <button type="button" class="link panel-link" data-testid={`voice-slot-${lang}-cancel`} onclick={cancelDownload}>
               {t('voice.slot.cancel')}
             </button>
           {:else if activeState.kind === 'failed'}
-            <span class="status" data-testid={`voice-slot-${lang}-failed`}>{t('voice.slot.download_failed')}</span>
+            <span class="status" role={lang === 'zh' ? 'status' : undefined} data-testid={`voice-slot-${lang}-failed`}>{t('voice.slot.download_failed')}</span>
             <button
               type="button"
               class="link panel-link"
@@ -365,8 +366,8 @@
           {/if}
         {/if}
       {/if}
-      {#if cancelNotice}
-        <span class="status" data-testid={`voice-slot-${lang}-cancel-kept`}>{t('voice.slot.cancel_kept')}</span>
+      {#if cancelNotice && lang === 'zh'}
+        <span class="status" role="status" data-testid={`voice-slot-${lang}-cancel-kept`}>{t('voice.slot.cancel_kept')}</span>
       {/if}
       <button
         type="button"
@@ -374,13 +375,16 @@
         class:panel-secondary={variant === 'panel'}
         data-testid={`voice-slot-${lang}-change`}
         aria-expanded={openLang === lang}
+        aria-controls={`voice-list-region-${lang}`}
+        aria-label={tf('voice.slot.change_named', { slot: lang === 'zh' ? t('voice.slot.zh') : t('voice.slot.en') })}
         onclick={() => toggle(lang)}
       >
         {t('voice.slot.change')}
       </button>
     </div>
 
-    {#if openLang === lang}
+    <div id={`voice-list-region-${lang}`}>
+      {#if openLang === lang}
       <div class="list" data-testid={`voice-list-${lang}`} role="group" aria-label={lang === 'zh' ? t('voice.slot.zh') : t('voice.slot.en')}>
         {#each candidates.flatMap((row) => voiceItemsFor(row, lang, expanded)) as item (item.key)}
           <div class="item" class:current={item.model === inUse?.id} data-testid={`voice-item-${lang}-${item.key}`}>
@@ -439,7 +443,8 @@
           </button>
         {/if}
       </div>
-    {/if}
+      {/if}
+    </div>
   {/each}
 </div>
 

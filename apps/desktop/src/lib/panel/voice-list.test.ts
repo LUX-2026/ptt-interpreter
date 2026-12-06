@@ -121,6 +121,12 @@ describe('设备组 · 中文声音 / 英文声音两槽', () => {
     expect(screen.getByTestId('voice-slot-en-change')).toHaveTextContent('更换');
     expect(screen.getByTestId('voice-slot-zh-change')).toHaveClass('panel-secondary');
     expect(screen.getByTestId('voice-slot-en-change')).toHaveClass('panel-secondary');
+    // 读屏名带槽名，Tab 到两个「更换」时能区分换的是哪一个。
+    expect(screen.getByTestId('voice-slot-zh-change')).toHaveAttribute('aria-label', '更换 中文声音');
+    expect(screen.getByTestId('voice-slot-en-change')).toHaveAttribute('aria-label', '更换 英文声音');
+    expect(screen.getByTestId('voice-slot-zh-change')).toHaveAttribute('aria-controls', 'voice-list-region-zh');
+    expect(screen.getByTestId('voice-slot-en-change')).toHaveAttribute('aria-controls', 'voice-list-region-en');
+    expect(screen.getByTestId('voice-slot-zh-change')).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('中文列表只列当前候选内的中文声音（无 VCTK、无英文 Kokoro）', async () => {
@@ -282,9 +288,13 @@ describe('设备组 · 中文声音 / 英文声音两槽', () => {
       payload: { data: { model: 'tts_fixed', file: 'model.onnx', done_bytes: 40, total_bytes: 100, mirror: '', state: 'running' } },
     });
     await vi.waitFor(() => expect(screen.getByTestId('voice-slot-zh-progress')).toHaveTextContent('正在下载 40%'));
+    // 同一任务在两槽各显示一份，但只有第一槽是 live region，避免读屏重复播报。
+    expect(screen.getByTestId('voice-slot-zh-progress')).toHaveAttribute('role', 'status');
+    expect(screen.getByTestId('voice-slot-en-progress')).not.toHaveAttribute('role');
     await fireEvent.click(screen.getByTestId('voice-slot-zh-cancel'));
     expect(modelsCancel).toHaveBeenCalled();
     await vi.waitFor(() => expect(screen.getByTestId('voice-slot-zh-cancel-kept')).toHaveTextContent('已下载的部分会保留'));
+    expect(screen.queryByTestId('voice-slot-en-cancel-kept')).toBeNull();
   });
 
   it('下载失败：行上给「重试」与「换镜像」，换镜像以 switchMirror=true 重新下载', async () => {

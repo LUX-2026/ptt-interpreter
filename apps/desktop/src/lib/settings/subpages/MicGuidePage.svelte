@@ -18,6 +18,8 @@
   let phase = $state<'loading' | 'ready' | 'failed'>('loading');
   let message = $state<string | null>(null);
   let acting = $state(false);
+  /** 「以后再说」只收起本次，不写 ack；下次进入或装好后仍会提醒。 */
+  let confirmDismissed = $state(false);
 
   async function check() {
     phase = 'loading';
@@ -92,11 +94,12 @@
     onRestartApp={() => void run(services.restartApp)}
   />
 
-  {#if status?.confirmation_pending}
+  {#if status?.confirmation_pending && !confirmDismissed}
     <VmicConfirmCard
       name={status.display_name}
       busy={acting}
       onAcknowledge={acknowledge}
+      onDismiss={() => (confirmDismissed = true)}
     />
   {/if}
 

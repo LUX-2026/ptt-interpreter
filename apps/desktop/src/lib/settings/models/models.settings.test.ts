@@ -11,6 +11,7 @@ import {
   preflightDisk,
   progressPercent,
   progressText,
+  progressValueText,
   repairBytes,
   SpeedTracker,
 } from './logic';
@@ -60,6 +61,8 @@ describe('settings 模型格式化与进度', () => {
     expect(progressText(p, 0)).toBe('已下 100 MB / 400 MB');
     expect(progressText(p, 10 * MB)).toBe('已下 100 MB / 400 MB · 10 MB/s · 不到 1 分钟');
     expect(progressText(p, 1 * MB)).toBe('已下 100 MB / 400 MB · 1 MB/s · 约 5 分钟');
+    expect(progressValueText(p, 2 * MB)).toBe('25%，2 MB/s，来自 国内镜像 1');
+    expect(progressValueText(p, 0)).toBe('25%，来自 国内镜像 1');
   });
 });
 
