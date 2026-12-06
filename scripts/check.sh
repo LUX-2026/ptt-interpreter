@@ -72,6 +72,7 @@ if [[ $NEED_FRONT == 0 ]]; then echo "==> 前端：本次改动不涉及，跳�
   echo "==> 平台隔离";      bash scripts/check-platform-isolation.sh
   echo "==> 模型计划成员守卫"; bash scripts/check-model-plan.sh
   echo "==> 配置真值（键存在 / 重复 writer / 生效时机 / lang.peer=auto）"; bash scripts/check-config-truth.sh
+  echo "==> 拒绝码字面量（spec/ipc 的 rejected:<id> ↔ 代码双向一致）"; python3 scripts/check-rejected-codes.py
   echo "==> 丢弃可失败返回值（let _ = 须写理由）"; bash scripts/check-discarded-results.sh
   echo "==> shell 变量编码"; bash scripts/check-shell-var-encoding.sh
   echo "==> 设计一致性闸（v3 令牌存在 / 旧 v2 归零 / 组件裸 hex 归零 / HUD 皮肤拆分 / 字号基线）"; python3 scripts/check-tokens.py

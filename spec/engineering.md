@@ -85,7 +85,7 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 | 层 | 位置 | 工具与要求 |
 |---|---|---|
 | 单元 | 与代码同文件 `#[cfg(test)] mod tests`；前端 `*.test.ts` 与源文件同目录 | `cargo nextest`、Vitest；状态机、配置迁移、prompt 组装、热词校正必须有。 |
-| 契约 | `scripts/check-contracts.sh`、`scripts/check-contract-drift.sh` | schema、IPC、错误码、状态机与代码一致；`bindings.ts` 无漂移。 |
+| 契约 | `scripts/check-contracts.sh`、`scripts/check-contract-drift.sh`、`scripts/check-rejected-codes.sh` | schema、IPC、错误码、状态机与代码一致；`bindings.ts` 无漂移；spec/ipc 里登记的 `rejected:<id>` 在代码中有同名字面量。 |
 | 集成 | `apps/desktop/src-tauri/tests/` | 用平台 mock 驱动完整链路，不依赖真实声卡与权限。 |
 | 音频黄金集 | `tests/audio-golden/` | 中/英/噪声/重叠/长静音；断言 CER/WER 不劣于基线；基线变更须在提交说明写原因。 |
 | e2e | `tests/e2e/` | Python 度量库 + Rust 装配 + 真实设备（L1/L2/L3），本地手动运行，CI 不跑。 |

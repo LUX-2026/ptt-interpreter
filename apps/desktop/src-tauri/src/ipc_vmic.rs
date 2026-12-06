@@ -386,10 +386,7 @@ pub fn virtual_mic_set_target(
         .output
         .list_devices()
         .map_err(|_| {
-            AppErrorDto::rejected(
-                "virtual_mic_probe_failed",
-                "读不到系统的声音设备，请稍后再试。",
-            )
+            AppErrorDto::rejected("vmic_probe_failed", "暂时读不到声音设备，稍后再试。")
         })?;
     let target = write_target(&svc.config, &uid, &name, &devices)?;
     crate::platform::set_virtual_mic_target(target);
