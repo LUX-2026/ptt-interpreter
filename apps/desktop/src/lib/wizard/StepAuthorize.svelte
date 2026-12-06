@@ -102,6 +102,9 @@
 
   const stateOf = (k: PermKind): PermState => perms.find((p) => p.kind === k)?.state ?? 'not_determined';
   const isDenied = (s: PermState) => s === 'denied' || s === 'needs_system_settings';
+
+  /** 「以后再说」只收起本次，不写 ack。 */
+  let vmicConfirmDismissed = $state(false);
 </script>
 
 <section class="flex flex-col gap-3" data-testid="wizard-step-2">
@@ -176,8 +179,12 @@
         {#if vmicInstallerOpened && vmicStatus.state !== 'ready'}
           <span class="text-small text-[var(--ink-2)]" data-testid="wizard-vmic-after-install">{t('wizard.vmic2.after_install')}</span>
         {/if}
-        {#if vmicStatus.confirmation_pending}
-          <VmicConfirmCard name={vmicStatus.display_name} onAcknowledge={onVmicAcknowledge} />
+        {#if vmicStatus.confirmation_pending && !vmicConfirmDismissed}
+          <VmicConfirmCard
+            name={vmicStatus.display_name}
+            onAcknowledge={onVmicAcknowledge}
+            onDismiss={() => (vmicConfirmDismissed = true)}
+          />
         {/if}
       </div>
     </Card>
@@ -190,6 +197,8 @@
       <div class="srow {modelBlock === 'failed' ? 'tone-bad' : ''}" data-testid="wizard-model" data-state={modelBlock}>
         <div class="flex min-w-0 flex-1 flex-col gap-1">
           <b class="text-title-sm">{t('wizard.model.title')}</b>
+          <!-- 只播报会变化的状态文案；固定标题不进 live region，避免每次变更重复朗读。 -->
+          <div class="flex flex-col gap-1" role="status">
           {#if modelBlock === 'unreadable'}
             <span class="text-small text-[var(--bad)]">{t('wizard.model.unreadable')}</span>
             <span class="text-small text-[var(--ink-2)]">{t('wizard.model.unreadable_desc')}</span>
@@ -204,7 +213,7 @@
               {/each}
             </ul>
           {:else if modelBlock === 'downloading'}
-            <span class="text-small text-[var(--ink-2)]" role="status" data-testid="wizard-model-downloading">{t('wizard.model.downloading')}</span>
+            <span class="text-small text-[var(--ink-2)]" data-testid="wizard-model-downloading">{t('wizard.model.downloading')}</span>
             <span class="text-small text-[var(--ink-2)]">{t('wizard.model.downloading_desc')}</span>
           {:else if modelBlock === 'found'}
             <span class="text-small" data-testid="wizard-model-found">{t('wizard.model.found')}</span>
@@ -215,6 +224,7 @@
           {:else}
             <span class="text-small text-[var(--ink-2)]" data-testid="wizard-model-choose">{t('wizard.model.choose')}</span>
           {/if}
+          </div>
         </div>
         {#if modelBlock === 'failed'}
           <div class="flex gap-2">

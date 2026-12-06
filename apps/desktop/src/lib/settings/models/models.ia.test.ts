@@ -123,6 +123,40 @@ describe('模型页 IA：状态行与组合', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(document.activeElement).toBe(trigger);
   });
+
+  it('更改组合弹层：Tab 在弹层内循环，不逃逸到背后的页面', async () => {
+    render(ModelsPage, {
+      rows: [row('asr', { status: 'missing', source: 'download' })],
+      pack: pack({ plan: 'minimal' }),
+      leftovers: noLeftovers,
+      onSetPlan: vi.fn(),
+    });
+    const trigger = screen.getByTestId('md-change-combo');
+    trigger.focus();
+    await fireEvent.click(trigger);
+    const dialog = screen.getByRole('dialog');
+    const recommended = screen.getByTestId('md-plan-option-recommended');
+    const apply = screen.getByTestId('md-plan-apply');
+    apply.focus();
+    await fireEvent.keyDown(dialog, { key: 'Tab' });
+    expect(document.activeElement).toBe(recommended);
+    recommended.focus();
+    await fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(apply);
+  });
+
+  it('应用组合后触发按钮消失时，焦点回到页标题', async () => {
+    let resolvePlan: () => void = () => {};
+    const onSetPlan = vi.fn(() => new Promise<void>((resolve) => (resolvePlan = resolve)));
+    const base = { rows: [row('asr', { status: 'missing', source: 'download' })], leftovers: noLeftovers };
+    const { rerender } = render(ModelsPage, { ...base, pack: pack({ plan: 'minimal' }), onSetPlan });
+    await fireEvent.click(screen.getByTestId('md-change-combo'));
+    await fireEvent.click(screen.getByTestId('md-plan-apply'));
+    await rerender({ ...base, pack: pack({ pack: 'recommended', plan: 'recommended' }), onSetPlan });
+    resolvePlan();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(document.getElementById('models-title')));
+  });
 });
 
 describe('模型页 IA：分组、排序与折叠', () => {
@@ -179,11 +213,37 @@ describe('模型页 IA：暂停、删除与旧副本', () => {
     expect(screen.getByTestId('md-status-tts_fixed')).toHaveTextContent('已暂停 · 已下载 12 MB');
     await fireEvent.click(screen.getByTestId('md-resume-tts_fixed'));
     await waitFor(() => expect(onDownload).toHaveBeenCalledWith('tts_fixed'));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('md-name-tts_fixed')));
     await fireEvent.click(screen.getByTestId('md-delete-tts_fixed'));
     expect(screen.getByTestId('md-delete-tts_fixed')).toHaveTextContent('确认删除');
     expect(document.activeElement).toBe(screen.getByTestId('md-delete-tts_fixed'));
     await fireEvent.keyDown(screen.getByTestId('md-delete-tts_fixed'), { key: 'Escape' });
     expect(screen.getByTestId('md-delete-tts_fixed')).toHaveTextContent('删除部分文件');
+  });
+
+  it('下载/取消后焦点留在该行，不会掉到 body', async () => {
+    const onDownload = vi.fn().mockResolvedValue(undefined);
+    const onCancel = vi.fn().mockResolvedValue(undefined);
+    const { unmount } = render(ModelsPage, {
+      rows: [row('tts_fixed', { status: 'missing', source: 'download', in_plan: false, engine: 'kokoro' })],
+      pack: pack(),
+      leftovers: noLeftovers,
+      onDownload,
+    });
+    await fireEvent.click(screen.getByTestId('md-download-tts_fixed'));
+    await waitFor(() => expect(onDownload).toHaveBeenCalledWith('tts_fixed'));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('md-name-tts_fixed')));
+    unmount();
+    render(ModelsPage, {
+      rows: [row('tts_fixed', { status: 'downloading', source: 'download', in_plan: false, engine: 'kokoro', name: '中文声音' })],
+      progress: { tts_fixed: ev('tts_fixed', 25 * MB, 100 * MB) },
+      pack: pack(),
+      leftovers: noLeftovers,
+      onCancel,
+    });
+    await fireEvent.click(screen.getByTestId('md-cancel-tts_fixed'));
+    await waitFor(() => expect(onCancel).toHaveBeenCalledWith('tts_fixed'));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('md-name-tts_fixed')));
   });
 
   it('删除确认接管焦点，Esc 取消并归还；核心与 bundled 无删除入口', async () => {
@@ -220,7 +280,7 @@ describe('模型页 IA：暂停、删除与旧副本', () => {
     };
     render(ModelsPage, { rows: [row('vad')], pack: pack({ pack: 'recommended', plan: 'recommended' }), leftovers, onDeleteLeftover });
     const section = screen.getByTestId('models-group-leftovers');
-    expect(section).toHaveTextContent('不再使用的文件 · 342 MB');
+    expect(section).toHaveTextContent('不再使用的文件 · 1 个 · 342 MB');
     const toggle = screen.getByTestId('md-leftovers-toggle');
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(screen.getByTestId('md-leftover-vad')).not.toBeVisible();
@@ -234,6 +294,28 @@ describe('模型页 IA：暂停、删除与旧副本', () => {
     await fireEvent.click(del);
     await fireEvent.click(del);
     await waitFor(() => expect(onDeleteLeftover).toHaveBeenCalledWith('vad'));
+  });
+
+  it('删除副本后焦点落到下一项；删完最后一项回到页标题', async () => {
+    const items = [
+      { id: 'vad', name: '语音活动检测', bytes: 100 * MB },
+      { id: 'punct', name: '断句', bytes: 242 * MB },
+    ];
+    let resolveDelete: (freed: number) => void = () => {};
+    const onDeleteLeftover = vi.fn(() => new Promise<number>((resolve) => (resolveDelete = resolve)));
+    const base = { rows: [row('vad')], pack: pack({ pack: 'recommended', plan: 'recommended' }) };
+    const { rerender } = render(ModelsPage, { ...base, leftovers: { totalBytes: 342 * MB, items }, onDeleteLeftover });
+    await fireEvent.click(screen.getByTestId('md-leftovers-toggle'));
+    await fireEvent.click(screen.getByTestId('md-leftover-delete-vad'));
+    await fireEvent.click(screen.getByTestId('md-leftover-delete-vad'));
+    await rerender({ ...base, leftovers: { totalBytes: 242 * MB, items: items.slice(1) }, onDeleteLeftover });
+    resolveDelete(100 * MB);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('md-leftover-delete-punct')));
+    await fireEvent.click(screen.getByTestId('md-leftover-delete-punct'));
+    await fireEvent.click(screen.getByTestId('md-leftover-delete-punct'));
+    await rerender({ ...base, leftovers: noLeftovers, onDeleteLeftover });
+    resolveDelete(242 * MB);
+    await waitFor(() => expect(document.activeElement).toBe(document.getElementById('models-title')));
   });
 });
 

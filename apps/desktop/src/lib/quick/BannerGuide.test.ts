@@ -1,7 +1,7 @@
 // 缺项引导横幅：storage 分支（无步骤列表、按钮文案、点击去 settings/history）与 model 分支对照。
 import zh from '$lib/i18n/zh-CN.json';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import BannerGuide from './BannerGuide.svelte';
 import { QuickController } from './controller.svelte';
 import { fakeQuick } from './testkit';
@@ -56,5 +56,17 @@ describe('BannerGuide', () => {
     expect(p.f.api.openWizard).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByTestId('banner-guide-later'));
     expect(screen.queryByTestId('banner-guide')).toBeNull();
+  });
+
+  it('“稍后”收起后焦点回到页面主内容区，不留在被移除的按钮上', async () => {
+    const main = document.createElement('main');
+    main.dataset.testid = 'main-content';
+    main.tabIndex = -1;
+    document.body.appendChild(main);
+    const p = controllerWith('model', '语音模型不完整');
+    render(BannerGuide, { controller: p.c });
+    await fireEvent.click(screen.getByTestId('banner-guide-later'));
+    await waitFor(() => expect(document.activeElement).toBe(main));
+    main.remove();
   });
 });

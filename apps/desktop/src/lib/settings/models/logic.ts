@@ -99,9 +99,10 @@ export function rowStatusLabel(row: ModelRow, p?: DownloadProgressEvent | null):
   return statusLabel(row.status);
 }
 
-/** 进度条的 `aria-valuetext`：百分比 + 速度 + 镜像，没有的段省略。 */
+/** 进度条的 `aria-valuetext`：百分比 + 速度 + 镜像，没有的段省略；名称已在 aria-label。 */
 export function progressValueText(p: DownloadProgressEvent, bytesPerSec: number): string {
-  const percent = downloadPercentText(p);
+  const pct = progressPercent(p);
+  const percent = pct === null ? t('settings.models.status.downloading_plain') : `${pct}%`;
   const speed = bytesPerSec > 0 ? formatSpeed(bytesPerSec) : '';
   const mirror = p.mirror ? tf('settings.models.progress.from', { mirror: p.mirror }) : '';
   return [percent, speed, mirror].filter(Boolean).join('，');

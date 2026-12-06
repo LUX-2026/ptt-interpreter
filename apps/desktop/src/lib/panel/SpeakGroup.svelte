@@ -73,6 +73,9 @@
     roomBlocked?: boolean;
   } = $props();
 
+  /** 「以后再说」只收起本次，不写 ack；重新打开面板仍会提醒。 */
+  let confirmDismissed = $state(false);
+
   const MODES = [
     { id: 'off', label: 'panel.speak.mode_off' },
     { id: 'hold', label: 'panel.speak.mode_hold' },
@@ -155,10 +158,11 @@
       </div>
     {/if}
 
-    {#if mode !== 'off' && showConfirmCard(vmicStatus)}
+    {#if mode !== 'off' && showConfirmCard(vmicStatus) && !confirmDismissed}
       <VmicConfirmCard
         name={vmicStatus.display_name}
         onAcknowledge={() => onVmicAcknowledge?.()}
+        onDismiss={() => (confirmDismissed = true)}
       />
     {/if}
   </div>

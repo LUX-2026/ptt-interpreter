@@ -416,7 +416,7 @@
     </nav>
   </aside>
 
-  <main class="min-w-0 flex-1 overflow-auto px-6 py-6" aria-labelledby="page-title" data-testid="main-content">
+  <main class="min-w-0 flex-1 overflow-auto px-6 py-6" tabindex="-1" aria-labelledby="page-title" data-testid="main-content">
     <div class="mx-auto flex w-full max-w-[960px] flex-col gap-4" data-testid="content-column">
       {#if route.subpage || advanced}
         <!-- 二级页（主窗口 §1.3 / §1.7，L4-04r）：「返回设置」与页面标题同一行、在右侧；
