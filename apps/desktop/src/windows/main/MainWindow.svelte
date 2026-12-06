@@ -38,6 +38,7 @@
   import { tauriSelfTestActions } from '$lib/selftest/actions';
   import ToastHost from '$lib/quick/ToastHost.svelte';
   import HealthNotice from '$lib/quick/HealthNotice.svelte';
+  import BannerGuide from '$lib/quick/BannerGuide.svelte';
   import { QuickController, mainWindowOptions } from '$lib/quick/controller.svelte';
   import {
     currentRoute,
@@ -435,6 +436,10 @@
 
       <!-- 启动期只读横幅（主窗口 §1.6）：内容区顶部一条；不弹模态、不遮导航、不锁页面 -->
       <ReadOnlyBanner info={readOnly} />
+
+      <!-- 缺项横幅（票 22 的 `entry_state` 单一来源）：同时最多一条，说清下一步并给直达动作。
+           组件自读 `tray.banner`，无横幅时什么都不渲染。 -->
+      <BannerGuide {controller} />
 
       <!-- 三页常驻：同一条全局状态条（结论 + 唯一动作；共享事实只在结论下方作次级说明）。
            设备状态页 = 路由 `home`（旧独立 `status` 页已归一，见 `lib/quick/navigation.ts`）：
