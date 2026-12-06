@@ -32,7 +32,7 @@ function services(rows: ModelRowWire[]) {
     remove: vi.fn(async () => cur),
     setPlan: vi.fn(async () => undefined),
     setPreference: vi.fn(async () => []),
-    pack: vi.fn(async (): Promise<PackInfo> => ({ pack: 'minimal', plan: 'minimal', diskFreeBytes: null, packChange: null, packDowngraded: false })),
+    pack: vi.fn(async (): Promise<PackInfo> => ({ pack: 'minimal', plan: 'minimal', diskFreeBytes: null })),
     leftovers: vi.fn(async (): Promise<Leftovers> => ({ totalBytes: 0, items: [] })),
     deleteLeftover: vi.fn(async (): Promise<LeftoverDelete> => ({ freedBytes: 0, totalBytes: 0, items: [] })),
     onProgress: vi.fn(async (cb) => {

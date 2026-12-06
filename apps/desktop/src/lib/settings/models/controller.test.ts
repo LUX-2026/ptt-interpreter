@@ -51,7 +51,7 @@ function fake(initial: ModelRowWire[]): Fake {
     setPlan: vi.fn(async () => undefined),
     setPreference: vi.fn(async () => []),
     remove: vi.fn(async () => f.rows),
-    pack: vi.fn(async (): Promise<PackInfo> => ({ pack: 'minimal', plan: 'minimal', diskFreeBytes: null, packChange: null, packDowngraded: false })),
+    pack: vi.fn(async (): Promise<PackInfo> => ({ pack: 'minimal', plan: 'minimal', diskFreeBytes: null })),
     leftovers: vi.fn(async (): Promise<Leftovers> => ({ totalBytes: 0, items: [] })),
     deleteLeftover: vi.fn(async (): Promise<LeftoverDelete> => ({ freedBytes: 0, totalBytes: 0, items: [] })),
     onProgress: vi.fn(async (c) => {
@@ -210,7 +210,7 @@ describe('ModelsController', () => {
     const c = new ModelsController(f);
     await c.start();
     expect(c.pack?.plan).toBe('minimal');
-    f.pack = vi.fn(async (): Promise<PackInfo> => ({ pack: 'minimal', plan: 'custom', diskFreeBytes: null, packChange: null, packDowngraded: false }));
+    f.pack = vi.fn(async (): Promise<PackInfo> => ({ pack: 'minimal', plan: 'custom', diskFreeBytes: null }));
     f.remove = vi.fn(async () => [wire('a', { in_plan: false, status: 'ready' })].map(normRow));
     await c.remove('a');
     expect(f.remove).toHaveBeenCalledWith('a');

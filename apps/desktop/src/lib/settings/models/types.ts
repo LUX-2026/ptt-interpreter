@@ -83,9 +83,6 @@ export interface PackInfo {
   plan: 'recommended' | 'minimal' | 'custom' | 'unknown';
   /** 模型目录所在卷可用字节；读不到为 null。 */
   diskFreeBytes: number | null;
-  /** 本次启动检测到的一次性包型变化；没有为 null。 */
-  packChange: 'upgraded' | 'downgraded' | null;
-  packDowngraded: boolean;
 }
 
 /** 一条可回收的旧副本（推荐包成员留在用户根的同 artifact）。 */

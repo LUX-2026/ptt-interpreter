@@ -718,19 +718,6 @@ mod tests {
                 want_banner: None,
             },
             Case {
-                name: "3 new install other vmic",
-                inputs: EntryInputs {
-                    pack: Pack::Recommended,
-                    guided: false,
-                    step: 2,
-                    foundations: facts(false, false, false, true),
-                    vmic: EntryVmicState::OtherDeviceDetected,
-                    ..EntryInputs::default()
-                },
-                want_wizard: true,
-                want_banner: None,
-            },
-            Case {
                 name: "4 new install minimal",
                 inputs: EntryInputs {
                     pack: Pack::Minimal,
@@ -875,17 +862,8 @@ mod tests {
                 want_wizard: false,
                 want_banner: None,
             },
-            Case {
-                name: "17 selected vmic missing",
-                inputs: EntryInputs {
-                    vmic: EntryVmicState::SelectedDeviceMissing,
-                    ..old(Pack::Recommended)
-                },
-                want_wizard: false,
-                want_banner: None,
-            },
         ];
-        assert_eq!(cases.len(), 17);
+        assert_eq!(cases.len(), 15);
         for c in cases {
             let actions = crate::onboarding_entry::entry_state(c.inputs.clone());
             assert_eq!(actions.open_wizard, c.want_wizard, "{}", c.name);

@@ -30,8 +30,6 @@ const pack = (over: Partial<PackInfo> = {}): PackInfo => ({
   pack: 'minimal',
   plan: 'minimal',
   diskFreeBytes: 42.1 * GB,
-  packChange: null,
-  packDowngraded: false,
   ...over,
 });
 

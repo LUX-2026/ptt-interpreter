@@ -34,10 +34,6 @@ pub enum EntryVmicState {
     NotInstalled,
     /// 驱动在盘，系统还没加载；只给重启，不给“去安装”。
     DriverOnDiskNotVisible,
-    /// 未装目标驱动，但发现了别的虚拟设备；先给“用它”。
-    OtherDeviceDetected,
-    /// 先前显式选的设备不在了。
-    SelectedDeviceMissing,
     /// 读设备清单失败：状态未知，不伪装成未安装。
     ReadFailed,
 }
@@ -111,10 +107,7 @@ pub struct EntryActions {
 fn vmic_needs_entry(state: EntryVmicState) -> bool {
     matches!(
         state,
-        EntryVmicState::NotInstalled
-            | EntryVmicState::DriverOnDiskNotVisible
-            | EntryVmicState::OtherDeviceDetected
-            | EntryVmicState::SelectedDeviceMissing
+        EntryVmicState::NotInstalled | EntryVmicState::DriverOnDiskNotVisible
     )
 }
 
@@ -319,22 +312,6 @@ mod tests {
         assert!(a.open_wizard);
         assert_eq!(a.card, None);
         assert_eq!(a.writes.pack_notice, Some(Pack::Recommended));
-    }
-
-    /// #3 全新安装 · 已有别的虚拟麦：向导承载“用它吗”，判定层不出卡。
-    #[test]
-    fn entry_matrix_03_new_install_other_vmic_opens_wizard() {
-        let a = entry_state(EntryInputs {
-            pack: Pack::Recommended,
-            guided: false,
-            step: 2,
-            foundations: facts(false, false, false, true),
-            vmic: EntryVmicState::OtherDeviceDetected,
-            speak_requested: true,
-            ..EntryInputs::default()
-        });
-        assert!(a.open_wizard);
-        assert_eq!(a.card, None, "向导期间不叠加 C9");
     }
 
     /// #4 全新安装 · 最小包：包型只决定模型从哪来，不决定是否开向导。
@@ -560,16 +537,6 @@ mod tests {
         let a = entry_state(i);
         assert!(!a.open_wizard);
         assert_eq!(a.card, None);
-    }
-
-    /// #17 先前选的虚拟麦被拔掉：启动不冒充已就绪，首次发言给重选入口。
-    #[test]
-    fn entry_matrix_17_selected_vmic_missing_is_reported_on_speak() {
-        let mut i = old_user(Pack::Recommended);
-        i.vmic = EntryVmicState::SelectedDeviceMissing;
-        assert_eq!(entry_state(i.clone()).card, None, "启动只留状态行");
-        i.speak_requested = true;
-        assert_eq!(entry_state(i).card, Some(EntryCard::Vmic));
     }
 
     // ───────── entry_state：规则 ─────────

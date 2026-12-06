@@ -1928,10 +1928,6 @@ export type PackStatusDto = {
 	plan: string,
 	/**  vad/asr 两个核心槽在本机都就绪。 */
 	core_ready: boolean,
-	/**  本次启动检测到的一次性包型变化：`upgraded|downgraded`；没有则为 `null`。 */
-	pack_change: string | null,
-	/**  `pack_change == "downgraded"` 的布尔别名（阻断横幅选“推荐→最小”文案）。 */
-	pack_downgraded: boolean,
 	/**  模型目录所在卷的剩余字节；读不到为 `null`。 */
 	disk_free_bytes: number | null,
 };

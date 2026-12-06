@@ -105,8 +105,6 @@ export interface PackStatusWire {
   plan: string;
   core_ready: boolean;
   disk_free_bytes?: number | null;
-  pack_change?: string | null;
-  pack_downgraded?: boolean;
 }
 
 export function normPack(r: PackStatusWire): PackInfo {
@@ -116,8 +114,6 @@ export function normPack(r: PackStatusWire): PackInfo {
     pack,
     plan,
     diskFreeBytes: typeof r.disk_free_bytes === 'number' ? r.disk_free_bytes : null,
-    packChange: r.pack_change === 'upgraded' || r.pack_change === 'downgraded' ? r.pack_change : null,
-    packDowngraded: r.pack_downgraded === true,
   };
 }
 
@@ -190,7 +186,7 @@ export const idleModelsServices: ModelsServices = {
   remove: async () => [],
   setPlan: async () => undefined,
   setPreference: async () => [],
-  pack: async () => ({ pack: 'minimal', plan: 'minimal', diskFreeBytes: null, packChange: null, packDowngraded: false }),
+  pack: async () => ({ pack: 'minimal', plan: 'minimal', diskFreeBytes: null }),
   leftovers: async () => ({ totalBytes: 0, items: [] }),
   deleteLeftover: async () => ({ freedBytes: 0, totalBytes: 0, items: [] }),
   onProgress: async () => () => undefined,
