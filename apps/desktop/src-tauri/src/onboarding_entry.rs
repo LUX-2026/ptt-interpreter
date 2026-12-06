@@ -2,8 +2,9 @@
 //!
 //! 本模块分两层：
 //! - [`entry_state`]：纯判定层（无 IO / Tauri / 时钟），由包型、四项地基、`guided`、`read_only` 与虚拟麦实况
-//!   决定是否开向导、开哪一步、重算 `done/pending`、是否写 `pack_notice`、显示哪张卡。消费点接线归 #22。
-//! - [`refresh`]：启动与模型批次完成时的合并写（由四项地基重算 `onboarding.pending` / `done`）。
+//!   决定是否开向导、开哪一步、重算 `done/pending`、是否写 `pack_notice`、显示哪张卡。生产消费点：
+//!   `quick_banner::SystemBannerProbe` 用同一份判定选唯一横幅（启动、模型批次、权限/设备变化后刷新）。
+//! - [`refresh`]：启动、模型批次与权限/设备事件后的合并写（由四项地基重算 `onboarding.pending` / `done`）。
 //!
 //! `guided`（流程层）与 `done`（地基层）不互相冒充：
 //! - 自动开向导只看 `guided`（`ConfigService::onboarding_guided`）。

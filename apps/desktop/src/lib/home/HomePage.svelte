@@ -50,7 +50,7 @@
     aiConfigured = true,
     selftest = null,
     selfTestActions = undefined,
-    onboardingDone = true,
+    onboardingGuided = true,
     sessionRunning = false,
   }: {
     controller: QuickController;
@@ -63,8 +63,9 @@
     selftest?: SelfTestStore | null;
     /** 检查行「去修」的真实动作接线；只在有 selftest 时需要。 */
     selfTestActions?: SelfTestActions;
-    /** 引导是否已走完（`onboarding.done`）：未走完时页顶给「继续设置」（主窗口 §1.2 / §2.10）。 */
-    onboardingDone?: boolean;
+    /** 引导流程是否已走完（`onboarding.guided`）：`false` 时页顶给「继续设置」（主窗口 §1.2 / §2.10）。
+     *  不能用 `onboarding.done`（四项底座）：用户点「稍后」后 `guided=true, done=false` 仍是有效状态。 */
+    onboardingGuided?: boolean;
     /** 会话进行中（票 10）：方案类控件（`link.*`）照常可切，与设置页同一句「切换在下一句生效」；只有 `perf.*` 仍需重开应用。 */
     sessionRunning?: boolean;
   } = $props();
@@ -290,7 +291,7 @@
 </script>
 
 <div class="flex flex-col gap-4" data-testid="home-page">
-  {#if !onboardingDone}
+  {#if !onboardingGuided}
     <!-- 引导未走完：页顶「继续设置」回到对应引导步骤（主窗口 §1.2 / §2.10）。不占结论行。 -->
     <div class="onboarding" data-testid="home-onboarding">
       <span>{t('home.onboarding.not_done')} ·</span>

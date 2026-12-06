@@ -25,6 +25,31 @@ use crate::quick::{
 };
 use crate::tray::{ListenMode, Tone};
 
+/// 托盘 onboarding 快照（纯函数）：`done` 要求持久 `done=true` 且 `pending` 为空（只读视为 true），
+/// 不让持久化的 `done` 在环境退化后继续冒充完成。
+/// - 已引导但环境退化：`pending` 非空 → `done=false`，`remaining` 给未满足的地基数，角标立刻出现；
+/// - 向导未走完：`remaining` 仍是剩余屏数近似值；
+/// - 已就绪：`remaining` 只数“稍后”项里未完成的。
+fn onboarding_snapshot(
+    pending: &[String],
+    persisted_done: bool,
+    guided: bool,
+    read_only: bool,
+    step: i64,
+    later_left: usize,
+) -> OnboardingSnap {
+    let done = read_only || (persisted_done && pending.is_empty());
+    let remaining = if done {
+        (later_left > 0).then(|| u32::try_from(later_left).unwrap_or(u32::MAX))
+    } else if guided && !pending.is_empty() {
+        Some(u32::try_from(pending.len()).unwrap_or(u32::MAX))
+    } else {
+        let step = step.clamp(1, 6);
+        Some(u32::try_from(7 - step).unwrap_or(1))
+    };
+    OnboardingSnap { done, remaining }
+}
+
 // ───────────── id 集合（spec/ipc.md「quick_run 的 id」） ─────────────
 
 /// 固定 id（不含带参数的 `scene.<id>` / `phrase.<id>` / `subtitle.show.<both|orig|trans>`）。
@@ -932,7 +957,7 @@ impl AppState {
             lb.cmp(&la).then(ia.cmp(ib))
         });
 
-        let ob_done = cfg.get_bool("onboarding.done").unwrap_or(false);
+        let pending = svc.config.onboarding_pending();
         let later_left = cfg
             .get("onboarding.later_steps")
             .and_then(Value::as_array)
@@ -944,12 +969,14 @@ impl AppState {
                     .unwrap_or_default();
                 l.iter().filter(|s| !done.contains(s)).count()
             });
-        let remaining = if ob_done {
-            (later_left > 0).then(|| u32::try_from(later_left).unwrap_or(u32::MAX))
-        } else {
-            let step = cfg.get_i64("onboarding.step").unwrap_or(1).clamp(1, 6);
-            Some(u32::try_from(7 - step).unwrap_or(1))
-        };
+        let onboarding = onboarding_snapshot(
+            &pending,
+            cfg.get_bool("onboarding.done").unwrap_or(false),
+            svc.config.onboarding_guided(),
+            svc.config.notes().read_only.is_some(),
+            cfg.get_i64("onboarding.step").unwrap_or(1),
+            later_left,
+        );
 
         let selftest_snap = svc
             .selftest
@@ -1024,10 +1051,7 @@ impl AppState {
                 .collect(),
             phrases: phrases.into_iter().map(|(_, p)| p).collect(),
             can_replay: svc.speak.get().is_some_and(|rt| rt.handle.has_replay()),
-            onboarding: OnboardingSnap {
-                done: ob_done,
-                remaining,
-            },
+            onboarding,
             health: svc.quick.health(),
             room_leg: svc.quick.room_leg(),
             tr_fail_streak: svc.quick.translate_health().0,

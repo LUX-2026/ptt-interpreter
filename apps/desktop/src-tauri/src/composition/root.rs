@@ -335,6 +335,31 @@ fn refresh_banner_in_background(
     });
 }
 
+/// 权限/设备事件后：后台重算入口事实（pending/done、pack_notice），`done` 由 false→true 时补起旁听，
+/// 再按最新事实刷新缺项横幅。探测/建管线都可能阻塞，统一放后台线程（与启动路径同一个 `refresh_entry_core`）。
+/// `done=true` 只表示四项地基全通（采集闸的放行条件）；第 2 步授权后其余三项未通时 `done` 仍 false，不会起旁听。
+fn refresh_entry_in_background(
+    state: &AppState,
+    emit: &Emit,
+    probe: &Arc<crate::quick_banner::SystemBannerProbe>,
+) {
+    let (state, emit, probe) = (state.clone(), emit.clone(), Arc::clone(probe));
+    std::thread::spawn(move || {
+        let pending_before = state.services().config.onboarding_pending();
+        let done_up = crate::refresh_entry_core(state.services());
+        let pending_changed = state.services().config.onboarding_pending() != pending_before;
+        let booted = done_up.then(|| state.listen_boot());
+        // 先刷新横幅，`emit.applied` 构建的托盘快照才读到新横幅与新的 `onboarding.done`。
+        probe.refresh(state.services());
+        if let Some(applied) = booted {
+            (emit.applied)(&applied);
+        } else if pending_changed {
+            // pending 变化会改变托盘角标；横幅没变时 `set_banner` 不会触发发布，这里补一次。
+            (emit.applied)(&state.dispatch_none());
+        }
+    });
+}
+
 impl AppPumpSink {
     fn out(&self, o: &crate::ipc::Outbound) {
         (self.emit.out)(o);
@@ -424,7 +449,7 @@ impl PumpSink for AppPumpSink {
         if let Some(p) = self.state.services().passthrough.get() {
             p.rearm();
         }
-        refresh_banner_in_background(&self.state, &self.banner_probe);
+        refresh_entry_in_background(&self.state, &self.emit, &self.banner_probe);
     }
     fn device_changed(
         &self,
@@ -448,7 +473,7 @@ impl PumpSink for AppPumpSink {
         if let Some(rt) = self.state.services().speak.get() {
             push_virtual_mic_ready(&rt.handle, self.banner_probe.vmic.as_ref());
         }
-        refresh_banner_in_background(&self.state, &self.banner_probe);
+        refresh_entry_in_background(&self.state, &self.emit, &self.banner_probe);
     }
     fn listen_tts_paused(&self, paused: bool) {
         self.state.listen_tts_paused(paused);

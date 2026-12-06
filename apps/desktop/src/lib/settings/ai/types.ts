@@ -47,6 +47,7 @@ export interface AiServices {
 
 /** 首页横幅所需的两个事实。 */
 export interface SetupState {
-  onboardingDone: boolean;
+  /** 引导流程是否走完（`onboarding.guided`）：决定首页「继续设置」，不拿四项地基冒充。 */
+  onboardingGuided: boolean;
   aiConfigured: boolean;
 }

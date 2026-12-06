@@ -87,7 +87,7 @@
     home: homeProp = undefined,
     selftest: selftestProp = undefined,
   }: {
-    loadSetup?: () => Promise<{ onboardingDone: boolean; aiConfigured: boolean }>;
+    loadSetup?: () => Promise<{ onboardingGuided: boolean; aiConfigured: boolean }>;
     /** 打开“AI 服务”设置页时的额外通知（可选）。 */
     onOpenAi?: () => void;
     /** 快捷操作控制器（测试可注入替身；默认用生产接线）。 */
@@ -99,7 +99,7 @@
   } = $props();
 
   let route = $state<MainRoute>(currentRoute());
-  let setup = $state<{ onboardingDone: boolean; aiConfigured: boolean } | null>(null);
+  let setup = $state<{ onboardingGuided: boolean; aiConfigured: boolean } | null>(null);
   let liveDegraded = $state(false);
   let navEls = $state<HTMLButtonElement[]>([]);
 
@@ -491,7 +491,7 @@
           {home}
           navigate={navigateFromHome}
           aiConfigured={setup === null ? null : setup.aiConfigured}
-          onboardingDone={setup?.onboardingDone ?? true}
+          onboardingGuided={setup?.onboardingGuided ?? true}
           {selftest}
           selfTestActions={tauriSelfTestActions(navigateFromHome)}
           {sessionRunning}

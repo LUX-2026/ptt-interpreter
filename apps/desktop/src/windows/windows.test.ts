@@ -149,7 +149,7 @@ describe('主窗口', () => {
     });
 
     it('AI 已配好：不显示', async () => {
-      const loadSetup = vi.fn().mockResolvedValue({ onboardingDone: true, aiConfigured: true });
+      const loadSetup = vi.fn().mockResolvedValue({ onboardingGuided: true, aiConfigured: true });
       render(MainWindow, { loadSetup });
       await waitFor(() => expect(loadSetup).toHaveBeenCalled());
       await new Promise((r) => setTimeout(r, 20));
@@ -157,7 +157,7 @@ describe('主窗口', () => {
     });
 
     it('没填 Key：听组就地写「还没填 Key」，去设置进语言与翻译', async () => {
-      const loadSetup = vi.fn().mockResolvedValue({ onboardingDone: true, aiConfigured: false });
+      const loadSetup = vi.fn().mockResolvedValue({ onboardingGuided: true, aiConfigured: false });
       render(MainWindow, { loadSetup });
       const note = await screen.findByTestId('listen-no-key');
       // setup 读到前先显示「无法确认」，读到 aiConfigured=false 后改为「还没填 Key」。

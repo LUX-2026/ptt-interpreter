@@ -19,7 +19,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}), e
 import MainWindow from './MainWindow.svelte';
 
 const baseTray = { ...(trayIdle as unknown as TrayState), ai_unconfigured: false, banner: null } as TrayState;
-const loadSetup = async () => ({ onboardingDone: true, aiConfigured: true });
+const loadSetup = async () => ({ onboardingGuided: true, aiConfigured: true });
 const nav = (name: string) => screen.getByRole('button', { name });
 
 async function mount(opts: { tray?: TrayState; last?: ReturnType<typeof result> | null } = {}) {

@@ -53,7 +53,7 @@ async function setup(
     unread?: import('$lib/bindings').ListenUnreadSnapshot | null;
     recordState?: import('$lib/bindings').RecordStateDto | null;
     aiConfigured?: boolean | null;
-    onboardingDone?: boolean;
+    onboardingGuided?: boolean;
     ui?: Partial<import('$lib/bindings').UiState>;
     vmicBlockedMode?: 'off' | 'hold';
     cloudStatus?: import('$lib/bindings').CloudStatusDto | null;
@@ -75,7 +75,7 @@ async function setup(
     navigate,
     // 显式传 null（读失败）必须保留 unknown，不能被 `??` 当成「已配置」。
     aiConfigured: opts.aiConfigured === undefined ? true : opts.aiConfigured,
-    onboardingDone: opts.onboardingDone ?? true,
+    onboardingGuided: opts.onboardingGuided ?? true,
     sessionRunning: opts.sessionRunning ?? false,
   });
   await tick();
@@ -543,14 +543,14 @@ describe('运行关着：其余各组可见但置灰，设备组例外', () => {
 
 describe('引导未走完：页顶「继续设置」（主窗口 §2.10）', () => {
   it('未完成时显示入口，点击打开向导；已完成时入口消失', async () => {
-    const s = await setup({ onboardingDone: false });
+    const s = await setup({ onboardingGuided: false });
     expect(screen.getByTestId('home-onboarding')).toHaveTextContent('引导还没走完');
     await fireEvent.click(screen.getByTestId('home-onboarding-continue'));
     await waitFor(() => expect(s.q.api.openWizard).toHaveBeenCalled());
     s.detach();
 
     cleanup();
-    await setup({ onboardingDone: true });
+    await setup({ onboardingGuided: true });
     expect(screen.queryByTestId('home-onboarding')).toBeNull();
   });
 });

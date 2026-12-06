@@ -271,6 +271,20 @@ fn tray_state_phrases_recent_first_and_onboarding_remaining() {
 }
 
 #[test]
+fn tray_state_onboarding_done_follows_pending_and_degrades() {
+    let r = rig();
+    // 已经引导过、曾经四项全通；环境退化（模型被删/权限失效）后 pending 非空：
+    // 角标要看有效 done=false，不能继续显示持久化的 done=true。
+    r.patch(json!({"onboarding": {"done": true, "guided": true, "pending": ["models"]}}));
+    let ob = r.state.tray_state().onboarding;
+    assert!(!ob.done, "pending 非空 → done=false");
+    assert_eq!(ob.remaining, Some(1), "guided 后按缺口数给剩余");
+    // 补齐后自动恢复，不依赖用户重走向导。
+    r.patch(json!({"onboarding": {"pending": []}}));
+    assert!(r.state.tray_state().onboarding.done);
+}
+
+#[test]
 fn scene_changed_event_only_when_state_changes_or_receipt() {
     let r = rig();
     // 第一次总要发（状态未知）

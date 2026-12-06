@@ -80,22 +80,22 @@ fn onboarding_guided<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
 }
 
 /// 四项地基实况（本地检查、无网络）：权限读平台状态，翻译看配置，模型看持久化计划的核心是否就绪。
-fn entry_foundations(
-    services: &composition::Services,
+/// 权限/模型根由调用方注入：启动补齐、缺项横幅与权限/设备事件共用同一份判定。
+pub(crate) fn entry_foundations(
+    perms: Option<&dyn ptt_platform::PermissionManager>,
+    cfg: &ptt_core::Config,
+    roots: &ptt_models::roots::ModelRoots,
 ) -> ptt_capability::wizard_steps::Foundations {
     use ptt_platform::PermState;
     let perm_ok = |kind| {
-        services
-            .perms
-            .get()
+        perms
             .is_some_and(|p| matches!(p.state(kind), PermState::Granted | PermState::NotApplicable))
     };
-    let cfg = services.config.get();
     ptt_capability::wizard_steps::Foundations {
         system_audio: perm_ok(ptt_platform::PermKind::SystemAudio),
         microphone: perm_ok(ptt_platform::PermKind::Microphone),
-        translate: crate::quick_run::ai_configured(&cfg),
-        models: crate::ipc_models::required_models_ok(&cfg, &services.model_roots).unwrap_or(false),
+        translate: crate::quick_run::ai_configured(cfg),
+        models: crate::ipc_models::required_models_ok(cfg, roots).unwrap_or(false),
     }
 }
 
@@ -111,23 +111,20 @@ fn startup_pack_change(
     ptt_models::roots::pack_change(previous_notice.as_deref(), pack)
 }
 
-/// 启动/模型批次/权限变化共用的补齐入口（幂等）：重算 pending/done、写 `ui.pack_notice`、刷新横幅。
-/// `done` 由 false→true 时补起旁听（与 `onboarding_set` 同一条启动路径）。
-fn refresh_entry(app: &AppHandle) {
-    let Some(state) = app.try_state::<AppState>() else {
-        return;
-    };
-    let services = state.services();
+/// 启动/模型批次/权限变化/设备变化共用的补齐核心（幂等）：重算 pending/done、捕获换包方向、写 `ui.pack_notice`。
+/// 返回 `done` 是否由 false→true（调用方据此补起旁听，与 `onboarding_set` 同一条启动路径）。
+pub(crate) fn refresh_entry_core(services: &composition::Services) -> bool {
     let was_done = services.config.onboarding_done();
-    let facts = entry_foundations(services);
+    let cfg = services.config.get();
+    let facts = entry_foundations(
+        services.perms.get().map(|p| p.as_ref()),
+        &cfg,
+        &services.model_roots,
+    );
     if let Err(e) = onboarding_entry::refresh(&services.config, facts) {
         tracing::warn!(target: "ptt::app", err = %e, "onboarding entry refresh failed");
     }
     let now_done = services.config.onboarding_done();
-    if !was_done && now_done {
-        let applied = state.listen_boot();
-        ipc::emit_applied(app, &applied);
-    }
     // 包型只解释一次：推荐/最小才写；损坏包不写（schema 不允许）。
     // 写之前比较上次已解释的包型，捕获本次启动的换包方向（一次性说明；只存内存）。
     if let Some(change) = startup_pack_change(&services.config, services.model_roots.pack) {
@@ -138,6 +135,20 @@ fn refresh_entry(app: &AppHandle) {
         if let Err(e) = services.config.note_pack_notice(pack.as_str()) {
             tracing::warn!(target: "ptt::app", err = %e, "pack notice write failed");
         }
+    }
+    !was_done && now_done
+}
+
+/// 启动/模型批次/权限变化/设备变化共用的补齐入口（幂等）：补齐核心 + 补起旁听 + 刷新横幅与托盘。
+/// `done` 由 false→true 时补起旁听（与 `onboarding_set` 同一条启动路径）。
+fn refresh_entry(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let services = state.services();
+    if refresh_entry_core(services) {
+        let applied = state.listen_boot();
+        ipc::emit_applied(app, &applied);
     }
     // 缺项横幅按最新模型/权限实况刷新（下载完成、权限变化后不必等下一次平台事件）。
     if let (Some(perms), Some(vmic)) = (services.perms.get().cloned(), services.vmic.get().cloned())
