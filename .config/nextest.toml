@@ -7,13 +7,6 @@
 #   全量：cargo nextest run -p ptt-models                      （default，含 slow）
 #   仅慢：cargo nextest run -p ptt-models --profile slow
 
-# ptt-app 的组合根装配测试（tests/e2e_wiring_*.rs）会真实起 actor、采集泵和定时器，并等待状态迁移；
-# 每个测试本身就是多线程的。它们与其他测试平分 --test-threads 时，CI 的 4 核 runner 会长期过载，
-# 状态迁移偶发超过 8s（#66）。计 2 个槽位，让同时最多一半的测试槽是装配测试；断言与等待预算不变。
-[[profile.default.overrides]]
-filter = 'package(ptt-app) & kind(test)'
-threads-required = 2
-
 [profile.fast]
 default-filter = "kind(lib)"
 

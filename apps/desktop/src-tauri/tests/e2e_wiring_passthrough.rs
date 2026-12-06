@@ -291,6 +291,12 @@ async fn e2e_wiring_passthrough_live_trigger_and_rehearsal_pause_it_and_mic_stay
 
 #[tokio::test]
 async fn e2e_wiring_passthrough_without_mic_permission_is_off_with_reason_and_does_not_hammer() {
+    // 收回麦克风权限会让后台的 onboarding 重算把 `onboarding.done` 写回 false
+    // （spec/ipc/05-wizard-auto.md §34：done = 四项地基全通过，权限/设备事件后重算），
+    // 于是 F5 引导门先关、直通只会报 config_off，永远走不到 no_mic。用户侧的等价场景是
+    // 「本次已走完引导、运行中权限掉了」：按 spec 的 done-degraded 口径放行本次采集，
+    // 才能验证运行中掉权限时的 no_mic 与开麦限流。
+    ptt_app::onboarding_runtime::mark_flow_finished();
     let r = rig(Opts {
         grant_mic: false,
         ..auto()
@@ -299,16 +305,17 @@ async fn e2e_wiring_passthrough_without_mic_permission_is_off_with_reason_and_do
     r.mock.perms.revoke(PermKind::Microphone);
     let from = r.events().len();
     r.start_meeting().await;
-    // 装配测试会真实起线程/定时器，并行跑全量套件时可能被调度饥饿；nextest 已让
-    // ptt-app 集成测试各占 2 个槽位（.config/nextest.toml，#66）。30s 是仍要的兜底：
-    // 真实停摆过不了 30s，超时消息带上已见状态，便于下次直接定位。
+    // 判定要在 100ms 轮询周期 + 一次开麦失败内完成；10s 足够，超时消息带已见状态便于定位。
     assert!(
-        wait_until(30, || states(&r)
+        wait_until(10, || states(&r)
             .last()
             .is_some_and(|s| s.0 == "off" && s.1.as_deref() == Some("no_mic")))
         .await,
-        "没有麦克风权限 → off/no_mic；30s 后已见状态：{:?}",
-        states(&r)
+        "没有麦克风权限 → off/no_mic；10s 后已见状态：{:?}；当前 passthrough={:?} onboarding.done={:?} mic_starts={}",
+        states(&r),
+        r.root.config().get_str("speak.passthrough"),
+        r.root.config().get_bool("onboarding.done"),
+        r.mock.mic.start_count()
     );
     assert!(
         r.has_error(from, "E_PERM_MIC"),
