@@ -22,7 +22,7 @@ need_cmd cargo "先运行 bash scripts/bootstrap.sh（安装 Rust），或 sourc
 TMP="$(mktemp -d)"; trap 'rm -r "$TMP"' EXIT
 FAILED=""
 
-# 组 2：静态脚本（不调 cargo，纯文件扫描）
+# 组 2：静态脚本（纯文件扫描；仅在 cargo-about 已安装时额外校验生成清单，避免缺工具的机器误报）
 (
   set -e
   echo "==> 平台隔离";      bash scripts/check-platform-isolation.sh
@@ -33,6 +33,13 @@ FAILED=""
   echo "==> 设计一致性闸（v3 令牌存在 / 旧 v2 归零 / 组件裸 hex 归零 / HUD 皮肤拆分 / 字号基线）"; python3 scripts/check-tokens.py
   echo "==> 文档清单（唯一清单 / 预算 / 过程产物门禁）"; python3 scripts/check-docs-manifest.py
   echo "==> 清单与第三方许可文档一致"; bash scripts/gen-licenses.sh --check-docs
+  echo "==> 第三方许可清单自检（--selftest，离线、假 cargo）"; bash scripts/gen-licenses.sh --selftest
+  echo "==> 生成清单漂移（cargo-about --check）"
+  if cargo about --version >/dev/null 2>&1; then
+    bash scripts/gen-licenses.sh --check
+  else
+    echo "!! 跳过：未安装 cargo-about。下一步：cargo install --locked cargo-about（或 bash scripts/bootstrap.sh --with-dev-tools）"
+  fi
 ) > "$TMP/static.log" 2>&1 &
 SIDE_PID=$!
 

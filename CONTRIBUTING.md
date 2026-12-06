@@ -196,6 +196,7 @@ Svelte / TypeScript：
 - 不手改 `apps/desktop/src/lib/bindings.ts`；契约变化后运行 `scripts/gen-bindings.sh`。
 - 前端不做平台判断，只读后端提供的 `platform_caps`。
 - 文案与交互状态遵循 `docs/design/DESIGN.md` 与现有界面行为；改前端后至少运行相关 vitest。
+- 改界面按 `.claude/skills/ui-review/` 逐页过七个审查方向（归属、去重、副作用时机、状态一致、空态降级、键盘朗读、视觉令牌），每页留 spec 行号与截图/测试证据；缺证据视为未审。每个按钮写清它写入的配置键/一次性标记与时机。
 
 ## Build & Package
 
@@ -323,7 +324,7 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 2. 一个 PR 只做一件事；提交信息用 Conventional Commits（例如 `feat(asr): 增加流式草稿`）。
 3. 改契约的 PR 必须同时包含 `spec/` 与代码，并在描述里写明契约变更。
 4. 提交前跑完「测试与检查」一节的命令，并在 PR 中附上证据（命令与结果摘要）。
-5. PR 模板会要求确认：测试证据、契约变更、平台隔离、无密钥与隐私数据、UI 按 DESIGN/令牌。
+5. PR 模板会要求确认：测试证据、契约变更、平台隔离、无密钥与隐私数据、UI 按 DESIGN/令牌、UI 审查方向与证据。
 6. 如使用 AI 工具辅助，请在 PR 描述中声明所用工具、AI 参与的部分以及你如何验证结果。
 7. 维护者可能会 squash 合并；合并后删除主题分支。
 
