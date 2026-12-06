@@ -12,16 +12,18 @@
 //! - `uninstall_run` 的数据清除复用 `run_erase` 同一条路径（`ipc_settings::do_erase`）；不删应用本体；
 //!   驱动需要管理员权限，这里不静默删除，只给手动步骤。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ptt_core::privacy::{self, CONFIRM_WORD};
 use ptt_core::Config;
-use ptt_models::manifest::{is_hf_directory, Manifest, ModelEntry, Purpose, Slot};
-use ptt_models::plan::{build_plan as build_model_plan, member_ids, model_supported};
+use ptt_models::delete::{delete_decision, DeleteDecision};
+use ptt_models::manifest::{is_hf_directory, Manifest, ModelEntry, Slot};
+use ptt_models::plan::{build_plan as build_model_plan, member_ids};
 use ptt_models::roots::{ModelRoots, Pack};
 use ptt_models::verify::sha256_file;
+use ptt_models::voice::voice_model_info;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager, State};
@@ -665,13 +667,10 @@ pub(crate) fn voice_engines(cfg: &Config) -> BTreeMap<Slot, String> {
     ])
 }
 
-/// 声音槽候选与在用状态（后端唯一判断，spec §6.7）：
-/// `purpose=tts` + 语言匹配 + 本机可运行 +（在计划成员内或已就绪）。
+/// 把 [`ptt_models::voice`] 的声音槽决策投影到 DTO 行上（纯映射，不做判断）。
 ///
-/// `engines` 是运行期实际生效的引擎（`voice.zh_engine` / `voice.en_engine`，auto 已解析）；
-/// 偏好指向的模型引擎与它不一致（例如用户切到系统声音）时，该槽不算“在用”。
-///
-/// 返回 `id -> (voice_slots, in_use_slots)`；前端只按 `voice_slots` 过滤，不再自己判断候选。
+/// 判定（`purpose=tts` + 语言 + 可运行 + 计划成员/已就绪 + 引擎一致）在
+/// `ptt_models::voice::voice_model_info`；这里只把结果填进前端行。
 pub(crate) fn annotate_voice_plan(
     rows: &mut [ModelRowDto],
     m: &Manifest,
@@ -681,63 +680,21 @@ pub(crate) fn annotate_voice_plan(
     tier: Option<&str>,
     arch: &str,
 ) {
-    let members: BTreeSet<&str> = slots.values().map(String::as_str).collect();
-    // 只有真正就绪的行才算“可用”；随包但文件缺失/损坏不参与候选与在用判定。
-    let ready: BTreeSet<&str> = rows
-        .iter()
-        .filter(|r| r.status == ModelStatusDto::Ready)
-        .map(|r| r.id.as_str())
-        .collect();
-    let mut candidates: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    for e in &m.models {
-        if e.purpose != Some(Purpose::Tts) || !model_supported(e, tier, arch) {
-            continue;
-        }
-        if !members.contains(e.id.as_str()) && !ready.contains(e.id.as_str()) {
-            continue;
-        }
-        let mut voice_slots = Vec::new();
-        if e.languages.iter().any(|l| l == "zh") {
-            voice_slots.push(Slot::TtsZh.as_str().to_string());
-        }
-        if e.languages.iter().any(|l| l == "en") {
-            voice_slots.push(Slot::TtsEn.as_str().to_string());
-        }
-        if !voice_slots.is_empty() {
-            candidates.insert(e.id.as_str(), voice_slots);
-        }
-    }
-    let mut in_use: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    for slot in [Slot::TtsZh, Slot::TtsEn] {
-        let chosen = preferences
-            .get(&slot)
-            .or_else(|| slots.get(&slot))
-            .filter(|id| candidates.contains_key(id.as_str()));
-        let Some(id) = chosen else { continue };
-        // 运行期引擎与偏好模型不一致（含 system）→ 这个模型并没有在该槽发声。
-        let engine_matches = engines.get(&slot).is_some_and(|engine| {
-            m.get(id)
-                .ok()
-                .and_then(|e| e.tts_engine.as_deref())
-                .is_some_and(|model_engine| model_engine == engine)
-        });
-        if !engine_matches || !ready.contains(id.as_str()) {
-            continue;
-        }
-        in_use
-            .entry(id.as_str())
-            .or_default()
-            .push(slot.as_str().to_string());
-    }
+    let views = {
+        let input: Vec<(&str, bool)> = rows
+            .iter()
+            .map(|r| (r.id.as_str(), r.status == ModelStatusDto::Ready))
+            .collect();
+        voice_model_info(&input, m, slots, preferences, engines, tier, arch)
+    };
     for r in rows {
-        // 层级过滤已在 `decorate` 做过；这里按清单给出的同一档位/架构再算可运行。
-        let entry = m.get(&r.id).ok();
-        r.in_plan = members.contains(r.id.as_str());
-        r.runnable = entry.is_some_and(|e| model_supported(e, tier, arch));
-        r.engine = entry.and_then(|e| e.tts_engine.clone());
-        r.languages = entry.map(|e| e.languages.clone()).unwrap_or_default();
-        r.voice_slots = candidates.get(r.id.as_str()).cloned().unwrap_or_default();
-        r.in_use_slots = in_use.get(r.id.as_str()).cloned().unwrap_or_default();
+        let view = views.get(&r.id);
+        r.in_plan = view.is_some_and(|v| v.in_plan);
+        r.runnable = view.is_some_and(|v| v.runnable);
+        r.engine = view.and_then(|v| v.engine.clone());
+        r.languages = view.map(|v| v.languages.clone()).unwrap_or_default();
+        r.voice_slots = view.map(|v| v.voice_slots.clone()).unwrap_or_default();
+        r.in_use_slots = view.map(|v| v.in_use_slots.clone()).unwrap_or_default();
     }
 }
 
@@ -1168,33 +1125,6 @@ pub(crate) fn guard_delete(
         ));
     }
     Ok(())
-}
-
-/// 删除前的文件组合决策（纯函数，便于单测）：随包副本 + 用户副本 / 只有随包 / 有用户副本 / 只有 `.part`。
-/// 判定规则与文件操作顺序无关；`models_delete` 用它决定 `duplicate`（计划不变）与“随包无删除入口”。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DeleteDecision {
-    /// 随包副本与用户副本同时存在：用户根那份是旧副本，允许删，计划不变。
-    Duplicate,
-    /// 只有随包副本、没有用户副本也没有 `.part`：没有可删文件，拒绝。
-    BundledOnly,
-    /// 有用户副本：走 `prepare_delete`（组合内成员先写新计划）。
-    UserCopy,
-    /// 没有用户副本，只有 `.part`：只释放暂存字节，不改计划。
-    PartialOnly,
-}
-
-pub(crate) fn delete_decision(
-    bundled: bool,
-    user_copy: bool,
-    partial_bytes: u64,
-) -> DeleteDecision {
-    match (bundled, user_copy) {
-        (true, true) => DeleteDecision::Duplicate,
-        (true, false) if partial_bytes == 0 => DeleteDecision::BundledOnly,
-        (_, true) => DeleteDecision::UserCopy,
-        _ => DeleteDecision::PartialOnly,
-    }
 }
 
 /// 删除一个模型。核心模型/会议中/下载中 → `rejected:*`；只读配置 → `config_read_only`（在任何文件操作前）。
@@ -2759,32 +2689,6 @@ mod tests {
         assert_eq!(Path::new(&models.path), user_models);
         assert!(!Path::new(&models.path).starts_with(res.path()));
         assert!(!models_deletable(data.path(), &roots.bundled_root.unwrap()));
-    }
-
-    /// 删除决策：随包 + 用户副本 = 旧副本可删（duplicate，计划不变），即使它是核心模型。
-    #[test]
-    fn delete_decision_treats_bundled_plus_user_copy_as_removable_duplicate() {
-        assert_eq!(delete_decision(true, true, 0), DeleteDecision::Duplicate);
-        assert_eq!(delete_decision(true, true, 4096), DeleteDecision::Duplicate);
-        // 用户副本存在、随包副本不在：按普通删除走计划修复。
-        assert_eq!(delete_decision(false, true, 0), DeleteDecision::UserCopy);
-        // 只剩随包副本且没有暂存：没有可删文件。
-        assert_eq!(delete_decision(true, false, 0), DeleteDecision::BundledOnly);
-        // 只剩随包副本但有 `.part`：只清暂存。
-        assert_eq!(delete_decision(true, false, 7), DeleteDecision::PartialOnly);
-        assert_eq!(
-            delete_decision(false, false, 7),
-            DeleteDecision::PartialOnly
-        );
-    }
-
-    /// 随包无删除入口：决策不得把它当成 duplicate 或可走计划修复的用户副本。
-    #[test]
-    fn delete_decision_bundled_only_is_refused() {
-        let d = delete_decision(true, false, 0);
-        assert_ne!(d, DeleteDecision::Duplicate);
-        assert_ne!(d, DeleteDecision::UserCopy);
-        assert_eq!(d, DeleteDecision::BundledOnly);
     }
 
     /// 删文件失败回滚：组合内成员先写新计划，uninstall 失败后必须回写旧计划（spec §6.6）。
