@@ -32,6 +32,7 @@ pub fn migrate_config(mut v: Value, from: u32) -> Result<Value, MigrateError> {
             2 => migrate_v2_to_v3(v)?,
             3 => migrate_v3_to_v4(v)?,
             4 => migrate_v4_to_v5(v)?,
+            5 => migrate_v5_to_v6(v)?,
             n => return Err(MigrateError::UnknownVersion(n)),
         };
         ver += 1;
@@ -398,6 +399,81 @@ pub fn migrate_v4_to_v5(mut v: Value) -> Result<Value, MigrateError> {
     Ok(v)
 }
 
+/// v5 → v6：组合与偏好持久化、首启两层状态与包型说明（spec §6.6 / §6.10）。
+///
+/// - `onboarding.guided`：已有 `done=true` → `true`；`onboarding` 整块缺失（早于引导的旧配置）→ `true`，不补四步；
+///   其余保持 `false`。已有 `pending` 不覆盖；`done=true` 且缺 `pending` 时写 `[]`。
+/// - `models.plan` 缺省 `recommended`；`models.slots` / `models.preferences` 缺省 `{}`。
+/// - `devices.virtual_mic_ack` 缺省 `false`；`ui.pack_notice` 缺省 `null`。
+/// - 已有值一律不覆盖（幂等）；只改版本号与缺失键。
+pub fn migrate_v5_to_v6(mut v: Value) -> Result<Value, MigrateError> {
+    let root = v.as_object_mut().ok_or(MigrateError::NotObject)?;
+
+    match root.get_mut("onboarding").and_then(Value::as_object_mut) {
+        Some(ob) => {
+            let done = ob.get("done").and_then(Value::as_bool).unwrap_or(false);
+            if !ob.contains_key("guided") {
+                ob.insert("guided".into(), json!(done));
+            }
+            if done && !ob.contains_key("pending") {
+                ob.insert("pending".into(), json!([]));
+            }
+        }
+        None => {
+            // 没有 onboarding 块 = 远早于引导的配置：视为已经看过引导，不补一次四步。
+            root.insert("onboarding".into(), json!({ "guided": true }));
+        }
+    }
+
+    let models = match root.get_mut("models").and_then(Value::as_object_mut) {
+        Some(m) => m,
+        None => {
+            root.insert("models".into(), json!({}));
+            root.get_mut("models")
+                .and_then(Value::as_object_mut)
+                .ok_or(MigrateError::NotObject)?
+        }
+    };
+    if !models.contains_key("plan") {
+        models.insert("plan".into(), json!("recommended"));
+    }
+    if !models.contains_key("slots") {
+        models.insert("slots".into(), json!({}));
+    }
+    if !models.contains_key("preferences") {
+        models.insert("preferences".into(), json!({}));
+    }
+
+    let devices = match root.get_mut("devices").and_then(Value::as_object_mut) {
+        Some(d) => d,
+        None => {
+            root.insert("devices".into(), json!({}));
+            root.get_mut("devices")
+                .and_then(Value::as_object_mut)
+                .ok_or(MigrateError::NotObject)?
+        }
+    };
+    if !devices.contains_key("virtual_mic_ack") {
+        devices.insert("virtual_mic_ack".into(), json!(false));
+    }
+
+    let ui = match root.get_mut("ui").and_then(Value::as_object_mut) {
+        Some(u) => u,
+        None => {
+            root.insert("ui".into(), json!({}));
+            root.get_mut("ui")
+                .and_then(Value::as_object_mut)
+                .ok_or(MigrateError::NotObject)?
+        }
+    };
+    if !ui.contains_key("pack_notice") {
+        ui.insert("pack_notice".into(), Value::Null);
+    }
+
+    root.insert("schema_version".into(), json!(6));
+    Ok(v)
+}
+
 /// 按 schema 的 `properties` 递归剔除不认识的键；`additionalProperties` 为对象 schema
 /// （map 型节点，如 `llm.backends`）时只递归、不剔除。
 fn prune_unknown(v: &mut Value, s: &Value) {
@@ -517,8 +593,11 @@ mod tests {
             // 幂等 + 能被 schema 接受
             assert_eq!(migrate_v2_to_v3(out.clone()).unwrap(), out, "{name} 幂等");
             assert!(
-                Config::from_value(migrate_v4_to_v5(migrate_v3_to_v4(out).unwrap()).unwrap())
-                    .is_ok(),
+                Config::from_value(
+                    migrate_v5_to_v6(migrate_v4_to_v5(migrate_v3_to_v4(out).unwrap()).unwrap())
+                        .unwrap()
+                )
+                .is_ok(),
                 "{name} schema"
             );
         }
@@ -549,7 +628,9 @@ mod tests {
         );
         assert_eq!(out["onboarding"]["later_steps"], json!(["voice"]));
         // 幂等：版本已是 4 时 `migrate_config` 不再调用；直接再跑一次映射也必须只在 v3 输入上生效（守卫在调用方）
-        assert!(Config::from_value(migrate_v4_to_v5(out).unwrap()).is_ok());
+        assert!(
+            Config::from_value(migrate_v5_to_v6(migrate_v4_to_v5(out).unwrap()).unwrap()).is_ok()
+        );
     }
 
     /// 没有 onboarding 段或 step 缺省：只升版本号，不凭空写入向导进度。
@@ -584,7 +665,7 @@ mod tests {
             ),
         ] {
             let out = migrate_v4_to_v5(input).unwrap();
-            let cfg = Config::from_value(out).unwrap();
+            let cfg = Config::from_value(migrate_v5_to_v6(out).unwrap()).unwrap();
             assert_eq!(cfg.get_str("speak.voice"), Some(want));
         }
         assert_eq!(migrate_v4_to_v5(json!([])), Err(MigrateError::NotObject));
@@ -593,7 +674,7 @@ mod tests {
     #[test]
     fn chain_from_v1_reaches_current() {
         let out = migrate_config(v1(), 1).unwrap();
-        assert_eq!(out["schema_version"], 5);
+        assert_eq!(out["schema_version"], 6);
         assert_eq!(out["speak"]["mode"], "hold");
     }
 
@@ -620,7 +701,11 @@ mod tests {
         assert_eq!(out["subtitle"]["max_lines"], 4);
         assert_eq!(out["speak"]["max_record_s"], 90);
         assert!(Config::from_value(
-            migrate_v4_to_v5(migrate_v3_to_v4(migrate_v2_to_v3(out).unwrap()).unwrap()).unwrap()
+            migrate_v5_to_v6(
+                migrate_v4_to_v5(migrate_v3_to_v4(migrate_v2_to_v3(out).unwrap()).unwrap())
+                    .unwrap()
+            )
+            .unwrap()
         )
         .is_ok());
     }
@@ -644,7 +729,11 @@ mod tests {
         assert_eq!(out["llm"]["backends"]["fallback"]["kind"], "ollama");
         assert_eq!(out["llm"]["tasks"]["translate"]["fallback"], "fallback");
         assert!(Config::from_value(
-            migrate_v4_to_v5(migrate_v3_to_v4(migrate_v2_to_v3(out).unwrap()).unwrap()).unwrap()
+            migrate_v5_to_v6(
+                migrate_v4_to_v5(migrate_v3_to_v4(migrate_v2_to_v3(out).unwrap()).unwrap())
+                    .unwrap()
+            )
+            .unwrap()
         )
         .is_ok());
 
@@ -681,7 +770,11 @@ mod tests {
         let out = migrate_v1_to_v2(json!({"schema_version":1})).unwrap();
         assert_eq!(out, json!({"schema_version":2}));
         assert!(Config::from_value(
-            migrate_v4_to_v5(migrate_v3_to_v4(migrate_v2_to_v3(out).unwrap()).unwrap()).unwrap()
+            migrate_v5_to_v6(
+                migrate_v4_to_v5(migrate_v3_to_v4(migrate_v2_to_v3(out).unwrap()).unwrap())
+                    .unwrap()
+            )
+            .unwrap()
         )
         .is_ok());
     }
@@ -709,7 +802,7 @@ mod tests {
             Err(MigrateError::UnknownVersion(0))
         );
         // 已是当前版本：原样返回，不追加键
-        assert_eq!(migrate_config(json!({"a":1}), 5), Ok(json!({"a":1})));
+        assert_eq!(migrate_config(json!({"a":1}), 6), Ok(json!({"a":1})));
     }
 
     #[test]
@@ -747,7 +840,10 @@ mod tests {
         assert_eq!(v["hotkeys"]["cancel"], "x");
         assert!(!strip_legacy_key_refs(&mut v));
         assert!(Config::from_value(
-            migrate_v4_to_v5(migrate_v3_to_v4(migrate_v2_to_v3(v).unwrap()).unwrap()).unwrap()
+            migrate_v5_to_v6(
+                migrate_v4_to_v5(migrate_v3_to_v4(migrate_v2_to_v3(v).unwrap()).unwrap()).unwrap()
+            )
+            .unwrap()
         )
         .is_ok());
     }
@@ -755,7 +851,7 @@ mod tests {
     /// 已是当前版本（v5）的旧配置也带球键：加载入口必须先剔除，否则 schema 判 unknown → 配置损坏。
     #[test]
     fn strip_legacy_key_refs_cleans_current_version_ball_keys() {
-        let mut v = json!({"schema_version":5,"subtitle":{"ball":{"enabled":true,"hidden":true}},"hotkeys":{"toggle_ball":"Ctrl+Alt+B"}});
+        let mut v = json!({"schema_version":6,"subtitle":{"ball":{"enabled":true,"hidden":true}},"hotkeys":{"toggle_ball":"Ctrl+Alt+B"}});
         assert!(strip_legacy_key_refs(&mut v));
         assert!(Config::from_value(v).is_ok());
     }
@@ -763,12 +859,12 @@ mod tests {
     /// 2026-11-25 删除 `translate.auto_terms` 后，已落盘的当前版本配置仍带该键：清理幂等，且校验入口直接吃掉。
     #[test]
     fn strip_legacy_key_refs_cleans_current_version_removed_auto_terms() {
-        let mut v = json!({"schema_version":5,"translate":{"auto_terms":true,"timeout_s":15}});
+        let mut v = json!({"schema_version":6,"translate":{"auto_terms":true,"timeout_s":15}});
         assert!(strip_legacy_key_refs(&mut v));
         assert!(v["translate"].get("auto_terms").is_none());
         assert_eq!(v["translate"]["timeout_s"], 15);
         assert!(!strip_legacy_key_refs(&mut v));
-        let ok = Config::from_value(json!({"schema_version":5,"translate":{"auto_terms":true}}))
+        let ok = Config::from_value(json!({"schema_version":6,"translate":{"auto_terms":true}}))
             .expect("removed key must not fail validation");
         assert!(ok.get("translate.auto_terms").is_none());
     }
@@ -810,7 +906,7 @@ mod tests {
             ),
         ];
         for (name, listen, want_enabled, want_voice) in cases {
-            let mut v = json!({"schema_version": 5, "listen": listen});
+            let mut v = json!({"schema_version": 6, "listen": listen});
             assert!(apply_listen_consumer_migration(&mut v), "{name}");
             assert!(v["listen"].get("output").is_none(), "{name}");
             let c = Config::from_value(v.clone()).expect(name);
@@ -834,14 +930,14 @@ mod tests {
     /// 已有 `listen.voice` 的新配置不被旧 `output` 覆盖；经真实加载入口也不判损坏。
     #[test]
     fn listen_output_migration_keeps_existing_voice_and_loads_clean() {
-        let mut v = json!({"schema_version": 5,
+        let mut v = json!({"schema_version": 6,
             "listen": {"enabled": true, "voice": false, "output": "both"}});
         assert!(apply_listen_consumer_migration(&mut v));
         assert_eq!(v["listen"]["voice"], false, "显式 voice 优先");
         drop(v);
 
         let text =
-            json!({"schema_version": 5, "listen": {"enabled": true, "output": "both"}}).to_string();
+            json!({"schema_version": 6, "listen": {"enabled": true, "output": "both"}}).to_string();
         let crate::config::LoadOutcome::Ok { config, .. } = Config::load_str(&text) else {
             panic!("当前版本带 listen.output 的配置应加载成功");
         };
@@ -854,7 +950,7 @@ mod tests {
     #[test]
     fn strip_legacy_key_refs_cleans_removed_dead_controls() {
         let mut v = json!({
-            "schema_version": 5,
+            "schema_version": 6,
             "voice": {"listen_speed": 1.75, "speed": 1.1},
             "perf": {"asr_tier": "high", "asr_share": "auto"},
             "tier_defaults": {
@@ -872,7 +968,7 @@ mod tests {
         assert!(v["tier_defaults"]["B"].get("asr_tier").is_none());
         assert!(!strip_legacy_key_refs(&mut v), "清理必须幂等");
         let ok = Config::from_value(json!({
-            "schema_version": 5,
+            "schema_version": 6,
             "voice": {"listen_speed": 2.0},
             "perf": {"asr_tier": "high"}
         }))
@@ -886,7 +982,7 @@ mod tests {
     #[test]
     fn strip_legacy_key_refs_cleans_removed_cloud_tuning_keys() {
         let mut v = json!({
-            "schema_version": 5,
+            "schema_version": 6,
             "link": {"cloud": {
                 "keepalive_ms": 5000,
                 "idle_ms": 6000,
@@ -902,7 +998,7 @@ mod tests {
         assert_eq!(cloud["fallback_local"], false);
         assert!(!strip_legacy_key_refs(&mut v), "清理必须幂等");
         let ok = Config::from_value(json!({
-            "schema_version": 5,
+            "schema_version": 6,
             "link": {"cloud": {"idle_ms": 3000, "max_reconnects": 2}}
         }))
         .expect("removed keys must not fail validation");
@@ -913,7 +1009,7 @@ mod tests {
     #[test]
     fn chain_from_v1() {
         let out = migrate_config(v1(), 1).unwrap();
-        assert_eq!(out["schema_version"], 5);
+        assert_eq!(out["schema_version"], 6);
     }
 
     /// `subtitle.enabled` 缺键按 schema 默认 **true**（2026-11-25「说话并入字幕」——字幕窗默认显示；
@@ -965,7 +1061,7 @@ mod tests {
 
     #[test]
     fn voice_migration_old_fixed_default_freezes_legacy_kokoro_defaults() {
-        let mut v = json!({"schema_version":5,"speak":{"voice":"fixed"}});
+        let mut v = json!({"schema_version":6,"speak":{"voice":"fixed"}});
         assert!(apply_voice_engine_migration(&mut v));
         assert_eq!(v.pointer("/voice/engine"), Some(&json!("kokoro")));
         assert_eq!(v.pointer("/voice/zh_kokoro_voice"), Some(&json!("25")));
@@ -977,7 +1073,7 @@ mod tests {
     #[test]
     fn voice_migration_freezes_explicit_old_voice_id() {
         let mut v =
-            json!({"schema_version":5,"speak":{"voice":"fixed"},"voice":{"fixed_voice":"46"}});
+            json!({"schema_version":6,"speak":{"voice":"fixed"},"voice":{"fixed_voice":"46"}});
         assert!(apply_voice_engine_migration(&mut v));
         assert_eq!(v.pointer("/voice/engine"), Some(&json!("kokoro")));
         assert_eq!(v.pointer("/voice/zh_kokoro_voice"), Some(&json!("46")));
@@ -985,7 +1081,7 @@ mod tests {
 
         // 非法/越界 fixed_voice 按旧默认 25/0。
         let mut bad =
-            json!({"schema_version":5,"speak":{"voice":"fixed"},"voice":{"fixed_voice":"999"}});
+            json!({"schema_version":6,"speak":{"voice":"fixed"},"voice":{"fixed_voice":"999"}});
         assert!(apply_voice_engine_migration(&mut bad));
         assert_eq!(bad.pointer("/voice/zh_kokoro_voice"), Some(&json!("25")));
         assert_eq!(bad.pointer("/voice/en_kokoro_voice"), Some(&json!("0")));
@@ -993,18 +1089,18 @@ mod tests {
 
     #[test]
     fn voice_migration_non_fixed_or_existing_engine_gets_auto_or_untouched() {
-        let mut v = json!({"schema_version":5,"speak":{"voice":"other"}});
+        let mut v = json!({"schema_version":6,"speak":{"voice":"other"}});
         assert!(apply_voice_engine_migration(&mut v));
         assert_eq!(v.pointer("/voice/engine"), Some(&json!("auto")));
         assert!(v.pointer("/voice/zh_kokoro_voice").is_none());
 
         // 没有 speak.voice 不算旧 fixed；已有 voice.engine 的配置完全不动。
-        let mut absent = json!({"schema_version":5});
+        let mut absent = json!({"schema_version":6});
         assert!(apply_voice_engine_migration(&mut absent));
         assert_eq!(absent.pointer("/voice/engine"), Some(&json!("auto")));
 
         let mut explicit =
-            json!({"schema_version":5,"speak":{"voice":"fixed"},"voice":{"engine":"melo"}});
+            json!({"schema_version":6,"speak":{"voice":"fixed"},"voice":{"engine":"melo"}});
         assert!(!apply_voice_engine_migration(&mut explicit));
         assert_eq!(explicit.pointer("/voice/engine"), Some(&json!("melo")));
     }
@@ -1012,7 +1108,7 @@ mod tests {
     #[test]
     fn config_load_applies_voice_migration_end_to_end() {
         use crate::config::LoadOutcome;
-        let input = json!({"schema_version":5,"speak":{"voice":"fixed"}});
+        let input = json!({"schema_version":6,"speak":{"voice":"fixed"}});
         let LoadOutcome::Ok { config, .. } = Config::load_str(&input.to_string()) else {
             panic!("应成功加载");
         };

@@ -3,6 +3,7 @@
   // 文案全部走 i18n；状态色只用于小圆点，状态文字一律 ink/ink-2（令牌.md §2.3）。
   // 「正在检查」只属于顶部状态条；行内只用「检查中 / 等待检查」。
   import { t } from '$lib/i18n';
+  import { tick } from 'svelte';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import { commands } from '$lib/bindings';
   import type { ModelRowDto, SelftestAction } from '$lib/bindings';
@@ -10,7 +11,7 @@
   import type { SelfTestStore } from '$lib/selftest/store.svelte';
   import type { SelfTestActions } from '$lib/selftest/actions';
   import { parseAction } from '$lib/selftest/logic';
-  import { deriveDeviceChecks, deriveDeviceWarnings, retestLabel, UX7_ROWS, type CheckRow } from './deviceChecks';
+  import { deriveDeviceChecks, deriveDeviceWarnings, modelsFocusTarget, retestLabel, UX7_ROWS, type CheckRow } from './deviceChecks';
   import { capabilityInput, deriveCapabilities, type CapabilityId, type CapabilityRow } from './capabilities';
   import { deriveTranslateRealtime } from '$lib/settings/ai/logic';
   import CloudUsage from './CloudUsage.svelte';
@@ -89,13 +90,26 @@
     void selftest.start('manual');
   }
 
-  function runFix(fix: SelftestAction | null, key: string): void {
+  async function runFix(
+    fix: SelftestAction | null,
+    key: string,
+    trigger: HTMLElement | null = document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  ): Promise<void> {
     if (!fix || selftest.running || selftest.busy) return;
-    void selftest.runAction(parseAction(fix.action), key, actions);
+    // 修复动作可能把焦点交给系统设置；动作结束后把焦点还给触发的行内按钮
+    // （Safari 点按钮不自动聚焦，所以由点击事件给出 currentTarget，而不是只读 activeElement）。
+    await selftest.runAction(parseAction(fix.action), key, actions);
+    await tick();
+    // 再测进行中按钮会被禁用，聚焦禁用的元素没有效果；这时退回页标题。
+    const usable = trigger?.isConnected && !(trigger instanceof HTMLButtonElement && trigger.disabled);
+    if (usable) trigger?.focus();
+    else {
+      (document.getElementById('page-title') ?? document.getElementById('device-checks-title'))?.focus?.();
+    }
   }
 
-  function rowFix(row: CheckRow): void {
-    runFix(row.fix, `${row.key}:fix`);
+  function rowFix(row: CheckRow, trigger: HTMLElement | null): void {
+    void runFix(row.fix, `${row.key}:fix`, trigger);
   }
 </script>
 
@@ -114,7 +128,7 @@
             class="link"
             data-testid="device-warning-fix-{w.code}"
             disabled={running || selftest.busy !== null}
-            onclick={() => runFix(w.action, `device-warning:${w.code}`)}
+            onclick={(e) => void runFix(w.action, `device-warning:${w.code}`, e.currentTarget)}
           >
             {w.action.label}
           </button>
@@ -150,7 +164,26 @@
             <span class="status" data-testid="check-status-{row.key}">{row.status}</span>
           </span>
           <span class="action-cell">
-            {#if row.state === 'checking' || row.state === 'waiting'}
+            {#if row.key === 'vmic' && row.state !== 'checking' && row.state !== 'waiting'}
+              <button
+                type="button"
+                class="link"
+                data-testid="check-vmic-guide"
+                onclick={() => navigate?.('settings/sub/mic-guide?focus=vmic')}
+              >
+                {t('device.action.vmic_guide')}
+              </button>
+            {/if}
+            {#if row.key === 'models' && row.state !== 'ok' && row.state !== 'progress' && row.state !== 'checking' && row.state !== 'waiting' && navigate}
+              <button
+                type="button"
+                class="link"
+                data-testid="check-models-page"
+                onclick={() => navigate(`settings/sub/models?focus=${modelsFocusTarget(modelRows)}`)}
+              >
+                {t('device.models.open')}
+              </button>
+            {:else if row.state === 'checking' || row.state === 'waiting'}
               <!-- 进行中不承诺该行结论，也不放可点动作。 -->
             {:else if row.action === 'restart'}
               <button
@@ -167,7 +200,7 @@
                 class="link"
                 data-testid="check-fix-{row.key}"
                 disabled={running || selftest.busy !== null}
-                onclick={() => rowFix(row)}
+                onclick={(e) => rowFix(row, e.currentTarget)}
               >
                 {t('conclusion.fix')}
               </button>
@@ -214,7 +247,7 @@
                       class="link"
                       data-testid="check-subfix-{sub.key}"
                       disabled={running || selftest.busy !== null}
-                      onclick={() => runFix(sub.fix, `${sub.key}:fix`)}
+                      onclick={(e) => void runFix(sub.fix, `${sub.key}:fix`, e.currentTarget)}
                     >
                       {t('conclusion.fix')}
                     </button>
@@ -440,6 +473,7 @@
   }
   .dot[data-state='checking'],
   .dot[data-state='waiting'],
+  .dot[data-state='progress'],
   .dot[data-state='unknown'] {
     background: var(--state-unknown);
   }

@@ -217,7 +217,7 @@ fn tts_chunk_long_sentence_chunk_count_stays_close_to_uncapped_baseline() {
     // N-1132 回归：同一段 ~330 字符英文，旧实现 cap_to_first(18) 切出 23 块；
     // 解耦后应与 48 单位基线（11 块）同量级，而不是翻倍。
     let text = "Please send me the report before tomorrow's meeting starts. We also need to increase the \
-                budget by ten percent, and the main risk of this plan is the delivery date. We should \
+                budget by ten percent, and the main risk of this plan is the deadline. We should \
                 confirm the progress again next Wednesday afternoon, because the customer wants to see \
                 a demo next month and the engineering team has finished the integration.";
     let cfg = ChunkConfig::default();

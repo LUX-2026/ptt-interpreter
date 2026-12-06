@@ -26,6 +26,7 @@ pub mod ipc_preflight;
 pub mod ipc_selftest;
 pub mod ipc_settings;
 pub mod ipc_sysmt;
+pub mod ipc_vmic;
 pub mod ipc_window;
 pub mod ipc_wizard;
 pub mod listen;
@@ -34,6 +35,7 @@ pub mod loopback_analysis;
 pub mod meeting_detect;
 pub mod meeting_ux;
 pub mod notify_user;
+pub mod onboarding_entry;
 pub mod onboarding_runtime;
 pub mod overlay;
 pub mod overlay_auto;
@@ -69,6 +71,120 @@ use ipc::AppState;
 fn onboarding_done<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
     app.try_state::<AppState>()
         .is_some_and(|s| s.services().config.onboarding_done())
+}
+
+/// 首启流程标志：自动开向导只看 `onboarding.guided`（spec §6.10）。
+fn onboarding_guided<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<AppState>()
+        .is_some_and(|s| s.services().config.onboarding_guided())
+}
+
+/// 四项地基实况（本地检查、无网络）：权限读平台状态，翻译看配置，模型看持久化计划的核心是否就绪。
+/// 权限/模型根由调用方注入：启动补齐、缺项横幅与权限/设备事件共用同一份判定。
+pub(crate) fn entry_foundations(
+    perms: Option<&dyn ptt_platform::PermissionManager>,
+    cfg: &ptt_core::Config,
+    roots: &ptt_models::roots::ModelRoots,
+) -> ptt_capability::wizard_steps::Foundations {
+    use ptt_platform::PermState;
+    let perm_ok = |kind| {
+        perms
+            .is_some_and(|p| matches!(p.state(kind), PermState::Granted | PermState::NotApplicable))
+    };
+    ptt_capability::wizard_steps::Foundations {
+        system_audio: perm_ok(ptt_platform::PermKind::SystemAudio),
+        microphone: perm_ok(ptt_platform::PermKind::Microphone),
+        translate: crate::quick_run::ai_configured(cfg),
+        models: crate::ipc_models::required_models_ok(cfg, roots).unwrap_or(false),
+    }
+}
+
+/// 本次启动的换包方向：只读配置不产生一次性说明（无法记录，避免每次启动重复提示）。
+fn startup_pack_change(
+    config: &crate::composition::config_svc::ConfigService,
+    pack: ptt_models::roots::Pack,
+) -> Option<ptt_models::roots::PackChange> {
+    if config.notes().read_only.is_some() {
+        return None;
+    }
+    let previous_notice = config.get().get_str("ui.pack_notice").map(str::to_owned);
+    ptt_models::roots::pack_change(previous_notice.as_deref(), pack)
+}
+
+/// 启动/模型批次/权限变化/设备变化共用的补齐核心（幂等）：重算 pending/done、捕获换包方向、写 `ui.pack_notice`。
+/// 返回 `done` 是否由 false→true（调用方据此补起旁听，与 `onboarding_set` 同一条启动路径）。
+pub(crate) fn refresh_entry_core(services: &composition::Services) -> bool {
+    let was_done = services.config.onboarding_done();
+    let cfg = services.config.get();
+    let facts = entry_foundations(
+        services.perms.get().map(|p| p.as_ref()),
+        &cfg,
+        &services.model_roots,
+    );
+    if let Err(e) = onboarding_entry::refresh(&services.config, facts) {
+        tracing::warn!(target: "ptt::app", err = %e, "onboarding entry refresh failed");
+    }
+    let now_done = services.config.onboarding_done();
+    // 包型只解释一次：推荐/最小才写；损坏包不写（schema 不允许）。
+    // 写之前比较上次已解释的包型，捕获本次启动的换包方向（一次性说明；只存内存）。
+    if let Some(change) = startup_pack_change(&services.config, services.model_roots.pack) {
+        services.set_pack_change(change);
+    }
+    let pack = services.model_roots.pack;
+    // 引导未完成（guided=false）时保留旧值：等引导完成、C4 能展示后再推进（spec 05:25）。
+    if pack != ptt_models::roots::Pack::Broken && services.config.onboarding_guided() {
+        if let Err(e) = services.config.note_pack_notice(pack.as_str()) {
+            tracing::warn!(target: "ptt::app", err = %e, "pack notice write failed");
+        }
+    }
+    !was_done && now_done
+}
+
+/// 启动/模型批次/权限变化/设备变化/向导完成共用的补齐入口（幂等）：补齐核心 + 补起旁听 + 刷新横幅与托盘。
+/// `done` 由 false→true 时补起旁听（与 `onboarding_set` 同一条启动路径）。
+fn refresh_entry(app: &AppHandle) {
+    if let Some(applied) = refresh_entry_with(app) {
+        ipc::emit_applied(app, &applied);
+    }
+}
+
+/// 命令写配置后（导入/清除设置/应用组合）：后台重算入口、刷新横幅与托盘，不阻塞命令返回。
+pub(crate) fn refresh_entry_in_background(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Some(applied) = refresh_entry_with(&app) {
+            ipc::emit_applied(&app, &applied);
+        }
+    });
+}
+
+/// `refresh_entry` 的运行时无关部分：补齐核心、补起旁听、刷新缺项横幅与托盘。
+/// 返回 `done` 由 false→true 时补起的旁听（由 Wry 包装发事件；mock 运行时用于验收“开主窗口前横幅已就绪”）。
+pub(crate) fn refresh_entry_with<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<ipc::Applied> {
+    let state = app.try_state::<AppState>()?;
+    let services = state.services();
+    let applied = refresh_entry_core(services).then(|| state.listen_boot());
+    // 缺项横幅按最新模型/权限实况刷新（下载完成、权限变化后不必等下一次平台事件）。
+    if let (Some(perms), Some(vmic)) = (services.perms.get().cloned(), services.vmic.get().cloned())
+    {
+        let probe = crate::quick_banner::SystemBannerProbe {
+            perms,
+            vmic,
+            model_roots: services.model_roots.clone(),
+        };
+        probe.refresh(services);
+    }
+    refresh_tray_impl(app, |_| {});
+    applied
+}
+
+/// 向导完成（`guided` false→true）后的入口收尾：先按最新权限/模型实况重算入口状态并刷新横幅，
+/// 再开主窗口（已开则只是前置）。运行时无关，便于用 mock 运行时验收“开窗前横幅已就绪”。
+pub(crate) fn finish_onboarding_entry<R: tauri::Runtime>(app: &AppHandle<R>) {
+    refresh_entry_with(app);
+    if let Err(e) = crate::windows::open(app, crate::windows::WindowKind::Main) {
+        tracing::warn!(target: "ptt::app", err = %e, "open main after onboarding failed");
+    }
 }
 
 /// 托盘图标状态源接线：每次状态变化按最新 `TrayState` 刷新图标与 tooltip。
@@ -318,7 +434,7 @@ fn reopen<R: tauri::Runtime>(app: &AppHandle<R>, trigger: ReopenTrigger) {
     let st = WindowsState {
         main_visible: window_visible(app, WindowKind::Main),
         wizard_visible: window_visible(app, WindowKind::Wizard),
-        onboarded: onboarding_done(app),
+        guided: onboarding_guided(app),
     };
     for k in tray::decide_reopen(trigger, &st) {
         if let Err(e) = windows::open(app, k) {
@@ -450,14 +566,11 @@ fn build_services(app: &tauri::App) -> Services {
     let notice = opened.notice;
     // 会话库只读原因（版本更高 / 迁移失败）交给 `tray_state.read_only` 做启动提示（migration-truth/03）。
     let db_read_only = opened.read_only;
-    let mut services = Services::new(config, opened.store, data_dir, log_dir);
+    // 模型根在装配前探测包型：推荐包读 `<Resources>/models` 就地读，最小包照旧走用户目录。
+    let resource_dir = app.path().resource_dir().ok();
+    let roots = composition::model_roots::for_app(data_dir.as_deref(), resource_dir.as_deref());
+    let mut services = Services::with_model_roots(roots, config, opened.store, data_dir, log_dir);
     services.db_read_only = db_read_only;
-    // 完整包把模型随包放在 `<Resources>/models`（与模型根同构）；轻量包没有该目录，供给服务会改走下载。
-    if let Ok(res) = app.path().resource_dir() {
-        services
-            .models
-            .set_bundle_dir(res.join(composition::models_svc::BUNDLE_SUBDIR));
-    }
     // 配置落不了盘（内存配置）时同样挂一条“本次不保存”横幅（P3-v2-09-4）；会话库的提示优先（根因通常相同）。
     let notice = notice.or_else(|| {
         (!services.config.persistent()).then_some(quick_banner::StorageNotice::ConfigUnsaved)
@@ -474,11 +587,12 @@ fn build_services(app: &tauri::App) -> Services {
 /// 这里只准备 Tauri 侧的输入：引擎工厂（sherpa 特性）、平台服务、资源路径与事件出口（广播 + 托盘刷新）。
 fn compose_root(app: &tauri::App, services: Services) -> composition::root::Root {
     let data_dir = services.data_dir.clone();
+    // 模型根由 `Services` 构造一次；引擎工厂、TTS、自测、横幅都只读这一份。
+    let model_roots = services.model_roots.clone();
     // 运行时调参（识别线程数/草稿开关/发言识别预加载）：工厂先建，`compose` 装配完成后绑定实际读数。
     let tune = Arc::new(listen::draft::RuntimeTune::default());
-    let (asr, vad) =
-        listen::engines::default_factories_tuned(data_dir.as_deref(), Some(tune.clone()));
-    let draft = listen::engines::draft_factory(data_dir.as_deref(), &tune);
+    let (asr, vad) = listen::engines::default_factories_tuned(&model_roots, Some(tune.clone()));
+    let draft = listen::engines::draft_factory(&model_roots, &tune);
     // 说话人区分档位读启动时的配置（运行中改档位需重启，见 git 历史）。
     let level = services
         .config
@@ -488,7 +602,7 @@ fn compose_root(app: &tauri::App, services: Services) -> composition::root::Root
         .unwrap_or(ptt_diar::DiarLevel::Off);
     let tagger = ptt_diar::Diarizer::new(
         ptt_diar::DiarConfig::for_level(level),
-        listen::engines::embedding_extractor(data_dir.as_deref()),
+        listen::engines::embedding_extractor(&model_roots),
     )
     .ok()
     .map(|d| Arc::new(listen::diar::DiarTagger::new(d)) as Arc<dyn listen::ports::SpeakerTagger>);
@@ -530,7 +644,7 @@ fn compose_root(app: &tauri::App, services: Services) -> composition::root::Root
         device_feed,
         tts: composition::tts_wiring::TtsLayout {
             resource_dir: app.path().resource_dir().ok(),
-            model_root: listen::engines::model_root(data_dir.as_deref()),
+            model_roots,
             data_dir,
         },
         hardware: ipc_auto::hardware().0,
@@ -749,18 +863,22 @@ pub fn run() -> tauri::Result<()> {
         quick.set_on_change(Arc::new(move || {
             refresh_tray(&h);
         }));
-        // 模型备齐批计数变化（准备中 done/total，N-280）→ 同样发布 `tray_state` 并刷新图标。
+        // 模型备齐批计数变化（准备中 done/total，N-280）→ 发布 `tray_state`、刷新图标，
+        // 并按最新核心就绪重算 onboarding（验收 25/36：下载完成自动写 done、横幅消失）。
         let h = app.handle().clone();
         root.state
             .services()
             .models
             .set_batch_hook(Arc::new(move || {
+                refresh_entry(&h);
                 refresh_tray(&h);
             }));
         app.manage(TrayStatePublisher::new());
         app.manage(root.state.clone());
         app.manage(root);
         spawn_heartbeat(app.handle());
+        // spec §6.10：启动时序里先重算 pending/done、写 pack_notice，再决定开窗与 listen_boot。
+        refresh_entry(app.handle());
         // G07/D57：应用启动即起旁听常开（内存态、不建库行）并套用 `scene_on_start`；记录由 `record_set` 另开。
         // F5：向导没走完（`onboarding.done=false`）不起旁听/直通，免得系统权限弹窗早于向导讲解；
         // 向导完成时由 `onboarding_set` 补起。
@@ -776,15 +894,15 @@ pub fn run() -> tauri::Result<()> {
         {
             tracing::warn!(target: "ptt::app", err = %e, "set activation policy failed");
         }
-        let onboarded = onboarding_done(app.handle());
+        let guided = onboarding_guided(app.handle());
         // N-1167：冷启动一律不弹主窗口（登录项 / Dock / 应用图标同一条路径）；只在首启创建向导。
         tracing::info!(
             target: "ptt::app",
             source = if login_launch { "login" } else { "manual" },
-            state = if onboarded { "onboarded" } else { "first_run" },
+            state = if guided { "guided" } else { "first_run" },
             "startup windows: main window stays closed until user summons it"
         );
-        for k in tray::startup_windows_for(onboarded) {
+        for k in tray::startup_windows_for(guided) {
             // F1：字幕窗只创建对象；是否显示由下一段的 `subtitle.enabled` 决定（2026-11-25 起默认显示）。
             windows::open_at_startup(app.handle(), k)?;
         }
@@ -878,6 +996,34 @@ pub fn run() -> tauri::Result<()> {
 mod tests {
     use super::*;
 
+    /// 换包方向只在可写配置上产生；只读配置不写任何键，也不每次启动重复提示。
+    #[test]
+    fn startup_pack_change_skips_read_only_config() {
+        use ptt_models::roots::{Pack, PackChange};
+
+        let writable = crate::composition::config_svc::ConfigService::memory();
+        writable
+            .set_patch(&serde_json::json!({ "ui": { "pack_notice": "recommended" } }))
+            .unwrap();
+        assert_eq!(
+            startup_pack_change(&writable, Pack::Minimal),
+            Some(PackChange::Downgraded)
+        );
+
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("config.json"),
+            br#"{"schema_version": 99, "ui": {"pack_notice": "recommended"}}"#,
+        )
+        .unwrap();
+        let read_only = crate::composition::config_svc::ConfigService::open(d.path()).unwrap();
+        assert!(
+            read_only.notes().read_only.is_some(),
+            "更高 schema 视为只读"
+        );
+        assert_eq!(startup_pack_change(&read_only, Pack::Minimal), None);
+    }
+
     /// P2-24：一次 dispatch 的托盘刷新（`emit_applied` → `refresh_tray`）只构建一次 `TrayState`，
     /// 图标与发布器共用同一份快照。回归基线：改动前 `sync_tray` + `publish_tray_state` 各建一次（≥2 次）。
     #[test]
@@ -925,7 +1071,7 @@ mod tests {
         done.state::<AppState>()
             .services()
             .config
-            .set_patch(&serde_json::json!({ "onboarding": { "done": true } }))
+            .set_patch(&serde_json::json!({ "onboarding": { "guided": true, "done": true } }))
             .unwrap();
         reopen(done.handle(), ReopenTrigger::AppReopen);
         assert!(
@@ -953,7 +1099,7 @@ mod tests {
         app.state::<AppState>()
             .services()
             .config
-            .set_patch(&serde_json::json!({ "onboarding": { "done": true } }))
+            .set_patch(&serde_json::json!({ "onboarding": { "guided": true, "done": true } }))
             .unwrap();
         let startup = tray::startup_windows_for(true);
         assert!(
@@ -999,5 +1145,78 @@ mod tests {
             .handle()
             .get_webview_window(WindowKind::Main.spec().label)
             .is_none());
+    }
+
+    /// 视觉走查回归（2026-12-06）：向导走完（`guided` false→true）后主窗口立即打开，
+    /// 缺项横幅必须在开窗前按最新权限重算。修复前向导完成只开主窗口、不重算入口，
+    /// 主窗口拿到的是向导期的空横幅槽，要等下一次平台事件才出现缺项卡。
+    /// mock 运行时无法调用 Wry 签名的 `onboarding_set`，这里复刻它完成段的同一组调用
+    /// （`set_onboarding` → `onboarding_effects` → `finish_onboarding_entry`）。
+    #[test]
+    fn wizard_completion_refreshes_missing_item_banner_before_opening_main() {
+        use ptt_platform::{PermKind, PermState};
+
+        let app = tauri::test::mock_app();
+        let svc = crate::composition::Services::in_memory();
+        let (platform, handles) = ptt_platform::mock::build();
+        handles
+            .perms
+            .set_state(PermKind::SystemAudio, PermState::Denied);
+        let perms: std::sync::Arc<dyn ptt_platform::PermissionManager> = platform.perms.clone();
+        let vmic: std::sync::Arc<dyn ptt_platform::VirtualMicProvider> = platform.vmic.clone();
+        assert!(svc.perms.set(perms).is_ok());
+        assert!(svc.vmic.set(vmic).is_ok());
+        app.manage(AppState::with_services(svc));
+        let h = app.handle().clone();
+        let state = h.state::<AppState>();
+        state
+            .services()
+            .config
+            .set_patch(&serde_json::json!({"onboarding": {"guided": false}}))
+            .unwrap();
+        refresh_entry_with(&h);
+        assert_ne!(
+            state.services().quick.banner().map(|b| b.kind),
+            Some(crate::quick::BannerKind::Perm),
+            "向导期（guided=false）不占缺项横幅槽"
+        );
+
+        let old = state.services().config.get();
+        let persisted = crate::dto::Persisted {
+            step: 4,
+            done: false,
+            ai_choice: None,
+            done_steps: Vec::new(),
+            later_steps: Vec::new(),
+            flow_finished: false,
+            guided: Some(true),
+            pending: Some(vec!["system_audio".into(), "translate".into()]),
+        };
+        let new = state
+            .services()
+            .config
+            .set_onboarding(&(&persisted).into())
+            .unwrap();
+        let fx = crate::ipc_settings::onboarding_effects(
+            old.get_bool("onboarding.guided").unwrap_or(false),
+            new.get_bool("onboarding.guided").unwrap_or(false),
+            old.get_bool("onboarding.done").unwrap_or(false),
+            new.get_bool("onboarding.done").unwrap_or(false),
+            persisted.flow_finished,
+        );
+        assert!(fx.open_main, "完成页选择出口后应补开主窗口");
+
+        finish_onboarding_entry(&h);
+
+        assert_eq!(
+            state.services().quick.banner().map(|b| b.kind),
+            Some(crate::quick::BannerKind::Perm),
+            "向导完成后、主窗口打开前，缺项横幅应已按最新权限刷新"
+        );
+        assert!(
+            h.get_webview_window(WindowKind::Main.spec().label)
+                .is_some(),
+            "完成页之后必须把主窗口带出来"
+        );
     }
 }

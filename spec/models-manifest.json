@@ -1,11 +1,10 @@
 {
-  "_note": "模型、大小、sha256 与下载源清单。github 地址与 sha256 为实测/发布值；modelscope/huggingface 镜像路径与缺失字段在下载后回填。许可文本未核实者标注 license_unverified。【status 与 null 规则】status∈{verified,needs_fetch,needs_review}：verified=sha256/体积已实测，可直接使用；needs_fetch=sha256 或 size_bytes 为 null，下载后回填并改为 verified；needs_review=字段齐全但未下载校验（或许可待核）。运行期规则：校验器遇到 sha256=null 的条目——开发期(debug 构建)跳过校验并 warn；发布构建(release)拒绝打包（build-dmg.sh 先检查：存在 status≠verified 的随包条目即失败）；urls 中为 null 的镜像源跳过，全部为 null 则该模型只能随包提供，repair 返回 E_DL_FAIL 并提示重装。",
-  "schema_version": 1,
+  "_note": "模型、大小、sha256 与下载源清单（schema 2）。github 地址与 sha256 为实测/发布值；modelscope/huggingface 镜像路径与缺失字段在下载后回填。v2 新增 profiles（计划真源）与结构化 license（id/name/url/copyright/notice）。【status 与 null 规则】status∈{verified,needs_fetch,needs_review}：verified=sha256/体积已实测，可直接使用；needs_fetch=sha256 或 size_bytes 为 null，下载后回填并改为 verified；needs_review=字段齐全但未下载校验（或许可待核）。运行期规则：校验器遇到 sha256=null 的条目——开发期(debug 构建)跳过校验并 warn；发布构建(release)拒绝打包（build-dmg.sh 先检查：存在 status≠verified 的随包条目即失败）；urls 中为 null 的镜像源跳过，全部为 null 则该模型只能随包提供，repair 返回 E_DL_FAIL 并提示重装。",
+  "schema_version": 2,
   "_capabilities_note": "每个模型显式登记 capabilities（streaming/offline/punctuation/word_times，缺省全 false）。选型按能力过滤，不按 id 猜：草稿位只取 streaming，定稿/记录取 offline，标点只取 punctuation；C 档没有 streaming 模型即无草稿（降档 = 只用离线）。语义见 spec/audio-pipeline/01-capture-asr.md §2a.1。",
   "install_dir": "~/Library/Application Support/<App>/models",
-  "_onboarding_note": "引导「随包组件」取本清单 delivery=required 的条目（vad/asr/punct/spk_embed/tts_melo/tts_vctk），状态按实际文件判断；下载态/进度/失败由 models_status/models_download 提供（见 spec/ipc/05-wizard-auto.md、04-settings-subpages.md「模型供给」）。中文默认 melo、英文默认 vctk，两者必需；Kokoro 可选按需下载。",
-  "_delivery_note": "delivery=required 的模型（vad/asr/punct/spk_embed/tts_melo/tts_vctk，≈0.58GB tar 体积；按 +tts_vctk 151.8MB、−tts_fixed(Kokoro) 147MB 复核；解包后更大）首启自动备齐；delivery=optional（asr_stream、tts_fixed、driver[由向导 driver_* 管，不走 models_download]）按需拉取，缺省按 optional。目录型模型（压缩包/仓库）可写 marker_files（装好后目录里必须有的标志性相对路径）：缺任何一个即判损坏并重新备齐（随包复制后也按它复核）；没写则只要求目录非空。必需/可选再按 tiers 与 requires_arch 过滤。完整包把模型随包放在 <Resources>/models（与模型根同构；压缩包/仓库型放已解压目录，目录名=name 第一个词），轻量包不含，同一套首启逻辑：数据目录已有且校验通过→跳过；资源目录有→复制；否则按 download.mirror_order 下载。bundled_in_dmg 仅表示‘完整包会随包’。optional 的 tts_fixed 带 tiers（A/B/C）以便设置页「中文声音」列表就地列出并下载；它不参与首启必需备齐。",
-  "_removed_note": "已移除。",
+  "_onboarding_note": "引导「随包组件」与首启备齐取本清单 profiles.recommended 的成员（vad/asr/asr_stream/punct/spk_embed/tts_melo/tts_vctk，再按 tiers/requires_arch 过滤），状态按实际文件判断；下载态/进度/失败由 models_status/models_download 提供（见 spec/ipc/05-wizard-auto.md、04-settings-subpages.md「模型供给」）。中文默认 melo、英文默认 vctk，两者都随推荐包；Kokoro 按需下载。",
+  "_install_note": "profiles.recommended 的 7 个成员（vad/asr/asr_stream/punct/spk_embed/tts_melo/tts_vctk，≈0.71GB tar 体积；解包后更大）首启自动备齐，按 tiers/requires_arch 过滤（如 C 档不含 asr_stream）；不在推荐计划内的 tts_fixed 与 driver（driver 由向导 driver_* 管，不走 models_download）按需拉取。目录型模型（压缩包/仓库）可写 marker_files（装好后目录里必须有的标志性相对路径）：缺任何一个即判损坏并重新备齐（随包成员与用户下载都按它复核）；没写则只要求目录非空。推荐成员是否受支持再按 tiers 与 requires_arch 过滤。推荐包把模型随包放在 <Resources>/models（与模型根同构；压缩包/仓库型放已解压目录，目录名=name 第一个词），最小包不含，同一套首启逻辑：数据目录已有且校验通过→跳过；推荐包成员在资源目录→就地读（不复制）；否则按 download.mirror_order 下载。tts_fixed 带 tiers（A/B/C）以便设置页「中文声音」列表就地列出并下载；它不参与首启备齐。",
   "models": [
     {
       "id": "vad",
@@ -15,7 +14,8 @@
         "punctuation": false,
         "word_times": false
       },
-      "delivery": "required",
+      "purpose": "vad",
+      "core": true,
       "name": "silero_vad.onnx",
       "role": "VAD",
       "tiers": [
@@ -23,7 +23,13 @@
         "B",
         "C"
       ],
-      "license": "MIT",
+      "license": {
+        "id": "MIT",
+        "name": "MIT License",
+        "url": "https://github.com/snakers4/silero-vad/blob/master/LICENSE",
+        "copyright": "Copyright (c) 2020-present Silero Team",
+        "notice": "Silero VAD © Silero Team（MIT）"
+      },
       "size_bytes": 643854,
       "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
       "urls": {
@@ -44,7 +50,8 @@
         "word_times": true,
         "lid": true
       },
-      "delivery": "required",
+      "purpose": "asr",
+      "core": true,
       "marker_files": [
         "model.int8.onnx",
         "tokens.txt"
@@ -56,7 +63,13 @@
         "B",
         "C"
       ],
-      "license": "代码 MIT；权重 FunASR Model License v1.1（仅要求署名，无非商用条款）",
+      "license": {
+        "id": "LicenseRef-FunASR-Model-License-1.1",
+        "name": "FunASR Model License 1.1（权重）；代码 MIT",
+        "url": "https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE",
+        "copyright": "Copyright © FunAudioLLM / FunASR contributors",
+        "notice": "SenseVoice-Small © FunAudioLLM / FunASR（FunASR Model License 1.1；代码 MIT）"
+      },
       "size_bytes": 163002883,
       "sha256": "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e",
       "urls": {
@@ -76,7 +89,8 @@
         "punctuation": true,
         "word_times": true
       },
-      "delivery": "optional",
+      "purpose": "asr_stream",
+      "core": false,
       "marker_files": [
         "encoder.int8.onnx",
         "decoder.onnx",
@@ -90,7 +104,13 @@
         "A",
         "B"
       ],
-      "license": "Apache-2.0",
+      "license": {
+        "id": "Apache-2.0",
+        "name": "Apache License 2.0",
+        "url": "https://github.com/Gilgamesh-J/X-ASR/blob/main/LICENSE",
+        "copyright": "Copyright © Gilgamesh-J and X-ASR contributors",
+        "notice": "X-ASR © Gilgamesh-J（Apache-2.0）"
+      },
       "size_bytes": 133895136,
       "sha256": "fa5f63d618e5a01526e275a358bb7772e403f84808a4769fba52cffd8160bf74",
       "urls": {
@@ -110,7 +130,8 @@
         "punctuation": true,
         "word_times": false
       },
-      "delivery": "required",
+      "purpose": "punct",
+      "core": false,
       "marker_files": [
         "model.int8.onnx",
         "tokens.json"
@@ -122,7 +143,13 @@
         "B",
         "C"
       ],
-      "license": "Apache-2.0（funasr/ct-punc 模型卡）",
+      "license": {
+        "id": "Apache-2.0",
+        "name": "Apache License 2.0",
+        "url": "https://www.modelscope.cn/models/iic/punc_ct-transformer_zh-cn-common-vocab272727-pytorch",
+        "copyright": "Copyright © FunASR contributors",
+        "notice": "ct-punc © FunASR（Apache-2.0）"
+      },
       "size_bytes": 64717756,
       "sha256": "c0d5aa5f8eeb686032345e180bedf39319dc2e0556781c6264bcadba8328a6e1",
       "urls": {
@@ -142,7 +169,8 @@
         "punctuation": false,
         "word_times": false
       },
-      "delivery": "required",
+      "purpose": "speaker",
+      "core": false,
       "name": "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
       "role": "说话人嵌入",
       "tiers": [
@@ -150,7 +178,13 @@
         "B",
         "C"
       ],
-      "license": "Apache-2.0",
+      "license": {
+        "id": "Apache-2.0",
+        "name": "Apache License 2.0",
+        "url": "https://www.modelscope.cn/models/iic/speech_campplus_sv_zh_en_16k-common_advanced",
+        "copyright": "Copyright © Alibaba 3D-Speaker contributors",
+        "notice": "3D-Speaker CAM++ © Alibaba 3D-Speaker（Apache-2.0）"
+      },
       "size_bytes": 28281165,
       "sha256": "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b",
       "urls": {
@@ -170,7 +204,13 @@
         "punctuation": false,
         "word_times": false
       },
-      "delivery": "optional",
+      "purpose": "tts",
+      "core": false,
+      "languages": [
+        "zh",
+        "en"
+      ],
+      "tts_engine": "kokoro",
       "marker_files": [
         "model.int8.onnx",
         "voices.bin",
@@ -179,13 +219,19 @@
         "lexicon-zh.txt"
       ],
       "name": "kokoro-int8-multi-lang-v1_1",
-      "role": "可选 Kokoro TTS（中英 103 个音色，含 45 个中文男声；慢，供想听中文男声/细腻音色的用户按需下载；主用 int8，tar 147,052,523 B / 解包约 210MB；fp32 备选 kokoro-multi-lang-v1_1，364855331 B，sha256 b78e1ac42b852e839cceaafbe88f66806bf5860992d1d7b9a3f2ad1198427aed）",
+      "role": "Kokoro TTS（中英 103 个音色，含 45 个中文男声；慢，供想听中文男声/细腻音色的用户按需下载；主用 int8，tar 147,052,523 B / 解包约 210MB；fp32 备选 kokoro-multi-lang-v1_1，364855331 B，sha256 b78e1ac42b852e839cceaafbe88f66806bf5860992d1d7b9a3f2ad1198427aed）",
       "tiers": [
         "A",
         "B",
         "C"
       ],
-      "license": "Apache-2.0（hexgrad/Kokoro-82M 模型卡）",
+      "license": {
+        "id": "Apache-2.0",
+        "name": "Apache License 2.0",
+        "url": "https://huggingface.co/hexgrad/Kokoro-82M",
+        "copyright": "Copyright © hexgrad；训练音频 © Koniwa tnc (CC BY 3.0) / SIWIS (CC BY 4.0)",
+        "notice": "Kokoro-82M © hexgrad（Apache-2.0）；训练音频含 Koniwa tnc（CC BY 3.0）与 SIWIS（CC BY 4.0）"
+      },
       "size_bytes": 147052523,
       "sha256": "259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c",
       "urls": {
@@ -194,7 +240,7 @@
         "github": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2"
       },
       "verified": true,
-      "note": "sha256 已复算一致；fp32 备选未下载；许可见 THIRD_PARTY_LICENSES.md。固定音色合成只用本条，不支持声音克隆；音色数 103（Apache-2.0，hexgrad/Kokoro-82M）；解包约 210MB（tar 147,052,523 B）。本条为可选：默认中文走 melo、英文走 vctk；仅在用户主动选择 Kokoro 时下载，缺失时该槽退回系统声音，不阻塞首用。",
+      "note": "sha256 已复算一致；fp32 备选未下载；许可见 THIRD_PARTY_LICENSES.md。固定音色合成只用本条，不支持声音克隆；音色数 103（Apache-2.0，hexgrad/Kokoro-82M）；解包约 210MB（tar 147,052,523 B）。本条不随推荐包：默认中文走 melo、英文走 vctk；仅在用户主动选择 Kokoro 时下载，缺失时该槽退回系统声音，不阻塞首用。",
       "status": "verified"
     },
     {
@@ -205,7 +251,13 @@
         "punctuation": false,
         "word_times": false
       },
-      "delivery": "required",
+      "purpose": "tts",
+      "core": false,
+      "languages": [
+        "zh",
+        "en"
+      ],
+      "tts_engine": "melo",
       "name": "vits-melo-tts-zh_en",
       "role": "默认中文 TTS（中英混读 VITS fp32，单女声；短句 0.20–0.31s、RTF 0.11–0.16，44.1kHz）。中文槽默认来源",
       "tiers": [
@@ -213,7 +265,13 @@
         "B",
         "C"
       ],
-      "license": "MIT",
+      "license": {
+        "id": "MIT",
+        "name": "MIT License",
+        "url": "https://github.com/myshell-ai/MeloTTS/blob/main/LICENSE",
+        "copyright": "Copyright (c) 2024 MyShell.ai",
+        "notice": "MeloTTS © MyShell.ai（MIT）"
+      },
       "size_bytes": 167006755,
       "sha256": "e58351ed7149f290a54534538badd4077cdbe6fddc964b24d0bee870415d1514",
       "urls": {
@@ -222,7 +280,7 @@
         "github": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2"
       },
       "verified": true,
-      "note": "sha256 已计算（release 无 digest）。完整包随包；必需（中文槽默认），不是对照备选。",
+      "note": "sha256 已计算（release 无 digest）。推荐包随包；中文槽默认，不是对照备选。",
       "status": "verified"
     },
     {
@@ -233,7 +291,12 @@
         "punctuation": false,
         "word_times": false
       },
-      "delivery": "required",
+      "purpose": "tts",
+      "core": false,
+      "languages": [
+        "en"
+      ],
+      "tts_engine": "vctk",
       "marker_files": [
         "vits-vctk.onnx",
         "lexicon.txt",
@@ -246,7 +309,7 @@
       ],
       "bundle_overrides": {
         "lexicon.txt": {
-          "note": "完整包随包使用 HF 版 lexicon（csukuangfj/vits-vctk@5d7d647，123,551 行/3,708,181 B；归档版为 1,020,717 行/35MB）。打包暂存时下载并校验 sha256，只改随包文件，不动 .cache，也不改下载路径。词表只决定文本→音素；speaker id 来自 onnx 自身，sid 映射（259→32 等）不受影响。许可：Apache-2.0 + VCTK CC BY 4.0。",
+          "note": "推荐包随包使用 HF 版 lexicon（csukuangfj/vits-vctk@5d7d647，123,551 行/3,708,181 B；归档版为 1,020,717 行/35MB）。打包暂存时下载并校验 sha256，只改随包文件，不动 .cache，也不改下载路径。词表只决定文本→音素；speaker id 来自 onnx 自身，sid 映射（259→32 等）不受影响。许可：Apache-2.0 + VCTK CC BY 4.0。",
           "size_bytes": 3708181,
           "sha256": "bdccfc6da71c45c48e2e0056fcf0aab760577c5f959f6c1b5eb3e3e916fd5a0e",
           "urls": {
@@ -256,13 +319,19 @@
         }
       },
       "name": "vits-vctk",
-      "role": "默认英文 TTS（VITS fp32，109 个 VCTK 说话人；默认 p259 男声：短句 0.13–0.17s、RTF 0.086–0.097、英文 CER 0.019–0.036）。仅英文；int8 变体实测过慢（RTF 0.64–0.78）不采用。完整包用 HF 版 lexicon（相比归档版：加载 1.15→0.30s、RSS 413→295MB，12 句重复测量 CER 持平）",
+      "role": "默认英文 TTS（VITS fp32，109 个 VCTK 说话人；默认 p259 男声：短句 0.13–0.17s、RTF 0.086–0.097、英文 CER 0.019–0.036）。仅英文；int8 变体实测过慢（RTF 0.64–0.78）不采用。推荐包用 HF 版 lexicon（相比归档版：加载 1.15→0.30s、RSS 413→295MB，12 句重复测量 CER 持平）",
       "tiers": [
         "A",
         "B",
         "C"
       ],
-      "license": "Apache-2.0（csukuangfj/vits-vctk 转换仓库）+ VCTK Corpus CC BY 4.0（署名 CSTR, University of Edinburgh）",
+      "license": {
+        "id": "Apache-2.0",
+        "name": "Apache License 2.0 + VCTK Corpus CC BY 4.0",
+        "url": "https://huggingface.co/csukuangfj/vits-vctk",
+        "copyright": "Copyright © csukuangfj；VCTK Corpus © Junichi Yamagishi, Christophe Veaux, Kirsten MacDonald / CSTR, University of Edinburgh",
+        "notice": "VITS-VCTK © csukuangfj（Apache-2.0）；VCTK Corpus © CSTR, University of Edinburgh（CC BY 4.0，已转换为 VITS）"
+      },
       "size_bytes": 151758892,
       "sha256": "4f0a02db66914b3760b144cebc004e65dd4d1aeef43379f2b058849e74002490",
       "urls": {
@@ -271,7 +340,7 @@
         "github": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-vctk.tar.bz2"
       },
       "verified": true,
-      "note": "bundle_files：完整包只暂存这 3 个文件，不再带归档里的 vits-vctk.int8.onnx（38MB，vctk.rs 从不加载）。下载/解压路径不变（轻量包仍取整个归档），剔除只发生在打包暂存阶段，不改 .cache 的归档文件；bundle_overrides 在 `fetch-models.sh` 解压后也会替换 .cache/models 内的同名文件（与随包口径一致）。官方归档：GitHub release tts-models/vits-vctk.tar.bz2，151,758,892 B，sha256 已复算一致（该 release 资产无 digest 字段，无官方校验值可比）。解包顶层 vits-vctk/，含 vits-vctk.onnx（fp32，121.3MB）、vits-vctk.int8.onnx（39.9MB，实测过慢不采用）、lexicon.txt。",
+      "note": "bundle_files：推荐包只暂存这 3 个文件，不再带归档里的 vits-vctk.int8.onnx（38MB，vctk.rs 从不加载）。下载/解压路径不变（应用内下载仍取整个归档），剔除只发生在打包暂存阶段，不改 .cache 的归档文件；bundle_overrides 在 `fetch-models.sh` 解压后也会替换 .cache/models 内的同名文件（与随包口径一致）。官方归档：GitHub release tts-models/vits-vctk.tar.bz2，151,758,892 B，sha256 已复算一致（该 release 资产无 digest 字段，无官方校验值可比）。解包顶层 vits-vctk/，含 vits-vctk.onnx（fp32，121.3MB）、vits-vctk.int8.onnx（39.9MB，实测过慢不采用）、lexicon.txt。",
       "status": "verified"
     },
     {
@@ -282,7 +351,8 @@
         "punctuation": false,
         "word_times": false
       },
-      "delivery": "optional",
+      "purpose": "driver",
+      "core": false,
       "name": "BlackHole 2ch 0.7.1 (pkg)",
       "role": "虚拟麦克风",
       "tiers": [
@@ -290,7 +360,13 @@
         "B",
         "C"
       ],
-      "license": "GPL-3.0（附 LICENSE 全文）",
+      "license": {
+        "id": "LicenseRef-BlackHole-Official-Binary-All-Rights-Reserved",
+        "name": "BlackHole 官方安装包：All rights reserved；源码 GPL-3.0",
+        "url": "https://github.com/ExistentialAudio/BlackHole/blob/master/LICENSE",
+        "copyright": "Copyright © Existential Audio Inc. All rights reserved（官方编译产物与安装包）；源码 GPL-3.0",
+        "notice": "BlackHole 2ch 官方 pkg © Existential Audio Inc.（All rights reserved，不得再分发）；源码 GPL-3.0"
+      },
       "size_bytes": 103021,
       "sha256": "57b540f27a3e29c37e310e01bee0fdfab76733087e47f997ef9dccf851400dcf",
       "urls": {
@@ -304,6 +380,27 @@
       "note": "与 Homebrew cask 记录的 sha256 一致；直链无需登录"
     }
   ],
+  "profiles": {
+    "recommended": {
+      "slots": {
+        "vad": "vad",
+        "asr": "asr",
+        "asr_stream": "asr_stream",
+        "punct": "punct",
+        "speaker": "spk_embed",
+        "tts_zh": "tts_melo",
+        "tts_en": "tts_vctk"
+      }
+    },
+    "minimal": {
+      "slots": {
+        "vad": "vad",
+        "asr": "asr",
+        "punct": "punct",
+        "speaker": "spk_embed"
+      }
+    }
+  },
   "_eval_note": "eval_resources：评测资源（group=eval），默认不随普通 fetch-models.sh 下载；用 `fetch-models.sh --group eval`（只取 default!=false 的项）或 `--only <id>`。不属于应用运行所需模型，Rust crates/models 与 verify-models.sh 不读此数组。字段：id/name/group/role/license/file(落盘文件名)/size_bytes/sha256(null=无官方校验值，下载后把本机值追加到 .cache/eval-data/SHA256-recorded.txt)/sha256_source/partial_ok(允许 --max-bytes 只取前 N 字节)/default(false=必须 --only)/mirrors(有序回退；third_party_proxy=true 的第三方代理只在有官方 sha256 时使用)/verified_on/speed_note/note。下载与排障见 `bash scripts/fetch-models.sh --help`。",
   "eval_resources": [
     {
@@ -519,7 +616,7 @@
         }
       ],
       "verified_on": "2026-10-27",
-      "speed_note": "官方站直连约 0.76MB/s（完整包约 2 小时）；openslr.elda.org（欧洲）可用但约 0.1MB/s；支持 Range",
+      "speed_note": "官方站直连约 0.76MB/s（完整语料约 2 小时）；openslr.elda.org（欧洲）可用但约 0.1MB/s；支持 Range",
       "note": "openslr.magicdatatech.com 返回 405，无可用镜像。另有 train_L/M/S.tar.gz（同目录，未登记，不需要）。partial_ok：可用 --max-bytes 只取前 N 字节（截断的 gzip 只校验大小）。"
     }
   ],
@@ -569,6 +666,5 @@
     "timeout_s": 5,
     "resume": true,
     "verify": "sha256"
-  },
-  "bundled_in_dmg": true
+  }
 }

@@ -13,7 +13,7 @@ import MainWindow from './MainWindow.svelte';
 import '@testing-library/jest-dom/vitest';
 
 const snap = { api_version: 1, state: { listen: 'idle', speak: 'idle' }, gen: { listen: 0, speak: 0 }, seq: 0, session_id: null, tier: null };
-const loadSetup = async () => ({ onboardingDone: true, aiConfigured: true });
+const loadSetup = async () => ({ onboardingGuided: true, aiConfigured: true });
 
 let handlers: Record<string, (args: unknown) => unknown> = {};
 beforeEach(() => {
@@ -55,8 +55,9 @@ describe('设置二级页的路由与返回（票 32）', () => {
     await open('settings/sub/terms');
     expect(await screen.findByTestId('terms-page')).toBeInTheDocument();
     expect(screen.getByTestId('nav-back-settings')).toBeInTheDocument();
-    expect(screen.getByTestId('nav-settings')).toBeInTheDocument();
-    expect(screen.getByTestId('nav-settings')).toHaveAttribute('aria-current', 'page');
+    // spec/ipc/04a:18：二级页左栏只有一个「返回设置」，不再并列三项一级导航。
+    expect(screen.queryByTestId('nav-settings')).toBeNull();
+    expect(screen.getByTestId('main-sidebar').querySelectorAll('nav button')).toHaveLength(1);
   });
 
   it('常用方案（票 25）：从 #/settings/sub/scenes 进入，页标题与返回设置都在，左栏不新增项', async () => {
@@ -65,7 +66,7 @@ describe('设置二级页的路由与返回（票 32）', () => {
     expect(await screen.findByTestId('scenes-page')).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('常用方案');
     expect(screen.getByTestId('nav-back-settings')).toBeInTheDocument();
-    expect(screen.getByTestId('nav-settings')).toHaveAttribute('aria-current', 'page');
+    expect(screen.queryByTestId('nav-settings')).toBeNull();
     expect(screen.getByTestId('preset-bar')).toBeInTheDocument();
     await fireEvent.click(screen.getByTestId('nav-back-settings'));
     expect(await screen.findByTestId('settings-page')).toBeInTheDocument();
@@ -78,10 +79,28 @@ describe('设置二级页的路由与返回（票 32）', () => {
   });
 
   it('麦克风指引：已安装态读 virtual_mic_status，不出现「已接通」', async () => {
-    handlers.virtual_mic_status = () => ({ installed: true, display_name: 'BlackHole 2ch' });
+    handlers.virtual_mic_status = () => ({
+      state: 'ready',
+      display_name: 'BlackHole 2ch',
+      device_id: 'bh',
+      device_name: 'BlackHole 2ch',
+      target_uid: '',
+      target_name: 'BlackHole 2ch',
+      acknowledged: true,
+      confirmation_pending: false,
+      selected_target_missing: false,
+      read_only: false,
+      devices: [{ id: 'bh', uid: 'bh-uid', name: 'BlackHole 2ch', transport: 'virtual', known_virtual: true }],
+      suggestions: [],
+      steps: [],
+      needs_admin: false,
+      official_url: null,
+      restarts: [],
+    });
     await open('settings/sub/mic-guide');
-    expect(await screen.findByTestId('mic-guide-installed')).toHaveTextContent('已安装');
-    expect(screen.getByTestId('mic-guide-uncertain')).toHaveTextContent('同传箱无法确认会议软件选用了哪个麦克风');
+    await waitFor(() => expect(screen.getByTestId('vmic-block')).toHaveAttribute('data-state', 'ready'));
+    expect(screen.getByTestId('vmic-state')).toHaveTextContent('BlackHole 2ch 已可用');
+    expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent('在会议软件的麦克风设置里选「BlackHole 2ch」');
     expect(document.body.textContent).not.toContain('已接通');
   });
 

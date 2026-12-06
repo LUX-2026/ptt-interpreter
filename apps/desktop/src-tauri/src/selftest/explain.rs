@@ -185,10 +185,10 @@ fn explain_stage(
         }
         "out" => {
             evidence.push(match env.driver() {
-                DriverFact::Present => "虚拟麦克风（BlackHole）：已安装".into(),
-                DriverFact::Missing => "虚拟麦克风（BlackHole）：没检测到".into(),
-                DriverFact::NeedsRestart => "虚拟麦克风（BlackHole）：已装好但需要重启 Mac".into(),
-                DriverFact::Unknown => "虚拟麦克风（BlackHole）：无法检测".into(),
+                DriverFact::Present => "虚拟麦克风：已安装".into(),
+                DriverFact::Missing => "虚拟麦克风：没检测到".into(),
+                DriverFact::NeedsRestart => "虚拟麦克风：已装好但需要重启 Mac".into(),
+                DriverFact::Unknown => "虚拟麦克风：无法检测".into(),
             });
             if let Some(o) = env.output_device() {
                 evidence.push(if o.is_blackhole {

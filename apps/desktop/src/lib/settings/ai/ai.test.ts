@@ -41,7 +41,7 @@ const SECRET = 'sk-TEST-SECRET-123';
 
 /** schema 默认：只有 deepseek 后端，Key 为空，翻译走它。 */
 const defaults = (): ConfigView => ({
-  onboarding: { done: true },
+  onboarding: { guided: true, done: true },
   llm: {
     backends: { deepseek: { kind: 'deepseek', base_url: 'https://api.deepseek.com/v1/', model: 'deepseek-chat', api_key: '' } },
     tasks: { translate: { mode: 'cloud', primary: 'deepseek', fallback: null } },
@@ -358,18 +358,21 @@ describe('AI 服务页逻辑', () => {
     expect(formatSeconds(3)).toBe('0.1');
   });
 
-  it('首页横幅数据：向导走完 + AI 是否配好', async () => {
+  it('首页横幅数据：引导流程走完 + AI 是否配好', async () => {
     // 向导选云端文字后 link 两个方向都是 text；空 Key 仍未配好，填上 Key 才算好。
     const f = fake(
       merge(defaults() as Record<string, unknown>, {
         link: { listen: { scheme: 'text' }, speak: { scheme: 'text' } },
       }) as ConfigView,
     );
-    expect(await loadSetupState(f.services)).toEqual({ onboardingDone: true, aiConfigured: false });
+    expect(await loadSetupState(f.services)).toEqual({ onboardingGuided: true, aiConfigured: false });
     await f.services.patchConfig({ llm: { backends: { deepseek: { api_key: SECRET } } } });
-    expect(await loadSetupState(f.services)).toEqual({ onboardingDone: true, aiConfigured: true });
-    const notDone = fake({ ...defaults(), onboarding: { done: false } });
-    expect((await loadSetupState(notDone.services)).onboardingDone).toBe(false);
+    expect(await loadSetupState(f.services)).toEqual({ onboardingGuided: true, aiConfigured: true });
+    // `guided=false` 才是“引导流程没走完”；`done=false`（例如点稍后）不再误报。
+    const notGuided = fake({ ...defaults(), onboarding: { guided: false } });
+    expect((await loadSetupState(notGuided.services)).onboardingGuided).toBe(false);
+    const guidedButNotDone = fake({ ...defaults(), onboarding: { guided: true, done: false } });
+    expect((await loadSetupState(guidedButNotDone.services)).onboardingGuided).toBe(true);
   });
 });
 

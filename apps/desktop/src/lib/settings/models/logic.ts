@@ -77,35 +77,97 @@ export function statusLabel(s: ModelRow['status']): string {
   return t(`settings.models.status.${s}` as const);
 }
 
+/** 下载状态词：有总量显示百分比，未知显示“正在下载”。 */
+function downloadPercentText(p: DownloadProgressEvent): string {
+  const pct = progressPercent(p);
+  return pct === null ? t('settings.models.status.downloading_plain') : tf('settings.models.status.downloading', { percent: String(pct) });
+}
+
+/** 行的可见状态：暂停优先（显示已下载字节），空间不足显示差多少，下载中优先用最近进度算百分比。 */
+export function rowStatusLabel(row: ModelRow, p?: DownloadProgressEvent | null): string {
+  if (row.status === 'ready') return statusLabel('ready');
+  if (row.job?.state === 'cancelled' && row.job.done_bytes > 0) {
+    return tf('settings.models.status.paused', { size: formatBytes(row.job.done_bytes) });
+  }
+  if (row.job?.failure?.kind === 'disk_full') {
+    return tf('settings.models.status.disk_full', { size: formatBytes(row.job.failure.short_bytes ?? 0) });
+  }
+  if (row.status === 'downloading') {
+    return p ? downloadPercentText(p) : t('settings.models.status.downloading_plain');
+  }
+  if (row.status === 'verifying') return t('settings.models.status.checking');
+  return statusLabel(row.status);
+}
+
+/** 进度条的 `aria-valuetext`：百分比 + 速度 + 镜像，没有的段省略；名称已在 aria-label。 */
+export function progressValueText(p: DownloadProgressEvent, bytesPerSec: number): string {
+  const pct = progressPercent(p);
+  const percent = pct === null ? t('settings.models.status.downloading_plain') : `${pct}%`;
+  const speed = bytesPerSec > 0 ? formatSpeed(bytesPerSec) : '';
+  const mirror = p.mirror ? tf('settings.models.progress.from', { mirror: p.mirror }) : '';
+  return [percent, speed, mirror].filter(Boolean).join('，');
+}
+
+/** 组内排序权重：在用 → 就绪 → 组合内未就绪 → 可追加且可运行 → 其余。 */
+export function rowRank(r: ModelRow): number {
+  if (r.in_use_slots?.length) return 0;
+  if (r.status === 'ready') return 1;
+  if (r.in_plan) return 2;
+  if (r.runnable !== false) return 3;
+  return 4;
+}
+
+/** 稳定排序：同一权重保持清单原顺序。 */
+export function sortRows(rows: readonly ModelRow[]): ModelRow[] {
+  return rows.map((r, i) => ({ r, i })).sort((a, b) => rowRank(a.r) - rowRank(b.r) || a.i - b.i).map((x) => x.r);
+}
+
+/** 折叠区：权重 4 的“其余”行。 */
+export const isFolded = (r: ModelRow): boolean => rowRank(r) >= 4;
+
+/** 已安装汇总：就绪行数与字节。 */
+export function installedTotals(rows: readonly ModelRow[]): { count: number; bytes: number } {
+  return rows.reduce(
+    (acc, r) => (r.status === 'ready' ? { count: acc.count + 1, bytes: acc.bytes + (r.size_bytes ?? 0) } : acc),
+    { count: 0, bytes: 0 },
+  );
+}
+
+/** 当前组合里还没就绪的模型需要下载的字节（未知大小不计）。 */
+export function planMissingBytes(rows: readonly ModelRow[]): number {
+  return rows.reduce((sum, r) => (r.in_plan && r.status !== 'ready' ? sum + (r.size_bytes ?? 0) : sum), 0);
+}
+
+/** 声音槽的白话名（`tts_zh`/`tts_en`）；其它值按中文槽兜底。 */
+export const voiceSlotLabel = (slot: string): string => t(slot === 'tts_en' ? 'voice.slot.en' : 'voice.slot.zh');
+export const voiceSlotLabels = (slots: readonly string[]): string => slots.map(voiceSlotLabel).join('、');
+
+/** 删除影响一句话：组合内会移除、bundled 原件保留、否则需要重下。 */
+export function deleteImpact(row: ModelRow): string {
+  if (row.in_use_slots?.length) {
+    return tf('settings.models.confirm.delete_in_use', { name: row.name, slots: voiceSlotLabels(row.in_use_slots) });
+  }
+  const parts = [
+    row.in_plan ? t('settings.models.confirm.delete_plan') : '',
+    row.source === 'bundled' ? t('settings.models.confirm.delete_bundled') : t('settings.models.confirm.delete_redownload'),
+  ].filter(Boolean);
+  return tf('settings.models.confirm.delete', { name: row.name, impact: parts.join('') });
+}
+
 /** 需要修复的行（缺失/已损坏）。 */
 export function needsRepair(rows: readonly ModelRow[]): ModelRow[] {
   return rows.filter((r) => r.status === 'missing' || r.status === 'corrupt');
 }
 
-/**
- * 缺项汇总（页面顶部一段话）：缺哪几个、其中哪些是必需的、下一步做什么。全部就绪返回 null。
- * 必需与否取后端 `note` 的“必需：”前缀（后端是唯一来源，前端不另存一份清单）。
- */
-export function missingSummary(rows: readonly ModelRow[]): { text: string; required: string | null; next: string } | null {
-  const bad = needsRepair(rows);
-  if (bad.length === 0) return null;
-  const must = bad.filter((r) => r.note?.startsWith('必需'));
-  return {
-    text: tf('settings.models.summary_missing', { n: String(bad.length), names: bad.map((r) => r.name).join('、') }),
-    required: must.length > 0 ? tf('settings.models.summary_required', { names: must.map((r) => r.name).join('、') }) : null,
-    next: must.length > 0 ? t('settings.models.summary_next') : t('settings.models.summary_next_optional'),
-  };
-}
-
-/** 必需模型（缺省按必需，兼容没带 delivery 的旧数据）。 */
-export const isRequired = (r: ModelRow): boolean => r.delivery !== 'optional';
+/** 当前计划成员（后端 `in_plan` 的唯一判定）。 */
+const isPlanMember = (r: ModelRow): boolean => r.in_plan === true;
 
 /** 任务还在排队/复制/下载/校验。 */
 const rowActive = (r: ModelRow): boolean => r.status === 'downloading' || r.status === 'verifying';
 export const jobActiveRow = rowActive;
 
 export type RequiredKind =
-  /** 清单里没有必需模型（或还没读到）。 */
+  /** 清单里没有计划成员（或还没读到）。 */
   | 'none'
   | 'ready'
   /** 有任务在跑。 */
@@ -125,9 +187,9 @@ export interface RequiredStatus {
   failed: ModelRow[];
 }
 
-/** 必需模型备齐进度：按清单大小加权（已就绪算满，进行中取最近一次进度）。 */
+/** 计划成员备齐进度：按清单大小加权（已就绪算满，进行中取最近一次进度）。 */
 export function requiredStatus(rows: readonly ModelRow[], progress: Readonly<Record<string, DownloadProgressEvent>> = {}): RequiredStatus {
-  const req = rows.filter(isRequired);
+  const req = rows.filter(isPlanMember);
   if (req.length === 0) return { kind: 'none', total: 0, ready: 0, percent: null, failed: [] };
   const ready = req.filter((r) => r.status === 'ready').length;
   const failed = req.filter((r) => r.status !== 'ready' && !rowActive(r) && !!r.job?.failure);
@@ -195,8 +257,8 @@ export function failureFromCode(code: string | undefined, shortBytes?: number): 
 
 export interface FailureView {
   text: string;
-  /** 至多 2 个（UI设计 §14）。 */
-  actions: [FailureAction] | [FailureAction, FailureAction];
+  /** 0–2 个（UI设计 §14）；`reinstall` 只给文案，不给重试/换镜像。 */
+  actions: FailureAction[];
 }
 
 /** 失败 → 一句白话 + ≤2 个按钮。不含错误码。 */
@@ -209,6 +271,8 @@ export function failureView(f: ModelFailure): FailureView {
         text: f.message || tf('settings.models.fail.disk', { x: formatGb(f.short_bytes ?? 0) }),
         actions: ['retry', 'open_storage'],
       };
+    case 'reinstall':
+      return { text: f.message || t('settings.models.fail.reinstall'), actions: [] };
     default:
       return { text: f.message || t('settings.models.fail.download'), actions: ['retry', 'switch_mirror'] };
   }

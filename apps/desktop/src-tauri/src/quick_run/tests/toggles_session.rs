@@ -329,7 +329,11 @@ fn quick_run_unavailable_items_always_have_a_way_out() {
     // B364②：缺权限/缺模型/虚拟麦横幅的出路各有自己的落点。
     for (id, window, route) in [
         ("cmd.window.permissions", "wizard", "wizard/permissions"),
-        ("cmd.window.vmic", "wizard", "wizard/vmic"),
+        (
+            "cmd.window.vmic",
+            "main",
+            "settings/sub/mic-guide?focus=vmic",
+        ),
         ("cmd.window.models", "main", "settings/models"),
     ] {
         let x = r.run(id);

@@ -203,11 +203,28 @@ pub(crate) fn config_changed_payload(keys: &[String]) -> Option<Value> {
 }
 
 /// 广播 `config://changed`（只带路径，不带值）。`lan_captions_set` 与通用 `set_config` 共用。
-pub(crate) fn emit_config_changed(app: &AppHandle, keys: &[String]) {
+pub(crate) fn emit_config_changed<R: tauri::Runtime>(app: &AppHandle<R>, keys: &[String]) {
     if let Some(p) = config_changed_payload(keys) {
         if let Err(e) = tauri::Emitter::emit(app, CONFIG_CHANGED_EVENT, p) {
             tracing::warn!(target: "ptt::app", err = %e, "config_changed emit failed");
         }
+    }
+}
+
+/// 配置写入后的标准通知：广播 `config://changed` 并把变化键喂给两条链路。
+/// `after_change` 对只涉及模型/声音键的命令走同一组原语；运行时无关，便于 mock 验收。
+pub(crate) fn notify_config_change<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    old: &Config,
+    new: &Config,
+) -> crate::ipc::Applied {
+    let keys = changed_keys(old.as_value(), new.as_value());
+    emit_config_changed(app, &keys);
+    if keys.is_empty() {
+        state.dispatch_none()
+    } else {
+        state.config_changed(keys)
     }
 }
 
@@ -563,7 +580,12 @@ pub fn config_import(
     let out = svc.import_checked(&text, |old, new| {
         crate::meeting_ux::preflight_hotkeys(services.hotkey.get().map(|s| s.as_ref()), old, new)
     })?;
+    // 导入可能换了虚拟麦目标：一次性确认按同一设备身份规则复位。
+    let imported = svc.get();
+    crate::ipc_vmic::reconcile_ack_after_import(svc, &old, &imported)?;
     after_change(&app, &state, &old, &svc.get());
+    // 导入会改四项地基与待办：后台重算入口、刷新横幅与托盘。
+    crate::refresh_entry_in_background(&app);
     Ok(out.into())
 }
 
@@ -613,27 +635,53 @@ pub fn onboarding_set(app: AppHandle, state: State<'_, AppState>, args: Persiste
         crate::onboarding_runtime::mark_flow_finished();
     }
     after_change(&app, &state, &old, &new);
-    // F5：向导完成（done 由 false 变 true）或本次流程走完才起旁听常开（启动时因未完成而跳过）；已起则幂等。
-    let fx = onboarding_effects(
-        old.get_bool("onboarding.done").unwrap_or(false),
-        new.get_bool("onboarding.done").unwrap_or(false),
-        args.flow_finished,
-    );
-    if fx.listen_boot {
-        let applied = state.listen_boot();
+    let applied = onboarding_set_impl(&app, &state, &old, &new, args.flow_finished)?;
+    if let Some(applied) = applied {
         crate::ipc::emit_applied(&app, &applied);
-    }
-    // F8：首启只开了向导；向导完成后再开主窗口（已开则只是前置）。
-    if fx.open_main {
-        if let Err(e) = crate::windows::open(&app, crate::windows::WindowKind::Main) {
-            tracing::warn!(target: "ptt::app", err = %e, "open main after onboarding failed");
-        }
     }
     Ok(())
 }
 
+/// `onboarding_set` 的完成段（运行时无关，mock 运行时可测）：向导完成/本次流程走完的副作用决策、
+/// 补起旁听、开主窗口前先按最新权限/模型实况重算入口并刷新横幅。
+///
+/// 命令包装负责配置写入、[`after_change`] 与事件发送（这些需要 Wry 运行时）；本函数只依赖
+/// `AppHandle<R>` 与 [`AppState`]，返回 `listen_boot` 产生的事件由包装发送。
+pub(crate) fn onboarding_set_impl<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    old: &Config,
+    new: &Config,
+    flow_finished: bool,
+) -> Res<Option<crate::ipc::Applied>> {
+    // F5：向导完成（done 由 false 变 true）或本次流程走完才起旁听常开（启动时因未完成而跳过）；已起则幂等。
+    let fx = onboarding_effects(
+        old.get_bool("onboarding.guided").unwrap_or(false),
+        new.get_bool("onboarding.guided").unwrap_or(false),
+        old.get_bool("onboarding.done").unwrap_or(false),
+        new.get_bool("onboarding.done").unwrap_or(false),
+        flow_finished,
+    );
+    let applied = fx.listen_boot.then(|| state.listen_boot());
+    // F8：首启只开了向导；向导完成后再开主窗口（已开则只是前置）。
+    // 开窗前先按最新权限/模型实况重算入口（`guided` 刚由 false→true，此前横幅槽被向导期抑制），
+    // 否则主窗口打开时缺项横幅还是旧快照，要等下一次平台事件才补上。
+    if fx.open_main {
+        crate::finish_onboarding_entry(app);
+    } else if flow_finished {
+        // 重看引导走完（guided 早已 true）也要按最新权限/模型实况重算入口与横幅，但不重开主窗口。
+        // 重算可能补起旁听（done 由 false→true）：把事件带回命令包装一起发，不能丢。
+        let refreshed = crate::refresh_entry_with(app);
+        if applied.is_none() {
+            return Ok(refreshed);
+        }
+    }
+    Ok(applied)
+}
+
 /// 向导完成要触发的副作用（纯决策，可单测）：采集闸由关到开才触发，重复保存幂等。
-/// `done-degraded`（不写 done、本次流程走完）同样放行采集；主窗口只在 `done` 由 false→true 时补开。
+/// `done-degraded`（不写 done、本次流程走完）同样放行采集；主窗口只在 `guided` 由 false→true 时补开
+/// （完成页「稍后」也要进主界面，spec §6.10）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OnboardingEffects {
     pub listen_boot: bool,
@@ -641,6 +689,8 @@ pub struct OnboardingEffects {
 }
 
 pub fn onboarding_effects(
+    was_guided: bool,
+    now_guided: bool,
     was_done: bool,
     now_done: bool,
     flow_finished: bool,
@@ -649,7 +699,7 @@ pub fn onboarding_effects(
     let released_after = now_done || flow_finished;
     OnboardingEffects {
         listen_boot: !released_before && released_after,
-        open_main: !was_done && now_done,
+        open_main: !was_guided && now_guided,
     }
 }
 
@@ -769,136 +819,36 @@ pub fn notify_permission_denied() -> bool {
     crate::notify_user::permission_denied()
 }
 
-/// 设置→同传箱麦克风指引（票 32）的两态数据。只给“装没装 + 给用户看的设备名”，
-/// 不带驱动名/设备 ID 等技术细节（页面文案见 `docs/design/DESIGN.md` §4.6.4）。
-/// `steps` / `needs_admin` 来自平台 `install_guide()`：安装步骤按平台事实呈现（N-1172）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct VirtualMicStatus {
-    pub installed: bool,
-    pub display_name: String,
-    /// 平台给的安装/恢复步骤（已就绪时为空）。
-    pub steps: Vec<String>,
-    /// 安装是否需要管理员密码。
-    pub needs_admin: bool,
-}
-
-/// 纯映射（便于测试）：`Present` 才算已安装；`Installing`（装完未重启）按“还没装好”；
-/// 探测失败**不得**当作未安装（否则会把“读不到设备”误报成“没装”）。
-pub fn vmic_status_from(
-    detected: ptt_platform::PResult<ptt_platform::VmicState>,
-    display_name: &str,
-    guide: &ptt_platform::InstallGuide,
-) -> Result<VirtualMicStatus, &'static str> {
-    match detected {
-        Ok(state) => Ok(VirtualMicStatus {
-            installed: matches!(state, ptt_platform::VmicState::Present { .. }),
-            display_name: display_name.to_string(),
-            steps: guide.steps.clone(),
-            needs_admin: guide.needs_admin,
-        }),
-        Err(_) => Err("virtual_mic_probe_failed"),
-    }
-}
-
-/// 设置→同传箱麦克风指引：当前是否装好、设备在会议软件里叫什么、按平台给安装步骤。
-#[tauri::command]
-#[specta::specta]
-pub fn virtual_mic_status() -> Res<VirtualMicStatus> {
-    let svc = crate::platform::services();
-    let guide = svc.vmic.install_guide();
-    vmic_status_from(svc.vmic.detect(), &svc.vmic.display_name(), &guide)
-        .map_err(|tag| AppErrorDto::rejected(tag, "读不到系统的声音设备，请稍后再试。"))
-}
-
-/// 随包安装包文件名（`scripts/build-dmg.sh` 放在 app 同级的 dmg 根 / 安装目录）。
-pub const VMIC_INSTALLER_FILE: &str = "BlackHole2ch-0.7.1.pkg";
-
-/// 安装包可能所在目录（纯函数）：资源目录、`.app` 同级与上级、可执行文件周边、开发目录。
-/// 只按顺序收集目录，存在性由 `find_vmic_installer` 判定。
-pub fn vmic_installer_search_dirs(
-    resource_dir: Option<std::path::PathBuf>,
-    exe: Option<std::path::PathBuf>,
-    cwd: Option<std::path::PathBuf>,
-) -> Vec<std::path::PathBuf> {
-    let mut dirs = Vec::new();
-    let mut push = |p: Option<std::path::PathBuf>| {
-        if let Some(p) = p {
-            if !dirs.contains(&p) {
-                dirs.push(p);
-            }
-        }
-    };
-    if let Some(r) = resource_dir {
-        // `<App>.app/Contents/Resources` → `Contents` → `<App>.app` 同级（dmg 根）。
-        let contents = r.parent().map(|p| p.to_path_buf());
-        let bundle = contents
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(|p| p.to_path_buf());
-        let stage = bundle
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(|p| p.to_path_buf());
-        push(Some(r));
-        push(contents);
-        push(bundle);
-        push(stage);
-    }
-    if let Some(e) = exe
-        .as_ref()
-        .and_then(|p| p.parent())
-        .map(|p| p.to_path_buf())
-    {
-        // `Contents/MacOS` → `Contents` → `.app` 同级。
-        let contents = e.parent().map(|p| p.to_path_buf());
-        let bundle = contents
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(|p| p.to_path_buf());
-        let stage = bundle
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(|p| p.to_path_buf());
-        push(Some(e));
-        push(contents);
-        push(bundle);
-        push(stage);
-    }
-    push(cwd);
-    dirs
-}
-
-/// 在候选目录里找随包安装包（纯函数，第一个命中的即结果）。
-pub fn find_vmic_installer(dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
-    dirs.iter()
-        .map(|d| d.join(VMIC_INSTALLER_FILE))
-        .find(|p| p.is_file())
-}
-
-/// 「去安装」：用系统安装器打开随包 pkg（不静默安装、不代填管理员密码）。
-/// 找不到安装包时给白话下一步，而不是让按钮无反应。
-#[tauri::command]
-#[specta::specta]
-pub fn virtual_mic_open_installer(app: AppHandle) -> Res<()> {
-    let resource = tauri::Manager::path(&app).resource_dir().ok();
-    let exe = std::env::current_exe().ok();
-    let cwd = std::env::current_dir().ok();
-    let dirs = vmic_installer_search_dirs(resource, exe, cwd);
-    let pkg = find_vmic_installer(&dirs).ok_or_else(|| {
-        AppErrorDto::rejected(
-            "vmic_installer_missing",
-            "没找到安装包，请重新下载完整安装版。",
-        )
-    })?;
-    crate::platform::open_path(&pkg)
-        .map_err(|e| AppError::internal(format!("vmic_installer_open:{e}")).into())
-}
-
 /// 关于页版本号（票 32）：版本号只在关于页显示，取编译期包版本。
 #[tauri::command]
 #[specta::specta]
 pub fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// 随包第三方许可文件名（构建由 `scripts/gen-licenses.sh --notices` 生成）。
+pub const LICENSES_NOTICES_FILE: &str = "third-party-notices.html";
+
+/// 在资源目录 `licenses/` 下定位 notices；找不到返回 `None`（纯函数，单测不依赖 Tauri）。
+pub fn find_licenses_notices(resource_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    let path = resource_dir?.join("licenses").join(LICENSES_NOTICES_FILE);
+    path.is_file().then_some(path)
+}
+
+/// 关于页「第三方许可」：用系统默认方式打开包内 notices。
+/// 只读本地资源文件，不新增网络请求；缺失时给白话下一步，而不是让按钮无反应。
+#[tauri::command]
+#[specta::specta]
+pub fn licenses_open(app: AppHandle) -> Res<()> {
+    let resource = tauri::Manager::path(&app).resource_dir().ok();
+    let notices = find_licenses_notices(resource.as_deref()).ok_or_else(|| {
+        AppErrorDto::rejected(
+            "licenses_missing",
+            "没找到第三方许可文件，请重新安装完整版本。",
+        )
+    })?;
+    crate::platform::open_path(&notices)
+        .map_err(|e| AppError::internal(format!("licenses_open:{e}")).into())
 }
 
 /// 「重启同传箱」（WA-5）：系统声音权限刚授权、虚拟麦刚装好时，重启本应用才生效。
@@ -1399,8 +1349,12 @@ pub(crate) fn do_erase(
     // 放在库锁释放之后（`after_change` 会走串行分发队列，内部可能再读库）。
     let new_cfg = svc.config.get();
     if new_cfg != old_cfg {
-        after_change(app, state, &old_cfg, &new_cfg);
+        // 清设置会把虚拟麦目标恢复默认：确认位按同一设备身份规则校正。
+        crate::ipc_vmic::reconcile_ack_after_import(&svc.config, &old_cfg, &new_cfg)?;
+        after_change(app, state, &old_cfg, &svc.config.get());
     }
+    // 清除设置会改变地基与待办：后台重算入口、刷新横幅与托盘。
+    crate::refresh_entry_in_background(app);
     let report = result.map_err(|e| AppErrorDto::from(erase_error(&e)))?;
     // 用量/设置可能变了：广播用量快照，前端按需重新 get_config。
     let applied = crate::ipc::Applied {
@@ -1412,7 +1366,10 @@ pub(crate) fn do_erase(
     Ok(report)
 }
 
-fn collect_env(model_root: &std::path::Path) -> SelfCheckEnv {
+fn collect_env(
+    config: &ptt_core::Config,
+    model_roots: &ptt_models::roots::ModelRoots,
+) -> SelfCheckEnv {
     use crate::integration::check_perm;
     use ptt_platform::{PermKind, PermState};
     let probe = crate::platform::host_perm_probe();
@@ -1422,7 +1379,7 @@ fn collect_env(model_root: &std::path::Path) -> SelfCheckEnv {
         Some(_) => Probe::Bad,
     };
     // 模型：旁听必需的（语音检测+主力识别）按实际文件判断；读不到清单才报“未知”。
-    let models = match crate::ipc_models::required_models_ok(model_root) {
+    let models = match crate::ipc_models::required_models_ok(config, model_roots) {
         Some(true) => Probe::Ok,
         Some(false) => Probe::Bad,
         None => Probe::Unknown,
@@ -1441,10 +1398,12 @@ fn collect_env(model_root: &std::path::Path) -> SelfCheckEnv {
 pub async fn run_self_check(state: State<'_, AppState>) -> Res<Vec<SelfCheckItem>> {
     let cfg = state.services().config.get();
     // 宿主权限探测内部 block_on，放到阻塞线程。
-    let model_root = crate::listen::engines::model_root(state.services().data_dir.as_deref());
-    let env = tauri::async_runtime::spawn_blocking(move || collect_env(&model_root))
-        .await
-        .map_err(|e| AppError::internal(format!("self_check_join:{e}")))?;
+    let model_roots = state.services().model_roots.clone();
+    let cfg_for_models = cfg.clone();
+    let env =
+        tauri::async_runtime::spawn_blocking(move || collect_env(&cfg_for_models, &model_roots))
+            .await
+            .map_err(|e| AppError::internal(format!("self_check_join:{e}")))?;
     Ok(privacy_svc::run_self_check(&cfg, &env)
         .into_iter()
         .map(Into::into)
@@ -2477,67 +2436,17 @@ mod tests {
     }
 
     #[test]
-    fn vmic_status_counts_only_present_as_installed() {
-        use ptt_platform::{DeviceId, InstallGuide, VmicState};
-        let guide = InstallGuide {
-            steps: vec!["安装 BlackHole 2ch 驱动（需要管理员密码）".into()],
-            needs_admin: true,
-        };
-        let present = vmic_status_from(
-            Ok(VmicState::Present {
-                device_id: DeviceId("42".into()),
-            }),
-            "BlackHole 2ch",
-            &guide,
-        )
-        .unwrap();
-        assert!(present.installed);
-        assert_eq!(present.display_name, "BlackHole 2ch");
-        assert_eq!(present.steps, guide.steps, "安装步骤按平台事实带给界面");
-        assert!(present.needs_admin);
-        for s in [VmicState::Missing, VmicState::Installing] {
-            assert!(
-                !vmic_status_from(Ok(s), "BlackHole 2ch", &guide)
-                    .unwrap()
-                    .installed
-            );
-        }
-    }
-
-    #[test]
-    fn vmic_probe_error_is_not_reported_as_missing() {
-        let guide = ptt_platform::InstallGuide {
-            steps: Vec::new(),
-            needs_admin: false,
-        };
-        let err = vmic_status_from(
-            Err(ptt_platform::PlatformError::Os("probe".into())),
-            "BlackHole 2ch",
-            &guide,
-        )
-        .unwrap_err();
-        assert_eq!(err, "virtual_mic_probe_failed");
-    }
-
-    #[test]
-    fn installer_is_found_next_to_the_bundle_and_not_a_directory() {
+    fn licenses_notices_is_found_in_resources_licenses_only() {
         let base =
-            std::env::temp_dir().join(format!("ptt-vmic-pkg-{}-{}", std::process::id(), now_ms()));
-        let resources = base.join("同传箱.app/Contents/Resources");
-        let exe_dir = base.join("同传箱.app/Contents/MacOS");
-        std::fs::create_dir_all(&resources).unwrap();
-        std::fs::create_dir_all(&exe_dir).unwrap();
-        let dirs =
-            vmic_installer_search_dirs(Some(resources.clone()), Some(exe_dir.join("同传箱")), None);
-        assert_eq!(find_vmic_installer(&dirs), None);
-        // 安装包放在 dmg 根（`.app` 同级）时也能找到。
-        let pkg = base.join(VMIC_INSTALLER_FILE);
-        std::fs::write(&pkg, b"pkg").unwrap();
-        assert_eq!(find_vmic_installer(&dirs), Some(pkg.clone()));
-        // 同名目录不算安装包。
-        std::fs::remove_file(&pkg).unwrap();
-        std::fs::create_dir_all(&pkg).unwrap();
-        assert_eq!(find_vmic_installer(&dirs), None);
+            std::env::temp_dir().join(format!("ptt-licenses-{}-{}", std::process::id(), now_ms()));
+        let resources = base.join("Contents/Resources");
+        let licenses = resources.join("licenses");
+        std::fs::create_dir_all(&licenses).unwrap();
+        assert_eq!(find_licenses_notices(Some(&resources)), None);
+        assert_eq!(find_licenses_notices(None), None);
+        let notices = licenses.join(LICENSES_NOTICES_FILE);
+        std::fs::write(&notices, b"<html></html>").unwrap();
+        assert_eq!(find_licenses_notices(Some(&resources)), Some(notices));
         std::fs::remove_dir_all(&base).unwrap();
     }
 
@@ -2970,5 +2879,139 @@ mod model_list_tests {
         let out = llm_models_of(&cfg, "local", std::sync::Arc::new(|_| true)).await;
         assert_eq!(out.state, "unreachable");
         assert!(out.models.is_empty());
+    }
+
+    #[test]
+    fn onboarding_effects_open_main_follows_guided_and_listen_boot_follows_done() {
+        // 完成页点「稍后」：guided false→true、done 仍 false → 开主窗；本次流程走完放行采集。
+        let fx = onboarding_effects(false, true, false, false, true);
+        assert!(fx.open_main, "open_main 跟 guided 的 false→true");
+        assert!(fx.listen_boot, "flow_finished 放行本次采集");
+
+        // guided 不变、done 由 false→true（模型补齐）：只补起采集，不再重开主窗。
+        let fx = onboarding_effects(true, true, false, true, false);
+        assert!(!fx.open_main, "guided 未变化不重开主窗");
+        assert!(fx.listen_boot, "done false→true 补起采集");
+
+        // 向导中途保存：什么都没变，幂等。
+        let fx = onboarding_effects(false, false, false, false, false);
+        assert!(!fx.open_main && !fx.listen_boot);
+    }
+
+    /// 接线回归：`onboarding_set` 的生产完成段（[`onboarding_set_impl`]）在 `guided` false→true 时
+    /// 必须先按最新权限实况重算入口/横幅，再开主窗口。删掉实现对 `finish_onboarding_entry` 的调用
+    /// 后本测试变红（主窗口没开、横幅仍是向导期的空槽）。
+    #[test]
+    fn onboarding_set_impl_refreshes_banner_before_opening_main() {
+        use crate::windows::WindowKind;
+        use ptt_platform::{PermKind, PermState};
+        use tauri::Manager;
+
+        let app = tauri::test::mock_app();
+        let svc = crate::composition::Services::in_memory();
+        let (platform, handles) = ptt_platform::mock::build();
+        handles
+            .perms
+            .set_state(PermKind::SystemAudio, PermState::Denied);
+        let perms: std::sync::Arc<dyn ptt_platform::PermissionManager> = platform.perms.clone();
+        let vmic: std::sync::Arc<dyn ptt_platform::VirtualMicProvider> = platform.vmic.clone();
+        assert!(svc.perms.set(perms).is_ok());
+        assert!(svc.vmic.set(vmic).is_ok());
+        app.manage(AppState::with_services(svc));
+        let h = app.handle().clone();
+        let state = h.state::<AppState>();
+        state
+            .services()
+            .config
+            .set_patch(&serde_json::json!({"onboarding": {"guided": false}}))
+            .unwrap();
+        crate::refresh_entry_with(&h);
+        assert_ne!(
+            state.services().quick.banner().map(|b| b.kind),
+            Some(crate::quick::BannerKind::Perm),
+            "向导期（guided=false）不占缺项横幅槽"
+        );
+
+        let old = state.services().config.get();
+        let persisted = crate::dto::Persisted {
+            step: 4,
+            done: false,
+            ai_choice: None,
+            done_steps: Vec::new(),
+            later_steps: Vec::new(),
+            flow_finished: false,
+            guided: Some(true),
+            pending: Some(vec!["system_audio".into(), "translate".into()]),
+        };
+        let new = state
+            .services()
+            .config
+            .set_onboarding(&(&persisted).into())
+            .unwrap();
+        let applied = onboarding_set_impl(&h, &state, &old, &new, persisted.flow_finished)
+            .expect("完成段不返回错误");
+        assert!(
+            applied.is_none(),
+            "guided 翻转但 done 仍 false：本次不补起旁听"
+        );
+        assert_eq!(
+            state.services().quick.banner().map(|b| b.kind),
+            Some(crate::quick::BannerKind::Perm),
+            "向导完成后、主窗口打开前，缺项横幅应已按最新权限刷新"
+        );
+        assert!(
+            h.get_webview_window(WindowKind::Main.spec().label)
+                .is_some(),
+            "完成段必须把主窗口带出来"
+        );
+    }
+
+    /// 重看引导走完（guided 早已 true）：仍要重算入口/待办，但不重开主窗口。
+    #[test]
+    fn onboarding_set_impl_refreshes_entry_on_rewatch_without_opening_main() {
+        use crate::windows::WindowKind;
+        use tauri::Manager;
+
+        let app = tauri::test::mock_app();
+        let svc = crate::composition::Services::in_memory();
+        app.manage(AppState::with_services(svc));
+        let h = app.handle().clone();
+        let state = h.state::<AppState>();
+        state
+            .services()
+            .config
+            .set_patch(&serde_json::json!({
+                "onboarding": {"guided": true, "done": false, "pending": []}
+            }))
+            .unwrap();
+
+        let old = state.services().config.get();
+        let persisted = crate::dto::Persisted {
+            step: 4,
+            done: false,
+            ai_choice: None,
+            done_steps: Vec::new(),
+            later_steps: Vec::new(),
+            flow_finished: true,
+            guided: Some(true),
+            pending: None,
+        };
+        let new = state
+            .services()
+            .config
+            .set_onboarding(&(&persisted).into())
+            .unwrap();
+        let _applied = onboarding_set_impl(&h, &state, &old, &new, persisted.flow_finished)
+            .expect("完成段不返回错误");
+
+        assert!(
+            !state.services().config.onboarding_pending().is_empty(),
+            "重看引导完成也要按最新权限/模型实况重算待办"
+        );
+        assert!(
+            h.get_webview_window(WindowKind::Main.spec().label)
+                .is_none(),
+            "guided 早已 true：重看完成不得再开主窗口"
+        );
     }
 }

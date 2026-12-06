@@ -1,6 +1,6 @@
 //! Kokoro 固定音色（sherpa-onnx `OfflineTts`）。
 //!
-//! - [`KokoroPaths::locate`]：纯文件系统、只读，永远可编译可测；缺文件 → `EngineError::ModelMissing`。
+//! - `KokoroPaths::from_dir`：纯文件系统、只读，永远可编译可测；缺文件 → `EngineError::ModelMissing`。
 //! - `KokoroEngine`：仅在 `feature = "sherpa"` 下编译（默认关，同 `ptt-asr` 的做法）。sherpa-onnx 尚未声明为依赖，
 //!   故该部分**未经编译/链接/真机验证**，只按 sherpa-onnx 2.0.0 源码与官方 Rust 示例
 //!   （`kokoro_tts_zh_en_lexicon.rs`）对照书写；联网启用步骤见 docs/pitfalls.md。
@@ -24,25 +24,7 @@ pub struct KokoroPaths {
 }
 
 impl KokoroPaths {
-    /// 在模型根目录（`.cache/models` 或 `ModelStore` 给出的目录）下定位；多个同前缀目录取字典序最新。
-    pub fn locate(root: &Path) -> Result<Self, EngineError> {
-        let mut hits: Vec<PathBuf> = std::fs::read_dir(root)
-            .map_err(|_| EngineError::ModelMissing)?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.is_dir()
-                    && p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with(KOKORO_DIR_PREFIX))
-            })
-            .collect();
-        hits.sort();
-        let dir = hits.pop().ok_or(EngineError::ModelMissing)?;
-        Self::from_dir(&dir)
-    }
-
-    /// 已知模型目录时直接校验。
+    /// 已知模型目录时直接校验；目录由调用方按清单 `artifact.name` 给出，不在这里扫描根目录。
     pub fn from_dir(dir: &Path) -> Result<Self, EngineError> {
         let p = Self {
             model: dir.join("model.int8.onnx"),

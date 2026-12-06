@@ -158,12 +158,12 @@ describe('设置单页三组', () => {
     expect(onSpeakMode).toHaveBeenCalledWith('auto');
   });
 
-  it('组三：二级页入口 + 就地设置 + 朗读小节 + 同网络看字幕，恰好 13 行；含高级设置与常用方案入口', () => {
+  it('组三：二级页入口 + 就地设置 + 朗读小节 + 同网络看字幕，恰好 14 行；含高级设置与常用方案入口', () => {
     render(SettingsShell, { props: { config: cfg(), languages: langs, onPatch: vi.fn(async () => undefined) } });
     const g = screen.getByTestId('settings-group-more');
     const rows = Array.from(g.querySelectorAll<HTMLElement>('[data-setting-row]'));
-    expect(rows).toHaveLength(13);
-    for (const id of ['scenes', 'terms', 'phrases', 'shortcuts', 'advanced', 'mic-guide', 'about']) expect(within(g).getByTestId(`set-more-entry-${id}`)).toBeInTheDocument();
+    expect(rows).toHaveLength(14);
+    for (const id of ['scenes', 'terms', 'phrases', 'models', 'shortcuts', 'advanced', 'mic-guide', 'about']) expect(within(g).getByTestId(`set-more-entry-${id}`)).toBeInTheDocument();
     expect(within(g).getByTestId('set-more-entry-scenes')).toHaveTextContent('常用方案');
     expect(within(g).getByTestId('set-more-entry-advanced')).toHaveTextContent('高级设置');
     for (const id of ['mic', 'skip-old', 'perf']) expect(within(g).getByTestId(`set-more-${id}`)).toBeInTheDocument();

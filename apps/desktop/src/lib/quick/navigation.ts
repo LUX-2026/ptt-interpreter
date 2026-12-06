@@ -36,8 +36,9 @@ export interface MainRoute {
   /** 设置二级页（票 32）：`settings/sub/<id>`；非 null 时左栏照常显示，内容区给「返回设置」。 */
   subpage: SettingsSubpageId | null;
   /**
-   * 仅 home：`home?focus=<target>`（spec/ipc/09 定位参数，F-P2-10 / 票 A4）。
-   * 主窗口滚到该行并短暂高亮（≈2 秒）；未识别的值只导航、不滚动、不报错。
+   * `home?focus=<target>`（spec/ipc/09 定位参数，F-P2-10 / 票 A4）或
+   * `settings/sub/models?focus=<models-listen|models-speak|models-helper>`（票 08 深链）。
+   * 主窗口滚到该行/组并短暂高亮（≈2 秒）；未识别的值只导航、不滚动、不报错。
    */
   focus: string | null;
 }
@@ -113,6 +114,8 @@ function legacySubTarget(sub: string): MainRoute {
       // 声音选择在首页 / 面板设备组（主窗口 §4.6.2），设置页不再保留声音页。
       return route('home');
     case 'models':
+      // 票 08：模型页是二级页；旧 `settings/models` 深链不再回首页。
+      return route('settings', { subpage: 'models' });
     case 'diagnostics':
       return route('home');
     case 'auto':
@@ -138,12 +141,13 @@ export function parseRoute(payload: unknown): MainRoute | null {
   const params = new URLSearchParams(query);
   const rawSession = params.get('session');
   const session = rawSession && /^\d+$/.test(rawSession) ? Number(rawSession) : null;
+  const rawFocus = (params.get('focus') ?? '').trim();
+  const focus = rawFocus !== '' ? rawFocus : null;
   const seg = path.split('/');
   const head = seg[0] ?? '';
   if (head === 'home' || head === 'meeting') {
     // `focus` 只解析不校验（未识别的值由主窗口忽略，仍完成导航）；空串按未给处理。
-    const focus = (params.get('focus') ?? '').trim();
-    return seg.length === 1 ? route('home', { focus: focus !== '' ? focus : null }) : null;
+    return seg.length === 1 ? route('home', { focus }) : null;
   }
   if (head === 'hist' || head === 'history' || head === 'minutes') {
     const rest = head === 'minutes' ? 'minutes' : (seg[1] ?? '');
@@ -161,11 +165,11 @@ export function parseRoute(payload: unknown): MainRoute | null {
       if (section === 'link-cloud') return route('settings', { tab: 'adv', section: 'link-cloud' });
       return route('settings', { section: section === 'more' || section === 'lang-pack' ? section : null });
     }
-    // 设置二级页 `settings/sub/<terms|phrases|mic-guide|about>`。
+    // 设置二级页 `settings/sub/<terms|phrases|mic-guide|about>`；`focus` 让落点高亮同一行（票 21）。
     if (second === 'sub') {
       const id = seg[2];
       if (seg.length === 3 && id === 'shortcuts') return route('settings', { tab: 'adv', section: 'keys' });
-      if (seg.length === 3 && id && isSettingsSubpage(id)) return route('settings', { subpage: id });
+      if (seg.length === 3 && id && isSettingsSubpage(id)) return route('settings', { subpage: id, focus });
       return null;
     }
     // 高级设置内部页：`settings/adv[/<section>]`；后端旧落点 `settings/advanced` 同一页。
@@ -194,7 +198,7 @@ export function routeString(r: MainRoute): string {
     return r.session !== null ? `hist?session=${r.session}` : 'hist';
   }
   if (r.page === 'settings') {
-    if (r.subpage) return `settings/sub/${r.subpage}`;
+    if (r.subpage) return `settings/sub/${r.subpage}${r.focus ? `?focus=${encodeURIComponent(r.focus)}` : ''}`;
     if (r.tab === 'adv') return r.section ? `settings/adv/${r.section}` : 'settings/adv';
     return r.section === 'more' || r.section === 'lang-pack' ? `settings?section=${r.section}` : 'settings';
   }

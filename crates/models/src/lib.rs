@@ -3,11 +3,14 @@
 //! - [`manifest`]：解析 `spec/models-manifest.json`，按镜像顺序给出候选源。
 //! - [`download`]：可续传 HTTP 下载（移植自 Handy download.rs，已去 Tauri/hf-hub）。
 //! - [`store`]：安装目录管理——状态、确保安装（多镜像回退+重试）、修复。
+//! - [`roots`]：模型根（组合根构造并注入，解析只读这一份）。
 
 pub mod download;
 pub mod error;
 pub mod extract;
 pub mod manifest;
+pub mod plan;
+pub mod roots;
 pub mod store;
 pub mod verify;
 
@@ -20,5 +23,13 @@ mod common;
 
 pub use download::{DownloadConfig, DownloadOutcome, DownloadProgress};
 pub use error::ModelError;
-pub use manifest::{Capabilities, Capability, Delivery, Manifest, ModelEntry, ModelStatus};
+pub use manifest::{
+    Capabilities, Capability, License, LicenseField, Manifest, ModelEntry, ModelStatus, Profile,
+    Profiles, Purpose, Slot, Slots,
+};
+pub use plan::{
+    build_plan, member_ids, resolve_slot_preference, runnable_ids, slot_candidates, Origin, Plan,
+    PlanError, PlanName, PlanRow, PlanSelection, SlotResolution,
+};
+pub use roots::{ModelRoots, Pack};
 pub use store::{DiskSpace, EnsureOpts, ModelState, ModelStore, StoreConfig};

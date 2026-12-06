@@ -1,45 +1,31 @@
-// F1 纯逻辑：缺项汇总、模型行归一、热词读取与链路映射、卸载失败展示。
+// F1 纯逻辑：模型行归一、热词读取与链路映射、卸载失败展示。
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
 import UninstallPanel from './uninstall/UninstallPanel.svelte';
-import { missingSummary } from './models/logic';
 import { normRow } from './models/services';
-import type { ModelRow } from './models/types';
 import { chainOf, readHotwords } from './hotwords/services';
 import UninstallPage from './uninstall/UninstallPage.svelte';
 import '@testing-library/jest-dom/vitest';
 
 afterEach(cleanup);
 
-const row = (id: string, status: ModelRow['status'], note = ''): ModelRow => ({ id, name: `名${id}`, size_bytes: 1, status, note });
-
-describe('missingSummary', () => {
-  it('全部就绪 → null', () => {
-    expect(missingSummary([row('a', 'ready'), row('b', 'ready')])).toBeNull();
-    expect(missingSummary([])).toBeNull();
-  });
-  it('缺/损坏都算；必需的单独点名；给出下一步', () => {
-    const s = missingSummary([row('a', 'missing', '必需：识别'), row('b', 'corrupt', '可选：分人'), row('c', 'ready', '必需：x')]);
-    expect(s?.text).toBe('缺 2 个模型：名a、名b。');
-    expect(s?.required).toContain('名a');
-    expect(s?.required).not.toContain('名b');
-    expect(s?.next).toContain('一键备齐');
-  });
-  it('缺的都不是必需 → 不出现“必需”句', () => {
-    expect(missingSummary([row('b', 'missing', '可选：分人')])?.required).toBeNull();
-  });
-});
-
 describe('normRow', () => {
   it('后端行 → 界面行；未知状态按缺失处理', () => {
-    const base = { delivery: 'required', source: 'installed', job: null } as const;
-    expect(normRow({ id: 'x', name: 'n', size_bytes: null, status: 'ready', note: '必需：a', ...base })).toEqual({
+    const base = { source: 'installed', job: null } as const;
+    expect(normRow({ id: 'x', name: 'n', size_bytes: null, status: 'ready', note: 'a', ...base })).toEqual({
       id: 'x',
       name: 'n',
       size_bytes: null,
       status: 'ready',
-      note: '必需：a',
+      note: 'a',
+      core: false,
       reason: null,
+      in_plan: false,
+      runnable: true,
+      engine: null,
+      languages: [],
+      voice_slots: [],
+      in_use_slots: [],
       ...base,
     });
     expect(normRow({ id: 'x', name: 'n', size_bytes: 1, status: 'weird' as never, note: '', ...base }).status).toBe('missing');

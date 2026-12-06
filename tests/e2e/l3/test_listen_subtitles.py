@@ -42,7 +42,7 @@ SENTENCES = EXPECTED[:6]
 STUB = {
     "zh_0_A.wav": "Please send me the report before the meeting starts tomorrow.",
     "zh_1_B.wav": "We need to increase the budget by ten percent.",
-    "zh_2_C.wav": "The main risk of this plan is the delivery time.",
+    "zh_2_C.wav": "The main risk of this plan is the deadline.",
     "zh_3_A.wav": "We should confirm the progress again next Wednesday afternoon.",
     "zh_4_B.wav": "The customer hopes to see the demo version next month.",
     "zh_5_C.wav": "The technical team has finished the interface integration.",
@@ -51,7 +51,7 @@ STUB = {
     "en_2_C.wav": "这个方案的风险主要在交付日期。",
 }
 STUB_DEFAULT = "Thank you. The meeting will start soon."
-# N-1126 起的默认槽（必需模型，目录名从 spec/models-manifest.json 取）；Kokoro 自 N-1126 起可选，不参与 M2 的前置判断。
+# N-1126 起的默认槽（推荐包成员，目录名从 spec/models-manifest.json 取）；Kokoro 不在计划内，不参与 M2 的前置判断。
 MELO_DIR = models.by_id("tts_melo").name
 VCTK_DIR = models.by_id("tts_vctk").name
 # 被测 app 启动后必须等**旁听链路就绪**（`listen_ready`：采集已开、VAD/识别/草稿引擎已装载、分段器已装好）
@@ -331,7 +331,7 @@ def test_m1b_peer_speaks_my_language_no_translation(case, thresholds, l3_env, ru
 
 
 def _has_tts_assets() -> bool:
-    """M2 朗读中文译文，需要默认中文槽的 melo 与（英文槽）vctk（均为必需模型，分类读 spec/models-manifest.json）。"""
+    """M2 朗读中文译文，需要默认中文槽的 melo 与（英文槽）vctk（均为推荐包成员，分类读 spec/models-manifest.json 的 profiles）。"""
     return models.is_installed(models.by_id("tts_melo")) and models.is_installed(models.by_id("tts_vctk"))
 
 
@@ -355,8 +355,14 @@ def _tts_out_env() -> dict[str, str]:
     return {"PTT_E2E_TTS_OUT": TTS_OUT_NAME}
 
 
+# 朗读尾部静音判定：melo 分块合成在机器忙/长句时块间停顿可超过 400 ms，过早返回会把录回截成
+# 开头几个词（2026-12-06 M2-a 实测：录回仅 600 ms 有声，转写为空、CER=1.0）。取 1.2 s 覆盖
+# 正常的合成块间停顿，又不会把下一句的朗读算进来（M2 用例只播一句）。
+TTS_TAIL_QUIET_MS = 1200
+
+
 def _record_until_subtitle(drv: AppDriver, rec: Recorder, n: int, timeout: float = 90.0) -> None:
-    """等到第 n 条旁听字幕出现，再等到这次朗读**播完**（有声→连续静音 ≥400 ms）才返回。
+    """等到第 n 条旁听字幕出现，再等到这次朗读**播完**（有声→连续静音 ≥1.2 s）才返回。
 
     不能固定 sleep 3 秒：朗读排在字幕之后，且合成耗时随引擎/机器变化（2026-11-07 Kokoro 接入后
     约 0.7–1 s/秒音频，固定 3 秒会把句子截断，录回只剩开头几个词）。按录回电平判断真实起止。
@@ -371,7 +377,7 @@ def _record_until_subtitle(drv: AppDriver, rec: Recorder, n: int, timeout: float
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         a = metrics.analyze(rec.peek(), rec.rate)
-        if (a.last_active_ms is not None and a.duration_ms - a.last_active_ms >= 400):
+        if (a.last_active_ms is not None and a.duration_ms - a.last_active_ms >= TTS_TAIL_QUIET_MS):
             return
         time.sleep(0.1)
     raise TimeoutError(f"{timeout}s 内没等到朗读播完（{TTS_OUT_NAME} 录回没有“有声→静音”）")
@@ -381,7 +387,7 @@ def _record_until_subtitle(drv: AppDriver, rec: Recorder, n: int, timeout: float
 @pytest.mark.scenario("M2-a")
 def test_m2a_listen_with_voice_is_audible_and_continuous(case, thresholds, l3_env, run_dir):
     """M2-a 旁听 + 朗读：字幕同 M1，且朗读的译文经虚拟输出录回转写≈桩译文、无 tts_underrun"""
-    transcribe.require_available()  # 录回转写依赖可选模型 asr_stream：缺失时 SKIP（不是 ERROR）
+    transcribe.require_available()  # 录回转写依赖推荐包模型 asr_stream：缺失时 SKIP（不是 ERROR）
     if not _has_tts_assets():
         pytest.skip(f"缺默认 TTS 模型 {paths.MODELS / MELO_DIR} 或 {paths.MODELS / VCTK_DIR}"
                     "（bash scripts/fetch-models.sh）；本用例未验证")

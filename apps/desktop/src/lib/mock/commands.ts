@@ -347,7 +347,7 @@ export function handlers(sc: Scenario, config: Record<string, unknown>, emit: Em
   const detailLines = (sid: number) => {
     const s = SESSIONS.find((x) => x.id === sid) ?? SESSIONS[1]!;
     return DEMO_LINES.concat(DEMO_LINES.slice(0, 2)).map((l, i) => {
-      const text = sid === 2 && i === 0 ? { ...l, raw: 'We only discuss delivery dates today.', translated: '这次只谈交付时间。' } : l;
+      const text = sid === 2 && i === 0 ? { ...l, raw: 'We only discuss deadlines today.', translated: '这次只谈截止时间。' } : l;
       const id = sid * 100 + i + 1;
       const ts = s.started_at + (i + 1) * 62_000;
       const demo = demoEdits.get(id);
@@ -602,9 +602,14 @@ export function handlers(sc: Scenario, config: Record<string, unknown>, emit: Em
           name: '更自然的声音包',
           size_bytes: 320_000_000,
           status: ready ? 'ready' : 'missing',
-          note: '可选：装上后多一批更自然的中文 / 英文声音；不装也能用自带声音。',
-          delivery: 'download',
+          note: '装上后多一批更自然的中文 / 英文声音；不装也能用自带声音。',
           source: 'download',
+          engine: 'kokoro',
+          languages: ['zh', 'en'],
+          voice_slots: ['tts_zh', 'tts_en'],
+          in_use_slots: voiceShot === 'missing' || voiceShot === 'downloading' ? ['tts_zh'] : [],
+          in_plan: true,
+          runnable: true,
           job,
         },
         {
@@ -613,9 +618,14 @@ export function handlers(sc: Scenario, config: Record<string, unknown>, emit: Em
           size_bytes: 120_000_000,
           status: meloStatus,
           reason: meloReason,
-          note: '必需：缺了中文朗读只能用系统声音。',
-          delivery: 'bundled',
+          note: '缺了中文朗读只能用系统声音。',
           source: 'bundled',
+          engine: 'melo',
+          languages: ['zh', 'en'],
+          voice_slots: ['tts_zh', 'tts_en'],
+          in_use_slots: voiceShot === 'missing' || voiceShot === 'downloading' ? [] : ['tts_zh'],
+          in_plan: true,
+          runnable: true,
           job: null,
         },
         {
@@ -623,9 +633,14 @@ export function handlers(sc: Scenario, config: Record<string, unknown>, emit: Em
           name: '英文声音模型',
           size_bytes: 90_000_000,
           status: 'ready',
-          note: '必需：缺了英文朗读只能用系统声音。',
-          delivery: 'bundled',
+          note: '缺了英文朗读只能用系统声音。',
           source: 'bundled',
+          engine: 'vctk',
+          languages: ['en'],
+          voice_slots: ['tts_en'],
+          in_use_slots: ['tts_en'],
+          in_plan: true,
+          runnable: true,
           job: null,
         },
       ];

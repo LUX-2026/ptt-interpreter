@@ -73,22 +73,9 @@ export interface PermEntry {
   state: PermState;
 }
 
-/** 同传箱麦克风两态（IA-4）：只回答装没装，不判断会议软件选了哪个麦。 */
-export interface VmicStatusView {
-  installed: boolean;
-  display_name: string;
-}
-
-/** 与 `wizard_steps::VmicPhase` 一致。 */
-export type VmicPhase =
-  | 'explain'
-  | 'waiting_device'
-  | 'device_missing'
-  | 'reboot_required'
-  | 'ready_to_test'
-  | 'ready'
-  | 'install_failed'
-  | 'loopback_failed';
+/** 同传箱麦克风四态快照（工单 21）：与设置页、状态行、横幅共用后端唯一判断。 */
+import type { VirtualMicStatusDto } from '../bindings';
+export type VmicStatusView = VirtualMicStatusDto;
 
 export type DiskVerdict =
   | { kind: 'nothing' }
@@ -102,8 +89,17 @@ export type StepStatus = 'pending' | 'done' | 'later' | 'hidden';
 import type { Persisted, SystemMtPrepareDto, SystemMtStatusDto } from '../bindings';
 export type { Persisted, SystemMtPrepareDto, SystemMtStatusDto };
 
+/** 包型 + 当前组合 + 核心就绪（后端 `pack_status`；前端不猜包型）。 */
+export interface PackStatus {
+  pack: 'recommended' | 'minimal' | 'broken';
+  plan: 'recommended' | 'minimal' | 'custom';
+  coreReady: boolean;
+}
+
 /** 向导需要的外部能力。app 层接线前默认实现全部抛“还没准备好”。 */
 export interface WizardServices {
+  /** 包型/组合/核心就绪（`pack_status`）；未接线时返回 null，按未知处理（不自动下载、不猜包型）。 */
+  packStatus?(): Promise<PackStatus>;
   /** 试听页能否真翻译（后端 `translate_test` 接线后为 true）；显式 false 时试听一律走“演示”，不冒充真实翻译。缺省视为可用。 */
   supportsLivePreview?: boolean;
   runCheck(): Promise<{ outcome: CheckOutcome; tier: Tier | null }>;
@@ -123,9 +119,12 @@ export interface WizardServices {
    * 不需用户手动点「再试」。只关心向导里的两项；返回取消订阅函数。可选：未接线时仍靠窗口焦点复查。
    */
   onPermChanged?(cb: (kind: PermKind, state: PermState) => void): () => void;
-  /** 同传箱麦克风两态检测（IA-4）：只读设备，不录音、不触发授权。 */
+  /** 同传箱麦克风四态 + 设备清单（工单 21）：只读设备，不录音、不触发授权。 */
   virtualMicStatus?(): Promise<VmicStatusView>;
-  /** 「去安装」：用系统安装器打开随包安装包（不静默、不代填管理员密码，WA-6）。 */
+  /** 选择虚拟麦目标（uid/name 来自设备清单）；物理输出由后端拒绝并给白话原因。 */
+  virtualMicSetTarget?(uid: string, name: string): Promise<VmicStatusView>;
+  /** 一次性确认（`devices.virtual_mic_ack=true`）：确认后不再出现。 */
+  /** 「去安装」：打开清单里的官方下载页（不静默、不代填管理员密码，WA-6）。 */
   openVmicInstaller?(): Promise<void>;
   /** 「打开声音设置」：已安装时打开系统「声音 → 输入」页，让用户先确认 BlackHole 2ch 存在（2026-12-03）。 */
   openSoundSettings?(): Promise<void>;
@@ -164,13 +163,6 @@ export interface WizardServices {
   ): Promise<{ state: string; hint?: string; reachable?: boolean; models?: { name: string; load?: string }[] }>;
   /** 试听页真翻一句（live 模式）；经 `translate_test` 扩展（spec/ipc.md 向导增强命令）。 */
   translateSample(text: string): Promise<string>;
-  vmicStart(): Promise<VmicPhase>;
-  vmicInstall(): Promise<VmicPhase>;
-  vmicPoll(): Promise<VmicPhase>;
-  vmicRepair(): Promise<VmicPhase>;
-  vmicLoopback(): Promise<VmicPhase>;
-  /** 平台给的虚拟麦安装引导步骤（最近一次状态里带回；没有则空）。可选：未接线的默认实现不提供。 */
-  vmicGuide?(): string[];
   /** 演练模式开关（`rehearsal_set`）：开着时发往会议的输出被后端门控丢弃，只在自己耳机里听。可选：未接线的默认实现不提供。 */
   rehearsalSet?(active: boolean): Promise<void>;
   /** 打开主窗口首页（默认落设备状态）；`route` 供「试一试」带说组定位参数（票 29）。可选。 */

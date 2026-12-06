@@ -6,51 +6,80 @@
   // 同传箱麦克风按 IA-4 只分「已安装 / 未安装」两态，安装走系统安装器（WA-6）。
   // 选麦指引允许真实设备名 BlackHole 2ch（附注即同传箱麦克风）；不出现虚拟声卡 / 驱动 / pkg 等技术名词；
   // 不自绘授权窗；任何位置不写「已接通」。
+  // 一次性确认卡（`devices.virtual_mic_ack`）只在首次发言或进入设置时出现（spec/ipc/04a 第 14 条）；
+  // 引导步用户还没开过会，这里只给就地指引，不提前确认（否则 ack 写死后真正的首次发言提醒不再出现）。
   import './wizard.css';
   import { t, tf, type MessageKey } from '$lib/i18n';
+  import { formatBytes } from '$lib/settings/models/logic';
   import Alert from '$lib/components/Alert.svelte';
   import Button from '$lib/components/Button.svelte';
   import Card from '$lib/components/Card.svelte';
   import HelpTip from '$lib/components/HelpTip.svelte';
-  import type { PermEntry, PermKind, PermState } from './types';
-  import { permIsOk } from './flow';
+  import type { PermEntry, PermKind, PermState, VmicStatusView } from './types';
+  import { permIsOk, type ModelBlockKind } from './flow';
+  import VmicStatusBlock from '$lib/vmic/VmicStatusBlock.svelte';
 
   let {
     perms,
+    permsLoading,
     sysAudioRestart,
-    vmicInstalled,
+    vmicStatus,
     vmicInstallerOpened,
-    modelState,
+    modelBlock,
+    modelFailures,
+    modelPausedBytes,
+    plan,
     onAuthorize,
     onRetry,
     onRestartApp,
     onVmicInstall,
+    onVmicSetTarget,
+    onVmicRecheck,
     onOpenSoundSettings,
     onModelDownload,
     onModelRetry,
     onModelMirror,
     onModelRecheck,
+    onModelLater,
+    onChoosePlan,
+    onUseFound,
   }: {
     perms: PermEntry[];
+    /** 首次权限读取还没返回：两行都按「读取中」显示，不给动作。 */
+    permsLoading: boolean;
     /** 系统声音刚在本步授权：需要重启同传箱才生效（WA-5）。 */
     sysAudioRestart: boolean;
-    /** 同传箱麦克风是否已安装；`null` = 还在检测/读不到，不占位。 */
-    vmicInstalled: boolean | null;
+    /** 同传箱麦克风四态快照；null = 还在检测/读不到，不占位。 */
+    vmicStatus: VmicStatusView | null;
     /** 已点过「去安装」：提示装完重启并给动作。 */
     vmicInstallerOpened: boolean;
-    /** 模型行的显示态：ready | working | failed | idle | unreadable（清单读不出来）。 */
-    modelState: 'ready' | 'working' | 'failed' | 'idle' | 'unreadable';
+    /** 模型块分支（按包型分流，工单 07）：隐藏 / 组合选择 / 下载中 / 失败 / 找到已下载 / 稍后 / 坏包。 */
+    modelBlock: ModelBlockKind;
+    /** 失败模型逐条原因（名称 + 白话原因）。 */
+    modelFailures: { id: string; name: string; reason: string }[];
+    /** 暂停任务已下载字节（恢复「已暂停 / 继续」）。 */
+    modelPausedBytes: number;
+    /** 当前落盘组合（「找到已下载的模型」确认时写 minimal）。 */
+    plan: 'recommended' | 'minimal' | 'custom';
     onAuthorize: (k: PermKind) => void;
     onRetry: () => void;
     onRestartApp: () => void;
     onVmicInstall: () => void;
+    onVmicSetTarget: (uid: string, name: string) => void;
+    onVmicRecheck: () => void;
     onOpenSoundSettings: () => void;
-    /** 模型未就绪三动作（WA-10）：下载 / 重试 / 换镜像，与完成页同一套下载入口。 */
+    /** 模型未就绪三动作（WA-10）：下载 / 重试 / 换镜像。 */
     onModelDownload: () => void;
     onModelRetry: () => void;
     onModelMirror: () => void;
     /** 清单读不出来时的「重新检测」：重读清单（不下载）。 */
     onModelRecheck: () => void;
+    /** 最小包「稍后」：不挡下一步，主界面阻断横幅常驻。 */
+    onModelLater: () => void;
+    /** 最小包选组合并下载（只在用户显式点击时发生）。 */
+    onChoosePlan: (plan: 'recommended' | 'minimal') => void;
+    /** 用户目录已有模型：确认后只写计划，不重新下载。 */
+    onUseFound: () => void;
   } = $props();
 
   // 系统声音在前：没有它就没有字幕，是旁听的命脉。
@@ -86,6 +115,9 @@
     {#each ROWS as row (row.kind)}
       {@const st = stateOf(row.kind)}
       {@const ok = permIsOk(st)}
+      {@const known = perms.some((p) => p.kind === row.kind)}
+      {@const unknown = permsLoading || !known}
+      {@const restarting = row.kind === 'system_audio' && sysAudioRestart}
       <div class="row-wrap" data-testid="wizard-perm-{row.kind}" data-state={st}>
         <div class="srow">
           <div class="flex min-w-0 flex-1 flex-col">
@@ -94,11 +126,19 @@
               <HelpTip text={t(row.why)} testid="wizard-perm-why-{row.kind}" />
             </span>
             <span class="text-small text-[var(--ink-2)]">{t(row.desc)}</span>
-            {#if !ok}
+            {#if !ok && !unknown}
               <span class="text-small text-[var(--ink-2)]" data-testid="wizard-perm-consequence-{row.kind}">{t(row.consequence)}</span>
             {/if}
           </div>
-          {#if ok}
+          {#if unknown}
+            <span class="state loading" data-testid="wizard-perm-status-{row.kind}">
+              <span class="state-dot" aria-hidden="true"></span>{t('wizard.perm.status.loading')}
+            </span>
+          {:else if ok && restarting}
+            <span class="state warn" data-testid="wizard-perm-status-{row.kind}">
+              <span class="state-dot" aria-hidden="true"></span>{t('wizard.perm.status.restart')}
+            </span>
+          {:else if ok}
             <span class="state ok" data-testid="wizard-perm-status-{row.kind}">
               <span class="state-dot" aria-hidden="true"></span>{t('wizard.perm.status.ok')}
             </span>
@@ -129,75 +169,101 @@
         {/if}
         {#if row.kind === 'system_audio'}
           <div class="px-3.5 pb-3">
-            <span class="block text-small text-[var(--ink-3)]">{t('wizard.perm.sys_name_hint')}</span>
-            <span class="block text-small text-[var(--ink-3)]">{t('wizard.perm.sys_no_video')}</span>
+            <span class="block text-small text-[var(--ink-2)]">{t('wizard.perm.sys_name_hint')}</span>
+            <span class="block text-small text-[var(--ink-2)]">{t('wizard.perm.sys_no_video')}</span>
           </div>
         {/if}
       </div>
     {/each}
   </Card>
 
-  {#if vmicInstalled !== null}
-    <Card padded={false} data-testid="wizard-vmic" data-installed={vmicInstalled}>
-      <div class="srow">
-        <div class="flex min-w-0 flex-1 flex-col">
-          <b class="text-title-sm">{t('wizard.vmic2.title')}</b>
-          {#if vmicInstalled}
-            <span class="text-small text-[var(--ink-2)]" data-testid="wizard-vmic-status">{t('wizard.vmic2.installed')}</span>
-            <span class="text-small text-[var(--ink-2)]" data-testid="wizard-vmic-guidance">{t('wizard.vmic2.pick_installed')}</span>
-          {:else}
-            <span class="text-small text-[var(--ink-2)]" data-testid="wizard-vmic-status">{t('wizard.vmic2.not_installed')}</span>
-            <span class="text-small text-[var(--ink-2)]">{t('wizard.vmic2.why')}</span>
-            <span class="text-small text-[var(--ink-2)]">{t('wizard.vmic2.restart')}</span>
-            <span class="text-small text-[var(--ink-2)]">{t('wizard.vmic2.pick')}</span>
-            {#if vmicInstallerOpened}
-              <span class="text-small text-[var(--ink-2)]" data-testid="wizard-vmic-after-install">{t('wizard.vmic2.after_install')}</span>
-            {/if}
-          {/if}
-        </div>
-        {#if vmicInstalled}
-          <Button size="sm" variant="secondary" onclick={onOpenSoundSettings} data-testid="wizard-vmic-open-sound">{t('wizard.vmic2.open_sound')}</Button>
-        {:else if vmicInstallerOpened}
-          <Button size="sm" onclick={onRestartApp} data-testid="wizard-vmic-restart">{t('perm.restart_action')}</Button>
-        {:else}
-          <Button size="sm" onclick={onVmicInstall} data-testid="wizard-vmic-install">{t('wizard.vmic2.install')}</Button>
+  {#if vmicStatus}
+    <Card padded={false} data-testid="wizard-vmic" data-state={vmicStatus.state}>
+      <div class="flex flex-col gap-2 px-3.5 py-3">
+        <VmicStatusBlock
+          status={vmicStatus}
+          compact
+          busy={false}
+          onRecheck={onVmicRecheck}
+          onInstall={onVmicInstall}
+          onSetTarget={onVmicSetTarget}
+          onOpenSound={onOpenSoundSettings}
+          onRestartApp={onRestartApp}
+        />
+        {#if vmicInstallerOpened && vmicStatus.state !== 'ready'}
+          <span class="text-small text-[var(--ink-2)]" data-testid="wizard-vmic-after-install">{t('wizard.vmic2.after_install')}</span>
         {/if}
       </div>
     </Card>
   {/if}
 
-  <!-- 模型块只在未就绪（缺失 / 损坏 / 未备齐）时出现；已就绪整块不出现（引导 §六 / 帧卡 L5-02），
-       与虚拟麦块同一原则：就绪不是成就，不写「已准备好」。 -->
-  {#if modelState !== 'ready'}
+  <!-- 模型块按包型分流（工单 07）：推荐包不出现组合选择/下载入口；最小包未就绪才出现；
+       「稍后」不挡下一步，阻断横幅留在主界面，核心就绪后消失。 -->
+  {#if modelBlock !== 'hidden'}
     <Card padded={false} data-testid="wizard-optional">
-      <div class="srow {modelState === 'failed' ? 'tone-bad' : ''}" data-testid="wizard-model" data-state={modelState}>
+      <div class="srow {modelBlock === 'failed' ? 'tone-bad' : ''}" data-testid="wizard-model" data-state={modelBlock}>
         <div class="flex min-w-0 flex-1 flex-col gap-1">
           <b class="text-title-sm">{t('wizard.model.title')}</b>
-          {#if modelState === 'unreadable'}
+          <!-- 只播报会变化的状态文案；固定标题不进 live region，避免每次变更重复朗读。 -->
+          <div class="flex flex-col gap-1" role="status">
+          {#if modelBlock === 'unreadable'}
             <span class="text-small text-[var(--bad)]">{t('wizard.model.unreadable')}</span>
             <span class="text-small text-[var(--ink-2)]">{t('wizard.model.unreadable_desc')}</span>
-          {:else if modelState === 'failed'}
+          {:else if modelBlock === 'incomplete'}
+            <span class="text-small text-[var(--bad)]" data-testid="wizard-model-incomplete">{t('wizard.model.incomplete')}</span>
+            <span class="text-small text-[var(--ink-2)]">{t('wizard.model.incomplete_desc')}</span>
+          {:else if modelBlock === 'failed'}
             <span class="text-small text-[var(--bad)]">{t('wizard.model.failed')}</span>
-            <span class="text-small text-[var(--ink-2)]">{t('wizard.model.failed_desc')}</span>
+            <ul class="m-0 list-none p-0" data-testid="wizard-model-failures">
+              {#each modelFailures as f (f.id)}
+                <li class="text-small text-[var(--ink-2)]" data-testid="wizard-model-failure-{f.id}">{f.name}：{f.reason}</li>
+              {/each}
+            </ul>
+            <span class="text-small text-[var(--ink-2)]" data-testid="wizard-model-failed-desc">{t('wizard.model.failed_desc')}</span>
+          {:else if modelBlock === 'downloading'}
+            <span class="text-small text-[var(--ink-2)]" data-testid="wizard-model-downloading">{t('wizard.model.downloading')}</span>
+            <span class="text-small text-[var(--ink-2)]">{t('wizard.model.downloading_desc')}</span>
+          {:else if modelBlock === 'paused'}
+            <span class="text-small" data-testid="wizard-model-paused">{tf('settings.models.status.paused', { size: formatBytes(modelPausedBytes) })}</span>
+          {:else if modelBlock === 'found'}
+            <span class="text-small" data-testid="wizard-model-found">{t('wizard.model.found')}</span>
+            <span class="text-small text-[var(--ink-2)]">{t('wizard.model.found_desc')}</span>
+          {:else if modelBlock === 'later'}
+            <span class="text-small text-[var(--ink-2)]" data-testid="wizard-model-later">{t('wizard.model.later')}</span>
+            <span class="text-small text-[var(--ink-2)]">{t('wizard.model.later_desc')}</span>
           {:else}
-            <!-- 引导不出现下载进度与体积（§六）：只给一句「后台准备，不用等」。 -->
-            <span class="text-small text-[var(--ink-2)]" role="status">{t('wizard.model.size')}</span>
+            <span class="text-small text-[var(--ink-2)]" data-testid="wizard-model-choose">{t('wizard.model.choose')}</span>
           {/if}
+          </div>
         </div>
-        {#if modelState === 'failed'}
+        {#if modelBlock === 'failed'}
           <div class="flex gap-2">
             <Button size="sm" variant="ghost" class="wizard-quiet" onclick={onModelDownload} data-testid="wizard-model-download">{t('wizard.done.action.download')}</Button>
             <Button size="sm" variant="ghost" class="wizard-quiet" onclick={onModelRetry} data-testid="wizard-model-retry">{t('wizard.done.action.retry')}</Button>
             <Button size="sm" variant="ghost" class="wizard-quiet" onclick={onModelMirror} data-testid="wizard-model-mirror">{t('wizard.done.action.mirror')}</Button>
           </div>
-        {:else if modelState === 'unreadable'}
+        {:else if modelBlock === 'unreadable' || modelBlock === 'incomplete'}
           <Button size="sm" variant="ghost" class="wizard-quiet" onclick={onModelRecheck} data-testid="wizard-model-recheck">{t('wizard.done.action.recheck')}</Button>
+        {:else if modelBlock === 'paused'}
+          <Button size="sm" variant="ghost" class="wizard-quiet" onclick={onModelDownload} data-testid="wizard-model-resume">{t('settings.models.action.resume')}</Button>
+        {:else if modelBlock === 'found'}
+          <Button size="sm" variant="ghost" class="wizard-quiet" onclick={onUseFound} data-testid="wizard-model-use-found">{t('wizard.model.use_found')}</Button>
+        {:else if modelBlock === 'choose'}
+          <div class="flex flex-wrap gap-2">
+            <Button size="sm" variant="ghost" class="wizard-quiet" onclick={() => onChoosePlan('minimal')} data-testid="wizard-model-plan-minimal">{t('wizard.model.plan_minimal')}</Button>
+            <Button size="sm" variant="ghost" class="wizard-quiet" onclick={() => onChoosePlan('recommended')} data-testid="wizard-model-plan-recommended">{t('wizard.model.plan_recommended')}</Button>
+            <Button size="sm" variant="ghost" class="wizard-quiet" onclick={onModelLater} data-testid="wizard-model-later-action">{t('wizard.model.later_action')}</Button>
+          </div>
+        {:else if modelBlock === 'later'}
+          <div class="flex gap-2">
+            <Button size="sm" variant="ghost" class="wizard-quiet" onclick={() => onChoosePlan(plan === 'custom' ? 'minimal' : plan)} data-testid="wizard-model-download">{t(plan === 'custom' ? 'wizard.model.plan_custom_download' : 'wizard.done.action.download')}</Button>
+          </div>
         {/if}
       </div>
     </Card>
   {/if}
 
-  <p class="m-0 text-small text-[var(--ink-3)]" data-testid="wizard-perm-privacy">{t('wizard.perm.privacy')}</p>
+  <p class="m-0 text-small text-[var(--ink-2)]" data-testid="wizard-perm-privacy">{t('wizard.perm.privacy')}</p>
 </section>
 
 <style>
@@ -231,6 +297,9 @@
   }
   .state.ok .state-dot {
     background: var(--state-ok);
+  }
+  .state.loading .state-dot {
+    background: var(--ink-3);
   }
   .state.warn .state-dot {
     background: var(--state-warn);

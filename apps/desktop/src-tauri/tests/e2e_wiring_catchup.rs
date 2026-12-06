@@ -5,7 +5,6 @@
 //! 自带最小夹具（与 e2e_wiring.rs 互不依赖）。变速听感属真机项（README.md「已知限制」）。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -115,6 +114,7 @@ async fn rig(catchup: serde_json::Value) -> Rig {
 
     let (svc, mock) = mock::build();
     let services = Services::in_memory();
+    let model_roots = services.model_roots.clone();
     services
         .config
         .set_patch(&json!({
@@ -173,7 +173,7 @@ async fn rig(catchup: serde_json::Value) -> Rig {
         tts: TtsLayout {
             resource_dir: None,
             data_dir: None,
-            model_root: PathBuf::from("/nonexistent-ptt-models"),
+            model_roots,
         },
         hardware: ptt_capability::HardwareInfo {
             chip: ptt_capability::Chip::AppleSilicon,

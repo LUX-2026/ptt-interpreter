@@ -14,7 +14,7 @@ import MainWindow from './MainWindow.svelte';
 import '@testing-library/jest-dom/vitest';
 
 const snap = { api_version: 1, state: { listen: 'idle', speak: 'idle' }, gen: { listen: 0, speak: 0 }, seq: 0, session_id: null, tier: null };
-const loadSetup = async () => ({ onboardingDone: true, aiConfigured: true });
+const loadSetup = async () => ({ onboardingGuided: true, aiConfigured: true });
 
 beforeEach(() => {
   location.hash = '';
@@ -38,14 +38,20 @@ async function open(route: string) {
 }
 
 describe('旧深链归一到最接近的有效页（票 16）', () => {
-  it('模型下载 / 能力清单 / 诊断 → 设备状态页（模型与能力在那里看）', async () => {
-    for (const old of ['settings/adv/downloads', 'settings/adv/capability', 'settings/adv/diagnostics', 'settings/models', 'settings/diagnostics']) {
+  it('模型下载 → 模型二级页；能力清单 / 诊断 → 设备状态页（模型与能力在那里看）', async () => {
+    for (const old of ['settings/adv/downloads', 'settings/adv/capability', 'settings/adv/diagnostics', 'settings/diagnostics']) {
       cleanup();
       location.hash = `#/${old}`;
       render(MainWindow, { loadSetup });
       await waitFor(() => expect(location.hash, old).toBe('#/home'));
       expect(page(), old).toBe('home');
     }
+    cleanup();
+    location.hash = '#/settings/models';
+    render(MainWindow, { loadSetup });
+    await waitFor(() => expect(location.hash).toBe('#/settings/sub/models'));
+    expect(page()).toBe('settings/sub/models');
+    expect(await screen.findByTestId('models-page')).toBeInTheDocument();
   });
 
   it('旧热词子页 → 术语表二级页（词表只剩这一处）', async () => {

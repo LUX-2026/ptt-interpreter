@@ -66,6 +66,7 @@ async fn e2e_wiring_diagnostics_export_is_useful_and_leaks_nothing() {
         "窗口与开关",
         "音频设备",
         "语音模型",
+        "安装包与模型计划",
         "自测五阶段",
         "各阶段延迟",
         "错误与告警",
@@ -76,4 +77,56 @@ async fn e2e_wiring_diagnostics_export_is_useful_and_leaks_nothing() {
     }
     // 自测还没跑过：必须如实写“还没测”，并给出怎么做，不冒充通过。
     assert!(md.contains("还没测"), "{md}");
+
+    // 验收 41：诊断报告要说明包型、计划与每槽来源；这一节只放清单 id / 固定枚举，不放绝对路径。
+    let section = md
+        .split("## 安装包与模型计划")
+        .nth(1)
+        .and_then(|s| s.split("\n## ").next())
+        .unwrap_or_else(|| panic!("摘要缺「安装包与模型计划」一节：\n{md}"));
+    for must in ["安装包类型", "模型计划", "来源", "状态"] {
+        assert!(section.contains(must), "包/计划节缺 {must}：\n{section}");
+    }
+    assert!(
+        section.contains("bundled") || section.contains("user"),
+        "每槽必须给出 bundled/user 来源：\n{section}"
+    );
+    assert!(
+        !section.contains('/') && !section.contains('\\'),
+        "包/计划节不得出现绝对路径：\n{section}"
+    );
+}
+
+/// 20b：诊断走 `plan_svc::effective`，最小包的持久化计划决定 `pack_plan` 的计划名与槽。
+#[tokio::test]
+async fn e2e_diag_pack_plan_follows_persisted_minimal_plan() {
+    let r = rig(Opts {
+        patch: json!({ "models": { "plan": "minimal" } }),
+        ..Opts::default()
+    })
+    .await;
+    let app = tauri::test::mock_app();
+    let state = r.root.state.clone();
+    let collected = {
+        let handle = app.handle().clone();
+        tokio::task::spawn_blocking(move || {
+            ptt_app::ipc_diag::collect_blocking(&handle, &state, "unavailable")
+        })
+        .await
+        .unwrap()
+        .unwrap()
+    };
+    let plan = collected.pack_plan.expect("应有 pack_plan");
+    assert_eq!(plan.plan, ptt_app::dto::PlanNameDto::Minimal);
+    let slots: Vec<&str> = plan.slots.iter().map(|s| s.slot.as_str()).collect();
+    assert_eq!(slots.len(), 4, "最小计划应为 4 槽：{slots:?}");
+    for must in ["vad", "asr", "punct", "speaker"] {
+        assert!(slots.contains(&must), "最小计划缺 {must}：{slots:?}");
+    }
+    for absent in ["asr_stream", "tts_zh", "tts_en"] {
+        assert!(
+            !slots.contains(&absent),
+            "最小计划不应含 {absent}：{slots:?}"
+        );
+    }
 }

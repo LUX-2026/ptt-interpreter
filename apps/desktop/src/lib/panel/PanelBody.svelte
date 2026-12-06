@@ -30,6 +30,8 @@
     subtitleOn = false,
     listenVoiceOn = false,
     speakMode = 'off',
+    /** journey 审查：确认卡只在真正发言后出现；宿主据 `speak_mic_state` 置位。 */
+    speakAttempted = false,
     mic,
     ttsOut,
     config = null,
@@ -62,6 +64,7 @@
     onSetOutput,
     onSetConfig,
     onPreviewVoice,
+    onOpenModels,
     onToggleTranslate,
     onToggleSubtitle,
     onToggleListenVoice,
@@ -82,6 +85,8 @@
     onOpenLast = () => {},
     onQuit,
     onInstallVmic,
+    onVmicAcknowledge,
+    vmicStatus = null,
     onFixWarnings,
     onHeight,
     listenSource = null,
@@ -98,6 +103,8 @@
     /** 字幕窗可见性（`subtitle.enabled`）：不是翻译字幕的有效值。 */
     subtitleOn?: boolean;
     listenVoiceOn?: boolean;
+    /** journey 审查：`speak_mic_state` 出现过 = 真正发过言；确认卡据此出现。 */
+    speakAttempted?: boolean;
     /** 发言方式（`speak.mode`，面板三态分段控件同一份真值）。 */
     speakMode?: 'off' | 'hold' | 'auto';
     mic?: string | null;
@@ -143,6 +150,8 @@
     /** 写入声音槽（patch 只含该语言的 voice.* 键）。 */
     onSetConfig: (patch: Record<string, unknown>) => void;
     onPreviewVoice: (args: { lang: 'zh' | 'en'; engine: string; voice: string | null }) => void;
+    /** 深链到主窗口模型页「说出来」组。 */
+    onOpenModels?: (anchor: string) => void;
     /** 翻译字幕（`listen.enabled`）：与字幕窗顶栏第一开关同一份真值。 */
     onToggleTranslate?: (on: boolean) => void;
     /** 字幕窗可见性（`subtitle.enabled`）：只显隐窗口，不启动翻译。 */
@@ -169,6 +178,10 @@
     onOpenLast?: (sessionId: number) => void;
     onQuit: () => void;
     onInstallVmic: () => void;
+    /** 首次发言一次性确认卡：确认后写 `devices.virtual_mic_ack`。 */
+    onVmicAcknowledge?: () => void;
+    /** 后端四态快照；null = 未接线/读不到，不显示确认卡。 */
+    vmicStatus?: import('$lib/vmic/logic').VmicStatus | null;
     /** 设备设反提醒的出口（打开系统声音设置）；按动作串分别打开输出页/输入页，只跳转不替用户改设备。 */
     onFixWarnings?: (action: string) => void;
     /** 内容高度（窗口据此收缩，票 47；上限与滚动归票 56）。 */
@@ -248,7 +261,7 @@
   {#if configState !== 'ready'}
     <!-- 票 13：配置读不到 = unknown；不渲染按缺省值填出来的各组，只留一句事实 + 重试。 -->
     <div class="config-unknown" role="status" data-testid="panel-config-unknown">
-      <span>{t('config.read_unknown')}</span>
+      <span>{configState === 'loading' ? t('common.loading') : t('config.read_unknown')}</span>
       {#if configState === 'failed' && onRetryConfig}
         <button type="button" class="config-retry" data-testid="panel-config-retry" onclick={onRetryConfig}>
           {t('common.retry')}
@@ -285,6 +298,7 @@
       onSetConfig={onSetConfig}
       onPreviewVoice={onPreviewVoice}
       onFixWarnings={onFixWarnings}
+      {onOpenModels}
     />
   </div>
 
@@ -332,6 +346,8 @@
     >
       <SpeakGroup
         mode={speakMode}
+        {displaySeq}
+        {speakAttempted}
         holdKeys={hotkeys.hold}
         toggleKeys={hotkeys.toggle}
         vmicMissing={derived.vmicMissing}
@@ -348,6 +364,8 @@
         sessionRunning={sessionActiveNow(derived)}
         onSetMode={onSetSpeakMode}
         onInstall={onInstallVmic}
+        {vmicStatus}
+        {onVmicAcknowledge}
         {onOpenPhrases}
         roomBlocked={listenSource !== null && speakBlockedByListenSource(listenSource.source)}
       />

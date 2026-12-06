@@ -14,7 +14,7 @@ import numpy as np
 from . import models, paths
 from .audio_io import resample
 
-# 录回转写用的就是这个可选模型（`spec/models-manifest.json` 的 asr_stream）；目录名从清单取，不手抄。
+# 录回转写用推荐包成员 asr_stream（最小包按需下载）；目录名从清单取，不手抄。
 XASR_DIR = models.by_id("asr_stream").name
 _recognizer = None
 
@@ -24,17 +24,17 @@ def model_dir() -> Path:
 
 
 def require_available() -> None:
-    """可选模型缺失时让用例 SKIP（不是 ERROR）：录回音频无法转写，本用例未验证。
+    """计划成员缺失时让用例 SKIP（不是 ERROR）：录回音频无法转写，本用例未验证。
 
-    T1：干净安装（发布包按 delivery 不随包 asr_stream）上，转写类用例必须给出明确的缺项 SKIP，
-    而不是在 `transcribe()` 里抛 FileNotFoundError 被记成 ERROR。
+    `asr_stream` 是推荐包成员、最小包按需下载；干净的最小包上转写类用例必须给出明确的
+    缺项 SKIP，而不是在 `transcribe()` 里抛 FileNotFoundError 被记成 ERROR。
     """
     if model_dir().exists():
         return
     import pytest
 
-    pytest.skip(f"缺可选模型 asr_stream（{model_dir()}）：录回音频无法转写，本用例未验证；"
-                "需要时跑 bash scripts/fetch-models.sh")
+    pytest.skip(f"缺推荐包模型 asr_stream（{model_dir()}）：最小包需按需下载；录回音频无法转写，"
+                "本用例未验证；需要时跑 bash scripts/fetch-models.sh --only asr_stream")
 
 
 def _get():

@@ -6,7 +6,7 @@
 
 ## 前置条件
 
-macOS ≥ 15.0（Apple 芯片）、已装 `uv`/`cargo`/`pnpm`、本地签名身份 `TongChuanXiang Local Sign`（`bash scripts/make-signing-cert.sh --apply`，一次性）、BlackHole 2ch 驱动、`bash scripts/fetch-models.sh` 拉过模型（转写与基线合成用）。**模型分必需/可选**（唯一真源 `spec/models-manifest.json` 的 `delivery`）：必需模型缺失是硬阻塞；可选模型（`asr_stream` 录回转写、Kokoro 仅 R2 基线）缺失时，依赖它的用例会 **SKIP 并写明缺哪项**，不影响其余用例跑（见下文「模型必需 / 可选」）。
+macOS ≥ 15.0（Apple 芯片）、已装 `uv`/`cargo`/`pnpm`、本地签名身份 `TongChuanXiang Local Sign`（`bash scripts/make-signing-cert.sh --apply`，一次性）、BlackHole 2ch 驱动、`bash scripts/fetch-models.sh` 拉过模型（转写与基线合成用）。**模型按 `spec/models-manifest.json` 的 `profiles` 分最小包与推荐包**（计划分类只读 `profiles`）：`minimal` 计划成员（vad/asr/punct/speaker）缺失是 L3 硬阻塞；推荐包独有成员（`asr_stream`、`tts_melo`、`tts_vctk`）与不在计划内的按需候选（Kokoro/`tts_fixed`）缺失时，依赖它的用例会 **SKIP 并写明缺哪项**，不影响其余用例跑（最小包也能跑旁听 L3）。两种包形态下每个槽都按清单 `artifact.name`（回退 `name`）定位模型。
 
 ## 三步跑起来
 
@@ -105,7 +105,7 @@ tests/e2e/
   thresholds.toml             # 判定阈值（含依据；头两周只记录）
   conftest.py                 # 报告收集、L3 缺条件 SKIP、公共 fixture
   ptt_e2e/                    # metrics 度量 · audio_io 设备 IO · transcribe 转写 · baseline 基线合成
-                              # models 模型必需/可选分类（唯一真源 spec/models-manifest.json）
+                              # models 模型计划分类（唯一真源 spec/models-manifest.json 的 profiles）
                               # app_driver 启停/动作/事件（含 M3A/M3B/M5/M4 配置种子） · perf 性能快照
                               # events · env_check 预检 · report/aggregate · gate 门禁 · catalog 场景目录
   l1/                         # 纯 Python 单测（含与 Rust 的对拍）

@@ -60,6 +60,13 @@ jobs:
           detect --source /repo --no-git --redact --verbose --config /repo/.gitleaks.toml
       - name: Design tokens
         run: python3 scripts/check-tokens.py
+      - name: License and attribution docs match model manifest
+        run: bash scripts/gen-licenses.sh --check-docs
+      # Offline selftest (fake cargo): tampered committed JSON, byte compare, counts, determinism.
+      # The full --check needs cargo-about + a cross-target fetch; it runs in scripts/check.sh for
+      # developers who have the tool, and stays out of this 15-minute job.
+      - name: License check selftest
+        run: bash scripts/gen-licenses.sh --selftest
 
   frontend:
     name: Frontend

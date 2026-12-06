@@ -34,6 +34,23 @@ use serde_json::json;
 // 能真失败：横幅探测接线不指向 `tts.model_root` → 看不到“模型”横幅；识别引擎加载失败不上报 → 没有 E_MODEL_MISSING；
 // 失败后把采集或会话卡在“进行中” → `capture.is_active()`/快照断言红；补齐后不能重新开始 → 最后一段红。
 
+/// 按清单的可就绪判据造核心模型（VAD 单文件精确大小；ASR 目录标志文件 + 60% 体积门槛）。
+/// 用 `set_len` 建稀疏文件，不真占磁盘；ONNX 头满足 `onnx_header_ok` 的最小粗检。
+fn make_core_models_ready(root: &std::path::Path) {
+    use std::io::Write;
+    let vad = root.join("silero_vad.onnx");
+    let mut f = std::fs::File::create(&vad).expect("建 VAD 占位文件");
+    f.write_all(&[0x08, 0x07, 0x12, 0x00]).expect("写 ONNX 头");
+    f.set_len(643_854).expect("VAD 置为清单大小");
+
+    let asr = root.join("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17");
+    std::fs::create_dir_all(&asr).expect("建 ASR 目录");
+    let mut m = std::fs::File::create(asr.join("model.int8.onnx")).expect("建 ASR 占位文件");
+    m.write_all(&[0x08, 0x07, 0x12, 0x00]).expect("写 ONNX 头");
+    m.set_len(100_000_000).expect("ASR 置为超过目录体积门槛");
+    std::fs::write(asr.join("tokens.txt"), b"<pad>\n<unk>\n<blank>\n").expect("写 tokens.txt");
+}
+
 #[tokio::test]
 async fn e2e_wiring_missing_required_model_shows_banner_and_next_step_then_works_after_fix() {
     let dir = tempfile::tempdir().unwrap();
@@ -44,7 +61,11 @@ async fn e2e_wiring_missing_required_model_shows_banner_and_next_step_then_works
         })),
         model_root: Some(dir.path().to_path_buf()),
         grant_mic: true,
-        patch: json!({"onboarding": {"done": true}}),
+        // 入口卡优先级是权限 > 模型：系统声音未授权会先报权限，盖住本用例要验的模型横幅。
+        before_compose_mock: Some(Arc::new(|m| {
+            m.perms.set_state(PermKind::SystemAudio, PermState::Granted);
+        })),
+        patch: json!({"onboarding": {"guided": true, "done": true, "pending": ["models"]}}),
         ..Opts::default()
     })
     .await;
@@ -79,9 +100,20 @@ async fn e2e_wiring_missing_required_model_shows_banner_and_next_step_then_works
     assert!(!r.mock.capture.is_active(), "模型没加载就不应开采集");
     assert_eq!(banner_kind(), Some(ptt_app::quick::BannerKind::Model));
 
-    // 用户在设置里补齐模型：写入文件、权限事件触发重新探测 → 横幅撤掉；再点“开始旁听”即可
-    std::fs::write(dir.path().join("sense-voice.onnx"), b"x").unwrap();
+    // 用户在设置里补齐模型：写出一份“核心模型已就绪”的目录（入口事实由四项地基重算，
+    // 不再信任手工写的 `pending`）；随后权限事件走 `refresh_entry_core` → 横幅撤掉。
+    make_core_models_ready(dir.path());
     present.store(true, Ordering::SeqCst);
+    r.root
+        .state
+        .services()
+        .config
+        .set_patch(&json!({"onboarding": {"pending": []}}))
+        .unwrap();
+    // 触发一次权限事件让横幅重新探测（生产里模型批次完成也会走 refresh_entry）。
+    r.mock
+        .perms
+        .set_state(PermKind::Microphone, PermState::Denied);
     r.mock
         .perms
         .set_state(PermKind::Microphone, PermState::Granted);
@@ -100,14 +132,21 @@ async fn e2e_wiring_missing_required_model_shows_banner_and_next_step_then_works
     r.shutdown();
 }
 
-/// 真实 `SherpaModelPaths::locate`（生产工厂的第一道闸门）+ 假引擎：只验证“模型文件闸门”，不加载真模型。
+/// 真实 `SherpaModelPaths::from_dirs`（生产工厂的第一道闸门）+ 假引擎：只验证“模型文件闸门”，不加载真模型。
 struct LocateGatedAsr {
     root: PathBuf,
 }
 
 impl AsrFactory for LocateGatedAsr {
     fn create(&self) -> Result<Box<dyn ListenAsr>, ptt_asr::AsrError> {
-        ptt_asr::SherpaModelPaths::locate(&self.root)?;
+        let vad = self.root.join("silero_vad.onnx");
+        let asr = self.root.join("sherpa-onnx-sense-voice-x-2025");
+        ptt_asr::SherpaModelPaths::from_dirs(ptt_asr::SherpaModelDirs {
+            vad: &vad,
+            asr: &asr,
+            asr_stream: None,
+            punct: None,
+        })?;
         Ok(Box::new(LangAsr {
             text: "Hello everyone this meeting starts now".into(),
             lang: "en",
@@ -135,7 +174,7 @@ async fn e2e_wiring_light_package_without_asr_stream_still_starts_listening() {
         })),
         model_root: Some(dir.path().to_path_buf()),
         grant_mic: true,
-        patch: json!({"onboarding": {"done": true}}),
+        patch: json!({"onboarding": {"guided": true, "done": true}}),
         ..Opts::default()
     })
     .await;
@@ -157,7 +196,7 @@ async fn e2e_wiring_light_package_without_asr_stream_still_starts_listening() {
         })),
         model_root: Some(dir.path().to_path_buf()),
         grant_mic: true,
-        patch: json!({"onboarding": {"done": true}}),
+        patch: json!({"onboarding": {"guided": true, "done": true}}),
         ..Opts::default()
     })
     .await;
@@ -292,6 +331,8 @@ async fn e2e_wiring_first_launch_without_key_or_models_still_starts_and_explains
             ai_choice: Some("later".into()),
             done_steps: vec![],
             later_steps: vec![],
+            guided: None,
+            pending: None,
         })
         .unwrap();
     assert!(r.root.state.services().config.onboarding_done());
@@ -459,6 +500,7 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
     skip!("overlay_handle_state", "AppHandle<Wry>；逻辑在 overlay_rt 的 OverlayCore/OverlayRuntime 单测（overlay_rt/tests.rs）");
     skip!("close_window", "AppHandle<Wry>");
     skip!("quick_open_main", "AppHandle<Wry>");
+    skip!("licenses_open", "AppHandle<Wry>：需要真实资源目录并打开系统查看器；缺失判定见 ipc_settings 单测");
     skip!("scene_save", "AppHandle<Wry>；同一执行器由 quick_run 覆盖");
     skip!("scene_update", "AppHandle<Wry>");
     skip!("scene_delete", "AppHandle<Wry>");
@@ -555,6 +597,9 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
         ptt_app::ipc_wizard::models_disk_check(app.state(), Vec::new()).await
     );
     call!("models_status", ptt_app::ipc_models::models_status(app.state()).await);
+    call!("models_leftovers", ptt_app::ipc_models::models_leftovers(app.state()).await);
+    call!("pack_status", ptt_app::ipc_models::pack_status(app.state()));
+    call!("pack_plan_get", ptt_app::ipc_diag::pack_plan_get(app.state()));
     call!(
         "models_verify",
         ptt_app::ipc_models::models_verify(app.state(), None).await
@@ -563,6 +608,9 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
     skip!("models_download", "会真的联网下载模型，禁止在测试里调用；由 models_svc 单测覆盖");
     skip!("models_cancel", "与下载配套；由 models_svc 单测覆盖");
     skip!("models_delete", "会真的删模型文件，禁止在测试里调用；由 models_svc 单测覆盖");
+    skip!("models_delete_leftover", "会真的删用户旧副本，禁止在测试里调用；由 ipc_models 单测覆盖");
+    skip!("models_set_preference", "写用户偏好（models.preferences 与 voice.<lang>_engine）；由 ipc_models 单测覆盖");
+    skip!("models_set_plan", "AppHandle<Wry>（成功后后台重算入口）；由 composition::plan_svc 与 ipc_models 单测覆盖");
     call!("uninstall_plan", ptt_app::ipc_models::uninstall_plan(app.state()).await);
     skip!("uninstall_run", "AppHandle<Wry>；会议中拦截见 e2e_wiring_erase_and_delete_are_refused_*");
     call!("get_config", ptt_app::ipc_settings::get_config(app.state()));
@@ -582,8 +630,11 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
         "notify_permission_denied",
         Ok::<_, ptt_app::ipc::AppErrorDto>(ptt_app::ipc_settings::notify_permission_denied())
     );
-    skip!("virtual_mic_status", "直接读宿主音频设备，不可 mock；两态映射由 ipc_settings 单测覆盖");
-    skip!("virtual_mic_open_installer", "AppHandle<Wry> 且会打开系统安装器，禁止在测试里调用");
+    skip!("virtual_mic_status", "直接读宿主音频设备，不可 mock；四态映射由 ipc_vmic 单测覆盖");
+    skip!("virtual_mic_set_target", "写配置并同步平台目标；uid/名称解析与物理输出拦截由 ipc_vmic 单测覆盖");
+    skip!("virtual_mic_acknowledge", "写配置 ack；一次性确认语义由 ipc_vmic 单测覆盖");
+    skip!("virtual_mic_open_installer", "会打开系统浏览器，禁止在测试里调用；官方 URL 解析由 ipc_vmic 单测覆盖");
+    call!("pack_plan_get", ptt_app::ipc_diag::pack_plan_get(app.state()));
     call!(
         "app_version",
         Ok::<_, ptt_app::ipc::AppErrorDto>(ptt_app::ipc_settings::app_version())
@@ -868,7 +919,14 @@ async fn e2e_subtitle_listen_rejects_invalid_chain_empty_text_and_zero_id() {
 #[tokio::test]
 async fn e2e_voice_preview_rejects_unavailable_model_and_invalid_args() {
     use tauri::Manager;
-    let r = rig(Opts::default()).await;
+    // 夹具的模型根统一注入（默认与生产同源，开发机会看到 `.cache/models`）；
+    // 本用例要测“模型缺失”，显式给一个空根。
+    let models = tempfile::tempdir().unwrap();
+    let r = rig(Opts {
+        model_root: Some(models.path().to_path_buf()),
+        ..Opts::default()
+    })
+    .await;
     let app = tauri::test::mock_app();
     app.manage(r.root.state.clone());
 

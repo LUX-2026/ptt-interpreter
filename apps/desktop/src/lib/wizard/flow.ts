@@ -2,6 +2,7 @@
 // 旧步骤号兜底、四项地基与 `onboarding.done` 判定、权限/BlackHole/Key 的判定。
 // `done` 只看四项地基（系统声音、麦克风、翻译服务、随包组件），虚拟麦不参与（WA-1 / WA-3）。
 // 不含 IO、不含 Svelte：组件只做渲染与调用 `WizardServices`。
+import type { VmicState } from '$lib/vmic/logic';
 import type {
   AdcState,
   AiTestOutcome,
@@ -11,7 +12,6 @@ import type {
   RealtimeAuth,
   RealtimeProvider,
   RealtimeSaved,
-  VmicPhase,
 } from './types';
 
 export const WIZARD_TOTAL_STEPS = 4 as const;
@@ -103,10 +103,14 @@ export interface CompletionView {
   rows: FoundationKey[];
   /** 「试一试」的实况出口（票 22）：麦克风 → 翻译 → 组件；系统声音不参与。 */
   trial: TrialState;
-  /** 同传箱麦克风未装：能力提示行（不改主结论）。 */
+  /** 同传箱麦克风未装：能力提示行（不改主结论）；驱动在盘 / 读取失败不出这句。 */
   vmicHint: boolean;
   /** 仅虚拟麦未装分支：会前建议 + 就地安装入口。 */
   vmicSuggestion: boolean;
+  /** 驱动已在盘、系统未加载：完成页给重启后再检查，不给安装。 */
+  vmicRestart: boolean;
+  /** 设备读取失败：状态待确认，不冒充未装。 */
+  vmicUnknown: boolean;
   /** 模型行是否为「损坏到无法识别」的重新安装分支。 */
   reinstallModels: boolean;
   /** 系统声音刚授权、还没重启：系统声音行给「重启同传箱」而不是重复授权。 */
@@ -209,7 +213,8 @@ const FOUNDATION_ORDER: readonly FoundationKey[] = ['system_audio', 'microphone'
 
 export function completionView(input: {
   missing: readonly FoundationKey[];
-  vmicInstalled: boolean | null;
+  /** 同传箱麦克风四态快照；null = 还没读到（不冒充未装）。 */
+  vmicState: VmicState | null;
   /** 模型清单读不出来（无法识别），只能重新安装整包。 */
   modelsUnreadable?: boolean;
   /** 系统声音刚授权、还没重启：完成页给重启动作。 */
@@ -225,14 +230,19 @@ export function completionView(input: {
 }): CompletionView {
   const rows = FOUNDATION_ORDER.filter((k) => input.missing.includes(k));
   const ready = rows.length === 0;
-  const vmicHint = input.vmicInstalled === false;
+  const vmicNotInstalled = input.vmicState === 'not_installed';
   return {
     ready,
     rows,
     trial: trialState(rows),
-    vmicHint,
+    // 只有四态里的「未装」才出能力提示；驱动在盘 / 读取失败都不能冒充未装。
+    vmicHint: vmicNotInstalled,
     // 只有「四项全通、仅虚拟麦未装」这一支才提前建议装机（WA-9 / WA-12）。
-    vmicSuggestion: ready && vmicHint,
+    vmicSuggestion: ready && vmicNotInstalled,
+    // 驱动在盘但系统未加载：重启后再检查，不给安装（spec/ipc/05a:28、errors.md:62）。
+    vmicRestart: ready && input.vmicState === 'driver_on_disk_not_visible',
+    // 读设备失败：状态待确认，给重新检查，不写未安装。
+    vmicUnknown: ready && input.vmicState === 'read_failed',
     reinstallModels: rows.includes('models') && input.modelsUnreadable === true,
     systemAudioRestart: input.systemAudioRestart === true,
     translateProvider: input.translateProviderName ?? null,
@@ -272,49 +282,28 @@ export function permIsOk(st: PermState): boolean {
   return st === 'granted' || st === 'not_applicable';
 }
 
-/** BlackHole 行的呈现（02 §5.4 表）：色调 + 文案键 + 可用动作。 */
-export type VmicTone = 'ok' | 'warn' | 'bad' | 'muted' | 'idle';
-export interface VmicView {
-  tone: VmicTone;
-  /** 行标题键（`wizard.vmic.*`）。 */
-  titleKey: string;
-  /** 说明键；无则不显示。 */
-  descKey?: string;
-  /** 主动作：`install` 安装 / `repair` 一键修复 / `recheck` 重新检测 / `retry` 重试 / null 无动作。 */
-  action: 'install' | 'repair' | 'recheck' | 'retry' | null;
-  /** 已可用（步骤 1 可以不等它继续）。 */
-  detected: boolean;
-}
-
-export function vmicView(phase: VmicPhase, opts: { installing?: boolean } = {}): VmicView {
-  if (opts.installing) return { tone: 'muted', titleKey: 'wizard.vmic.installing', action: null, detected: false };
-  switch (phase) {
-    case 'explain':
-      return { tone: 'idle', titleKey: 'wizard.vmic.title', descKey: 'wizard.vmic.install_note', action: 'install', detected: false };
-    case 'waiting_device':
-      return { tone: 'muted', titleKey: 'wizard.vmic.waiting', action: null, detected: false };
-    case 'device_missing':
-      return { tone: 'warn', titleKey: 'wizard.vmic.missing', descKey: 'wizard.vmic.missing_desc', action: 'repair', detected: false };
-    case 'reboot_required':
-      return { tone: 'warn', titleKey: 'wizard.vmic.restart', descKey: 'wizard.vmic.restart_desc', action: 'recheck', detected: false };
-    case 'install_failed':
-      return { tone: 'bad', titleKey: 'wizard.vmic.install_failed', action: 'retry', detected: false };
-    case 'ready_to_test':
-    case 'ready':
-      return { tone: 'ok', titleKey: 'wizard.vmic.found', action: null, detected: true };
-    case 'loopback_failed':
-      // 本步仍显示"已检测到"；末步自测会报"还差一步：送出通道没有信号"（02 §5.4）。
-      return { tone: 'ok', titleKey: 'wizard.vmic.found', action: null, detected: true };
-    default:
-      return { tone: 'idle', titleKey: 'wizard.vmic.title', descKey: 'wizard.vmic.install_note', action: 'install', detected: false };
-  }
-}
-
 /** 云端 Key：粘贴后的规整（去空白/换行/引号、去掉误粘的 `Bearer ` 前缀）。与 `logic.sanitizeApiKey` 同义，这里独立给向导第 2 步用。 */
 export function normalizeKeyInput(raw: string): string {
   let s = raw.replace(/[\s\u200B]+/g, '').replace(/^["'\u201C\u201D\u2018\u2019]+|["'\u201C\u201D\u2018\u2019]+$/g, '');
   s = s.replace(/^Bearer/i, '');
   return s;
+}
+
+/**
+ * 「服务商 + Key」的截断指纹（不存明文、不进日志）：用于判断已保存 Key 的「测试通过」是否还能沿用。
+ * 同一输入稳定；换服务商或换 Key 即变化。FNV-1a 双通道只是本地对账，不当作密码学哈希。
+ */
+export function keyFingerprint(provider: string, apiKey: string): string {
+  const data = `${provider}\u0000${apiKey}`;
+  const fnv = (seed: number): string => {
+    let h = seed >>> 0;
+    for (let i = 0; i < data.length; i++) {
+      h ^= data.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
+  };
+  return fnv(0x811c9dc5) + fnv(0x9e3779b9);
 }
 
 /** 满 8 位才自动验证（02 §5.5 / 05 `wizard.tr.key_hint`）。 */
@@ -431,3 +420,48 @@ export function doneStepsAfterFinish(prev: readonly string[], later: readonly st
 
 /** 示例字幕的"演示"标记键（A-WIZ-11）。 */
 export const DEMO_BADGE_KEY = 'wizard.preview.demo_badge';
+
+// ───── 第 2 步模型块（工单 07） ─────
+// 包型判据只来自后端 `pack_status`；推荐包不出现组合选择/下载入口，最小包未就绪才出现。
+export type PackType = 'recommended' | 'minimal' | 'broken';
+
+/** 模型块的呈现分支（`hidden` = 不出现在第 2 步）。 */
+export type ModelBlockKind =
+  | 'hidden'
+  | 'incomplete'
+  | 'unreadable'
+  | 'downloading'
+  | 'failed'
+  | 'paused'
+  | 'found'
+  | 'choose'
+  | 'later';
+
+export function modelBlock(input: {
+  pack: PackType;
+  coreReady: boolean;
+  /** 推荐包缺必需成员：只报“安装包不完整”，不给下载入口。 */
+  incomplete?: boolean;
+  /** 模型清单读不出来：推荐包也不能静默隐藏（spec 05:25 / 05:37）。 */
+  unreadable?: boolean;
+  /** 有下载/校验在跑：可继续后续步骤，这里只显示进度。 */
+  busy?: boolean;
+  /** 失败模型数：逐条列原因与动作。 */
+  failed?: number;
+  /** 重启后无任务但有 `.part` 字节：恢复「已暂停 / 继续」。 */
+  paused?: boolean;
+  /** 用户在本步选了「稍后」：仍给出下载入口，不挡下一步。 */
+  later?: boolean;
+  /** 用户目录已有可用模型产物：确认后写计划即可用。 */
+  found?: boolean;
+}): ModelBlockKind {
+  if (input.pack === 'broken' || input.unreadable === true) return 'unreadable';
+  if (input.pack === 'recommended') return input.incomplete === true ? 'incomplete' : 'hidden';
+  if (input.busy === true) return 'downloading';
+  if ((input.failed ?? 0) > 0) return 'failed';
+  if (input.coreReady) return 'hidden';
+  if (input.paused === true) return 'paused';
+  if (input.found === true) return 'found';
+  if (input.later === true) return 'later';
+  return 'choose';
+}

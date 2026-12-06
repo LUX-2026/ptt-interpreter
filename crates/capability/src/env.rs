@@ -50,6 +50,17 @@ impl VmicStatus {
             Err(_) => Self::Unknown,
         }
     }
+
+    /// 平台四态（`vmic_guide`）→ 向导内部五态；只有平台实现知道“驱动在盘但不可见”。
+    pub fn from_state(state: &ptt_platform::vmic_guide::VirtualMicState) -> Self {
+        use ptt_platform::vmic_guide::VirtualMicState;
+        match state {
+            VirtualMicState::Ready { .. } => Self::Present,
+            VirtualMicState::NotInstalled => Self::Missing,
+            VirtualMicState::DriverOnDiskNotVisible => Self::Installing,
+            VirtualMicState::ReadFailed => Self::Unknown,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +110,7 @@ pub fn collect_environment(p: &Probes<'_>, bench: BenchState, mode: ProbeMode) -
         bench,
         models_ready: p.hw.models_ready(),
         perms,
-        vmic: VmicStatus::from_detect(p.vmic.detect()),
+        vmic: VmicStatus::from_state(&p.vmic.guide_state()),
         needs_vmic_driver: p.caps.needs_virtual_mic_driver,
     }
 }

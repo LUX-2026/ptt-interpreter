@@ -192,6 +192,10 @@ pub struct OnboardingUpdate {
     pub ai_choice: Option<String>,
     pub done_steps: Vec<String>,
     pub later_steps: Vec<String>,
+    /// 流程层：到达过完成页并选择出口。`None` = 本次不写，保留磁盘值。
+    pub guided: Option<bool>,
+    /// 地基层未满足项。`Some` 时由后端派生 `done = pending.is_empty()`。
+    pub pending: Option<Vec<String>>,
 }
 
 impl ConfigService {
@@ -334,16 +338,68 @@ impl ConfigService {
         })
     }
 
-    /// `onboarding_set`：整段覆盖 `onboarding.*`（schema 校验步骤范围与枚举）。
+    /// 启动期调用：向导流程是否已走完（`onboarding.guided`）。
+    ///
+    /// 自动开向导只看本键；`done` 是四项地基，环境退化时可为 false 而 `guided` 仍为 true。
+    /// 只读配置（更新版本 / 迁移失败）视为已走完流程：继续弹向导会陷入保存被拒的死循环。
+    pub fn onboarding_guided(&self) -> bool {
+        self.notes().read_only.is_some()
+            || self.get().get_bool("onboarding.guided").unwrap_or(false)
+    }
+
+    /// 四项地基未满足项，按 `Foundation::ALL` 的固定顺序；未知值忽略。
+    pub fn onboarding_pending(&self) -> Vec<String> {
+        let raw = self
+            .get()
+            .get("onboarding.pending")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let has = |key: &str| raw.iter().any(|v| v.as_str() == Some(key));
+        ptt_capability::wizard_steps::Foundation::ALL
+            .into_iter()
+            .filter(|k| has(k.as_str()))
+            .map(|k| k.as_str().to_owned())
+            .collect()
+    }
+
+    /// `ui.pack_notice`：探测包型与上次已解释的不同才写新值；返回值表示本次是否变化。
+    /// 只读配置不写。新装为 `null`，因此第一次启动会写当前包型（一次性说明由入口层消费）。
+    pub fn note_pack_notice(&self, pack: &str) -> Result<bool, AppError> {
+        if self.notes().read_only.is_some() {
+            return Ok(false);
+        }
+        if self.get().get_str("ui.pack_notice") == Some(pack) {
+            return Ok(false);
+        }
+        self.set_patch(&json!({ "ui": { "pack_notice": pack } }))?;
+        Ok(true)
+    }
+
+    /// `onboarding_set`：局部合并 `onboarding.*`（保留未知/新增键，如 `guided/pending`）。
+    /// 提交 `pending` 时 `done` 由它派生；未提交则沿用调用方的 `done`（旧调用兼容）。
     pub fn set_onboarding(&self, u: &OnboardingUpdate) -> Result<Config, AppError> {
         let mut ob = json!({
             "step": u.step,
-            "done": u.done,
             "done_steps": u.done_steps,
             "later_steps": u.later_steps,
         });
-        if let (Some(c), Some(o)) = (&u.ai_choice, ob.as_object_mut()) {
-            o.insert("ai_choice".into(), json!(c));
+        if let Some(list) = ob.as_object_mut() {
+            match &u.pending {
+                Some(pending) => {
+                    list.insert("pending".into(), json!(pending));
+                    list.insert("done".into(), json!(pending.is_empty()));
+                }
+                None => {
+                    list.insert("done".into(), json!(u.done));
+                }
+            }
+            if let Some(guided) = u.guided {
+                list.insert("guided".into(), json!(guided));
+            }
+            if let Some(c) = &u.ai_choice {
+                list.insert("ai_choice".into(), json!(c));
+            }
         }
         self.set_patch(&json!({ "onboarding": ob }))
     }
@@ -454,6 +510,7 @@ mod tests {
 
     /// 装配断言（票 bl-03）：既有 `.bak` 备份（含 API Key，升级前可能是 0644）经真实 `ConfigService`
     /// 下一次保存（`set_patch`）后收紧为 0600；备份内容不变，密钥存储位置不变。
+    /// 备份体保留升级前的 v5 内容（本测试不加载它，只验证权限与内容不变）。
     #[cfg(unix)]
     #[test]
     fn preexisting_backup_is_tightened_to_owner_only_on_next_save() {
@@ -592,6 +649,8 @@ mod tests {
             ai_choice: Some("later".into()),
             done_steps: vec!["models".into()],
             later_steps: vec!["voice".into()],
+            guided: None,
+            pending: None,
         })
         .unwrap();
         assert!(s.onboarding_done());
@@ -618,6 +677,8 @@ mod tests {
             ai_choice: None,
             done_steps: all.clone(),
             later_steps: all.clone(),
+            guided: None,
+            pending: None,
         })
         .unwrap();
         let again = ConfigService::open(d.path()).unwrap();
@@ -640,6 +701,8 @@ mod tests {
                 ai_choice: None,
                 done_steps: vec![],
                 later_steps: vec![],
+                guided: None,
+                pending: None,
             })
             .is_err());
     }
@@ -758,7 +821,7 @@ mod tests {
         );
         assert!(s.onboarding_done(), "只读配置视为已 onboarded");
         assert!(
-            !startup_windows(s.onboarding_done()).contains(&WindowKind::Wizard),
+            !startup_windows(s.onboarding_guided()).contains(&WindowKind::Wizard),
             "启动窗口决策不含向导"
         );
         assert_eq!(
@@ -797,15 +860,15 @@ mod tests {
         );
     }
 
-    /// 票 path-review-1201/01：可写 + `onboarding.done=false` 的真实首启行为不变——仍弹向导。
+    /// 票 path-review-1201/01 + 工单 07：可写 + `onboarding.guided=false` 的真实首启仍弹向导。
     #[test]
     fn writable_first_run_still_shows_wizard() {
         use crate::windows::{startup_windows, WindowKind};
         let (_d, s) = svc();
         assert_eq!(s.notes().read_only, None);
-        assert!(!s.onboarding_done());
+        assert!(!s.onboarding_guided());
         assert!(
-            startup_windows(s.onboarding_done()).contains(&WindowKind::Wizard),
+            startup_windows(s.onboarding_guided()).contains(&WindowKind::Wizard),
             "正常首启仍创建向导窗"
         );
     }
@@ -819,6 +882,103 @@ mod tests {
             vec!["devices.mic_uid", "extra", "hotwords.peer", "preset"]
         );
         assert!(changed_keys(&a, &a).is_empty());
+    }
+
+    /// 验收 25：`onboarding_set` 保存进度不得抹掉 v6 的 `guided/pending`（只写本次提交的键）。
+    #[test]
+    fn onboarding_set_preserves_guided_and_pending() {
+        let (_d, s) = svc();
+        s.set_patch(&json!({ "onboarding": { "guided": true, "pending": ["models"] } }))
+            .unwrap();
+        s.set_onboarding(&OnboardingUpdate {
+            step: 3,
+            done: false,
+            ai_choice: None,
+            done_steps: vec![],
+            later_steps: vec![],
+            guided: None,
+            pending: None,
+        })
+        .unwrap();
+        assert_eq!(s.get().get_bool("onboarding.guided"), Some(true));
+        assert_eq!(
+            s.get()
+                .get("onboarding.pending")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>()),
+            Some(vec!["models"])
+        );
+    }
+
+    /// 验收 13/25：完成页写 `guided=true` + `pending`，后端由 pending 派生 done，前端不直接决定 done。
+    #[test]
+    fn onboarding_set_writes_guided_and_pending_and_derives_done() {
+        let (d, s) = svc();
+        s.set_onboarding(&OnboardingUpdate {
+            step: 4,
+            done: true, // 前端旧字段即使说 true，也要被 pending 覆盖
+            ai_choice: None,
+            done_steps: vec![],
+            later_steps: vec![],
+            guided: Some(true),
+            pending: Some(vec!["models".into()]),
+        })
+        .unwrap();
+        assert_eq!(s.get().get_bool("onboarding.guided"), Some(true));
+        assert_eq!(
+            s.onboarding_pending(),
+            vec!["models".to_string()],
+            "pending 按提交值写回"
+        );
+        assert!(!s.onboarding_done(), "pending 非空 → done=false");
+        let again = ConfigService::open(d.path()).unwrap();
+        assert_eq!(again.onboarding_pending(), vec!["models".to_string()]);
+    }
+
+    /// 验收 13/25：自动开向导只看 guided；done=false 但 guided=true 不再开向导。
+    #[test]
+    fn onboarding_guided_is_the_startup_criterion() {
+        use crate::windows::{startup_windows, WindowKind};
+        let (_d, s) = svc();
+        assert!(!s.onboarding_guided(), "首启 guided=false");
+        s.set_patch(&json!({ "onboarding": { "guided": true, "pending": ["models"] } }))
+            .unwrap();
+        assert!(s.onboarding_guided());
+        assert!(!s.onboarding_done());
+        assert!(
+            !startup_windows(s.onboarding_guided()).contains(&WindowKind::Wizard),
+            "guided=true 即使 done=false 也不开向导"
+        );
+    }
+
+    /// 只读配置：guided 视为 true（不弹向导），不写 pending/done/pack_notice。
+    #[test]
+    fn read_only_config_is_guided_and_never_written() {
+        use crate::windows::{startup_windows, WindowKind};
+        let d = tempfile::tempdir().unwrap();
+        let original = br#"{"schema_version": 99}"#;
+        fs::write(d.path().join("config.json"), original).unwrap();
+        let s = ConfigService::open(d.path()).unwrap();
+        assert!(s.onboarding_guided(), "只读视为已走完流程");
+        assert!(!startup_windows(s.onboarding_guided()).contains(&WindowKind::Wizard));
+        assert!(!s.note_pack_notice("minimal").unwrap());
+        assert_eq!(
+            fs::read(d.path().join("config.json")).unwrap(),
+            original,
+            "只读不改原文件"
+        );
+    }
+
+    /// `ui.pack_notice`：包型变化才写新值并报告一次；同一包型不重复。
+    #[test]
+    fn pack_notice_is_written_once_per_pack_change() {
+        let (_d, s) = svc();
+        assert_eq!(s.get().get_str("ui.pack_notice"), None, "新装为 null");
+        assert!(s.note_pack_notice("minimal").unwrap(), "null→minimal 变化");
+        assert_eq!(s.get().get_str("ui.pack_notice"), Some("minimal"));
+        assert!(!s.note_pack_notice("minimal").unwrap(), "同包型不再写");
+        assert!(s.note_pack_notice("recommended").unwrap());
+        assert_eq!(s.get().get_str("ui.pack_notice"), Some("recommended"));
     }
 
     #[test]

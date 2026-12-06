@@ -1,30 +1,32 @@
 <script lang="ts">
-  // 设备组「中文声音 / 英文声音」两槽（N-1155）：首页与快捷面板共用。
-  // 契约：docs/design/DESIGN.md。
-  // - 两行各显示该语言**实际在用的声音 + 更换**；点更换在当前界面内就地展开该语言专属列表。
-  // - 每项可试听（voice_preview，只进本机耳机）；点「用这个声音」才写入配置，两槽互不覆盖。
-  // - Kokoro 为可选下载：行尾「已下载 / 去下载 / 正在下载 N% / 下载失败 · 重试」，完成后「新声音已就绪」。
-  // - 选了 Kokoro 但未下载：行上如实显示 `系统声音` + `去下载`，不改写用户选择，下载完成后自动恢复。
+  // 设备组「中文声音 / 英文声音」两槽（N-1155 / 票 08）：首页与快捷面板共用。
+  // 契约：spec/ipc/04-settings-subpages.md「声音槽」。
+  // - 候选只来自后端 `models_status.voice_slots`（计划内或已可用、语言匹配、本机可运行）。
+  // - 多候选按 `models.preferences` 选中；换声音走 `models_set_preference`，与模型页「设为首选」同一条路径。
+  // - 当前模型缺失/损坏：系统声音 + 原因 + [去下载]（深链 models-speak）+ [改用系统声音]。
+  // - 候选外但可运行的模型不出现在下拉里，改为「启用本地声音」并说明下载量。
+  // - 本机不可运行只给原因，不提供下载。
   import '../../styles/panel.css';
   import { onDestroy, onMount } from 'svelte';
   import { t, tf } from '$lib/i18n';
   import { commands, events, type ModelRowDto } from '$lib/bindings';
+  import { formatBytes } from '$lib/settings/models/logic';
   import {
-    actualVoiceName,
-    fullVoiceList,
+    blockedRows,
+    candidateRows,
+    currentVoiceId,
+    enableableRows,
+    inUseRow,
     kokoroState,
-    MODEL_IDS,
-    modelIdFor,
     needsKokoro,
+    preferenceArgs,
     previewArgs,
     rowReady,
-    selectedVoiceKey,
-    slotConfigPatch,
-    voiceList,
+    voiceItemsFor,
+    voicePatch,
     type KokoroState,
-    type ModelRowLike,
     type VoiceItem,
-    type VoiceReadiness,
+    type VoiceModelRow,
   } from './voice-slots';
 
   /** `voice_preview` 的返回（tauri-specta `typedError` 不抛错，而是返回 error 分支，必须显式读）。 */
@@ -36,6 +38,7 @@
     onConfig,
     onPreview,
     onTouched,
+    onOpenModels = () => {},
   }: {
     config: Record<string, unknown> | null;
     /** `home` 行距更大、`panel` 更紧凑；两者同一套令牌。 */
@@ -47,47 +50,46 @@
       | Promise<PreviewOutcome | void>;
     /** 运行关着时改过设备（组尾提示），与设备选择同口径。 */
     onTouched?: () => void;
+    /** 深链到模型页「说出来」组（`models-speak`）。 */
+    onOpenModels?: (anchor: string) => void;
   } = $props();
 
   let openLang = $state<'zh' | 'en' | null>(null);
   let expanded = $state(false);
-  let kokoro = $state<KokoroState>({ kind: 'download' });
   /** 取消后在行上停一会儿的事实：已下载部分保留、下次续传（N-1170）。 */
   let cancelNotice = $state(false);
   let cancelTimer: ReturnType<typeof setTimeout> | undefined;
-  /** `models_status` 行（按模型 id）；本地来源是否就绪由它决定。 */
-  let modelRows = $state<Record<string, ModelRowLike>>({});
-  /** 票 08：状态还没读到 / 读失败时不能按「可用」显示；失败可重试。 */
-  let modelsPhase = $state<'loading' | 'ready' | 'failed'>('loading');
+  /** `models_status` 行（含计划成员、候选、在用与下载态）。 */
+  let rows = $state<VoiceModelRow[]>([]);
+  /** 状态还没读到 / 读失败时不能按「可用」显示；失败可重试。 */
+  let phase = $state<'loading' | 'ready' | 'failed'>('loading');
   let readyLang = $state<'zh' | 'en' | null>(null);
   let readyTimer: ReturnType<typeof setTimeout> | undefined;
   let offProgress: (() => void) | undefined;
   /** 试听失败的行内原因（key = 声音项 key）。 */
   let previewError = $state<{ key: string; message: string } | null>(null);
+  /** 选中/下载失败的行内原因：失败时列表不收起，并说明下一步。 */
+  let slotError = $state<{ lang: 'zh' | 'en'; kind: 'save' | 'download'; message: string } | null>(null);
+  /** 打开列表的那个「更换」按钮，关闭/失败后把焦点还回去。 */
+  let openTrigger = $state<HTMLElement | null>(null);
 
-  const KOKORO_MODEL = MODEL_IDS.kokoro;
-  const VOICE_MODELS: readonly string[] = [MODEL_IDS.kokoro, MODEL_IDS.melo, MODEL_IDS.vctk];
-
-  function applyRow(row: ModelRowDto): void {
-    modelRows = { ...modelRows, [row.id]: row as ModelRowLike };
-    if (row.id === KOKORO_MODEL) kokoro = kokoroState(row);
+  function setRows(next: readonly ModelRowDto[]): void {
+    rows = next.map((r) => ({ ...r })) as VoiceModelRow[];
   }
 
   function loadModels(): void {
-    modelsPhase = 'loading';
+    phase = 'loading';
     void commands
       .modelsStatus()
       .then((r) => {
         if (r.status !== 'ok') {
-          modelsPhase = 'failed';
+          phase = 'failed';
           return;
         }
-        for (const row of r.data) {
-          if (VOICE_MODELS.includes(row.id)) applyRow(row);
-        }
-        modelsPhase = 'ready';
+        setRows(r.data);
+        phase = 'ready';
       })
-      .catch(() => (modelsPhase = 'failed'));
+      .catch(() => (phase = 'failed'));
   }
 
   onMount(() => {
@@ -95,19 +97,34 @@
     void events
       .downloadProgress.listen((e) => {
         const data = e.payload.data;
-        if (!VOICE_MODELS.includes(data.model)) return;
-        if (data.model === KOKORO_MODEL) {
-          // 进度事件不携带完整行：就地合成 KokoroState（状态变化必发，200ms 节流）。
-          kokoro = stateFromProgress(data, kokoro);
-        }
-        // 就绪态只由 `done` 点亮（与后端 `ModelStatusDto.ready` 同口径）；其余阶段保持原状。
+        // 只更新声音相关的行；行不存在（非 TTS）忽略。
+        const idx = rows.findIndex((r) => r.id === data.model);
+        if (idx < 0) return;
+        const prev = rows[idx]!;
         if (data.state === 'done') {
-          modelRows = { ...modelRows, [data.model]: { status: 'ready', job: null } };
-          if (data.model !== KOKORO_MODEL) return;
-          readyLang = openLang ?? currentKokoroLang();
-          if (readyTimer) clearTimeout(readyTimer);
-          readyTimer = setTimeout(() => (readyLang = null), 6000);
+          rows = rows.map((r) => (r.id === data.model ? { ...r, status: 'ready', job: null } : r));
+          void loadModels();
+          if (prev.engine) {
+            readyLang = openLang ?? currentEngineLang(prev.engine);
+            if (readyTimer) clearTimeout(readyTimer);
+            readyTimer = setTimeout(() => (readyLang = null), 8000);
+          }
+          return;
         }
+        const state = data.state === 'verifying' ? 'verifying' : data.state === 'cancelled' ? 'cancelled' : 'downloading';
+        rows = rows.map((r) =>
+          r.id === data.model
+            ? {
+                ...r,
+                status: state === 'verifying' ? 'verifying' : state === 'cancelled' ? r.status : 'downloading',
+                job: {
+                  state: data.state,
+                  done_bytes: data.done_bytes,
+                  total_bytes: data.total_bytes,
+                },
+              }
+            : r,
+        );
       })
       .then((un) => (offProgress = un))
       .catch(() => {});
@@ -119,69 +136,100 @@
     if (cancelTimer) clearTimeout(cancelTimer);
   });
 
-  function stateFromProgress(
-    data: { state: string; done_bytes: number; total_bytes: number },
-    prev: KokoroState,
-  ): KokoroState {
-    if (data.state === 'done') return { kind: 'downloaded' };
-    if (data.state === 'failed') return { kind: 'failed' };
-    if (data.state === 'cancelled') return { kind: 'download' };
-    if (data.state === 'queued') return { kind: 'downloading', percent: 0 };
-    const total = data.total_bytes ?? 0;
-    const done = data.done_bytes ?? 0;
-    const percent = total > 0 ? Math.min(99, Math.max(0, Math.round((done / total) * 100))) : 0;
-    if (prev.kind === 'downloaded' && data.state === 'running') return prev;
-    return { kind: 'downloading', percent };
+  function currentEngineLang(engine: string): 'zh' | 'en' | null {
+    if (engine === 'vctk') return 'en';
+    // melo/kokoro 两语皆可：优先当前展开的槽。
+    if (openLang) return openLang;
+    return inUseRow(rows, 'zh')?.engine === engine ? 'zh' : 'en';
   }
 
-  function currentKokoroLang(): 'zh' | 'en' | null {
-    if (selectedVoiceKey(config, 'zh').startsWith('kokoro-')) return 'zh';
-    if (selectedVoiceKey(config, 'en').startsWith('kokoro-')) return 'en';
-    return null;
-  }
+  const zhCandidates = $derived(candidateRows(rows, 'zh'));
+  const enCandidates = $derived(candidateRows(rows, 'en'));
+  const zhInUse = $derived(inUseRow(rows, 'zh'));
+  const enInUse = $derived(inUseRow(rows, 'en'));
+  const zhEnableable = $derived(enableableRows(rows, 'zh'));
+  const enEnableable = $derived(enableableRows(rows, 'en'));
+  const zhBlocked = $derived(blockedRows(rows, 'zh'));
+  const enBlocked = $derived(blockedRows(rows, 'en'));
 
-  // 票 08：必需模型只在真实行 ready 时才算可用；状态未读到 / 读失败 = unknown（不显示 ready，
-  // 也不把选中的模型音色冒充成系统声音）。Kokoro 就绪只认 `downloaded`（行状态 ready / 进度 done）。
-  const readiness = $derived<VoiceReadiness>({
-    melo: modelsPhase === 'ready' ? rowReady(modelRows[MODEL_IDS.melo]) : null,
-    vctk: modelsPhase === 'ready' ? rowReady(modelRows[MODEL_IDS.vctk]) : null,
-    kokoro: kokoro.kind === 'downloaded',
-  });
-  const kokoroReady = $derived(readiness.kokoro);
+  /** 正在下载的声音模型（任意语言）。 */
+  const activeRow = $derived(
+    rows.find((r) => {
+      const s = kokoroState(r);
+      return r.engine && (s.kind === 'downloading' || s.kind === 'failed');
+    }) ?? null,
+  );
+  const activeState = $derived(activeRow ? kokoroState(activeRow) : null);
+
+  function itemName(row: VoiceModelRow, lang: 'zh' | 'en'): string {
+    const id = currentVoiceId(config, lang, row.engine ?? '');
+    const items = voiceItemsFor(row, lang, false);
+    return (id ? items.find((i) => i.voice === id)?.name : undefined) ?? items[0]?.name ?? row.name ?? '';
+  }
 
   function slotName(lang: 'zh' | 'en'): string {
-    const name = actualVoiceName(config, lang, readiness);
-    if (name) return name;
-    const engine = resolveEngine(lang);
-    if ((engine === 'melo' || engine === 'vctk') && readiness[engine] === null) return t('voice.slot.unknown_name');
-    return t('voice.slot.system');
+    const inUse = lang === 'zh' ? zhInUse : enInUse;
+    if (phase === 'loading') return t('voice.slot.loading');
+    if (!inUse || !rowReady(inUse)) return t('voice.slot.system');
+    return itemName(inUse, lang);
   }
+
   const zhName = $derived(slotName('zh'));
   const enName = $derived(slotName('en'));
-  const zhSelected = $derived(selectedVoiceKey(config, 'zh'));
-  const enSelected = $derived(selectedVoiceKey(config, 'en'));
 
-  function toggle(lang: 'zh' | 'en'): void {
-    openLang = openLang === lang ? null : lang;
-    expanded = false;
-    previewError = null;
+  function focusTrigger(): void {
+    if (openTrigger?.isConnected) openTrigger.focus();
   }
 
-  function choose(lang: 'zh' | 'en', item: VoiceItem): void {
-    onConfig(slotConfigPatch(lang, item));
+  function toggle(lang: 'zh' | 'en', trigger: HTMLElement | null = null): void {
+    if (openLang === lang) {
+      openLang = null;
+      focusTrigger();
+    } else {
+      openTrigger = trigger;
+      openLang = lang;
+    }
+    expanded = false;
+    previewError = null;
+    slotError = null;
+  }
+
+  async function choose(lang: 'zh' | 'en', item: VoiceItem): Promise<void> {
+    const row = rows.find((r) => r.id === item.model);
+    if (!row) return;
+    slotError = null;
+    // 先写计划偏好（后端校验候选并同批写 voice engine），再写音色 id；两条都成功才关闭。
+    try {
+      const r = await commands.modelsSetPreference(preferenceArgs(lang, row).slot, row.id);
+      if (r.status !== 'ok') {
+        slotError = { lang, kind: 'save', message: t('voice.slot.save_failed') };
+        focusTrigger();
+        return;
+      }
+      setRows(r.data);
+    } catch {
+      // 偏好失败仍写音色没有意义；列表保持打开，就地说明并归还焦点。
+      slotError = { lang, kind: 'save', message: t('voice.slot.save_failed') };
+      focusTrigger();
+      return;
+    }
+    onConfig(voicePatch(lang, item));
     onTouched?.();
     openLang = null;
     expanded = false;
     previewError = null;
+    focusTrigger();
+  }
+
+  function useSystem(lang: 'zh' | 'en'): void {
+    onConfig({ voice: { [lang === 'zh' ? 'zh_engine' : 'en_engine']: 'system' } });
+    onTouched?.();
+    // 后端 `in_use_slots` 以运行期引擎为准：切到系统声音后重读，行上不再冒充本地声音在用。
+    void loadModels();
   }
 
   function preview(lang: 'zh' | 'en', item: VoiceItem): void {
     previewError = null;
-    // 状态未知时不发试听请求：给原因，不发一个大概率失败的请求冒充「能用」。
-    if ((item.engine === 'melo' || item.engine === 'vctk') && readiness[item.engine] === null) {
-      previewError = { key: item.key, message: t('voice.slot.preview_failed') };
-      return;
-    }
     let r: PreviewOutcome | void | Promise<PreviewOutcome | void>;
     try {
       r = onPreview(previewArgs(lang, item));
@@ -205,40 +253,36 @@
     }
   }
 
-  /** 下载 Kokoro：`switchMirror=true` 走换镜像（与设置页「换镜像」同一动作，N-1170）。 */
-  function startDownload(switchMirror = false): void {
+  /** 下载声音模型：与模型页「下载」同一条命令。 */
+  function startDownload(id: string, lang: 'zh' | 'en', switchMirror = false): void {
     cancelNotice = false;
+    slotError = null;
     if (cancelTimer) clearTimeout(cancelTimer);
-    kokoro = { kind: 'downloading', percent: 0 };
+    rows = rows.map((r) =>
+      r.id === id ? { ...r, status: 'downloading', job: { state: 'queued', done_bytes: 0, total_bytes: r.size_bytes ?? 0 } } : r,
+    );
     void commands
-      .modelsDownload([KOKORO_MODEL], switchMirror)
+      .modelsDownload([id], switchMirror)
       .then((r) => {
-        if (r.status !== 'ok') return;
-        const row = r.data.find((x) => x.id === KOKORO_MODEL);
-        if (row && row.status === 'ready') applyRow(row);
+        if (r.status === 'ok') {
+          setRows(r.data);
+        } else {
+          // 后端拒绝下载：不能停在“正在下载”的假状态，行上说明并让重试可再点。
+          slotError = { lang, kind: 'download', message: t('voice.slot.download_failed') };
+          void loadModels();
+        }
       })
       .catch(() => {
-        kokoro = { kind: 'failed' };
+        slotError = { lang, kind: 'download', message: t('voice.slot.download_failed') };
+        void loadModels();
       });
-  }
-
-  /** 必需模型的自救：直接按模型 id 备齐（与设置页「下载 / 重试」同一动作）。 */
-  function startModel(id: string): void {
-    void commands
-      .modelsDownload([id], null)
-      .then((r) => {
-        if (r.status !== 'ok') return;
-        const row = r.data.find((x) => x.id === id);
-        if (row && rowReady(row)) applyRow(row);
-      })
-      .catch(() => {});
   }
 
   function cancelDownload(): void {
     void commands
       .modelsCancel()
       .then(() => {
-        kokoro = { kind: 'download' };
+        void loadModels();
         // 取消不是失败：明确告诉用户已下载的部分还在，下次接着下（N-1170）。
         cancelNotice = true;
         if (cancelTimer) clearTimeout(cancelTimer);
@@ -260,104 +304,122 @@
     }
   }
 
-  /** 选中来源用不了时的自救动作：kokoro = 就地下载流程；melo/vctk = 按模型 id 备齐。 */
-  function slotFix(lang: 'zh' | 'en'): 'kokoro' | 'required' | 'unknown' | null {
-    const engine = resolveEngine(lang);
-    if (engine === 'kokoro') return kokoroReady ? null : 'kokoro';
-    if (engine === 'melo' || engine === 'vctk') {
-      const state = readiness[engine];
-      if (state === null) return 'unknown';
-      return state ? null : 'required';
+  /** 槽说明：没有可用候选 / 未下载 / 本机不可运行。 */
+  function slotReason(lang: 'zh' | 'en'): string | null {
+    if (phase !== 'ready') return null;
+    const inUse = lang === 'zh' ? zhInUse : enInUse;
+    const blocked = lang === 'zh' ? zhBlocked : enBlocked;
+    const candidates = lang === 'zh' ? zhCandidates : enCandidates;
+    if (inUse && !rowReady(inUse)) return t('voice.slot.not_downloaded');
+    if (!inUse && candidates.length === 0) {
+      if (blocked.length > 0) return t('voice.slot.not_runnable');
+      return t('voice.slot.no_local');
     }
     return null;
   }
 
-  function selectedModelId(lang: 'zh' | 'en'): string | null {
-    return modelIdFor(resolveEngine(lang));
+  /** 该槽是否需要「去下载 + 改用系统声音」两个动作。 */
+  function needsFallbackActions(lang: 'zh' | 'en'): boolean {
+    const inUse = lang === 'zh' ? zhInUse : enInUse;
+    const candidates = lang === 'zh' ? zhCandidates : enCandidates;
+    const blocked = lang === 'zh' ? zhBlocked : enBlocked;
+    if (phase !== 'ready') return false;
+    if (inUse && !rowReady(inUse)) return true;
+    return !inUse && candidates.length === 0 && blocked.length === 0;
   }
 
-  function resolveEngine(lang: 'zh' | 'en') {
-    const key = selectedVoiceKey(config, lang);
-    if (key.startsWith('kokoro-')) return 'kokoro' as const;
-    if (key === 'melo') return 'melo' as const;
-    if (key.startsWith('vctk-')) return 'vctk' as const;
-    return 'system' as const;
+  /** 当前配置的引擎；已经在用系统声音时不再重复给「改用系统声音」。 */
+  function engineOf(lang: 'zh' | 'en'): string | null {
+    const voice = config?.voice;
+    if (!voice || typeof voice !== 'object') return null;
+    const value = (voice as Record<string, unknown>)[lang === 'zh' ? 'zh_engine' : 'en_engine'];
+    return typeof value === 'string' ? value : null;
+  }
+
+  function showUseSystem(lang: 'zh' | 'en'): boolean {
+    return needsFallbackActions(lang) && engineOf(lang) !== 'system';
   }
 </script>
 
 <div class="voice-slots" class:home={variant === 'home'} data-testid="voice-slots">
   {#each ['zh', 'en'] as const as lang (lang)}
     {@const name = lang === 'zh' ? zhName : enName}
-    {@const selected = lang === 'zh' ? zhSelected : enSelected}
-    {@const fix = slotFix(lang)}
-    {@const fixModel = selectedModelId(lang)}
-    <div class="slot" data-testid={`voice-slot-${lang}`}>
+    {@const inUse = lang === 'zh' ? zhInUse : enInUse}
+    {@const reason = slotReason(lang)}
+    {@const enableable = lang === 'zh' ? zhEnableable : enEnableable}
+    {@const candidates = lang === 'zh' ? zhCandidates : enCandidates}
+    <div class="slot" data-testid={`voice-slot-${lang}`} data-in-use={inUse?.id ?? ''}>
       <span class="label" data-testid={`voice-slot-${lang}-label`}>
         {lang === 'zh' ? t('voice.slot.zh') : t('voice.slot.en')} · {name}
       </span>
       {#if readyLang === lang}
-        <span class="ready" data-testid={`voice-slot-${lang}-ready`}>{t('voice.slot.ready')}</span>
-      {:else if fix === 'kokoro'}
-        {#if kokoro.kind === 'downloading'}
-          <span class="status" data-testid={`voice-slot-${lang}-progress`}>{downloadLabel(kokoro)}</span>
-          <button
-            type="button"
-            class="link panel-link"
-            data-testid={`voice-slot-${lang}-cancel`}
-            onclick={cancelDownload}
-          >
-            {t('voice.slot.cancel')}
-          </button>
-        {:else if kokoro.kind === 'failed'}
-          <span class="status" data-testid={`voice-slot-${lang}-failed`}>{t('voice.slot.download_failed')}</span>
-          <button
-            type="button"
-            class="link panel-link"
-            data-testid={`voice-slot-${lang}-retry`}
-            onclick={() => startDownload()}
-          >
-            {t('voice.slot.retry')}
-          </button>
-          <button
-            type="button"
-            class="link panel-link"
-            data-testid={`voice-slot-${lang}-mirror`}
-            onclick={() => startDownload(true)}
-          >
-            {t('voice.slot.switch_mirror')}
-          </button>
-        {:else}
+        <span class="ready" role="status" data-testid={`voice-slot-${lang}-ready`}>{t('voice.slot.ready_return')}</span>
+      {:else if phase === 'failed'}
+        <span class="status" role="status" data-testid={`voice-slot-${lang}-unknown`}>{t('voice.slot.status_unknown')}</span>
+        <button type="button" class="link panel-link" data-testid={`voice-slot-${lang}-models-retry`} onclick={loadModels}>
+          {t('voice.slot.retry')}
+        </button>
+      {:else}
+        {#if reason}
+          <span class="status reason" role="status" data-testid={`voice-slot-${lang}-reason`}>{reason}</span>
+        {/if}
+        {#if slotError?.lang === lang}
+          <span
+            class="status error"
+            role="status"
+            data-testid={`voice-slot-${lang}-${slotError.kind}-error`}
+          >{slotError.message}</span>
+        {/if}
+        {#if needsFallbackActions(lang)}
           <button
             type="button"
             class="link panel-link"
             data-testid={`voice-slot-${lang}-download`}
-            onclick={() => startDownload()}
+            onclick={() => onOpenModels('models-speak')}
           >
-            {downloadLabel(kokoro)}
+            {t('voice.slot.download')}
           </button>
+          {#if showUseSystem(lang)}
+            <button
+              type="button"
+              class="link panel-link"
+              data-testid={`voice-slot-${lang}-system`}
+              onclick={() => useSystem(lang)}
+            >
+              {t('voice.slot.use_system')}
+            </button>
+          {/if}
         {/if}
-      {:else if fix === 'required'}
-        <button
-          type="button"
-          class="link panel-link"
-          data-testid={`voice-slot-${lang}-download`}
-          onclick={() => fixModel && startModel(fixModel)}
-        >
-          {t('voice.slot.download')}
-        </button>
-      {:else if fix === 'unknown'}
-        <span class="status" data-testid={`voice-slot-${lang}-unknown`}>{t('voice.slot.status_unknown')}</span>
-        <button
-          type="button"
-          class="link panel-link"
-          data-testid={`voice-slot-${lang}-models-retry`}
-          onclick={loadModels}
-        >
-          {t('voice.slot.retry')}
-        </button>
+        {#if activeRow && activeState && candidates.concat(enableable).some((r) => r.id === activeRow.id)}
+          {#if activeState.kind === 'downloading'}
+            <!-- 同一个下载任务同时出现在两槽；只在第一槽挂 live region，避免读屏重复播报。 -->
+            <span class="status" role={lang === 'zh' ? 'status' : undefined} data-testid={`voice-slot-${lang}-progress`}>{downloadLabel(activeState)}</span>
+            <button type="button" class="link panel-link" data-testid={`voice-slot-${lang}-cancel`} onclick={cancelDownload}>
+              {t('voice.slot.cancel')}
+            </button>
+          {:else if activeState.kind === 'failed'}
+            <span class="status" role={lang === 'zh' ? 'status' : undefined} data-testid={`voice-slot-${lang}-failed`}>{t('voice.slot.download_failed')}</span>
+            <button
+              type="button"
+              class="link panel-link"
+              data-testid={`voice-slot-${lang}-retry`}
+              onclick={() => activeRow && startDownload(activeRow.id, lang)}
+            >
+              {t('voice.slot.retry')}
+            </button>
+            <button
+              type="button"
+              class="link panel-link"
+              data-testid={`voice-slot-${lang}-mirror`}
+              onclick={() => activeRow && startDownload(activeRow.id, lang, true)}
+            >
+              {t('voice.slot.switch_mirror')}
+            </button>
+          {/if}
+        {/if}
       {/if}
-      {#if cancelNotice}
-        <span class="status" data-testid={`voice-slot-${lang}-cancel-kept`}>{t('voice.slot.cancel_kept')}</span>
+      {#if cancelNotice && lang === 'zh'}
+        <span class="status" role="status" data-testid={`voice-slot-${lang}-cancel-kept`}>{t('voice.slot.cancel_kept')}</span>
       {/if}
       <button
         type="button"
@@ -365,55 +427,26 @@
         class:panel-secondary={variant === 'panel'}
         data-testid={`voice-slot-${lang}-change`}
         aria-expanded={openLang === lang}
-        onclick={() => toggle(lang)}
+        aria-controls={`voice-list-region-${lang}`}
+        aria-label={tf('voice.slot.change_named', { slot: lang === 'zh' ? t('voice.slot.zh') : t('voice.slot.en') })}
+        onclick={(e) => toggle(lang, e.currentTarget as HTMLElement)}
       >
         {t('voice.slot.change')}
       </button>
     </div>
 
-    {#if openLang === lang}
+    <div id={`voice-list-region-${lang}`}>
+      {#if openLang === lang}
       <div class="list" data-testid={`voice-list-${lang}`} role="group" aria-label={lang === 'zh' ? t('voice.slot.zh') : t('voice.slot.en')}>
-        {#each (expanded ? fullVoiceList(lang) : voiceList(lang)) as item (item.key)}
-          <div class="item" class:current={item.key === selected} data-testid={`voice-item-${lang}-${item.key}`}>
+        {#each candidates.flatMap((row) => voiceItemsFor(row, lang, expanded)) as item (item.key)}
+          <div class="item" class:current={item.model === inUse?.id} data-testid={`voice-item-${lang}-${item.key}`}>
             <span class="name">{item.name}</span>
             {#if needsKokoro(item)}
-              {#if kokoro.kind === 'downloading'}
-                <span class="status" data-testid={`voice-download-${item.key}`}>{downloadLabel(kokoro)}</span>
-                <button
-                  type="button"
-                  class="link panel-link"
-                  data-testid={`voice-cancel-${item.key}`}
-                  onclick={cancelDownload}
-                >
-                  {t('voice.slot.cancel')}
-                </button>
-              {:else if kokoro.kind === 'failed'}
-                <span class="status" data-testid={`voice-download-${item.key}`}>{t('voice.slot.download_failed')}</span>
-                <button
-                  type="button"
-                  class="link panel-link"
-                  data-testid={`voice-retry-${item.key}`}
-                  onclick={() => startDownload()}
-                >
-                  {t('voice.slot.retry')}
-                </button>
-                <button
-                  type="button"
-                  class="link panel-link"
-                  data-testid={`voice-mirror-${item.key}`}
-                  onclick={() => startDownload(true)}
-                >
-                  {t('voice.slot.switch_mirror')}
-                </button>
-              {:else}
-                <button
-                  type="button"
-                  class="link panel-link"
-                  data-testid={`voice-download-${item.key}`}
-                  onclick={() => startDownload()}
-                >
-                  {downloadLabel(kokoro)}
-                </button>
+              {@const state = kokoroState(rows.find((r) => r.id === item.model))}
+              {#if state.kind === 'downloading'}
+                <span class="status">{downloadLabel(state)}</span>
+              {:else if state.kind === 'failed'}
+                <span class="status">{t('voice.slot.download_failed')}</span>
               {/if}
             {/if}
             <button
@@ -431,25 +464,44 @@
               type="button"
               class="link use panel-link"
               data-testid={`voice-use-${lang}-${item.key}`}
-              onclick={() => choose(lang, item)}
+              onclick={() => void choose(lang, item)}
             >
               {t('voice.slot.use')}
             </button>
           </div>
         {/each}
-        {#if !expanded}
+        {#each enableable as row (row.id)}
+          <div class="item enable" data-testid={`voice-enable-${lang}-${row.id}`}>
+            <span class="name">{t('voice.slot.enable_local')} · {row.name ?? row.id}</span>
+            {#if row.size_bytes}<span class="status" data-testid={`voice-enable-size-${lang}-${row.id}`}>{formatBytes(row.size_bytes)}</span>{/if}
+            <button
+              type="button"
+              class="link panel-link"
+              data-testid={`voice-enable-download-${lang}-${row.id}`}
+              onclick={() => onOpenModels('models-speak')}
+            >
+              {t('voice.slot.download')}
+            </button>
+          </div>
+        {/each}
+        {#if !expanded && candidates.some((r) => r.engine === 'kokoro')}
           <button
             type="button"
             class="link more panel-link"
             data-testid={`voice-expand-${lang}`}
-            disabled={!kokoroReady}
             onclick={() => (expanded = true)}
           >
             {lang === 'zh' ? t('voice.slot.expand_zh') : t('voice.slot.expand_en')}
           </button>
         {/if}
+        {#if candidates.length === 0 && enableable.length === 0}
+          <p class="status reason" role="status" data-testid={`voice-list-${lang}-empty`}>
+            {t('voice.slot.open_empty')}
+          </p>
+        {/if}
       </div>
-    {/if}
+      {/if}
+    </div>
   {/each}
 </div>
 
@@ -525,6 +577,10 @@
     font-weight: 600;
   }
 
+  .item.enable {
+    color: var(--ink-2);
+  }
+
   .name {
     flex: 1;
     min-width: 0;
@@ -537,9 +593,13 @@
 
   .status {
     flex: none;
-    color: var(--ink-3);
+    color: var(--ink-2);
     font-size: var(--fs-small);
     font-variant-numeric: tabular-nums;
+  }
+
+  .reason {
+    color: var(--ink-2);
   }
 
   .error {

@@ -22,7 +22,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}), e
 import MainWindow from './MainWindow.svelte';
 
 const tray = { ...(trayIdle as unknown as TrayState), ai_unconfigured: false, banner: null } as TrayState;
-const loadSetup = async () => ({ onboardingDone: false, aiConfigured: true });
+const loadSetup = async () => ({ onboardingGuided: false, aiConfigured: true });
 
 async function mount() {
   const f = fakeQuick({ tray, config: {} });
@@ -145,15 +145,17 @@ describe('左栏骨架（D1）', () => {
     expect(h1).toHaveTextContent('设备状态');
   });
 
-  it('二级页左栏仍在，内容区出现「返回设置」并返回设置页', async () => {
+  it('二级页左栏收成「返回设置」，点击回到设置页', async () => {
     await mount();
     location.hash = '#/settings/sub/terms';
     window.dispatchEvent(new HashChangeEvent('hashchange'));
     await waitFor(() => expect(page()).toBe('settings/sub/terms'));
-    expect(screen.getByTestId('main-sidebar').querySelectorAll('nav button')).toHaveLength(3);
+    // spec/ipc/04a:18：二级页左栏收成单个「返回设置」，不并列三项一级导航。
+    expect(screen.getByTestId('main-sidebar').querySelectorAll('nav button')).toHaveLength(1);
     expect(screen.getAllByRole('navigation')).toHaveLength(1);
     const back = screen.getByTestId('nav-back-settings');
-    expect(screen.getByTestId('main-content').contains(back)).toBe(true);
+    expect(screen.getByTestId('main-content').contains(back)).toBe(false);
+    expect(screen.getByTestId('main-sidebar').contains(back)).toBe(true);
     await fireEvent.click(back);
     expect(page()).toBe('settings?section=more');
     expect(screen.getByTestId('main-sidebar')).toBeTruthy();
@@ -180,8 +182,12 @@ describe('旧页回退（F-09：不被占位顶掉）', () => {
     expect(screen.getByTestId('set-keys-more')).toBeTruthy();
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('高级设置');
     expect(screen.getByTestId('nav-back-settings')).toBeInTheDocument();
-    // 旧模型 / 体检落点归一到设备状态页（模型下载与能力清单都在那里）。
+    // 旧模型落点整形为模型二级页；旧体检落点归一到设备状态页。
     location.hash = '#/settings/models';
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    await waitFor(() => expect(location.hash).toBe('#/settings/sub/models'));
+    expect(screen.getByTestId('models-page')).toBeTruthy();
+    location.hash = '#/settings/diagnostics';
     window.dispatchEvent(new HashChangeEvent('hashchange'));
     await waitFor(() => expect(location.hash).toBe('#/home'));
     expect(screen.getByTestId('home-page')).toBeTruthy();

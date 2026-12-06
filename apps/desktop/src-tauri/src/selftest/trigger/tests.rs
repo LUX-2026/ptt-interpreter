@@ -83,6 +83,19 @@ fn startup_once_per_process_and_only_when_needed() {
 }
 
 #[test]
+fn startup_wanted_reads_guided_not_done() {
+    // 引导已完成、但四项地基退化（done=false）：启动自测必须仍触发，把退化测出来（票 22）。
+    assert!(startup_wanted(true, false, None));
+    assert!(startup_wanted(true, false, Some("fail")));
+    assert!(startup_wanted(true, false, Some("step")));
+    // 引导未完成：向导末步自己会测，不补一次启动自测。
+    assert!(!startup_wanted(false, true, None));
+    assert!(!startup_wanted(false, false, Some("fail")));
+    // 上次已通过：不重复测。
+    assert!(!startup_wanted(true, true, Some("ok")));
+}
+
+#[test]
 fn trigger_names_are_the_contract_enum() {
     use crate::selftest::service::TRIGGERS;
     for s in [

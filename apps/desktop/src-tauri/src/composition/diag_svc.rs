@@ -18,6 +18,7 @@ use ptt_core::diagnostics::DiagnosticBundle;
 use serde_json::Value;
 
 use super::privacy_svc::DIAG_DIR;
+use crate::dto::PackPlanDto;
 
 /// 包内日志最多行数。
 pub const LOG_LINES_MAX: usize = 1500;
@@ -36,6 +37,8 @@ pub struct Collected {
     pub config: Value,
     /// 日志行，**最新在前**（`logging::read_recent_lines` 的顺序）。
     pub log_lines_newest_first: Vec<String>,
+    /// 包型 / 计划 / 每槽来源（验收 41）；只给界面与导出结果，不写入包内文件。
+    pub pack_plan: Option<PackPlanDto>,
 }
 
 /// 装配产物。
@@ -43,12 +46,15 @@ pub struct Package {
     pub overall: Level,
     pub findings: Vec<Finding>,
     pub summary_md: String,
+    /// 包型 / 计划 / 每槽来源（验收 41）；只给界面与导出结果，不写入包内文件。
+    pub pack_plan: Option<PackPlanDto>,
     /// （包内文件名，内容）。
     pub files: Vec<(String, Vec<u8>)>,
 }
 
 /// 装配：日志摘要 → 结论 → 摘要 Markdown → 各文件。
 pub fn assemble(c: Collected) -> Package {
+    let pack_plan = c.pack_plan;
     let mut chrono_lines = c.log_lines_newest_first;
     chrono_lines.truncate(LOG_LINES_MAX);
     chrono_lines.reverse();
@@ -92,6 +98,7 @@ pub fn assemble(c: Collected) -> Package {
         overall: overall(&findings),
         findings,
         summary_md,
+        pack_plan,
         files,
     }
 }

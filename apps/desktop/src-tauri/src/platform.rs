@@ -49,6 +49,19 @@ pub fn caps() -> ptt_platform::PlatformCaps {
     services().caps.clone()
 }
 
+/// 把 `devices.virtual_mic_uid` / `devices.virtual_mic` 同步到平台虚拟麦探测与写入端。
+/// 非 macOS 无操作（Windows 只有占位实现）。不触碰系统，只更新进程内目标。
+pub fn set_virtual_mic_target(target: ptt_platform::vmic_guide::VirtualMicTarget) {
+    #[cfg(target_os = "macos")]
+    {
+        ptt_platform_macos::native_virtual_mic().set_target(target);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = target;
+    }
+}
+
 /// 当前音频设备清单（含系统默认输入/输出）。阻塞调用（CoreAudio 查询），放 `spawn_blocking`。
 /// macOS 取系统默认设备；其它平台只能列设备（无默认设备信息）。读不到返回 `None`。
 pub fn audio_inventory() -> Option<ptt_platform::device_events::DeviceInventory> {
@@ -98,6 +111,31 @@ pub fn reveal_in_file_manager(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = path;
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
+}
+
+/// 用系统默认浏览器打开一个 URL（虚拟麦驱动官方下载页）。不等待、不读输出。
+/// 不接受文件路径，避免把本地路径当链接打开。
+pub fn open_url(url: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map(drop)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(url)
+            .spawn()
+            .map(drop)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = url;
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
     }
 }

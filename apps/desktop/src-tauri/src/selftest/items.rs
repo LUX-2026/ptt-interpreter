@@ -56,7 +56,7 @@ pub struct Collected {
     /// 自动触发（静默）没有做系统声音回环（不放测试音）。
     pub capture_skipped_auto: bool,
     pub models: Option<ModelsFact>,
-    /// `delivery=required` 缺项的用途归因（设备状态「模型」行显示组件名；空 = 没缺项）。
+    /// 计划成员缺项的用途归因（设备状态「模型」行显示组件名；空 = 没缺项）。
     pub model_roles: Vec<crate::ipc_models::ModelRoleDto>,
     /// 有模型备齐任务在跑：缺项时显示「下载中」而不是「还缺模型」。
     pub model_job_active: bool,
@@ -135,7 +135,7 @@ pub fn build(c: &Collected) -> Vec<CheckItem> {
 }
 
 fn vmic_driver(c: &Collected) -> CheckItem {
-    let t = "虚拟麦克风（BlackHole）";
+    let t = "虚拟麦克风";
     match c.driver {
         Some(DriverFact::Present) => it(
             "env.vmic_driver",
@@ -154,7 +154,7 @@ fn vmic_driver(c: &Collected) -> CheckItem {
             "driver_missing",
             "status",
             t,
-            "没检测到 BlackHole 2ch，声音送不进会议软件。",
+            "没检测到虚拟麦克风，声音送不进会议软件。",
             fix("安装", "driver_install"),
         ),
         Some(DriverFact::NeedsRestart) => it(
@@ -1185,5 +1185,27 @@ mod tests {
         let j = serde_json::to_string(&v).unwrap();
         let back: Vec<CheckItem> = serde_json::from_str(&j).unwrap();
         assert_eq!(v, back);
+    }
+
+    /// spec/ipc/04a:14：静态文案不写死 BlackHole（设备名可能是别的虚拟麦）。
+    #[test]
+    fn vmic_driver_copy_is_generic_and_never_names_blackhole() {
+        for driver in [
+            DriverFact::Present,
+            DriverFact::Missing,
+            DriverFact::NeedsRestart,
+            DriverFact::Unknown,
+        ] {
+            let item = vmic_driver(&Collected {
+                driver: Some(driver),
+                ..Collected::default()
+            });
+            assert_eq!(item.title, "虚拟麦克风");
+            assert!(
+                !item.message.contains("BlackHole"),
+                "文案不得写死设备名：{}",
+                item.message
+            );
+        }
     }
 }

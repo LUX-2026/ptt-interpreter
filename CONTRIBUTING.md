@@ -15,7 +15,7 @@
 | 检查平台隔离 | `bash scripts/check-platform-isolation.sh` |
 | 检查配置真值 | `bash scripts/check-config-truth.sh` |
 | 拉取 / 校验模型 | `bash scripts/fetch-models.sh`、`bash scripts/verify-models.sh` |
-| 打包 DMG | `bash scripts/build-dmg.sh`（可选 `--full`） |
+| 打包 DMG | `bash scripts/build-dmg.sh --pack minimal\|recommended`（默认两包） |
 | 创建本地签名证书 | `bash scripts/make-signing-cert.sh`（先预览，再 `--apply`） |
 | 本机环境自检 | `bash scripts/doctor.sh` |
 | 跑端到端测试（可选） | `bash scripts/e2e-setup.sh` → `e2e-doctor.sh` → `e2e.sh` |
@@ -36,7 +36,7 @@
 - Rust：版本由 `rust-toolchain.toml` 固定（当前 1.99.1），通过 [rustup](https://rustup.rs) 安装。
 - Node.js 24 与 pnpm：仓库提供 `.nvmrc`，`packageManager` 固定 pnpm 版本；推荐 `corepack enable`。
 - 基础工具：`jq`（契约检查）、`sqlite3`（macOS 自带）。
-- 可选：`cargo-nextest`（更快的测试）、`cargo-deny`（许可检查）、`uv`（e2e Python 环境）、BlackHole 2ch（发言写入会议）。
+- 可选：`cargo-nextest`（更快的测试）、`cargo-deny`（许可检查）、`cargo-about`（生成随包 `third-party-notices.html`）、`uv`（e2e Python 环境）、BlackHole 2ch（发言写入会议）。
 - 可选：`@playwright/test`（前端 Playwright 冒烟）。默认未安装，缺它时 `pnpm -C apps/desktop exec playwright test --grep @smoke` 不可用；安装：`bash scripts/enable-online-deps.sh --apply --only playwright`（先不带 `--apply` 预览）。冒烟用例的组织与运行方式见 [前端 Playwright 冒烟测试](apps/desktop/e2e/README.md)。
 
 Homebrew 示例：
@@ -61,13 +61,13 @@ bash scripts/bootstrap.sh
 
 - `--skip-models`：先不下载模型（只开发界面时可用）。
 - `--skip-frontend`：不安装前端依赖。
-- `--with-dev-tools`：安装 nextest / cargo-deny / typos 等辅助工具。
+- `--with-dev-tools`：安装 nextest / cargo-deny / cargo-about / typos 等辅助工具。
 
 模型也可以在之后单独拉取：
 
 ```bash
-bash scripts/fetch-models.sh            # 必需模型
-bash scripts/fetch-models.sh --group all   # 含可选模型与默认评测资源
+bash scripts/fetch-models.sh            # 推荐包成员（core）
+bash scripts/fetch-models.sh --group all   # 含组合外模型与默认评测资源
 bash scripts/verify-models.sh
 ```
 
@@ -106,6 +106,8 @@ cd apps/desktop && node_modules/.bin/vitest run
 # 类型检查与 lint
 pnpm -C apps/desktop check
 ```
+
+同一工作区不要同时跑两个 `cargo nextest` / `cargo test`：后启动的 cargo 会重建测试二进制，正在执行的进程再 spawn 时失败，报 `double-spawn ... No such file or directory`，看起来像某条用例失败。串行跑，或给第二个进程单独的 `CARGO_TARGET_DIR`。
 
 全量本地测试的准备与 CI 不同：先 `bash scripts/fetch-models.sh` 拉必需模型，再 `bash scripts/fetch-models.sh --only tts_fixed` 拉 Kokoro（fixtures 合成用），然后 `bash scripts/gen-fixtures.sh` 用 Kokoro 生成 `tests/fixtures/synthetic/`（脚本会自动准备 eval 环境，需要 `uv`）。`tests/audio-golden/` 与 `tests/fixtures/` 的用途、来源与生成约定分别见 [测试音频说明](tests/audio-golden/README.md) 与 [测试夹具说明](tests/fixtures/README.md)。缺前置时不是统一 SKIP：`e2e_replay_*` 会直接失败并提示先生成 fixtures；自测装配用例在缺必需模型时判 `models_broken` 而失败；标 `#[ignore]` 的模型集成测试默认不跑，显式 `--ignored` 运行时缺模型会打印 SKIP 并返回。CI 的命令排除了 `e2e_replay`、`e2e_wiring_selftest_auto_pass`/`fix_net_retry` 与 `timeout_kills_and_restarts_helper`（墙钟时序偶发）。默认测试不依赖 Apple Translation helper（该用例注入假 shell helper）；helper 缺失只影响运行期降级（`E_TR_SYSMT_UNAVAILABLE`）。CI 不拉模型、不生成夹具，所以 CI 绿不等于全量本地绿。
 
@@ -196,6 +198,7 @@ Svelte / TypeScript：
 - 不手改 `apps/desktop/src/lib/bindings.ts`；契约变化后运行 `scripts/gen-bindings.sh`。
 - 前端不做平台判断，只读后端提供的 `platform_caps`。
 - 文案与交互状态遵循 `docs/design/DESIGN.md` 与现有界面行为；改前端后至少运行相关 vitest。
+- 改界面按 `.claude/skills/ui-review/` 逐页过七个审查方向（归属、去重、副作用时机、状态一致、空态降级、键盘朗读、视觉令牌），每页留 spec 行号与截图/测试证据；缺证据视为未审。每个按钮写清它写入的配置键/一次性标记与时机。
 
 ## Build & Package
 
@@ -204,12 +207,12 @@ Svelte / TypeScript：
 ### 1. 准备模型
 
 ```bash
-bash scripts/fetch-models.sh          # 必需模型（轻量包首启也会走同一套下载逻辑）
+bash scripts/fetch-models.sh          # 计划成员（最小包首启也会走同一套下载逻辑）
 bash scripts/fetch-models.sh --group all
 bash scripts/verify-models.sh         # 逐个复算 size / sha256
 ```
 
-模型清单是 `spec/models-manifest.json`。`delivery=required` 的模型缺失会阻塞完整包；`delivery=optional` 的模型缺失不会阻塞打包，应用会在需要时按需下载。
+模型清单是 `spec/models-manifest.json`。`profiles.recommended` 的成员缺失会阻塞推荐包；不在推荐计划内的组合外模型缺失不会阻塞打包，应用会在需要时按需下载。
 
 ### 2. 构建应用（不打 DMG）
 
@@ -222,25 +225,28 @@ pnpm -C apps/desktop tauri build
 ### 3. 打包 DMG
 
 ```bash
-# 轻量包（默认）：不含模型，首启由应用下载
-bash scripts/build-dmg.sh
+# 最小包：不含模型，首启由应用下载
+bash scripts/build-dmg.sh --pack minimal
 
-# 完整包：必需模型随包
-bash scripts/build-dmg.sh --full
+# 推荐包：计划成员随包
+bash scripts/build-dmg.sh --pack recommended
+
+# 不带 --pack：一次构建两个包
+bash scripts/build-dmg.sh
 
 # 只预览将执行的步骤，不构建、不签名、不写 dist/
 bash scripts/build-dmg.sh --dry-run
 
-# 构建后覆盖安装到 /Applications
-bash scripts/build-dmg.sh --install
+# 构建后覆盖安装到 /Applications（一次只能装一个包）
+bash scripts/build-dmg.sh --pack recommended --install
 ```
 
-脚本默认生成轻量包；**v1 对外交付使用完整包（`--full`）**，轻量包仅用于开发与排查。
+`--full` / `--lite` 是兼容别名，分别等于 `--pack recommended` / `--pack minimal`。
 
-产物：
+产物（每包一个 DMG）：
 
-- `dist/TongChuanXiang.dmg`
-- `dist/TongChuanXiang.dmg.sha256`
+- `dist/minimal/TongChuanXiang-<版本>-minimal-<架构>.dmg` 与同名 `.sha256`
+- `dist/recommended/TongChuanXiang-<版本>-recommended-<架构>.dmg` 与同名 `.sha256`
 
 打包前可先跑统一就绪检查：
 
@@ -248,7 +254,7 @@ bash scripts/build-dmg.sh --install
 bash scripts/packaging-readiness.sh --no-fix
 ```
 
-它逐项检查模型、静态库、签名证书与随包许可文本，给出绿/黄/红；红项会阻塞完整包。
+它逐项检查模型、静态库、签名证书与随包许可文本，给出绿/黄/红；红项会阻塞推荐包。
 
 ### 4. 签名（打包默认需要固定证书）
 
@@ -274,31 +280,31 @@ bash scripts/allow-codesign.sh
 ### 5. 完整发布流程（可选）
 
 ```bash
-bash scripts/release.sh --lite      # 或 --full / --arch aarch64 / --arch x86_64
+bash scripts/release.sh --pack both       # 或 --pack minimal / recommended / --arch aarch64 / --arch x86_64
 ```
 
-`release.sh` 会先跑打包就绪检查与同提交的 e2e L1/L2 报告门禁，再调用 `build-dmg.sh`，最后校验 DMG、生成 `dist/release-manifest.json` 与 SBOM。没有 e2e 报告时发布会失败；只做本地安装包请直接用 `build-dmg.sh`。`--dry-run` 可预览门禁与构建计划。
+`release.sh --pack both` 一次门禁后串行构建两包，并对每个 DMG 跑 `scripts/verify-dmg.sh` 挂载探针；`release-manifest.json` 的 `model_packs[]` 记录两包的 pack/文件名/字节/sha256。`release.sh` 会先跑打包就绪检查与同提交的 e2e L1/L2 报告门禁，再调用 `build-dmg.sh`，最后校验 DMG、生成 `dist/release-manifest.json` 与 SBOM。没有 e2e 报告时发布会失败；只做本地安装包请直接用 `build-dmg.sh`。`--dry-run` 可预览门禁与构建计划。
 
 ### 6. 发布流程演练（dry run）
 
 GitHub Actions 的发布工作流 `.github/workflows/release.yml` 除了 tag 推送，还支持手动与每周定时演练；两者都只构建、不发布。也可以直接在 Actions 页面选 `release` 点 `Run workflow`。
 
 ```bash
-# 指定版本，只构建轻量包
+# 指定版本，只构建最小包
 gh workflow run release.yml -f version=1.0.0
 
-# 指定版本，同时构建轻量包与完整包
+# 指定版本，同时构建最小包与推荐包
 gh workflow run release.yml -f version=1.0.0 -f full=true
 
-# 不填版本：沿用 apps/desktop/src-tauri/tauri.conf.json 的版本，并同时构建轻量包与完整包
+# 不填版本：沿用 apps/desktop/src-tauri/tauri.conf.json 的版本，并同时构建最小包与推荐包
 gh workflow run release.yml
 ```
 
-每周一 05:23 UTC 会自动跑一次定时演练（`schedule`），与不填版本的手动演练一样构建轻量包与完整包，且从不发布。`publish` 任务只在 tag 推送（`github.event_name == 'push'`）时执行，手动与定时运行的产物只作为本次 run 的 artifacts 保留，不会创建 release。
+每周一 05:23 UTC 会自动跑一次定时演练（`schedule`），与不填版本的手动演练一样构建最小包与推荐包，且从不发布。`publish` 任务只在 tag 推送（`github.event_name == 'push'`）时执行，手动与定时运行的产物只作为本次 run 的 artifacts 保留，不会创建 release。
 
-一次成功的演练必须：`verify`（完整 CI）通过，产出两个 DMG artifact：`TongChuanXiang-<version>-lite-universal.dmg` 与 `TongChuanXiang-<version>-full-universal.dmg`，并由 `Attest release artifacts` 任务生成 `SHA256SUMS`、SBOM（`sbom.spdx.json`）与 provenance 证明。这些文件以 `release-artifacts` artifact 随本次 run 保留，provenance 也可在 run 的 attestations 中查看。演练与 tag 发布的唯一区别是 `Draft GitHub release` 任务只在 tag 推送时执行；演练不会创建或发布 release。
+一次成功的演练必须：`verify`（完整 CI）通过，产出两个 DMG artifact：`TongChuanXiang-<version>-minimal-universal.dmg` 与 `TongChuanXiang-<version>-recommended-universal.dmg`，并由 `Attest release artifacts` 任务生成 `SHA256SUMS`、SBOM（`sbom.spdx.json`）与 provenance 证明。这些文件以 `release-artifacts` artifact 随本次 run 保留，provenance 也可在 run 的 attestations 中查看。演练与 tag 发布的唯一区别是 `Draft GitHub release` 任务只在 tag 推送时执行；演练不会创建或发布 release。
 
-预计耗时：`prepare` 约 1 分钟，`verify`（完整 CI）约 20–40 分钟；两个 DMG 并行构建，单个 job timeout 180 分钟，通常 40–90 分钟，完整包更久。在 Actions 的 `release` workflow run 页面查看日志与 artifacts；失败时按 job 名定位：`Resolve version and check notes`（版本一致性）、`Full CI on the release commit`（测试）、`Build <pack> DMG`（打包）。
+预计耗时：`prepare` 约 1 分钟，`verify`（完整 CI）约 20–40 分钟；两个 DMG 并行构建，单个 job timeout 180 分钟，通常 40–90 分钟，推荐包更久。在 Actions 的 `release` workflow run 页面查看日志与 artifacts；失败时按 job 名定位：`Resolve version and check notes`（版本一致性）、`Full CI on the release commit`（测试）、`Build <pack> DMG`（打包）。
 
 ### 7. 端到端测试（本地可选）
 
@@ -320,9 +326,10 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 2. 一个 PR 只做一件事；提交信息用 Conventional Commits（例如 `feat(asr): 增加流式草稿`）。
 3. 改契约的 PR 必须同时包含 `spec/` 与代码，并在描述里写明契约变更。
 4. 提交前跑完「测试与检查」一节的命令，并在 PR 中附上证据（命令与结果摘要）。
-5. PR 模板会要求确认：测试证据、契约变更、平台隔离、无密钥与隐私数据、UI 按 DESIGN/令牌。
-6. 如使用 AI 工具辅助，请在 PR 描述中声明所用工具、AI 参与的部分以及你如何验证结果。
-7. 维护者可能会 squash 合并；合并后删除主题分支。
+5. PR 与 `main` 有冲突时，`pull_request` 触发的检查不会启动（没有可用的合并提交），看起来像 CI 没反应；先解决冲突或更新分支再推送，然后等检查。
+6. PR 模板会要求确认：测试证据、契约变更、平台隔离、无密钥与隐私数据、UI 按 DESIGN/令牌、UI 审查方向与证据。
+7. 如使用 AI 工具辅助，请在 PR 描述中声明所用工具、AI 参与的部分以及你如何验证结果。
+8. 维护者可能会 squash 合并；合并后删除主题分支。
 
 提交即表示你同意按 [PolyForm Noncommercial 1.0.0](LICENSE) 分发你的贡献（inbound = outbound），并同意版权人可另行授予商业许可。参与本项目即表示同意遵守 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 

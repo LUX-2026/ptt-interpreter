@@ -17,7 +17,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}), e
 import MainWindow from './MainWindow.svelte';
 
 const tray = (j: unknown) => j as TrayState;
-const loadSetup = async () => ({ onboardingDone: true, aiConfigured: true });
+const loadSetup = async () => ({ onboardingGuided: true, aiConfigured: true });
 
 async function setup(t: TrayState, config: Record<string, unknown> = {}) {
   const f = fakeQuick({ tray: t, scenes: sceneListFx as unknown as SceneList, config });
@@ -77,6 +77,25 @@ describe('quick://open 导航', () => {
 // （见 status-bar.test.ts），首页只留配置 + 设备状态六组。
 
 // 票 24：缺项横幅不再承载于独立体检页；组件级用例见 `quick/BannerGuide.test.ts`（perm/model/vmic 分支）。
+describe('缺项横幅（票 22 接线）', () => {
+  it('tray.banner 在主窗顶部渲染一条，「稍后」可键盘收起', async () => {
+    const t = {
+      ...tray(trayMeeting),
+      banner: {
+        kind: 'perm',
+        text: '还没允许录制系统声音，听不到对方说话',
+        action: { label: '去授权', cmd: 'cmd.window.permissions' },
+      },
+    } as TrayState;
+    await setup(t);
+    const b = await screen.findByTestId('banner-guide');
+    expect(b).toHaveTextContent('还没允许录制系统声音');
+    const later = screen.getByTestId('banner-guide-later');
+    later.focus();
+    await fireEvent.click(later);
+    await waitFor(() => expect(screen.queryByTestId('banner-guide')).toBeNull());
+  });
+});
 describe('反馈兜底与听不到声音提示', () => {
   it('字幕窗不可见时，后端反馈在主窗口右下角显示；可见时不重复', async () => {
     const hidden = { ...tray(trayMeeting), toggles: { ...tray(trayMeeting).toggles, overlay_visible: false } };

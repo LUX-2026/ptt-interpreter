@@ -396,6 +396,9 @@ pub struct DiagnosticsExport {
     pub revealed: bool,
     /// `诊断摘要.md` 全文（界面“复制摘要”用；已脱敏，与包内文件一致）。
     pub summary_md: String,
+    /// 包型 / 计划 / 每槽来源（验收 41）；导出入口直接展示，缺失时显示“未知”。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_plan: Option<PackPlanDto>,
 }
 
 /// 一键体检的一条结论（白话）。`level`：`ok` | `warn` | `bad` | `unknown`。
@@ -417,6 +420,111 @@ pub struct HealthReport {
     /// 已按严重程度排序（问题在前）。
     pub findings: Vec<HealthFinding>,
     pub summary_md: String,
+    /// 包型 / 计划 / 每槽来源（验收 41）。旧数据或读不到清单时为 `None`，界面显示“未知”。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_plan: Option<PackPlanDto>,
+}
+
+/// 安装包类型（验收 41）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PackTypeDto {
+    Minimal,
+    Recommended,
+    #[serde(rename = "packbroken")]
+    PackBroken,
+    Unknown,
+}
+
+impl PackTypeDto {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Recommended => "recommended",
+            Self::PackBroken => "packbroken",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// 当前计划名（验收 41；`custom` 由计划服务落地后使用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanNameDto {
+    Recommended,
+    Minimal,
+    Custom,
+    Unknown,
+}
+
+impl PlanNameDto {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Recommended => "recommended",
+            Self::Minimal => "minimal",
+            Self::Custom => "custom",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// 槽的模型来源（spec §3.2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanSlotOriginDto {
+    Bundled,
+    User,
+}
+
+impl PlanSlotOriginDto {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bundled => "bundled",
+            Self::User => "user",
+        }
+    }
+}
+
+/// 槽的就绪状态；`unsupported` = 本机档位/架构不能运行。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanSlotStatusDto {
+    Ready,
+    Missing,
+    Corrupt,
+    Unsupported,
+    Unknown,
+}
+
+impl PlanSlotStatusDto {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Missing => "missing",
+            Self::Corrupt => "corrupt",
+            Self::Unsupported => "unsupported",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// 计划里一个槽的来源与状态（验收 41）。只含清单 id 与固定枚举，不含路径/文件内容/密钥。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PackPlanSlotDto {
+    /// 槽：`vad` | `asr` | `asr_stream` | `punct` | `speaker` | `tts_zh` | `tts_en`。
+    pub slot: String,
+    /// 清单里的模型 id（不是落盘文件名）。
+    pub model_id: String,
+    pub origin: PlanSlotOriginDto,
+    pub status: PlanSlotStatusDto,
+}
+
+/// 当前包型与计划解析结果（验收 41）；字段缺失时前端显示“未知”，不得猜。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PackPlanDto {
+    pub pack: PackTypeDto,
+    pub plan: PlanNameDto,
+    pub slots: Vec<PackPlanSlotDto>,
 }
 
 /// 诊断包预览的一行（G25）：包里将包含什么（逐项白话，不含任何实际内容）。
@@ -611,6 +719,12 @@ pub struct Persisted {
     /// 本次运行已走到完成页（`done` 或 `done-degraded`）；只放行本次运行的采集闸，不落盘（票 35，WA-13）。
     #[serde(default)]
     pub flow_finished: bool,
+    /// 流程层：到达完成页并选择出口。缺省 = 本次不改磁盘值（spec §6.10）。
+    #[serde(default)]
+    pub guided: Option<bool>,
+    /// 地基层未满足项；提交时后端派生 `done = pending.is_empty()`，前端不直接决定 done。
+    #[serde(default)]
+    pub pending: Option<Vec<String>>,
 }
 
 impl From<&Persisted> for OnboardingUpdate {
@@ -621,6 +735,8 @@ impl From<&Persisted> for OnboardingUpdate {
             ai_choice: p.ai_choice.as_ref().map(snake),
             done_steps: p.done_steps.iter().map(snake).collect(),
             later_steps: p.later_steps.iter().map(snake).collect(),
+            guided: p.guided,
+            pending: p.pending.clone(),
         }
     }
 }
@@ -1147,11 +1263,15 @@ mod tests {
             done_steps: vec![OptionalStep::Vmic],
             later_steps: vec![OptionalStep::Rehearsal, OptionalStep::Models],
             flow_finished: false,
+            guided: Some(true),
+            pending: Some(vec!["models".into()]),
         };
         let u = OnboardingUpdate::from(&p);
         assert_eq!(u.ai_choice.as_deref(), Some("later"));
         assert_eq!(u.done_steps, vec!["vmic"]);
         assert_eq!(u.later_steps, vec!["rehearsal", "models"]);
+        assert_eq!(u.guided, Some(true));
+        assert_eq!(u.pending, Some(vec!["models".into()]));
     }
 
     #[test]

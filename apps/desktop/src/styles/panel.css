@@ -26,7 +26,7 @@
 .panel-secondary {
   min-height: 28px;
   padding: 3px 10px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius);
   background: transparent;
   color: var(--ink-2);

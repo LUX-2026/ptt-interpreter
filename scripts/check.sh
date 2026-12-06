@@ -59,8 +59,8 @@ if [[ $ALL == 0 ]] && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   if [ -z "$skip_re" ] || [ -z "$extra_re" ] || [ -z "$front_re" ]; then
     echo "!! 读不到 $CI_PATHS 的选组规则，按全组检查处理"
   elif [ -n "$changed" ]; then
-    printf '%s\n' "$changed" | grep -qvE "^($skip_re|$extra_re)" || NEED_RUST=0
-    printf '%s\n' "$changed" | grep -qE "^($front_re)" || NEED_FRONT=0
+    grep -qvE "^($skip_re|$extra_re)" <<< "$changed" || NEED_RUST=0
+    grep -qE "^($front_re)" <<< "$changed" || NEED_FRONT=0
   fi
 fi
 if [[ $NEED_RUST == 0 ]]; then echo "==> Rust：本次改动不涉及，跳过（--all 强制全跑）"; fi
@@ -70,11 +70,22 @@ if [[ $NEED_FRONT == 0 ]]; then echo "==> 前端：本次改动不涉及，跳�
 (
   set -e
   echo "==> 平台隔离";      bash scripts/check-platform-isolation.sh
+  echo "==> 模型计划成员守卫"; bash scripts/check-model-plan.sh
   echo "==> 配置真值（键存在 / 重复 writer / 生效时机 / lang.peer=auto）"; bash scripts/check-config-truth.sh
+  echo "==> 拒绝码字面量（spec/ipc 的 rejected:<id> ↔ 代码双向一致）"; python3 scripts/check-rejected-codes.py
   echo "==> 丢弃可失败返回值（let _ = 须写理由）"; bash scripts/check-discarded-results.sh
   echo "==> shell 变量编码"; bash scripts/check-shell-var-encoding.sh
+  echo "==> CI 选组自检（ci-changed-groups --selftest）"; bash scripts/ci-changed-groups.sh --selftest
   echo "==> 设计一致性闸（v3 令牌存在 / 旧 v2 归零 / 组件裸 hex 归零 / HUD 皮肤拆分 / 字号基线）"; python3 scripts/check-tokens.py
   echo "==> 文档清单（唯一清单 / 预算 / 过程产物门禁）"; python3 scripts/check-docs-manifest.py
+  echo "==> 清单与第三方许可文档一致"; bash scripts/gen-licenses.sh --check-docs
+  echo "==> 第三方许可清单自检（--selftest，离线、假 cargo）"; bash scripts/gen-licenses.sh --selftest
+  echo "==> 生成清单漂移（cargo-about --check）"
+  if cargo about --version >/dev/null 2>&1; then
+    bash scripts/gen-licenses.sh --check
+  else
+    echo "!! 跳过：未安装 cargo-about。下一步：cargo install --locked cargo-about（或 bash scripts/bootstrap.sh --with-dev-tools）"
+  fi
 ) > "$TMP/static.log" 2>&1 &
 SIDE_PID=$!
 

@@ -14,7 +14,7 @@
     aiConfigured = true,
     selftest = null,
     selfTestActions = undefined,
-    onboardingDone = true,
+    onboardingGuided = true,
     sessionRunning = false,
   }: {
     controller: QuickController;
@@ -23,10 +23,10 @@
     aiConfigured?: boolean | null;
     selftest?: SelfTestStore | null;
     selfTestActions?: SelfTestActions;
-    onboardingDone?: boolean;
+    onboardingGuided?: boolean;
     sessionRunning?: boolean;
   } = $props();
 </script>
 
-<HomePage {controller} {home} {navigate} {aiConfigured} {selftest} {selfTestActions} {onboardingDone} {sessionRunning} />
+<HomePage {controller} {home} {navigate} {aiConfigured} {selftest} {selfTestActions} {onboardingGuided} {sessionRunning} />
 <ToastHost toasts={controller.toasts} variant="main" />

@@ -55,6 +55,9 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     "queued",
     "backend",
     "model",
+    // 诊断/启动日志里的包型与计划名（固定枚举 recommended/minimal/custom 等，不含用户文本）。
+    "pack",
+    "plan",
     "ms",
     "cut_ms",
     "kept_ms",
@@ -69,6 +72,11 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     "mb",
     "device",
     "state",
+    // 组合计划修复日志里的槽名（固定枚举 vad/asr/...，不含用户文本）。
+    "slots",
+    // 组合计划日志的包名与计划名（固定枚举 recommended|minimal|custom，不含用户文本）。
+    "pack",
+    "plan",
     "reason",
     "kind",
     "rate",

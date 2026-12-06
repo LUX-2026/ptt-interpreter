@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 按 spec/models-manifest.json 下载模型与评测资源（镜像优先、断点续传、sha256/大小/gzip 校验、幂等）
 # 用法：bash scripts/fetch-models.sh [--help] [--dry-run] [--group core|eval|all] [--only id]... [--max-bytes N] [id ...]
-#   无参数：下载 core 分组（清单 .models[] 中 delivery 非 optional 的必需项，首启必需）；sha256 为空的未确认项报告并跳过。
-#     delivery=optional 的可选项（如 tts_melo 对照盲听用、克隆档）不随无参/--group core 下载，须 --only <id> 点名。
+#   无参数：下载 core 分组（= `profiles.recommended` 的成员，首启推荐）；sha256 为空的未确认项报告并跳过。
+#     不在推荐计划内的可选项（如 tts_fixed/Kokoro）不随无参/--group core 下载，须 --only <id> 点名。
 #   压缩包型条目（.tar.bz2）：sha256 通过后幂等解压到 MODELS_DIR（归档顶层目录即落点，与应用侧一致；
 #     已齐全（marker_files 都在）则跳过；解压失败会给出下一步）。
 #   清单 bundle_overrides（文件名 → 清单指定小文件）：解压后把同名文件替换掉并校验 sha256，与 build-dmg.sh
@@ -28,6 +28,8 @@
 # 退出码：0 全部成功（含 --dry-run）；1 有下载失败；2 用法错误/缺依赖/清单问题/未知参数/未知 group 或 id。
 set -euo pipefail
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/model-plan.sh
+. "$(dirname "$0")/lib/model-plan.sh"
 enter_root
 
 IDS=()
@@ -58,6 +60,7 @@ need_cmd jq "brew install jq"
 need_cmd curl
 need_cmd shasum
 MANIFEST="${MANIFEST:-spec/models-manifest.json}"
+MODEL_PLAN_MANIFEST="$MANIFEST"
 DIR="${MODELS_DIR:-.cache/models}"
 EVAL_DIR="${EVAL_DIR:-.cache/eval-data}"
 MAX_RESUME="${PTT_MAX_RESUME:-30}"
@@ -344,7 +347,7 @@ ALL_IDS=()
 add_group() {
   local l
   case "$1" in
-    core) while IFS= read -r l; do ALL_IDS+=("$l"); done < <(jq -r '.models[] | select((.delivery // "required") != "optional") | .id' "$MANIFEST") ;;
+    core) while IFS= read -r l; do ALL_IDS+=("$l"); done < <(model_plan_members recommended) ;;
     all) while IFS= read -r l; do ALL_IDS+=("$l"); done < <(jq -r '.models[].id' "$MANIFEST") ;;
   esac
   case "$1" in

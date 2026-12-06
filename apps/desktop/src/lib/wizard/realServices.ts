@@ -10,10 +10,11 @@ import type {
   DiskCheckResult,
   DriverLoopback,
   DriverStatus,
+  PackStatusDto,
   PlatformCapsDto,
   SpeakModeStateData,
   TranslateTestResult,
-  VirtualMicStatus,
+  VirtualMicStatusDto,
   Value,
 } from '$lib/bindings';
 import { t } from '$lib/i18n';
@@ -28,6 +29,7 @@ import type {
   AiTestOutcome,
   CheckOutcome,
   DiskVerdict,
+  PackStatus,
   PermEntry,
   PermKind,
   PermState,
@@ -35,7 +37,6 @@ import type {
   RealtimeSaveInput,
   RealtimeState,
   Tier,
-  VmicPhase,
   VmicStatusView,
   WizardServices,
 } from './types';
@@ -48,7 +49,8 @@ export interface WizardApi {
   speakModeGet(): Promise<IpcResult<SpeakModeStateData>>;
   speakModeSet(mode: string): Promise<IpcResult<unknown>>;
   permsOpenSettings(kind: string): Promise<IpcResult<null>>;
-  virtualMicStatus(): Promise<IpcResult<VirtualMicStatus>>;
+  virtualMicStatus(): Promise<IpcResult<VirtualMicStatusDto>>;
+  virtualMicSetTarget(uid: string, name: string): Promise<IpcResult<VirtualMicStatusDto>>;
   virtualMicOpenInstaller(): Promise<IpcResult<null>>;
   appRestart(): Promise<void>;
   onboardingSet(p: Persisted): Promise<IpcResult<null>>;
@@ -62,6 +64,7 @@ export interface WizardApi {
   driverRepair(): Promise<IpcResult<DriverStatus>>;
   driverLoopbackTest(): Promise<IpcResult<DriverLoopback>>;
   modelsDiskCheck(ids: string[]): Promise<IpcResult<DiskCheckResult>>;
+  packStatus(): Promise<IpcResult<PackStatusDto>>;
   rehearsalSet(active: boolean): Promise<IpcResult<null>>;
   quickOpenMain(route: string): Promise<IpcResult<null>>;
   wizardOpenPending(): Promise<IpcResult<string | null>>;
@@ -85,6 +88,7 @@ const realApi: WizardApi = {
   speakModeSet: (m) => commands.speakModeSet(m),
   permsOpenSettings: (k) => commands.permsOpenSettings(k),
   virtualMicStatus: () => commands.virtualMicStatus(),
+  virtualMicSetTarget: (uid, name) => commands.virtualMicSetTarget(uid, name),
   virtualMicOpenInstaller: () => commands.virtualMicOpenInstaller(),
   appRestart: () => commands.appRestart(),
   onboardingSet: (p) => commands.onboardingSet(p),
@@ -125,22 +129,17 @@ const realApi: WizardApi = {
   },
   driverLoopbackTest: () => commands.driverLoopbackTest(),
   modelsDiskCheck: (ids) => commands.modelsDiskCheck(ids),
+  packStatus: () => commands.packStatus(),
 };
 
-const VMIC_PHASES: readonly VmicPhase[] = [
-  'explain',
-  'waiting_device',
-  'device_missing',
-  'reboot_required',
-  'ready_to_test',
-  'ready',
-  'install_failed',
-  'loopback_failed',
-];
-/** 后端给了不认识的阶段：当作“还没装”回到说明页，不让界面卡在空白。 */
-const asVmicPhase = (s: string): VmicPhase => ((VMIC_PHASES as readonly string[]).includes(s) ? (s as VmicPhase) : 'explain');
-
 const asTier = (s: string | null): Tier | null => (s === 'A' || s === 'B' || s === 'C' ? s : null);
+
+/** 后端包型/组合只认已知值；不认识按坏包/推荐（不自动下载）处理，不猜。 */
+function asPackStatus(r: PackStatusDto): PackStatus {
+  const pack = r.pack === 'minimal' || r.pack === 'recommended' || r.pack === 'broken' ? r.pack : 'broken';
+  const plan = r.plan === 'minimal' || r.plan === 'custom' || r.plan === 'recommended' ? r.plan : 'recommended';
+  return { pack, plan, coreReady: r.core_ready === true };
+}
 
 function asDiskVerdict(r: DiskCheckResult): DiskVerdict {
   const need = r.need_bytes ?? 0;
@@ -289,12 +288,6 @@ async function commitTranslation(
 }
 
 export function createWizardServices(api: WizardApi = realApi, ai: AiServices = realAiServices): WizardServices {
-  // 最近一次后端给的安装引导步骤（平台 `install_guide`），界面在“等设备出现”时显示。
-  let guide: string[] = [];
-  const phaseOf = (s: DriverStatus): VmicPhase => {
-    guide = s.steps;
-    return asVmicPhase(s.phase);
-  };
   return {
     supportsLivePreview: true,
     // 基础版：读硬件与系统版本，给“预计档位”（未跑真实基准）；系统 <14.6 返回 os_unsupported。
@@ -325,8 +318,10 @@ export function createWizardServices(api: WizardApi = realApi, ai: AiServices = 
       unwrap(await api.permsOpenSettings(kind));
     },
     virtualMicStatus: async (): Promise<VmicStatusView> => {
-      const r = unwrap(await api.virtualMicStatus());
-      return { installed: r.installed, display_name: r.display_name };
+      return unwrap(await api.virtualMicStatus());
+    },
+    virtualMicSetTarget: async (uid, name): Promise<VmicStatusView> => {
+      return unwrap(await api.virtualMicSetTarget(uid, name));
     },
     openVmicInstaller: async () => {
       unwrap(await api.virtualMicOpenInstaller());
@@ -412,12 +407,6 @@ export function createWizardServices(api: WizardApi = realApi, ai: AiServices = 
       if (!r.ok || !r.sample) throw r.error ?? new Error('translate_test failed');
       return r.sample;
     },
-    vmicStart: async () => phaseOf(unwrap(await api.driverStatus(true))),
-    vmicInstall: async () => phaseOf(unwrap(await api.driverInstall())),
-    vmicPoll: async () => phaseOf(unwrap(await api.driverStatus(false))),
-    vmicRepair: async () => phaseOf(unwrap(await api.driverRepair())),
-    vmicLoopback: async () => asVmicPhase(unwrap(await api.driverLoopbackTest()).phase),
-    vmicGuide: () => guide,
     rehearsalSet: async (active) => {
       unwrap(await api.rehearsalSet(active));
     },
@@ -442,6 +431,7 @@ export function createWizardServices(api: WizardApi = realApi, ai: AiServices = 
       unwrap(await api.uiStateSet({ wizard_close_hint_seen: true, hints_seen: [...hints] }));
     },
     diskCheck: async (ids: string[]) => asDiskVerdict(unwrap(await api.modelsDiskCheck(ids))),
+    packStatus: async () => asPackStatus(unwrap(await api.packStatus())),
     saveProgress: async (p) => {
       unwrap(await api.onboardingSet(p));
     },
@@ -456,6 +446,9 @@ export function createWizardServices(api: WizardApi = realApi, ai: AiServices = 
         ai_choice: (o.ai_choice ?? null) as Persisted['ai_choice'],
         done_steps: Array.isArray(o.done_steps) ? o.done_steps : [],
         later_steps: Array.isArray(o.later_steps) ? o.later_steps : [],
+        // 流程层与地基层分开读；缺失按未走过处理（首启）。
+        guided: o.guided === true,
+        pending: Array.isArray(o.pending) ? o.pending : [],
         // 只放行本次运行，不落盘；读回来的旧配置恒为 false。
         flow_finished: false,
       };

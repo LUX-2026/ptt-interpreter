@@ -12,7 +12,7 @@
 
 <header class="flex flex-wrap items-end justify-between gap-3">
   <div class="min-w-0">
-    <h1 {id} class="m-0 text-display leading-tight font-semibold">{title}</h1>
+    <h1 {id} tabindex="-1" class="m-0 text-display leading-tight font-semibold">{title}</h1>
     {#if description}<p class="m-0 mt-1 text-body text-[var(--ink-2)]">{description}</p>{/if}
   </div>
   {#if actions}<div class="flex items-center gap-2">{@render actions()}</div>{/if}

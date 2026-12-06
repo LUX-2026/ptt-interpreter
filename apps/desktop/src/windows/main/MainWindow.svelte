@@ -22,6 +22,7 @@
   import MicGuidePage from '$lib/settings/subpages/MicGuidePage.svelte';
   import AboutPage from '$lib/settings/subpages/AboutPage.svelte';
   import ScenesPage from '$lib/settings/scenes/ScenesPage.svelte';
+  import ModelsPanel from '$lib/settings/models/ModelsPanel.svelte';
   import type { SettingsSubpageId } from '$lib/settings/types';
   import { deriveTranslateRealtime } from '$lib/settings/ai/logic';
   import { loadSetupState } from '$lib/settings/ai/services';
@@ -37,6 +38,9 @@
   import { tauriSelfTestActions } from '$lib/selftest/actions';
   import ToastHost from '$lib/quick/ToastHost.svelte';
   import HealthNotice from '$lib/quick/HealthNotice.svelte';
+  import BannerGuide from '$lib/quick/BannerGuide.svelte';
+  import SetupAiBanner from '$lib/wizard/SetupAiBanner.svelte';
+  import { showSetupAiBanner } from '$lib/wizard/logic';
   import { QuickController, mainWindowOptions } from '$lib/quick/controller.svelte';
   import {
     currentRoute,
@@ -70,10 +74,11 @@
     settings: SettingsIcon,
   };
   const NAV_LABEL = { home: 'nav.device', hist: 'home.nav.history', settings: 'nav.settings' } as const;
-  const SUBPAGE_TITLE: Record<SettingsSubpageId, 'settings.v3.more.scenes' | 'settings.v3.more.terms' | 'settings.v3.more.phrases' | 'settings.v3.more.mic_guide' | 'settings.v3.more.about'> = {
+  const SUBPAGE_TITLE: Record<SettingsSubpageId, 'settings.v3.more.scenes' | 'settings.v3.more.terms' | 'settings.v3.more.phrases' | 'settings.v3.more.models' | 'settings.v3.more.mic_guide' | 'settings.v3.more.about'> = {
     scenes: 'settings.v3.more.scenes',
     terms: 'settings.v3.more.terms',
     phrases: 'settings.v3.more.phrases',
+    models: 'settings.v3.more.models',
     'mic-guide': 'settings.v3.more.mic_guide',
     about: 'settings.v3.more.about',
   };
@@ -85,7 +90,7 @@
     home: homeProp = undefined,
     selftest: selftestProp = undefined,
   }: {
-    loadSetup?: () => Promise<{ onboardingDone: boolean; aiConfigured: boolean }>;
+    loadSetup?: () => Promise<{ onboardingGuided: boolean; aiConfigured: boolean }>;
     /** 打开“AI 服务”设置页时的额外通知（可选）。 */
     onOpenAi?: () => void;
     /** 快捷操作控制器（测试可注入替身；默认用生产接线）。 */
@@ -97,7 +102,7 @@
   } = $props();
 
   let route = $state<MainRoute>(currentRoute());
-  let setup = $state<{ onboardingDone: boolean; aiConfigured: boolean } | null>(null);
+  let setup = $state<{ onboardingGuided: boolean; aiConfigured: boolean } | null>(null);
   let liveDegraded = $state(false);
   let navEls = $state<HTMLButtonElement[]>([]);
 
@@ -232,8 +237,19 @@
   // （`E_AUTO_DEFAULT_RESTORE` 的「重新选择」，票 16）与 `speak`（引导「试一试」，票 29）；
   // 未识别的值只完成导航、不滚动、不报错。
   $effect(() => {
-    const focus = route.page === 'home' ? route.focus : null;
+    const focus = route.focus;
     if (focus === null) return;
+    // 二级页（模型 / 麦克风引导）自己消费 `focus`：应用后同样清掉查询串，否则第二次「去下载」
+    // 指向同一目标时路由值不变、子页的定位 effect 不会重跑（spec/ipc/04:30）。
+    if (route.subpage) {
+      untrack(() => {
+        void tick().then(() => {
+          if (route.focus === focus) go({ ...route, focus: null }, true);
+        });
+      });
+      return;
+    }
+    if (route.page !== 'home') return;
     // 票 13：配置首读未定前首页不铺六组行（不按缺省值冒充真值）。深链定位要等首读落定再执行，
     // 否则目标行还不存在，tick 一次就永久丢掉这次落点。读 configState 也让本 effect 在就绪时重跑。
     if (home.configState === 'loading') return;
@@ -371,6 +387,14 @@
         : t(NAV_LABEL[route.page]),
   );
   const backToSettings = () => go(route.subpage ? 'settings?section=more' : 'settings', true);
+  // AI 服务引导横幅（票 22 / 引导收尾）：引导已走完但 AI 未配置时出现；tray 已有一条非 AI 缺项横幅时
+  // 让位给那一条，避免同一行位置叠两条「下一步」（spec/ipc/10 横幅单一来源）。
+  // `BannerGuide` 不渲染 `kind === 'ai'`，所以那种情况仍由本横幅负责，不能一起藏掉。
+  const trayBanner = $derived(controller.state.tray?.banner ?? null);
+  const otherTrayBanner = $derived(trayBanner !== null && trayBanner.kind !== 'ai');
+  const showAiBanner = $derived(
+    setup !== null && showSetupAiBanner(setup.onboardingGuided, setup.aiConfigured) && !otherTrayBanner,
+  );
 
   // 读屏：状态变化读一次「同传箱状态：{胶囊}。{问题}」（节流在 pill store 里；字幕行本身不进 live 区）
   const srText = $derived(
@@ -392,33 +416,45 @@
 <svelte:window onkeydown={onWindowKey} />
 
 <div class="flex h-full" data-testid="main-shell">
-  <!-- macOS 左栏（主窗口 §1.3 / §1.7，D1）：固定三项、唯一导航；二级页也保留，返回动作在内容区。 -->
+  <!-- macOS 左栏（主窗口 §1.3 / §1.7，D1）：一级页固定三项；二级页时收成单个「返回设置」，
+       不把三项一级导航同时留在二级页里（spec/ipc/04a:18）。 -->
   <aside class="sidebar" data-testid="main-sidebar">
     <nav class="sidebar-nav" aria-label={t('nav.label')}>
-      {#each PAGES as page, i (page)}
-        {@const Icon = ICONS[page]}
+      {#if route.subpage}
         <button
           type="button"
           class="nav-item"
-          bind:this={navEls[i]}
-          tabindex={route.page === page ? 0 : -1}
-          aria-current={route.page === page ? 'page' : undefined}
-          data-testid="nav-{page}"
-          onclick={() => go(page)}
-          onkeydown={(e) => onNavKey(e, i)}
+          data-testid="nav-back-settings"
+          onclick={() => go('settings?section=more', true)}
         >
-          <Icon size={16} aria-hidden="true" />
-          {t(NAV_LABEL[page])}
+          <ArrowLeft size={16} aria-hidden="true" />
+          {t('settings.sub.back')}
         </button>
-      {/each}
+      {:else}
+        {#each PAGES as page, i (page)}
+          {@const Icon = ICONS[page]}
+          <button
+            type="button"
+            class="nav-item"
+            bind:this={navEls[i]}
+            tabindex={route.page === page ? 0 : -1}
+            aria-current={route.page === page ? 'page' : undefined}
+            data-testid="nav-{page}"
+            onclick={() => go(page)}
+            onkeydown={(e) => onNavKey(e, i)}
+          >
+            <Icon size={16} aria-hidden="true" />
+            {t(NAV_LABEL[page])}
+          </button>
+        {/each}
+      {/if}
     </nav>
   </aside>
 
-  <main class="min-w-0 flex-1 overflow-auto px-6 py-6" aria-labelledby="page-title" data-testid="main-content">
+  <main class="min-w-0 flex-1 overflow-auto px-6 py-6" tabindex="-1" aria-labelledby="page-title" data-testid="main-content">
     <div class="mx-auto flex w-full max-w-[960px] flex-col gap-4" data-testid="content-column">
-      {#if route.subpage || advanced}
-        <!-- 二级页（主窗口 §1.3 / §1.7，L4-04r）：「返回设置」与页面标题同一行、在右侧；
-             高级设置回设置页顶部，其余二级页回「更多」组原位置。 -->
+      {#if advanced}
+        <!-- 高级设置（主窗口 §1.3 / §1.7，L4-04r）：回到设置页顶部；二级页的返回已收到左栏。 -->
         <PageHeader id="page-title" title={pageTitle}>
           {#snippet actions()}
             <button type="button" class="back-to-settings" data-testid="nav-back-settings" onclick={backToSettings}>
@@ -433,6 +469,13 @@
 
       <!-- 启动期只读横幅（主窗口 §1.6）：内容区顶部一条；不弹模态、不遮导航、不锁页面 -->
       <ReadOnlyBanner info={readOnly} />
+
+      <!-- 缺项横幅（票 22 的 `entry_state` 单一来源）：同时最多一条，说清下一步并给直达动作。
+           组件自读 `tray.banner`，无横幅时什么都不渲染。 -->
+      <BannerGuide {controller} />
+
+      <!-- AI 服务引导（票 22）：引导走完但 AI 未配置；有 tray 横幅时让位，不并排两条「下一步」。 -->
+      <SetupAiBanner visible={showAiBanner} onGo={goSetupAi} />
 
       <!-- 三页常驻：同一条全局状态条（结论 + 唯一动作；共享事实只在结论下方作次级说明）。
            设备状态页 = 路由 `home`（旧独立 `status` 页已归一，见 `lib/quick/navigation.ts`）：
@@ -489,7 +532,7 @@
           {home}
           navigate={navigateFromHome}
           aiConfigured={setup === null ? null : setup.aiConfigured}
-          onboardingDone={setup?.onboardingDone ?? true}
+          onboardingGuided={setup === null ? false : setup.onboardingGuided}
           {selftest}
           selfTestActions={tauriSelfTestActions(navigateFromHome)}
           {sessionRunning}
@@ -511,8 +554,10 @@
           <TermsPage />
         {:else if route.subpage === 'phrases'}
           <PhrasesPage />
+        {:else if route.subpage === 'models'}
+          <ModelsPanel focus={route.focus} />
         {:else if route.subpage === 'mic-guide'}
-          <MicGuidePage />
+          <MicGuidePage focus={route.focus} />
         {:else}
           <AboutPage />
         {/if}

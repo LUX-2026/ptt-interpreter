@@ -21,9 +21,7 @@ use ptt_capability::{
 };
 use ptt_core::{AppError, Chain, Config, ErrorCode, Lang, UtteranceId};
 use ptt_models::manifest::Manifest;
-use ptt_platform::{
-    MicCapture, MicOpts, PlatformError, VirtualMicOpener, VirtualMicProvider, VmicState,
-};
+use ptt_platform::{MicCapture, MicOpts, PlatformError, VirtualMicOpener, VirtualMicProvider};
 use ptt_translate::{TrKind, TranslateError, TranslateRequest, Translator};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -333,7 +331,7 @@ pub async fn run_bench_command(app: AppState, sink: StepSink) -> Res<BenchReport
         let rules = TierRules::from_config(&svc.config.get());
         let (hw, os_raw) = read_hardware();
         let mut probes = AppProbes::new(
-            svc.data_dir.clone(),
+            svc.model_roots.clone(),
             svc.tts.get().cloned(),
             svc.bench.cancel_flag(),
         );
@@ -458,7 +456,7 @@ impl<'a> PlatformVmicSetup<'a> {
 
 impl VmicSetup for PlatformVmicSetup<'_> {
     fn detect(&self) -> VmicStatus {
-        VmicStatus::from_detect(self.vmic.detect())
+        VmicStatus::from_state(&self.vmic.guide_state())
     }
     /// 不静默安装：有引导步骤就进入“等用户装好 → 轮询设备”；平台没有引导（不支持）视为失败。
     fn install(&self) -> InstallResult {
@@ -501,8 +499,8 @@ pub(crate) fn run_loopback(
     use tokio::sync::broadcast::error::TryRecvError;
     // 回环会开虚拟麦输入端：麦克风“被占用”是我们造成的，会议检测须排除（U8 15c：自占用不自触发）。
     let _self_use = crate::meeting_detect::SelfMicGuard::acquire();
-    let device = match vmic.detect() {
-        Ok(VmicState::Present { .. }) => vmic.device(),
+    let device = match vmic.guide_state() {
+        ptt_platform::vmic_guide::VirtualMicState::Ready { .. } => vmic.device(),
         _ => None,
     };
     let Some(device) = device else {
@@ -757,12 +755,17 @@ pub async fn models_disk_check(
 ) -> Res<DiskCheckResult> {
     // 与 `models_download` 同一个供给服务：“已安装”按实际文件判断（随包/脚本放入的没有安装标记也算）。
     let supply = std::sync::Arc::clone(&state.services().models);
+    let roots = state.services().model_roots.clone();
     let r = tauri::async_runtime::spawn_blocking(move || {
         use crate::ipc_models::{probe_model, ModelStatusDto};
         let installed = |id: &str| {
             supply.manifest().get(id).is_ok_and(|e| {
-                probe_model(supply.install_dir(), supply.manifest(), e, false)
-                    == ModelStatusDto::Ready
+                probe_model(
+                    roots.resolve_member(supply.manifest(), id),
+                    supply.manifest(),
+                    e,
+                    false,
+                ) == ModelStatusDto::Ready
             })
         };
         disk_check(
@@ -770,7 +773,7 @@ pub async fn models_disk_check(
             supply.manifest(),
             &installed,
             &crate::composition::process::SysDiskProbe {
-                dir: supply.install_dir().to_path_buf(),
+                dir: roots.resolve().to_path_buf(),
             },
         )
     })
@@ -784,7 +787,7 @@ mod tests {
     use super::*;
     use ptt_capability::wizard_steps::StaticDisk;
     use ptt_platform::mock;
-    use ptt_platform::{DeviceId, PResult, VirtualMicWriter};
+    use ptt_platform::{DeviceId, PResult, VirtualMicWriter, VmicState};
     use ptt_translate::fake::{FakeTranslator, Step};
     use std::sync::Arc;
 

@@ -117,8 +117,29 @@ describe('可强开项先给风险说明，确认后才写既有配置键', () =
     expect(screen.queryByTestId('capability-enable-screen_share')).toBeNull();
     expect(screen.queryByTestId('capability-enable-permission')).toBeNull();
     expect(screen.getByTestId('capability-manual-screen_share')).toHaveTextContent('不能手动开启');
-    expect(screen.getByTestId('capability-risk-screen_share')).toHaveTextContent('这是检测能力边界，强制没有意义');
+    expect(screen.getByTestId('capability-risk-screen_share')).toHaveTextContent('只能确认当前窗口的共享');
+    expect(screen.getByTestId('capability-risk-screen_share')).toHaveTextContent('字幕可能被一起送出');
     expect(screen.getByTestId('capability-manual-permission')).toHaveTextContent('不能在这里开启');
+  });
+});
+
+describe('读不到 ≠ 已降级（spec/ipc/05a:22）', () => {
+  it('档位读不到：说话人区分写「无法确认」，不把未知说成已降级', async () => {
+    await mount({ capability: null });
+    const status = screen.getByTestId('capability-status-diarization');
+    expect(status).toHaveTextContent('无法确认');
+    expect(status).not.toHaveTextContent('已降级');
+    expect(screen.getByTestId('capability-reason-diarization')).toHaveTextContent('还没测出');
+    expect(screen.getByTestId('capability-diarization')).toHaveAttribute('data-state', 'unknown');
+  });
+
+  it('权限读不到：写「无法确认」，不编造缺哪一项', async () => {
+    await mount({ tier: 'B', items: [checkItem('auth.microphone', { state: 'need_you', reason: 'not_determined' })] });
+    const status = screen.getByTestId('capability-status-permission');
+    expect(status).toHaveTextContent('无法确认');
+    expect(status).not.toHaveTextContent('已降级');
+    expect(screen.getByTestId('capability-reason-permission')).toHaveTextContent('读不到授权状态');
+    expect(screen.getByTestId('capability-permission')).toHaveAttribute('data-state', 'unknown');
   });
 });
 
@@ -133,11 +154,5 @@ describe('权限行读体检事实', () => {
     });
     expect(screen.getByTestId('capability-status-permission')).toHaveTextContent('已降级');
     expect(screen.getByTestId('capability-reason-permission')).toHaveTextContent('系统还没允许');
-  });
-
-  it('权限读不到 → 已降级但不编造缺哪一项', async () => {
-    await mount({ tier: 'B', items: [checkItem('auth.microphone', { state: 'need_you', reason: 'not_determined' })] });
-    expect(screen.getByTestId('capability-status-permission')).toHaveTextContent('已降级');
-    expect(screen.getByTestId('capability-reason-permission')).toHaveTextContent('读不到授权状态');
   });
 });

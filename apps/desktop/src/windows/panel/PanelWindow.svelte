@@ -22,7 +22,7 @@
   import { listenSourcePatch, readListenSource, roomMicPatch, type ListenSource } from '$lib/listen/source';
   import { peerDisplay, peerLangPatch, swapLangPatch } from '$lib/lang/swap';
   import { parseAction } from '$lib/selftest/logic';
-  import type { CloudStatusDto, DeviceWarningDto } from '$lib/bindings';
+  import type { CloudStatusDto, DeviceWarningDto, VirtualMicStatusDto } from '$lib/bindings';
   import { applyPanelWindowSize, availableHeightOverride, isPanelCloseKey, screenAvailableHeight } from './host';
   import { needsRunOffNotice, tauriQuitApi, QuitFlow } from '$lib/quit/quit.svelte';
 
@@ -37,6 +37,7 @@
   const phaseLine = new LinkPhaseLine();
   let unsubLink: (() => void) | undefined;
   let unsubMic: (() => void) | undefined;
+  let unsubSpeakMic: (() => void) | undefined;
   let unsubDevices: (() => void) | undefined;
 
   let devices = $state<{ inputs: DeviceRow[]; outputs: DeviceRow[] }>({ inputs: [], outputs: [] });
@@ -47,6 +48,10 @@
   let deviceTouched = $state(false);
   let toastText = $state('');
   let cloudStatus = $state<CloudStatusDto | null>(null);
+  /** 虚拟麦快照：首次发言时若可用且未确认，给一次性确认卡（验收 27/34）。 */
+  let vmicStatus = $state<VirtualMicStatusDto | null>(null);
+  /** 真正发过言才允许出一次性确认卡（`speak_mic_state` 是唯一运行事实）。 */
+  let speakAttempted = $state(false);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let offToast: (() => void) | undefined;
   let lastHeight = 0;
@@ -55,6 +60,13 @@
     typeof window === 'undefined' ? 0 : (window.screen?.availHeight ?? 0),
   );
   const maxHeight = $derived(panelMaxHeight(available));
+
+  // 面板每次重新显示（获焦 / 从隐藏恢复）重读虚拟麦快照：
+  // 去安装或改系统声音后回到面板，状态不能停在打开时的旧值。
+  $effect(() => {
+    const seq = shared.displaySeq;
+    if (seq > 0) void refreshVmicStatus();
+  });
 
   const cfg = $derived(shared.config);
   const mic = $derived(cfgStr(cfg, 'devices.mic'));
@@ -121,6 +133,7 @@
       });
     }
     void loadDevices();
+    void refreshVmicStatus();
     void events.deviceChanged
       .listen(() => void loadDevices())
       .then((off) => {
@@ -156,6 +169,14 @@
       .then((off) => {
         unsubMic = off;
       });
+    // 发出过 `speak_mic_state` = 用户真正发过言；确认卡只在这之后出现。
+    void events.speakMicState
+      .listen(() => {
+        speakAttempted = true;
+      })
+      .then((off) => {
+        unsubSpeakMic = off;
+      });
   });
 
   onDestroy(() => {
@@ -163,6 +184,7 @@
     offToast?.();
     unsubLink?.();
     unsubMic?.();
+    unsubSpeakMic?.();
     unsubDevices?.();
     phaseLine.dispose();
     if (toastTimer !== undefined) clearTimeout(toastTimer);
@@ -280,10 +302,30 @@
     await applyConfig(roomMicPatch(uid));
   }
 
+  async function refreshVmicStatus(): Promise<void> {
+    try {
+      const r = await commands.virtualMicStatus();
+      if (r.status === 'ok') vmicStatus = r.data;
+    } catch {
+      /* 读不到设备：不显示确认卡，也不误报未装 */
+    }
+  }
+
+  async function acknowledgeVmic(): Promise<void> {
+    try {
+      const r = await commands.virtualMicAcknowledge();
+      if (r.status === 'ok') vmicStatus = r.data;
+    } catch {
+      fail();
+    }
+  }
+
   async function setSpeakMode(mode: 'off' | 'hold' | 'auto'): Promise<void> {
     try {
       unwrap(await commands.speakModeSet(mode));
       await shared.refresh();
+      // 进入发言方式 = 首次发言时机：重新读快照，避免拿过期状态出卡。
+      if (mode !== 'off') void refreshVmicStatus();
     } catch {
       fail();
     }
@@ -334,7 +376,15 @@
     close();
   }
 
+  /** 票 08：声音槽「去下载」深链到主窗口模型页「说出来」组并高亮。 */
+  function openModels(anchor: string): void {
+    void commands.quickOpenMain(`settings/sub/models?focus=${anchor}`).catch(() => {});
+    close();
+  }
+
   function installVmic(): void {
+    // 先收起面板再深链：面板只是隐藏不销毁，装完回来要靠 displaySeq 重读状态。
+    close();
     void commands.quickRun('cmd.window.vmic', null).catch(() => {});
   }
 
@@ -376,6 +426,7 @@
   derived={shared.derived}
   recording={shared.derived.recording}
   displaySeq={shared.displaySeq}
+  {speakAttempted}
   minutesOn={shared.derived.minutesOn}
   {translateOn}
   subtitleOn={subtitleVisible}
@@ -412,6 +463,7 @@
   onSetOutput={(name) => void setOutput(name)}
   onSetConfig={(patch) => void setVoice(patch)}
   onPreviewVoice={(args) => commands.voicePreview(args.lang, args.engine, args.voice, null)}
+  onOpenModels={openModels}
   onToggleTranslate={(on) => void toggleTranslate(on)}
   onToggleSubtitle={(on) => void toggleSubtitle(on)}
   onToggleListenVoice={(on) => void toggleListenVoice(on)}
@@ -435,6 +487,8 @@
   onOpenLast={openLastMeeting}
   onQuit={() => void quitFlow.request()}
   onInstallVmic={installVmic}
+  {vmicStatus}
+  onVmicAcknowledge={() => void acknowledgeVmic()}
   onFixWarnings={(action) => {
     const a = parseAction(action);
     if (a.kind === 'open_sound') void commands.permsOpenSettings('sound_output');

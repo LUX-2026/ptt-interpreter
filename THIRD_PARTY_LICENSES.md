@@ -6,7 +6,9 @@
 
 - Rust 依赖的完整传递清单由 `Cargo.lock` 固定；许可白名单由 `deny.toml` 约束，`cargo deny check licenses` 是机器门禁。
 - 前端依赖见 `apps/desktop/package.json` 与 `pnpm-lock.yaml`；可用 `pnpm -C apps/desktop licenses list` 生成清单。
-- 如本机安装了 `cargo-about`，可运行 `bash scripts/gen-licenses.sh --write` 生成完整的 Rust 许可清单；该命令只读锁文件，不升级依赖。
+- 如本机安装了 `cargo-about`，可运行 `bash scripts/gen-licenses.sh --write` 生成机器可读的完整清单 [THIRD_PARTY_LICENSES.generated.json](THIRD_PARTY_LICENSES.generated.json)（包数 + 每包的 name / version / SPDX）；`bash scripts/gen-licenses.sh --notices` 生成随包 `third-party-notices.html`（模型署名 + 许可正文 + Rust 依赖正文），两包都带。
+
+<!-- GEN-LICENSES:COUNT -->Rust 第三方包数量：506（生产依赖 normal+build；与 `cargo tree` 同目标的 union 一致）<!-- /GEN-LICENSES:COUNT -->
 
 主要直接依赖（均为宽松许可）：
 
@@ -24,23 +26,31 @@
 | objc2 / objc2-core-audio / objc2-foundation | MIT / Apache-2.0 / Zlib | macOS 平台实现 |
 | global-hotkey / cpal（按锁文件版本） | MIT OR Apache-2.0 | 全局热键、音频设备 |
 
-## 2. 随包语音模型
+## 2. 语音模型与虚拟驱动
 
-`spec/models-manifest.json` 是模型、大小、sha256 与下载源的唯一清单。当前随包或按需下载的模型：
+`spec/models-manifest.json` 是模型、大小、sha256 与下载源的唯一清单；本节必须与清单每个模型的 `license.id` / `license.notice` 逐字一致（`scripts/gen-licenses.sh --check-docs` 在 CI 校验）。随包许可正文与生成的 `third-party-notices.html` 见 [随包许可正文说明](assets/licenses/README.md)。
 
-| 模型 / 组件 | 许可 | 用途与说明 |
-|---|---|---|
-| Silero VAD | MIT | 语音活动检测；保留版权声明。 |
-| SenseVoice-Small（int8） | 代码 MIT；权重 FunASR Model License v1.1 | 多语种识别；须署名来源 FunASR / Alibaba Group，协议仅要求保留署名，无「非商用」条款。 |
-| x-asr 480ms 流式 zipformer | Apache-2.0 | 可选流式草稿识别。 |
-| ct-transformer 标点 | Apache-2.0 | 标点恢复。 |
-| CAM++ / 3D-Speaker | Apache-2.0 | 说话人嵌入。 |
-| MeloTTS（vits-melo-tts-zh_en） | MIT | 默认中文 TTS；许可正文随包见 `assets/licenses/MeloTTS-MIT.txt`。 |
-| VITS-VCTK（vits-vctk） | Apache-2.0（转换仓库）；VCTK Corpus CC BY 4.0 | 默认英文 TTS；须署名 CSTR, University of Edinburgh 与转换者 csukuangfj。许可正文随包见 `assets/licenses/Apache-2.0.txt`、`assets/licenses/VCTK-CC-BY-4.0.txt`。 |
-| Kokoro-82M（int8） | Apache-2.0 | 可选多音色 TTS；默认不随轻量包，按需下载。 |
-| BlackHole 2ch 0.7.1 | GPL-3.0 | 可选虚拟声卡，作为独立安装包分发/引导安装，不链接进本应用；源码与许可见上游仓库。 |
+| 模型 / 组件 | 清单 id | 许可 | 用途与署名（与清单 `license.notice` 一致） |
+|---|---|---|---|
+| Silero VAD | `vad` | MIT | Silero VAD © Silero Team（MIT） |
+| SenseVoice-Small（int8） | `asr` | LicenseRef-FunASR-Model-License-1.1 | SenseVoice-Small © FunAudioLLM / FunASR（FunASR Model License 1.1；代码 MIT） |
+| X-ASR 480ms 流式 zipformer | `asr_stream` | Apache-2.0 | X-ASR © Gilgamesh-J（Apache-2.0） |
+| ct-transformer 标点 | `punct` | Apache-2.0 | ct-punc © FunASR（Apache-2.0） |
+| CAM++ / 3D-Speaker | `spk_embed` | Apache-2.0 | 3D-Speaker CAM++ © Alibaba 3D-Speaker（Apache-2.0） |
+| Kokoro-82M（int8） | `tts_fixed` | Apache-2.0 | Kokoro-82M © hexgrad（Apache-2.0）；训练音频含 Koniwa tnc（CC BY 3.0）与 SIWIS（CC BY 4.0） |
+| MeloTTS（vits-melo-tts-zh_en） | `tts_melo` | MIT | MeloTTS © MyShell.ai（MIT） |
+| VITS-VCTK（vits-vctk） | `tts_vctk` | Apache-2.0 | VITS-VCTK © csukuangfj（Apache-2.0）；VCTK Corpus © CSTR, University of Edinburgh（CC BY 4.0，已转换为 VITS） |
+| BlackHole 2ch 0.7.1 | `driver` | LicenseRef-BlackHole-Official-Binary-All-Rights-Reserved | BlackHole 2ch 官方 pkg © Existential Audio Inc.（All rights reserved，不得再分发）；源码 GPL-3.0 |
 
-评测语料（AliMeeting、AISHELL-4 等，CC BY-SA 4.0）仅用于本地评测，**不随仓库或安装包分发**；如发布其衍生成果，须按 CC BY-SA 4.0 署名并以相同协议共享。
+说明：
+
+- **SenseVoice 取严**：ModelScope 卡片标注 Apache-2.0，Hugging Face 权重卡标注 `other` 并指向 `MODEL_LICENSE`（FunASR Model License 1.1）；本文按更严格的 FunASR 协议处理，同时保留代码 MIT 署名。协议 2.2 要求注明出处、作者并保留模型名称，已完成。
+- **ct-punc / CAM++**：模型卡为 Apache-2.0；同样满足 FunASR 的署名要求，随包正文为 `assets/licenses/Apache-2.0.txt`。
+- **X-ASR**：Apache-2.0，无 NOTICE 文件，使用模型卡署名行；随包正文为 `assets/licenses/Apache-2.0.txt`。
+- **Kokoro 训练语料**：Apache-2.0 权重之外，卡片说明 v1.0 训练音频含 Koniwa `tnc`（CC BY 3.0）与 SIWIS（CC BY 4.0），署名已进入清单 `license.copyright` 与 `license.notice`，并出现在 notices。
+- **VCTK**：转换模型为 Apache-2.0，VCTK Corpus 0.92 为 CC BY 4.0；正文与 CSTR / University of Edinburgh 署名见 `assets/licenses/VCTK-CC-BY-4.0.txt`。
+- **BlackHole**：只引导到官方下载页并提供 sha256 校验；**官方编译产物与安装包为 All rights reserved，不得再分发**，DMG 内不再附带 `BlackHole*.pkg`。`driver` 的 notices 条目只给归属行与“不在本安装包内分发”说明，不附官方 pkg 正文。
+- 评测语料（AliMeeting、AISHELL-4 等，CC BY-SA 4.0）仅用于本地评测，**不随仓库或安装包分发**；如发布其衍生成果，须按 CC BY-SA 4.0 署名并以相同协议共享。
 
 ## 3. 音频
 

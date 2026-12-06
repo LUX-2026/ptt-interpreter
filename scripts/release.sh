@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# 用法: bash scripts/release.sh [--full|--lite] [--arch universal|aarch64|x86_64] [--allow-e2e-stale] [--dry-run] [--help]
+# 用法: bash scripts/release.sh [--pack minimal|recommended|both] [--arch universal|aarch64|x86_64] [--allow-e2e-stale] [--dry-run] [--help]
 #
 # 一条命令完成「门禁 → 构建 → 产物校验 → 元数据」。本脚本只编排，构建/签名/打 dmg 全部交给
-# scripts/build-dmg.sh（不重写其逻辑；--full/--lite/--arch/--dry-run 原样透传）。
-#   --full      完整包（模型随包）；--lite 轻量包（不含模型）。默认 --lite（与 build-dmg.sh 一致）。
-#   --arch      目标架构，默认 universal；只影响构建目标，不再写进产物名。
+# scripts/build-dmg.sh（不重写其逻辑；--pack/--arch/--dry-run 原样透传）。
+#   --pack      推荐包 recommended（模型随包）、最小包 minimal（不含模型）或 both（两包，默认 minimal）。
+#               --full/--lite 是兼容别名（= recommended/minimal）。--pack both 一次门禁后串行构建两包。
+#   --arch      目标架构，默认 universal；只影响构建目标，不写入产物名以外的元数据。
 #   --dry-run   只打印门禁、构建计划与发布清单预览，不跑门禁、不构建、不写 dist/；退出 0。
 #   --allow-e2e-stale  透传 build-dmg.sh：显式跳过其 e2e 发布门禁的 L3 段（同提交 L1+L2 仍必须通过）。
 #
@@ -12,22 +13,23 @@
 #   1) bash scripts/packaging-readiness.sh --no-fix --arch <arch> 退出码必须为 0；
 #   2) 同提交的 L1+L2 报告必须存在且无 FAIL/ERROR（沿用 build-dmg.sh 的发布门禁口径：
 #      tests/e2e/ptt_e2e/gate.py --l12-only，读 .cache/e2e/*/report.json）。
+#   --pack both 的门禁只跑一次，构建由 build-dmg.sh 串行完成。
 #
-# 构建后校验（任一不通过即退出非 0）：
-#   - dist/TongChuanXiang.dmg 存在且非空；
-#   - hdiutil attach -nobrowse -readonly 可挂载；
-#   - 挂载卷内含一个 .app；
-#   - <app>/Contents/Resources/licenses/ 下 assets/licenses/ 的每份许可文本存在且非空；
-#   - <app>/Contents/Info.plist 的 CFBundleShortVersionString 与版本号一致。
+# 构建后校验（每包独立，任一不通过即退出非 0）：
+#   - scripts/verify-dmg.sh 挂载 DMG：卷内恰一个 .app；许可文本与 third-party-notices.html 非空；
+#     Info.plist 版本一致；卷内无 *.pkg；推荐包按 bundle-manifest.json 逐文件校验路径/字节/sha256，
+#     最小包断言无 models/、无 model-pack.json、无 bundle-manifest.json。
 #
 # 版本号（不修改任何版本文件；版本文件由发布车道 A 负责）：
 #   $PTT_RELEASE_VERSION → HEAD 上的精确 git tag（去掉前导 v）→ tauri.conf.json 的 version。
 #   因此正式发布请先在 HEAD 打 tag；无 tag 时回落到 tauri.conf.json 并在输出里注明来源。
+#   build-dmg.sh 用同一个版本号命名产物（透传 PTT_RELEASE_VERSION）。
 #
-# 产物（2026-11-25 用户裁定：只出一个 DMG）：
-#   - dist/TongChuanXiang.dmg 与 dist/TongChuanXiang.dmg.sha256（唯一产物，文件名不带版本/架构）；
-#   - dist/release-manifest.json：version、git sha、built_at、arch、各产物文件名+字节数+sha256、
-#     模型包模式（full/lite）、许可文件清单、SBOM 路径。
+# 产物（每包一个 DMG；--pack both 共四份文件）：
+#   - dist/<pack>/TongChuanXiang-<ver>-<pack>-<arch>.dmg 与同名 .sha256；
+#   - dist/release-manifest.json：version、git sha、built_at、arch、model_pack_mode、
+#     model_packs[]（每包 pack + dmg 文件名/字节/sha256 + .sha256 文件名/字节/sha256）、
+#     artifacts[]（全部产物）、licenses[]、SBOM 路径。
 #   - dist/sbom/cargo.spdx.json（cargo metadata）与 dist/sbom/npm.spdx.json（pnpm licenses list --json，
 #     等价 license-checker；不新增依赖）。dist/ 被 git 忽略，SBOM 不入库。
 #
@@ -40,30 +42,42 @@ set -euo pipefail
 . "$(dirname "$0")/lib/common.sh"
 enter_root
 
-PACK="lite"
+PACK="minimal"
 PACK_SET=0
 ARCH="universal"
 DRY_RUN=0
 ALLOW_E2E_STALE=0
+set_pack_mode() { # <minimal|recommended> <旗标名>
+  if [ "$PACK_SET" = "1" ] && [ "$PACK" != "$1" ]; then
+    usage_err "--pack / --full / --lite 只能指定一种包（当前 ${PACK}，又给了 $2）"
+  fi
+  PACK="$1"; PACK_SET=1
+}
 while [ $# -gt 0 ]; do
   case "$1" in
     --help|-h) usage; exit 0 ;;
     --dry-run) DRY_RUN=1 ;;
     --allow-e2e-stale) ALLOW_E2E_STALE=1 ;;
     --arch) shift; [ $# -gt 0 ] || usage_err "--arch 需要参数"; ARCH="$1" ;;
-    --full|--lite)
-      want="${1#--}"
-      if [ "$PACK_SET" = "1" ] && [ "$PACK" != "$want" ]; then usage_err "--full 与 --lite 只能二选一"; fi
-      PACK="$want"; PACK_SET=1 ;;
+    --pack) shift; [ $# -gt 0 ] || usage_err "--pack 需要参数（minimal|recommended|both）"; set_pack_mode "$1" "--pack" ;;
+    --pack=*) set_pack_mode "${1#--pack=}" "--pack" ;;
+    --full) set_pack_mode recommended "--full" ;;
+    --lite) set_pack_mode minimal "--lite" ;;
     *) usage_err "未知参数：$1" ;;
   esac
   shift
 done
+PACKS=()
+case "$PACK" in
+  minimal|recommended) PACKS=("$PACK") ;;
+  both) PACKS=(minimal recommended) ;;
+  *) usage_err "--pack 只能是 minimal、recommended、both（收到 ${PACK}）" ;;
+esac
 case "$ARCH" in
   universal|aarch64|x86_64) ;;
   *) usage_err "--arch 只能是 universal、aarch64、x86_64。" ;;
 esac
-BUILD_ARGS=(--"$PACK" --arch "$ARCH")
+BUILD_ARGS=(--pack "$PACK" --arch "$ARCH")
 [ "$ALLOW_E2E_STALE" = "1" ] && BUILD_ARGS+=(--allow-e2e-stale)
 STALE_DISPLAY=""
 [ "$ALLOW_E2E_STALE" = "1" ] && STALE_DISPLAY=" --allow-e2e-stale"
@@ -73,7 +87,6 @@ need_cmd shasum
 need_cmd hdiutil
 
 DIST="${PTT_RELEASE_DIST:-$PTT_ROOT/dist}"
-DMG="$DIST/TongChuanXiang.dmg"
 
 # ---- 版本 / 提交 / 时间戳
 VERSION="${PTT_RELEASE_VERSION:-}"
@@ -91,6 +104,7 @@ case "$VERSION" in
   *[!0-9A-Za-z._-]*) die "版本号含非法字符（只允许字母数字 . _ -）：${VERSION}。下一步：修正 tag 或 PTT_RELEASE_VERSION。" ;;
 esac
 GIT_SHA="$(git -C "$PTT_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+pack_dmg_path() { printf '%s/%s/TongChuanXiang-%s-%s-%s.dmg\n' "$DIST" "$1" "$VERSION" "$1" "$ARCH"; }
 
 if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
   case "$SOURCE_DATE_EPOCH" in
@@ -104,54 +118,52 @@ fi
 # 随包许可文本：assets/licenses/ 下的文件（build-dmg.sh 预检与产物校验用同一份目录）
 LICENSES=()
 for f in "$PTT_ROOT/assets/licenses"/*; do
-  [ -f "$f" ] && LICENSES+=("$(basename "$f")")
+  [ -f "$f" ] || continue
+  case "$(basename "$f")" in .*) continue ;; esac
+  LICENSES+=("$(basename "$f")")
 done
 [ "${#LICENSES[@]}" -gt 0 ] || die "assets/licenses/ 下没有许可文本。下一步：从仓库恢复该目录。"
-[[ " ${LICENSES[*]} " == *" README.md "* ]] || warn "assets/licenses/ 下没有 README.md（来源说明）；build-dmg.sh 要求四份文件。"
+[[ " ${LICENSES[*]} " == *" README.md "* ]] || warn "assets/licenses/ 下没有 README.md（来源说明）；build-dmg.sh 要求许可正文齐全并生成 third-party-notices.html。"
 
 file_bytes() { stat -f %z "$1" 2>/dev/null || echo 0; }
 sha256_of() { shasum -a 256 "$1" | awk '{print $1}'; }
+pack_list_display() { local IFS=/; printf '%s' "${PACKS[*]}"; }
 
-# ---- 挂载校验的清理（先卸载，再交给 common.sh 的临时目录清理）
-RELEASE_MNT=""
-_release_exit() {
-  local rc=$?
-  if [ -n "$RELEASE_MNT" ]; then
-    hdiutil detach "$RELEASE_MNT" >/dev/null 2>&1 || hdiutil detach -force "$RELEASE_MNT" >/dev/null 2>&1 || true
-    RELEASE_MNT=""
-  fi
-  trap '_ptt_exit' EXIT
-  exit "$rc"
-}
-trap '_release_exit' EXIT
-
-say "== 发布（$( [ "$PACK" = "full" ] && echo 完整包 || echo 轻量包 )，架构 ${ARCH}）$( [ "$DRY_RUN" = "1" ] && printf '：空跑，不做任何改动' ) =="
+say "== 发布（$(pack_list_display) 包，架构 ${ARCH}）$( [ "$DRY_RUN" = "1" ] && printf '：空跑，不做任何改动' ) =="
 say "  版本：${VERSION}（来源：${VERSION_SRC}）"
 say "  提交：${GIT_SHA}"
 say "  构建时间：${BUILT_AT}$( [ -n "${SOURCE_DATE_EPOCH:-}" ] && printf '（SOURCE_DATE_EPOCH=%s）' "$SOURCE_DATE_EPOCH" )"
 
 if [ "$DRY_RUN" = "1" ]; then
   say ""
-  say "-- 门禁（空跑不执行，真实构建前必须全过）："
+  say "-- 门禁（空跑不执行，真实构建前必须全过一次）："
   say "  1) bash scripts/packaging-readiness.sh --no-fix --arch ${ARCH}（退出码须为 0）"
   say "  2) PYTHONPATH=tests/e2e python3 -m ptt_e2e.gate --l12-only（同提交 L1+L2 报告存在且无 FAIL/ERROR）"
   say ""
   say "-- 构建（透传 build-dmg.sh）："
-  say "  bash scripts/build-dmg.sh --${PACK} --arch ${ARCH}${STALE_DISPLAY} --dry-run"
+  say "  PTT_RELEASE_VERSION=${VERSION} bash scripts/build-dmg.sh --pack ${PACK} --arch ${ARCH}${STALE_DISPLAY} --dry-run"
   say ""
-  bash "$PTT_ROOT/scripts/build-dmg.sh" "${BUILD_ARGS[@]}" --dry-run
+  PTT_RELEASE_VERSION="$VERSION" PTT_DIST_DIR="$DIST" bash "$PTT_ROOT/scripts/build-dmg.sh" "${BUILD_ARGS[@]}" --dry-run
 
   # 发布清单预览（空跑不写盘）：产物字节数/sha256 在真实构建后才有值，这里给 null。
-  artifacts_json="$(printf '%s\n%s\n' "TongChuanXiang.dmg" "TongChuanXiang.dmg.sha256" |
-    jq -R -s 'split("\n") | map(select(length>0) | {name: ., bytes: null, sha256: null})')"
+  artifacts_json='[]'
+  model_packs_json='[]'
+  for p in "${PACKS[@]}"; do
+    name="$(basename "$(pack_dmg_path "$p")")"
+    artifacts_json="$(printf '%s' "$artifacts_json" | jq --arg n "$name" '. + [{name: $n, bytes: null, sha256: null}, {name: ($n + ".sha256"), bytes: null, sha256: null}]')"
+    model_packs_json="$(printf '%s' "$model_packs_json" | jq --arg p "$p" --arg n "$name" \
+      '. + [{pack: $p, dmg: {name: $n, bytes: null, sha256: null}, sha256_file: {name: ($n + ".sha256"), bytes: null, sha256: null}}]')"
+  done
   licenses_json="$(printf '%s\n' "${LICENSES[@]}" | jq -R -s 'split("\n") | map(select(length>0))')"
   sbom_json='["sbom/cargo.spdx.json","sbom/npm.spdx.json"]'
   manifest_json="$(jq -n \
     --arg version "$VERSION" --arg git_sha "$GIT_SHA" --arg built_at "$BUILT_AT" \
     --arg arch "$ARCH" --arg model_pack_mode "$PACK" \
-    --argjson artifacts "$artifacts_json" --argjson licenses "$licenses_json" --argjson sbom "$sbom_json" \
+    --argjson artifacts "$artifacts_json" --argjson model_packs "$model_packs_json" \
+    --argjson licenses "$licenses_json" --argjson sbom "$sbom_json" \
     '{version: $version, git_sha: $git_sha, built_at: $built_at, arch: $arch,
-      model_pack_mode: $model_pack_mode, artifacts: $artifacts, licenses: $licenses, sbom: $sbom}')"
+      model_pack_mode: $model_pack_mode, model_packs: $model_packs, artifacts: $artifacts,
+      licenses: $licenses, sbom: $sbom}')"
   say ""
   say "-- 发布清单预览（空跑不写 dist/release-manifest.json）："
   say "--- release-manifest.json ---"
@@ -180,48 +192,28 @@ if [ "$grc" != "0" ]; then
   die "同提交 L1+L2 报告未通过。下一步：bash scripts/e2e.sh --level all（一次跑完 L1+L2+L3，写进同一份 report.json）后重试。"
 fi
 
-# ---- 3. 构建（透传 build-dmg.sh）
+# ---- 3. 构建（透传 build-dmg.sh；both 时由它串行构建两包）
 say ""
-say "-- 构建：bash scripts/build-dmg.sh --${PACK} --arch ${ARCH}${STALE_DISPLAY}"
-bash "$PTT_ROOT/scripts/build-dmg.sh" "${BUILD_ARGS[@]}"
-[ -s "$DMG" ] || die "构建结束但 ${DMG} 不存在或为空。向上翻看 build-dmg.sh 的输出。"
+say "-- 构建：PTT_RELEASE_VERSION=${VERSION} bash scripts/build-dmg.sh --pack ${PACK} --arch ${ARCH}${STALE_DISPLAY}"
+PTT_RELEASE_VERSION="$VERSION" PTT_DIST_DIR="$DIST" bash "$PTT_ROOT/scripts/build-dmg.sh" "${BUILD_ARGS[@]}"
 
-# ---- 4. 产物校验：挂载 → .app → 许可文本 → 版本号
-say ""
-say "-- 产物校验（挂载 ${DMG}）"
-make_tmp_dir MNT
-RELEASE_MNT="$MNT"
-hdiutil attach -nobrowse -readonly -mountpoint "$RELEASE_MNT" "$DMG" >/dev/null 2>&1 \
-  || die "DMG 无法挂载（hdiutil attach 失败）。下一步：hdiutil verify ${DMG} 看镜像是否损坏。"
-APP=""
-for a in "$RELEASE_MNT"/*.app; do
-  [ -d "$a" ] || continue
-  if [ -n "$APP" ]; then die "DMG 内有多个 .app（$(basename "$APP")、$(basename "$a")），产物结构异常。"; fi
-  APP="$a"
+# ---- 4. 逐包挂载探针（独立脚本读包内 bundle-manifest.json，不依赖构建内存状态）
+for p in "${PACKS[@]}"; do
+  dmg="$(pack_dmg_path "$p")"
+  [ -s "$dmg" ] || die "构建结束但 ${dmg} 不存在或为空。向上翻看 build-dmg.sh 的输出。"
+  say ""
+  say "-- 产物校验（${p}）：bash scripts/verify-dmg.sh --dmg ${dmg} --pack ${p} --version ${VERSION}"
+  bash "$PTT_ROOT/scripts/verify-dmg.sh" --dmg "$dmg" --pack "$p" --version "$VERSION" \
+    || die "${p} 包产物探针未通过。下一步：看上方 [FAIL] 项；构建期问题回查 build-dmg.sh，清单问题核对 bundle-manifest.json。"
 done
-[ -n "$APP" ] || die "DMG 挂载卷内没有 .app。下一步：检查 build-dmg.sh 的 dist/stage 内容。"
-say "  挂载卷内应用：$(basename "$APP")"
 
-LIC_RES="$APP/Contents/Resources/licenses"
-for f in "${LICENSES[@]}"; do
-  [ -s "$LIC_RES/$f" ] || die "产物缺少许可文本 Contents/Resources/licenses/${f}（或为空）。下一步：检查 assets/licenses/ 与 build-dmg.sh 的 bundle.resources 覆盖。"
-done
-say "  许可文本：${#LICENSES[@]} 份齐全（${LICENSES[*]}）"
-
-PLIST="$APP/Contents/Info.plist"
-PLIST_VER="$(plutil -extract CFBundleShortVersionString raw -o - "$PLIST" 2>/dev/null || true)"
-if [ "$PLIST_VER" != "$VERSION" ]; then
-  die "产物 Info.plist 版本号“${PLIST_VER}”与发布版本“${VERSION}”不一致。下一步：核对 tauri.conf.json 的 version 与 HEAD 的 tag（发布版本文件由发布车道 A 维护）。"
-fi
-say "  Info.plist 版本号：${PLIST_VER}（与发布版本一致）"
-
-hdiutil detach "$RELEASE_MNT" >/dev/null 2>&1 || die "无法卸载 ${RELEASE_MNT}。下一步：手动 hdiutil detach 后重试。"
-RELEASE_MNT=""
-
-# ---- 5. 产物（唯一：TongChuanXiang.dmg + .sha256）
+# ---- 5. 产物（每包一个 DMG + 同名 .sha256）
 say ""
-say "-- 产物：${DMG}（$(du -h "$DMG" | cut -f1)）"
-cat "$DMG.sha256"
+for p in "${PACKS[@]}"; do
+  dmg="$(pack_dmg_path "$p")"
+  say "-- 产物：${dmg}（$(du -h "$dmg" | cut -f1)）"
+  cat "$dmg.sha256"
+done
 
 # ---- 6. SBOM（dist/sbom/，不新增依赖）
 SBOM_DIR="$DIST/sbom"
@@ -293,12 +285,25 @@ fi
 # ---- 7. 发布清单
 ART_ROWS=""
 append_artifact() {
-  local name="$1" f="$DIST/$1"
+  local f="$1" name
+  name="$(basename "$f")"
   [ -f "$f" ] || die "产物 ${f} 不存在，无法写发布清单。"
   ART_ROWS="${ART_ROWS}${name}"$'\t'"$(file_bytes "$f")"$'\t'"$(sha256_of "$f")"$'\n'
 }
-append_artifact "TongChuanXiang.dmg"
-append_artifact "TongChuanXiang.dmg.sha256"
+MODEL_PACKS_JSON='[]'
+for p in "${PACKS[@]}"; do
+  dmg="$(pack_dmg_path "$p")"
+  append_artifact "$dmg"
+  append_artifact "$dmg.sha256"
+  MODEL_PACKS_JSON="$(printf '%s' "$MODEL_PACKS_JSON" | jq \
+    --arg p "$p" \
+    --arg dname "$(basename "$dmg")" --argjson dbytes "$(file_bytes "$dmg")" --arg dsha "$(sha256_of "$dmg")" \
+    --arg sname "$(basename "$dmg").sha256" --argjson sbytes "$(file_bytes "$dmg.sha256")" --arg ssha "$(sha256_of "$dmg.sha256")" \
+    '. + [{pack: $p,
+           dmg: {name: $dname, bytes: $dbytes, sha256: $dsha},
+           sha256_file: {name: $sname, bytes: $sbytes, sha256: $ssha}}]')" \
+    || die "生成 model_packs 清单失败（${p}）。"
+done
 artifacts_json="$(printf '%s' "$ART_ROWS" | jq -R -s 'split("\n") | map(select(length>0) | split("\t") | {name: .[0], bytes: (.[1]|tonumber), sha256: .[2]})')"
 [ -n "$artifacts_json" ] || die "发布清单的 artifacts 为空。"
 
@@ -312,14 +317,16 @@ make_tmp_file MANIFEST_TMP
 jq -n \
   --arg version "$VERSION" --arg git_sha "$GIT_SHA" --arg built_at "$BUILT_AT" \
   --arg arch "$ARCH" --arg model_pack_mode "$PACK" \
+  --argjson model_packs "$MODEL_PACKS_JSON" \
   --argjson artifacts "$artifacts_json" --argjson licenses "$licenses_json" --argjson sbom "$sbom_files" \
   '{version: $version, git_sha: $git_sha, built_at: $built_at, arch: $arch,
-    model_pack_mode: $model_pack_mode, artifacts: $artifacts, licenses: $licenses, sbom: $sbom}' \
+    model_pack_mode: $model_pack_mode, model_packs: $model_packs, artifacts: $artifacts,
+    licenses: $licenses, sbom: $sbom}' \
   > "$MANIFEST_TMP" || die "生成发布清单失败。"
 mv -f "$MANIFEST_TMP" "$DIST/release-manifest.json" || die "无法写 ${DIST}/release-manifest.json。"
 
 say ""
 say "== 发布完成 =="
 say "  ${DIST}/release-manifest.json"
-say "  ${DMG}"
+for p in "${PACKS[@]}"; do say "  $(pack_dmg_path "$p")"; done
 say "  许可：${#LICENSES[@]} 份；SBOM：$(printf '%s' "$sbom_files" | jq -r 'if length == 0 then "无" else join("、") end')"

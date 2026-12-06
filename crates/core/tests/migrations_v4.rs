@@ -29,7 +29,7 @@ fn v3_files_upgrade_to_v4_with_expected_onboarding_values() {
             panic!("{name}: 应成功加载");
         };
         assert_eq!(migrated_from, Some(3), "{name}");
-        assert_eq!(config.get_i64("schema_version"), Some(5), "{name}");
+        assert_eq!(config.get_i64("schema_version"), Some(6), "{name}");
         for (path, want) in c["expect"].as_object().unwrap() {
             assert_eq!(config.get(path), Some(want), "{name}: {path}");
         }

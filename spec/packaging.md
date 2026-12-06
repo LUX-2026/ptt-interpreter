@@ -35,47 +35,88 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 `codesign --force -s "TongChuanXiang Local Sign" --timestamp=none <path>`（无公证，不加 hardened runtime）；entitlements：`com.apple.security.device.audio-input`、禁用沙箱。校验：`codesign --verify --deep --strict`。
 
 ## 内容与 dmg
-- 随包：模型（以 models-manifest.json 的 size_bytes 为准，如 ASR 165.8MB、VAD 0.64MB、中文 melo 167MB、英文 VCTK 151.8MB（tar 体积，解包约 203MB；Kokoro 147MB 为可选下载，不计入完整包），文档他处数字仅为估计）、BlackHole pkg、许可证文本。
-- `hdiutil create -volname 同传箱 -srcfolder dist/ -format UDZO TongChuanXiang.dmg`；生成 `TongChuanXiang.dmg.sha256`。
+- 随包：两包都带 `assets/licenses/`（许可正文与生成的 `third-party-notices.html`）；推荐包另带 `profiles.recommended` 的模型（解压形态，见下节）。**不随包** BlackHole 官方 pkg（上游 All rights reserved，不得再分发；DMG 内不得出现 `BlackHole*.pkg`）。
+- `hdiutil create -volname 同传箱 -srcfolder dist/<pack>/stage -format UDZO dist/<pack>/TongChuanXiang-<ver>-<pack>-<arch>.dmg`；生成同名 `.sha256`。文件名与输出目录按包区分，见下节。
 
-## 完整包与轻量包（`build-dmg.sh --full|--lite`）
+## 模型清单契约 v2
 
-- **v1 只交付完整包**：轻量包不在 v1 的出包/验收范围；`--lite` 代码路径保留（默认值不变），仅供排查时缩小范围，文档与门禁以完整包为准。
-- 默认 `--lite`：不含模型，模型由应用首启备齐。
-- `--full`：先经 `scripts/verify-models.sh --required-only` 校验 `.cache/models`（只要求 `delivery=required` 条目通过；未通过即失败，提示 `fetch-models.sh`）；再按 `spec/models-manifest.json` 中 `delivery=required` 的 `models[]`（不含 `driver`、不含 `delivery=optional`）暂存模型的**解压后形态**到 `.cache/bundle-staging/models`（`.cache/` 被 git 忽略，保留供复查，下次覆盖）：目录已存在则复制；只有 `*.tar.bz2` 则用系统 `tar -xjf` 解压。
-- 排除：压缩包本体、`sha256.txt`、清单外文件、BlackHole pkg（驱动另有安装路径；dmg 既有的“缓存 pkg 校验通过则附带”逻辑不变）。
-- 资源目录约定：包内 `<resource_dir>/models/<原目录结构>`（macOS 即 `Contents/Resources/models/`）；运行期按此查找随包模型（读取方由 P1 接入）。`spec/models-manifest.json` 字段不变。
-- 许可文本：仓库 `assets/licenses/`（Apache-2.0、VCTK CC BY 4.0 + 署名、MeloTTS MIT、来源说明）整个目录随包进 `Contents/Resources/licenses/`；**轻量包与完整包都带**（vits-vctk/MeloTTS 是必需模型，许可与署名是分发条件）。构建前断言四份文件存在且非空，构建后核对产物内同样四份存在且非空。
-- 资源经 `tauri build --config` 的临时 JSON（`bundle.resources`）叠加，`tauri.conf.json` 不变（`{assets/licenses/: licenses/}`，完整包再加 `{<暂存模型目录>/: models/}`）；构建后核对随包文件数与暂存结果一致。
-- `--stage-only`（须与 `--full` 同用）只暂存、不构建不签名，用于复查裁剪结果；`--dry-run --full` 打印裁剪后的清单与估算大小。
-- `bundle_files` / `bundle_overrides`：完整包暂存按 `bundle_files` 白名单只取列出的文件；`bundle_overrides` 指定的文件在暂存时替换为清单版本（下载并校验 sha256，如 VCTK 的 HF 版 lexicon）。`fetch-models.sh` 在本地解压后应用同一份 `bundle_overrides`，保证轻量包/本地开发取到的模型与完整包随包口径一致。
-- 清单状态门禁：暂存集合（`models[]` 中 `delivery=required` 的条目，去掉 `driver`）内每项 `status` 必须为 `verified`，否则拒绝打包。状态含义：`verified`=本机文件 sha256/大小与清单一致（`verify-models.sh` 通过）；`needs_fetch`=尚未在本机取得并比对；`needs_review`=已取得，待许可/质量评审，不得仅凭校验升级。
-- **完整包随包规则**：只有 `delivery=required` 的模型（vad/asr/punct/spk_embed/tts_melo/tts_vctk）随包；`delivery=optional` 的 `tts_fixed`（Kokoro）与 `asr_stream` **不随完整包**，由应用内「中文声音 / 英文声音」列表或首启按需下载。可选模型不在暂存集合内，`--full` 的 `verify-models --required-only` 与状态门禁都不覆盖它们；其缺失/未校验不阻断完整包（已存在但损坏仍由运行期 `models_status` 体现）。当前 `tts_vctk` 已实测归档并 `verified`，`--full` 门禁通过。
-- `--allow-needs-review`（仅 `--full`，个人自用不分发构建）：放行 `needs_review` 条目；缺省仍拒绝。**只放行 needs_review**，`needs_fetch` 等其它非 verified 仍拒绝。放行时输出醒目警告并列出条目，注明“仅限个人自用，不得对外分发”。
-- **打包就绪总检** `scripts/packaging-readiness.sh [--json] [--arch …] [--adhoc] [--no-fix]`：逐项列出完整包所需资源并给 绿/黄/红 与“谁来做”——清单全部模型（本地复算 size/sha256、是否解压、是否随包；不信 status 字）、sherpa 静态库（arm64+x64）、tauri-nspanel（黄：需联网）、签名证书（黄：需用户）。默认会补可补的（下载公开资源并校验哈希、生成音色）；`--no-fix` 只检查。**可选模型（清单 `delivery=optional`，如 Kokoro/tts_fixed、asr_stream、driver）缺失/未校验记黄 `optional_download`，但不算红、不阻断出包**（完整包只随 `delivery=required`，optional 由应用内按需下载）；只有红项改变“可以打包”的结论。退出码 0 全绿或仅可选模型未装 / 1 有红 / 3 有需处理的黄。`build-dmg.sh --full` 开头以 `--json --no-fix` 调用它（`--stage-only` 除外）：红一律拒绝；黄须放行——`needs_review` 用 `--allow-needs-review`，其余用 `--allow-yellow`（`--adhoc` 自动放行 `adhoc_signing`；`optional_download` 默认放行）。
-- 未验证：真实完整构建、签名后的 DR、随包模型的运行期可读性。
+`spec/models-manifest.json` 自 `schema_version: 2` 起启用 v2 结构。解析器同时接受 `schema_version: 1` 的旧清单（只保留原有的 id 重复检查，不跑 v2 校验），保证旧清单继续可读；未知版本一律拒绝。
+
+### 结构
+
+- **`profiles`**：必填，含 `recommended` 与 `minimal` 两套计划；每套是 `slots` 对象，键为槽名、值为模型 id。槽集合固定为 `vad`、`asr`、`asr_stream`、`punct`、`speaker`、`tts_zh`、`tts_en`。槽与模型 `purpose` 按家族对应：`tts_zh`/`tts_en` ↔ `tts`，其余一一对应。
+- **`models[].purpose`**：必填，取值 `vad` / `asr` / `asr_stream` / `punct` / `speaker` / `tts` / `driver`。
+- **`models[].languages`**：`purpose=tts` 时必填，非空数组，取值为 `zh` / `en`，表示该声音模型能说的语言。声音槽只列语言匹配的候选；换同布局模型只改清单即可，不在前端写死模型 id。
+- **`models[].tts_engine`**：`purpose=tts` 时必填，取值 `melo` / `vctk` / `kokoro`，表示装配时使用的 TTS 引擎；同一引擎可被不同模型 id 复用。非 TTS 模型忽略。
+- **`models[].core`**：v2 显式登记；缺省按 `false`（旧 schema 1 清单可省略）。只有 `purpose=vad` / `purpose=asr` 可为 `true`，且这两类必须为 `true`；同一 `purpose` 的 core 最多一个。
+- **`models[].installed_bytes`**：可选，解包/落盘后的安装体积；缺省时计划按 `size_bytes` 计。只用于计划与展示的体积口径，不参与 sha256 校验。
+- **`models[].license`**：必填对象 `{id,name,url,copyright,notice}`；`id`、`notice` 缺任一即解析失败。`id` 必须是常用 SPDX 标识（白名单见 `crates/models/src/manifest.rs` 的 `SPDX_IDS`）或以 `LicenseRef-` 开头；`notice` 非空，且对**所有**模型生效（含不在任何计划内的 `driver` 与可下载候选）。`name`/`url`/`copyright` 由清单逐项填全供署名生成使用；当前校验只强制 `id` / `notice`。
+
+### 计划解析（`crates/models/src/plan.rs`）
+
+- 以 `profiles` 为唯一成员真源：命名计划 `recommended` / `minimal`，或自定义槽映射（必须含 `vad` 与 `asr`）。
+- 行按槽的规范顺序输出：`vad` → `asr` → `asr_stream` → `punct` → `speaker` → `tts_zh` → `tts_en`。同一模型占多个槽时保留多行；成员 id 去重，下载/安装体积只计一次。
+- `supported` 按当前档位与架构判定（清单校验已拒绝计划成员的 `tiers` 为空，因此没有“不限档位”的分支）；`ready` 由调用方的就绪集合给出。`runnable` 即受支持的行（当前机器可跑的子集）。
+- `core_ready`：两个核心槽（`vad`/`asr`）行都受支持且就绪；`plan_complete`：全部受支持行就绪；`degraded`：`core_ready` 且未 `plan_complete`。三者互不等价。
+- `installed_bytes` 可选，缺省回落到 `size_bytes`；`origin` 区分随包（Bundled）与用户目录（User）。
+- **声音候选**（`purpose=tts`）：`languages` 含该槽语言、本机可运行（`supported`），且**在计划成员内或已可用（就绪 / 随包）**。候选多于一个时由 `models.preferences.<slot>` 决定用哪个；偏好只允许指向候选内 id，悬空或不在候选内时回落到该槽计划内模型并记 `preference_repaired`。候选外的模型不出现在声音槽下拉里，由模型页「设为首选」或下载后启用。
+- 槽候选与偏好解析是纯函数（`slot_candidates` / `resolve_slot_preference`）：多候选按偏好选择，偏好失效时回退并标记 `preference_repaired`。
+
+### 校验（任一不满足 = 解析失败，应用进入“组件读不出来”，不半可用）
+
+本阶段落地以下规则：版本（接受 1 与 2，拒绝其它）、两套计划、未知/重复槽与非字符串槽值、悬空 id、引用 `driver`、计划缺 `purpose=vad`/`asr` 的核心、core 归属、模型 id 重复或不符合 `^[a-z0-9_]+$`、槽家族不匹配、计划成员 `tiers`/`urls` 为空、结构化 `license` 与 `notice`。依赖 `artifact` 与构建期 notices 的规则（`artifact.name` 合法性、体积与安装体积校验、发布构建 sha256、署名清单覆盖、artifact 名唯一、marker 路径穿越）留给后续的打包与许可生成工作；`installed_bytes` 字段已加入并被计划解析消费（体积合计，缺省回落 `size_bytes`）。
+
+### 计划成员规则
+
+- `profiles` 是计划成员的唯一真源；清单不用其它字段表达成员分类，未知字段仍被忽略。
+- `recommended` 为 7 槽：`vad`、`asr`、`asr_stream`、`punct`、`spk_embed`、`tts_melo`、`tts_vctk`；`minimal` 为 4 槽：`vad`、`asr`、`punct`、`spk_embed`。
+- 首启、状态与四个打包脚本只按 `profiles` 取成员：脚本只经 `scripts/lib/model-plan.sh` 字面量展开槽值（不做档位/架构/就绪判断），Rust 走 `plan.rs`；脚本不得按 `core` / `purpose` / `tiers` 自行选成员。
+- 清单由 `include_str!` 内嵌进应用；v2 解析失败与改造前一样走 `Manifest::empty()` 降级并记错误日志，不新增用户可见入口。
+
+## 两个包与构建（`build-dmg.sh --pack minimal|recommended|both`）
+
+- **选择器**：`--pack minimal|recommended|both`，默认 `both`（一次构建两包，先 minimal 后 recommended）；`--full` / `--lite` 只作兼容别名（= recommended / minimal），内部不保留第二套成员逻辑。其他脚本（`release.sh`、`packaging-readiness.sh`、workflow）一律使用 `--pack`。
+- **产物**：每包独立输出目录 `dist/<pack>/TongChuanXiang-<ver>-<pack>-<arch>.dmg` 与同名 `.sha256`；独立暂存根 `.cache/bundle-staging/<pack>/`。版本取 `PTT_RELEASE_VERSION`，否则 `apps/desktop/src-tauri/tauri.conf.json` 的 `version`。
+- **成员唯一真源**：`profiles.minimal` / `profiles.recommended`，脚本只经 `scripts/lib/model-plan.sh` 字面量展开；`build-dmg.sh`、`verify-models.sh`、`packaging-readiness.sh`、`fetch-models.sh` 不得按 `core` / `purpose` / `tiers` 自行选成员（`scripts/check-model-plan.sh` 静态守卫）。
+- **最小包**：不含 `Contents/Resources/models`、不含 `model-pack.json`、不含 `bundle-manifest.json`；只有许可与 notices。构建后断言这三者都不存在。
+- **推荐包**：构建前先跑 `scripts/verify-models.sh --profile recommended`（要求推荐计划全部成员通过，未通过即失败并提示 `fetch-models.sh`）；再按 `profiles.recommended`（7 项：vad/asr/asr_stream/punct/spk_embed/tts_melo/tts_vctk；不含 `driver`）暂存**解压后形态**到 `.cache/bundle-staging/recommended/models/`：目录已存在则复制，只有 `*.tar.bz2` 则用系统 `tar -xjf` 解压。排除压缩包本体、`sha256.txt`、清单外文件、BlackHole pkg。
+- **包标记**：推荐包在 `Contents/Resources/model-pack.json` 写 `{ "pack":"recommended", "schema_version":2 }`；无标记 = 最小包；有标记但 `Resources/models` 缺失/不可读 = `PackBroken`（运行期只给“重新安装应用”，不降级、不下载）。标记不含哈希；随包成员由已接入 `ModelRoots` 的读取路径从 `Resources/models` 就地读：`profiles.recommended` 的全部成员各自按 `<Resources>/models/<artifact.name>` 精确解析，TTS 走 `from_dir`；`tts_fixed`（Kokoro）不随包，仍读用户根。探测只做标记读取 + 每成员 `stat`/轻量内容校验（目录型按 `marker_files`），运行期不做逐文件哈希。
+- **随包清单**：推荐包在 `Contents/Resources/bundle-manifest.json` 写 `{ "schema_version":2, "pack":"recommended", "root":"Contents/Resources", "files":[{"path","bytes","sha256"}] }`，覆盖 `model-pack.json` 与 `models/**` 的全部普通文件，路径相对 `root`、按字节序排序，`bytes`/`sha256` 取暂存文件真实值。构建前做双向核对：清单内每项存在且字节数与 sha256 一致；暂存载荷内每个文件都在清单内（无漏列、无多项）。推荐包资源校验失败即拒绝打包。
+- **资源叠加**：经 `tauri build --config` 的临时 JSON（`bundle.resources`）叠加，`tauri.conf.json` 不变。推荐包映射许可目录、`models/` 目录、`model-pack.json`、`bundle-manifest.json` 四项；最小包只映射许可目录。构建后按包复核产物内资源：推荐包要求标记合法、清单双向核对通过、7 个成员齐全；最小包要求三者都不存在。
+- **许可**：仓库 `assets/licenses/`（`Apache-2.0.txt`、`Silero-MIT.txt`、`FunASR-Model-License-1.1.txt`、`VCTK-CC-BY-4.0.txt`、`MeloTTS-MIT.txt`、来源说明）整个目录随包进 `Contents/Resources/licenses/`；**最小包与推荐包都带**（许可与署名是分发条件）。构建前断言这些文件存在且非空，构建后核对产物内同样存在且非空（推荐包另含每个随包模型的许可正文）。
+- **`third-party-notices.html`**：`build-dmg.sh` 在许可 staging 目录中调 `bash scripts/gen-licenses.sh --notices --output <staging>/third-party-notices.html` 生成，再随 `assets/licenses/` 一起进 `Contents/Resources/licenses/`。notices 只读清单、`Cargo.lock`、生产依赖 LICENSE 文件、前端 `pnpm licenses list --prod --json` 与各包 LICENSE 文件、本目录，不联网、不手写正文；推荐成员、可下载候选与 `driver` 的归属行齐全，非 driver 的 `LicenseRef-*` 必须附正文，前端正文按内容去重。生成后断言文件非空且包含 `third-party-notices` 所需标题。来源说明见 `assets/licenses/README.md`。
+- **安装包排除**：构建后断言 DMG staging 与包内均无 `*.pkg`；`BH_ATTACH`（缓存 BlackHole pkg 并附带）的代码路径已删除。
+- **`--stage-only`**（须包含推荐包）只暂存推荐包载荷（模型、标记、清单）后退出，不构建不签名，用于复查裁剪结果；`--dry-run` 按包打印产物路径与裁剪计划；`--selftest` 用临时 fixture 跑内环断言（命名、解压、标记、清单双向核对、最小包否定、pkg 否定、资源叠加键数），不构建、不联网。
+- `bundle_files` / `bundle_overrides`：推荐包暂存按 `bundle_files` 白名单只取列出的文件；`bundle_overrides` 指定的文件在暂存时替换为清单版本（下载并校验 sha256，如 VCTK 的 HF 版 lexicon）。`fetch-models.sh` 在本地解压后应用同一份 `bundle_overrides`，保证两包/本地开发取到的模型与推荐包随包口径一致。
+- **清单状态门禁**：暂存集合（`profiles.recommended` 的成员，不含 `driver`）内每项 `status` 必须为 `verified`，否则拒绝打包。状态含义：`verified`=本机文件 sha256/大小与清单一致（`verify-models.sh` 通过）；`needs_fetch`=尚未在本机取得并比对；`needs_review`=已取得，待许可/质量评审，不得仅凭校验升级。
+- **推荐包成员边界**：只随 `profiles.recommended` 的 7 个成员；不在推荐计划内的 `tts_fixed`（Kokoro）不随包，由应用内「中文声音 / 英文声音」列表按需下载。非成员不在暂存集合内，`verify-models --profile recommended` 与状态门禁都不覆盖它们；其缺失/未校验不阻断推荐包（已存在但损坏仍由运行期 `models_status` 体现）。当前 7 项均 `verified`，门禁通过。
+- **`--allow-needs-review`**（仅推荐包，个人自用不分发构建）：放行 `needs_review` 条目；缺省仍拒绝。**只放行 needs_review**，`needs_fetch` 等其它非 verified 仍拒绝。放行时输出醒目警告并列出条目，注明“仅限个人自用，不得对外分发”。
+- **打包就绪总检** `scripts/packaging-readiness.sh [--json] [--arch …] [--adhoc] [--no-fix]`：逐项列出推荐包所需资源并给 绿/黄/红 与“谁来做”——清单全部模型（本地复算 size/sha256、是否解压、是否随包；不信 status 字）、sherpa 静态库（arm64+x64）、tauri-nspanel（黄：需联网）、签名证书（黄：需用户）。默认会补可补的（下载公开资源并校验哈希、生成音色）；`--no-fix` 只检查。**不在 `profiles.recommended` 内的模型（如 Kokoro/tts_fixed、driver）缺失/未校验记黄 `optional_download`，但不算红、不阻断出包**；只有红项改变“可以打包”的结论。退出码 0 全绿或仅可选模型未装 / 1 有红 / 3 有需处理的黄。`build-dmg.sh --pack recommended` 开头以 `--json --no-fix` 调用它（`--stage-only` 除外）：红一律拒绝；黄须放行——`needs_review` 用 `--allow-needs-review`，其余用 `--allow-yellow`（`--adhoc` 自动放行 `adhoc_signing`；`optional_download` 默认放行）。
+- **未验证**：真实 universal 签名构建与签名后的 DR（本机无固定证书、缺 x86_64 sherpa 静态库）；安装后运行期读取随包模型的冒烟需在真机执行。挂载内容由 `scripts/verify-dmg.sh` 校验。
 
 ## 发布编排（`scripts/release.sh`）
-- 一条命令「门禁 → 构建 → 产物校验 → 元数据」，只编排、不重写 `build-dmg.sh`：`bash scripts/release.sh [--full|--lite] [--arch universal|aarch64|x86_64] [--dry-run]`。
-- 门禁（必须全过）：`packaging-readiness.sh --no-fix` 退出码 0；同提交 L1+L2 报告存在且无 FAIL/ERROR（`python3 -m ptt_e2e.gate --l12-only`，与 `build-dmg.sh` 使用同一份 `tests/e2e/ptt_e2e/gate.py` 判据）。注意：`--full` 下 `build-dmg.sh` 自己还会再跑一次完整 e2e 门禁（含 L3 与引导期规则）。
-- 构建后校验：DMG 存在、`hdiutil attach -nobrowse -readonly` 可挂载、卷内一个 `.app`、`Contents/Resources/licenses/` 下 `assets/licenses/` 每份许可文本非空、`Info.plist` 的 `CFBundleShortVersionString` 与发布版本一致；不过即退出非 0。
+- 一条命令「门禁 → 构建 → 产物校验 → 元数据」，只编排、不重写 `build-dmg.sh`：`bash scripts/release.sh [--pack minimal|recommended|both] [--arch universal|aarch64|x86_64] [--dry-run]`（例：`bash scripts/release.sh --pack both`）。默认 `minimal`；`--full` / `--lite` 是兼容别名（= recommended / minimal）。`--pack both` 一次门禁后交给 `build-dmg.sh --pack both` 串行构建两包，再逐包挂载校验；成员选择仍只在 `build-dmg.sh`/`scripts/lib/model-plan.sh`，release 不读槽位、不复制选择逻辑。
+- 门禁（必须全过）：`packaging-readiness.sh --no-fix` 退出码 0；同提交 L1+L2 报告存在且无 FAIL/ERROR（`python3 -m ptt_e2e.gate --l12-only`，与 `build-dmg.sh` 使用同一份 `tests/e2e/ptt_e2e/gate.py` 判据）。注意：`--pack recommended` 下 `build-dmg.sh` 自己还会再跑一次完整 e2e 门禁（含 L3 与引导期规则）。`--pack both` 的门禁只跑一次。
+- 构建后校验（每包独立）：DMG 存在、`hdiutil attach -nobrowse -readonly` 可挂载、卷内一个 `.app`、`Contents/Resources/licenses/` 下 `assets/licenses/` 每份许可文本与 `third-party-notices.html` 非空、卷内不得出现 `BlackHole*.pkg` 或其它第三方安装包、`Info.plist` 的 `CFBundleShortVersionString` 与发布版本一致；推荐包另验收据见下条。不过即退出非 0。
+- **独立挂载探针** `scripts/verify-dmg.sh`：只读 DMG 挂载卷（`--dmg`）或已挂载/夹具目录（`--dir`），不依赖构建过程内存状态，release 与 CI 调用同一份。按包内 `bundle-manifest.json` 逐文件校验相对路径、字节、sha256，并与实际载荷（`model-pack.json` + `models/**`）双向一致；推荐包校验 `model-pack.json` 为 `{pack:"recommended",schema_version:2}` 且每个成员目录存在；最小包断言无 `models/`、无标记、无清单；两包都校验许可、版本、单个 `.app`、无 `*.pkg`。`--selftest` 用临时夹具目录与 `hdiutil` 生成的 fixture DMG 跑红/绿断言，不依赖真实构建。
 - 版本（不修改版本文件；由发布车道 A 维护）：`PTT_RELEASE_VERSION` → HEAD 精确 git tag（去前导 `v`）→ `tauri.conf.json` version。
-- 产物命名（**只出一个 DMG**）：唯一产物是 `dist/TongChuanXiang.dmg` + `dist/TongChuanXiang.dmg.sha256`，文件名不带版本/架构。当前包为 `universal`，同一份同时支持 Intel Mac 与 Apple 芯片 Mac，不为 Intel 单独出包；版本/架构/提交记在 `dist/release-manifest.json` 与 `.app` 的 `Info.plist`，不靠文件名表达。仅当将来真正新增 Windows 等其它平台安装包时才新增第二个产物，文件名带平台后缀（如 `-windows-x64`）。
-- `dist/release-manifest.json`：`version`、`git_sha`、`built_at`（`SOURCE_DATE_EPOCH` 优先，ISO8601 UTC）、`arch`、`model_pack_mode`（full/lite）、`artifacts[]`（文件名/字节数/sha256）、`licenses[]`、`sbom[]`。
+- 产物命名（**每包一个 DMG**）：`dist/<pack>/TongChuanXiang-<ver>-<pack>-<arch>.dmg` + 同名 `.sha256`；`pack` 为 `minimal` 或 `recommended`，架构记在文件名。`--pack both` 产出四份文件（两个 DMG + 两个 `.sha256`）。同一份 universal 同时支持 Intel Mac 与 Apple 芯片 Mac，不为 Intel 单独出包。版本/架构/提交另记在 `dist/release-manifest.json` 与 `.app` 的 `Info.plist`。
+- `dist/release-manifest.json`：`version`、`git_sha`、`built_at`（`SOURCE_DATE_EPOCH` 优先，ISO8601 UTC）、`arch`、`model_pack_mode`（minimal/recommended/both）、`model_packs[]`（每包 `pack`、`dmg{name,bytes,sha256}`、`sha256_file{name,bytes,sha256}`）、`artifacts[]`（全部产物文件名/字节数/sha256）、`licenses[]`、`sbom[]`。
 - `SOURCE_DATE_EPOCH` 设置时注入构建环境并用于 `built_at`，manifest 时间戳可复现；镜像内文件时间是否完全跟随取决于 `ditto`/`hdiutil`。
 - SBOM：`dist/sbom/cargo.spdx.json`（`cargo metadata`，最小 SPDX 2.3）与 `dist/sbom/npm.spdx.json`（`pnpm licenses list --json`，等价 license-checker，不新增依赖）；体积小、`dist/` 已被 git 忽略。
-- `--dry-run`：不跑门禁、不构建、不写盘，打印门禁与构建计划及发布清单预览。
+- `--dry-run`：不跑门禁、不构建、不写盘，按所选包打印门禁与构建计划及发布清单预览（两包各一项 `model_packs`，字节/sha256 为 null）。
+- **CI（`.github/workflows/release.yml`）**：`build` job 用 `matrix.pack` 同时构建 minimal/recommended（稳定 tag、定时与 keyless 手动运行为两包；预发布 tag 仍只出最小包），各自上传 DMG 与 `.sha256`；`probe` job 下载每个产物后在 macOS runner 上挂载并调用 `scripts/verify-dmg.sh`。断网首启「无下载事件」需要 GUI 会话与首次运行交互，GitHub runner 不保证，CI 不做强制；本机/真机入口为 `scripts/verify-pack-offline.sh --app <同传箱.app>`（隔离 HOME 启动，检查 `app.log` 无 `models_download started`）。
 
 ## TTS（按译文语言分槽）
 - **三个本地来源 + 系统兜底，无独立进程**：`melo`（中文槽默认）、`vctk`（英文槽默认）、`kokoro`（可选）、`system`（兜底）；均为进程内 `sherpa-onnx OfflineTts` 或平台系统朗读。不启动独立进程、不监听回环端口、不注册参考音频；`TtsProvider` 契约四个来源都按它注册。
-- **必需模型条目**：`tts_melo` = `vits-melo-tts-zh_en`（MIT，约 167MB，已 verified，随包）与 `tts_vctk` = `vits-vctk`（Apache-2.0 + VCTK CC BY 4.0，tar 151.8MB / 解包约 203MB，已 verified，随包；官方归档 `vits-vctk.tar.bz2`，sha256 `4f0a02db…2490`）。两者 `delivery=required`，走首启备齐。
-- **Kokoro 可选**：`tts_fixed` = `kokoro-int8-multi-lang-v1_1`（Apache-2.0，hexgrad/Kokoro-82M，103 音色；压缩包 147,052,523 B ≈147MB，解包 ≈210MB；sha256 `259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c`；marker_files 至少 `model.int8.onnx`、`voices.bin`、`tokens.txt`、`lexicon-us-en.txt`、`lexicon-zh.txt`）为 `delivery=optional`，不随完整包、不参与首启必需备齐；由应用内声音列表按需下载。
-- **下载与校验**：必需模型随包（解包形态进 `<Resources>/models/`）或由 `models_download` 按 `download.mirror_order` 拉取，支持断点续传；可选 Kokoro 走同一套下载/校验。无论随包复制还是下载，**落盘后必须按清单 `size_bytes` 与 `sha256` 校验**（`scripts/verify-models.sh`；运行期 `ModelCatalog::verify`）；`status` 非 `verified` 时 `build-dmg.sh` 拒绝打包。校验失败按损坏处理，重新备齐（`models_repair`）。
+- **推荐包内模型条目**：`tts_melo` = `vits-melo-tts-zh_en`（MIT，约 167MB，已 verified，随包）与 `tts_vctk` = `vits-vctk`（Apache-2.0 + VCTK CC BY 4.0，tar 151.8MB / 解包约 203MB，已 verified，随包；官方归档 `vits-vctk.tar.bz2`，sha256 `4f0a02db…2490`）。两者都在 `profiles.recommended` 内，走首启备齐。
+- **Kokoro 按需下载**：`tts_fixed` = `kokoro-int8-multi-lang-v1_1`（Apache-2.0，hexgrad/Kokoro-82M，103 音色；压缩包 147,052,523 B ≈147MB，解包 ≈210MB；sha256 `259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c`；marker_files 至少 `model.int8.onnx`、`voices.bin`、`tokens.txt`、`lexicon-us-en.txt`、`lexicon-zh.txt`）不在 `profiles` 内，不随推荐包、不参与首启备齐；由应用内声音列表按需下载。
+- **下载与校验**：推荐包内模型随包（解包形态进 `<Resources>/models/`）或由 `models_download` 按 `download.mirror_order` 拉取，支持断点续传；按需下载的 Kokoro 走同一套下载/校验。无论随包复制还是下载，**落盘后必须按清单 `size_bytes` 与 `sha256` 校验**（`scripts/verify-models.sh`；运行期 `ModelCatalog::verify`）；`status` 非 `verified` 时 `build-dmg.sh` 拒绝打包。校验失败按损坏处理，重新备齐（`models_repair`）。
 - **下载期间不阻塞首用**：缺 Kokoro 时该语言槽用系统声音兜底，后台下载；完成后行尾轻提示「新声音已就绪」，声音列表显示进度/失败状态。下载/校验失败不影响字幕、翻译与旁听。
-- **打包体积**：完整包需计入 tts_melo ≈167MB（tar）与 tts_vctk ≈152MB（tar；解包 203MB）；Kokoro 的可选下载包不计入完整包，但发布端仍需保留其 URL/sha256 供应用内下载。压缩包本体不随包（排除规则同其他模型）。
+- **打包体积**：推荐包需计入 tts_melo ≈167MB（tar）与 tts_vctk ≈152MB（tar；解包 203MB）；Kokoro 的可选下载包不计入推荐包，但发布端仍需保留其 URL/sha256 供应用内下载。压缩包本体不随包（排除规则同其他模型）。
 
 ## BlackHole 安装方式
-安装包里带 BlackHole **官方原始 pkg**（不重新打包、不修改、保持官方签名，C13）。**安装由 macOS 系统安装器完成**：引导页给「打开安装包」，用户在系统安装器里点两下完成，管理员授权与密码由系统负责。**软件不静默安装、不代填管理员密码、不调用 `osascript … with administrator privileges` 代执行 `installer`**。软件只负责三态检测（未安装 / 装了但系统没认到 / 就绪）与文字引导；装完提示「需要重启电脑后生效」（coreaudiod 需重启），不自动 `killall coreaudiod`、不修改系统默认设备。
+**DMG 不带 BlackHole 官方 pkg**：上游官方页面与 README 明确官方编译产物与安装包为 All rights reserved，只有源码是 GPL-3.0；任何再分发都不允许（<https://existential.audio/blackhole/>）。安装包只给官方下载页与 sha256 校验，由用户从官方渠道取得 pkg；`build-dmg.sh` 的缓存 pkg 附带逻辑已删除，构建后断言 staged 目录与挂载卷内均无 `*.pkg`。**安装由 macOS 系统安装器完成**：引导页给「打开官方下载页」，用户在系统安装器里点两下完成，管理员授权与密码由系统负责。**软件不静默安装、不代填管理员密码、不调用 `osascript … with administrator privileges` 代执行 `installer`**。软件只负责三态检测（未安装 / 装了但系统没认到 / 就绪）与文字引导；装完提示「需要重启电脑后生效」（coreaudiod 需重启），不自动 `killall coreaudiod`、不修改系统默认设备。
 
 ## xattr 脚本（dmg 内 `打开说明/解除隔离.command`）
 ```
@@ -87,6 +128,7 @@ xattr -dr com.apple.quarantine "/Applications/同传箱.app" && open "/Applicati
 
 ## 升级与卸载
 - 升级：覆盖安装；配置 schema_version 迁移；模型目录在 Application Support，不随 app 重复拷贝。
+- **换包型**：升级/覆盖安装/换包一律不重开向导（只看 `onboarding.guided`）。最小→推荐：组合归 `recommended`，旧 user 副本变 duplicate，只列可回收、不自动删。推荐→最小：组合保留 `recommended`，随包文件消失导致核心缺失 → `Blocked` + `PackDowngraded` 原因标记（`pack_status.pack_change="downgraded"` / `pack_downgraded=true`）；后端不改组合、不自动下载，界面据此提供“下载推荐组合 / 改用最小组合”。同包型升级不弹换包说明；悬空槽/偏好按 `plan_repaired` 修复，其余组合不改写。
 - 卸载脚本 `卸载并清理.command`：删除 app、数据目录 `~/Library/Application Support/com.local.tongchuanxiang`（以及开发期遗留的旧 identifier 目录 `~/Library/Application Support/app.ptt.interpreter`，两个都清理）、对应 `~/Library/Caches/<bundle id>`、`~/Library/Preferences/<bundle id>.plist`；可选 sudo 删除 `/Library/Audio/Plug-Ins/HAL/BlackHole2ch.driver`；提示用 `tccutil reset` 清授权。
 
 ## Windows（v1 不做，仅占位）
@@ -99,7 +141,7 @@ xattr -dr com.apple.quarantine "/Applications/同传箱.app" && open "/Applicati
 
 
 ## 命名约定（产品名统一为"同传箱"）
-界面与 .app 显示名：同传箱；文件名/标识一律用 ASCII slug `TongChuanXiang`：bundle id `com.local.tongchuanxiang`（**永不更改**，`tauri.conf.json` identifier 与此一致，`build-dmg.sh` 预检不符即失败）、dmg `TongChuanXiang.dmg`、证书 `TongChuanXiang Local Sign`。"PTT"仅作功能名（按住说话），不再作产品名。
+界面与 .app 显示名：同传箱；文件名/标识一律用 ASCII slug `TongChuanXiang`：bundle id `com.local.tongchuanxiang`（**永不更改**，`tauri.conf.json` identifier 与此一致，`build-dmg.sh` 预检不符即失败）、dmg `TongChuanXiang-<ver>-<pack>-<arch>.dmg`、证书 `TongChuanXiang Local Sign`。"PTT"仅作功能名（按住说话），不再作产品名。
 
 **数据目录（以代码实际行为为准）**：应用用 Tauri `app_data_dir()`，即 `~/Library/Application Support/com.local.tongchuanxiang/`（目录名 = bundle id，不是 `TongChuanXiang`；配置、API Key、模型、pid 文件都在其下；docs 他处写的 `<App>` 均指此目录）。**旧 identifier `app.ptt.interpreter` 的开发期目录 `~/Library/Application Support/app.ptt.interpreter/` 不会自动迁移**：要保留其中的配置/API Key/模型就手动把内容搬进新目录，不要的手动删除；卸载脚本新旧两个目录都清理。bundle id 变更同时令旧 TCC 授权（麦克风/系统音频）作废，需重新授权。
 

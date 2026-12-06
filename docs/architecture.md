@@ -113,6 +113,35 @@ core → platform（只用 trait 与 PlatformServices）
 - 纪要：消费定稿字幕，增量 diff-ops 更新，不重写整篇。
 - 历史：逐句定稿即写库；支持译文修正与同场替换，纪要/导出与历史同源。
 
+### 模型根与组合接线
+
+模型根只由组合根构造一次，所有解析路径读同一份 `ModelRoots`（`ptt-models::roots`）；组合（`models.plan/slots/preferences`）只由 `composition/plan_svc.rs` 解释成有效计划，页面、向导、自检与下载守卫都读这份计划。
+
+| 环 | 位置 |
+|---|---|
+| 入口 | `build_services`（生产，先读 `app.path().resource_dir()`；装配后调用 `plan_svc::repair_and_persist` 修复悬空槽/偏好，只读配置不写）、集成测试夹具 |
+| 装配点 | `composition::model_roots::for_app` → `Services::model_roots`（`detect_pack` 读 `model-pack.json`，`resolve_member` 按成员取根）；`plan_svc::effective`/`set_plan`/`prepare_delete`，配置存取经 `ConfigService` |
+| 真实实现 | 推荐包 `profiles.recommended` 全部成员（vad/asr/asr_stream/punct/spk_embed/tts_melo/tts_vctk）就地读 `<Resources>/models`：每个成员经 `resolve_member` + 清单 `artifact.name` 取精确路径（`sherpa_paths`、TTS `from_dir`、speaker 提取器同源，不扫目录）；最小包/开发覆盖读用户根。`ipc_models`（status/download/delete/set_plan）、`ipc_settings` 自检、`ipc_preflight`、`selftest::real_env`、设置页模型页/向导/音色槽都读注入的根与有效计划；写入/删除只落用户根 |
+| 断言 | `roots.rs`（包标记、成员解析、冷启动）、`plan_svc` 单测、`composition/model_roots.rs`、`models_svc.rs`（就地读/重装失败/诱饵）、`asr/tests/exact_member_resolution.rs`、`ipc_models` 删除/暂停行、`e2e_model_roots.rs`、`e2e_wiring_models.rs`、前端模型页测试 |
+
+`dev_override`（`PTT_MODELS_DIR` / `.cache/models`）置位时只读该目录，不回退 `user_root` / `bundled_root`；包探测照常但不产生 bundled 来源。删除计划内非核心成员时先写新 `custom` 计划再删文件；删除失败把旧计划写回（显式补偿，不跨存储做事务）。随包有副本的用户副本、或计划外追加模型，删除不影响计划。
+
+### 第三方许可接线
+
+| 环 | 位置 |
+|---|---|
+| 入口 | 设置二级页「关于」的「第三方许可」按钮（`AboutPage.svelte` → `SubpageServices.openLicenses`） |
+| 装配点 | `ipc_settings::licenses_open`（`collect_commands!` 注册）；资源目录 `licenses/third-party-notices.html` |
+| 真实实现 | `find_licenses_notices` 定位文件，`platform::open_path` 交系统默认应用打开；缺失返回 `rejected:licenses_missing`；notices 由 `scripts/gen-licenses.sh` 读清单、`Cargo.lock`、生产依赖 LICENSE 文件、前端依赖与 `assets/licenses/` 生成 |
+| 断言 | `ipc_settings` 单测 `licenses_notices_is_found_in_resources_licenses_only`；`subpages.test.ts` 关于页入口；`scripts/gen-licenses.sh --check-docs`；`scripts/build-dmg.sh` 产物校验 |
+
+`third-party-notices.html` 只在打包时由 `scripts/gen-licenses.sh --notices` 生成，源码树不含该文件。
+
+### 诊断报告：安装包与模型来源（验收 41）
+| 环 | 位置 |
+|---|---|
+| 入口 / 装配 / 实现 / 断言 | 关于页 `pack_plan_get`（`AboutPage.svelte` → `SubpageServices.packPlan`）、`export_diagnostics` 的 `pack_plan` 与摘要「安装包与模型计划」一节（`DiagExportBox.svelte`）、`health_check` 的 `pack_plan`；`ipc_diag::collect_blocking` 从 `Services.model_roots` + 内嵌清单构造，`collect_commands!` 注册 `pack_plan_get`；`pack_plan_facts` 按 `plan_svc::effective(models.plan/models.slots)` 的选择调 `ptt_models::plan::build_plan`，来源取 `ModelRoots::sealed_member`，就绪按成员各自的根探测，只输出包型、清单 id、来源与状态固定枚举，不含路径、识别/翻译文本或密钥；`ipc_diag::tests::pack_plan_*`、`tests/e2e_wiring_diag.rs`、`PackPlanFacts` 与关于页组件测试 |
+
 ## 契约与真值
 
 | 对象 | 真值文件 | 生成/检查 |
@@ -123,6 +152,9 @@ core → platform（只用 trait 与 PlatformServices）
 | 音频管线 | `spec/audio-pipeline.md` + 分册 | 代码与测试对照 |
 | 数据库 | `spec/db.sql`、`spec/migrations.md` | 迁移测试 |
 | 模型清单 | `spec/models-manifest.json` | `scripts/fetch-models.sh`、`scripts/verify-models.sh` |
+| 模型计划（recommended/minimal） | `spec/models-manifest.json` 的 `profiles` + `crates/models/src/plan.rs` | `plan.rs` 单测、`scripts/check-model-plan.sh`、`scripts/lib/model-plan.sh` |
+| 模型许可与署名 | `spec/models-manifest.json` 的 `license` + `assets/licenses/` | `scripts/gen-licenses.sh --check`、`--check-docs` |
+| 模型计划持久化（plan/slots/preferences） | `spec/config.schema.json` 的 `models` + `composition/plan_svc.rs` | `plan_svc` 单测、配置迁移用例、`spec/ipc/04-settings-subpages.md` |
 | 前端 IPC 类型 | `apps/desktop/src/lib/bindings.ts`（生成物） | `scripts/gen-bindings.sh --check` |
 | 视觉令牌 | `docs/design/令牌.md`、`docs/design/DESIGN.md` | `scripts/check-tokens.py` |
 
@@ -137,7 +169,7 @@ core → platform（只用 trait 与 PlatformServices）
 - **平台抽象而非条件编译**：业务 crate 与前端不感知平台；新增平台只需实现 `platform-*` 与工厂。
 - **契约先行**：IPC、配置、错误码、状态机以 `spec/` 为唯一真值，避免前后端与文档漂移。
 - **可选能力必须可见、可覆盖、可恢复**：设备分档、原声直通、云端方案都显示当前选择与原因，允许手动覆盖并恢复自动。
-- **模型交付分层**：必需模型首启备齐，可选模型按需下载，完整包/轻量包共用一套首启逻辑。
+- **模型交付分层**：推荐包成员随包就地读，最小包首启按计划下载，组合外模型按需下载；两包共用同一套计划与首启逻辑。
 - **不升级锁定依赖**：Tauri、Svelte、sherpa-onnx、rtrb、tauri-nspanel 等按锁文件版本使用；升级走单独变更并跑完整检查。
 
 ## 前端窗口

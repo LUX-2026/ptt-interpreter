@@ -36,12 +36,18 @@ describe('通用', () => {
     );
   });
 
-  it('重新运行引导：走真实 cmd.window.wizard，成功后给出已打开提示', async () => {
+  it('重新运行引导：走真实 cmd.window.wizard，只清流程层与步骤进度，不写自相矛盾的 done/pending', async () => {
     const c = controller();
-    render(GeneralSection, { props: { view: cfg(), ready: true, patch: patchSpy().patch, controller: c } });
-    await fireEvent.click(screen.getByTestId('set-adv-general-onboard-btn'));
+    const { patch, calls } = patchSpy();
+    render(GeneralSection, { props: { view: cfg(), ready: true, patch, controller: c } });
+    await fireEvent.click(screen.getByTestId('set-adv-general-onboard-reset'));
+    await fireEvent.click(screen.getByTestId('inline-confirm-ok'));
     expect(c.run).toHaveBeenCalledWith('cmd.window.wizard');
     expect(await screen.findByTestId('set-adv-general-onboard-done')).toHaveTextContent('已打开首次引导窗口');
+    const onboarding = calls.find(([path]) => path === 'onboarding');
+    expect(onboarding).toEqual(['onboarding', { step: 1, guided: false, done_steps: [], later_steps: [] }, 'set-adv-general-onboard']);
+    expect(onboarding?.[1]).not.toHaveProperty('done');
+    expect(onboarding?.[1]).not.toHaveProperty('pending');
     cleanup();
   });
 

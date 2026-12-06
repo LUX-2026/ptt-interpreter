@@ -5,6 +5,7 @@
   import Segmented from '$lib/components/Segmented.svelte';
   import SelectField from '$lib/components/SelectField.svelte';
   import DeviceChecks from '$lib/status/DeviceChecks.svelte';
+  import { vmicCheckShowsIssue } from '$lib/status/deviceChecks';
   import MicRoutingFacts from '$lib/status/MicRoutingFacts.svelte';
   import type { SelfTestStore } from '$lib/selftest/store.svelte';
   import type { SelfTestActions } from '$lib/selftest/actions';
@@ -50,7 +51,7 @@
     aiConfigured = true,
     selftest = null,
     selfTestActions = undefined,
-    onboardingDone = true,
+    onboardingGuided = true,
     sessionRunning = false,
   }: {
     controller: QuickController;
@@ -63,8 +64,9 @@
     selftest?: SelfTestStore | null;
     /** 检查行「去修」的真实动作接线；只在有 selftest 时需要。 */
     selfTestActions?: SelfTestActions;
-    /** 引导是否已走完（`onboarding.done`）：未走完时页顶给「继续设置」（主窗口 §1.2 / §2.10）。 */
-    onboardingDone?: boolean;
+    /** 引导流程是否已走完（`onboarding.guided`）：`false` 时页顶给「继续设置」（主窗口 §1.2 / §2.10）。
+     *  不能用 `onboarding.done`（四项底座）：用户点「稍后」后 `guided=true, done=false` 仍是有效状态。 */
+    onboardingGuided?: boolean;
     /** 会话进行中（票 10）：方案类控件（`link.*`）照常可切，与设置页同一句「切换在下一句生效」；只有 `perf.*` 仍需重开应用。 */
     sessionRunning?: boolean;
   } = $props();
@@ -82,7 +84,8 @@
   const listen = $derived(readListenSource(config));
   const roomBlocked = $derived(speakBlockedByListenSource(listen.source));
   // 票 05：按住说话且有试说卡时，方案行给「会话进行中」状态行固定占位，按下不让卡片位置被推走。
-  const holdTry = $derived(home.speakMode === 'hold' && !roomBlocked);
+  // 运行关闭时发言整组不可用，试说卡也不能可点（triage: 运行关闭时「试一试按住说话」不可点）。
+  const holdTry = $derived(runOn && home.speakMode === 'hold' && !roomBlocked);
   // N-1293：`both` 房间腿的运行时失效由后端 `tray_state.room_leg` 给事实，不按一次性横幅猜。
   const roomLegFailed = $derived(controller.state.roomLeg?.state === 'failed');
   /** 发言方式三态（N-1164）：关闭 / 按住说话 / 一直说，与设置、面板同一份 `speak.mode`。 */
@@ -216,6 +219,10 @@
   }
   // 发言方式：切「一直说」被同传箱麦克风前置门拦下时，就地写原因 + 安装入口（WG-16 / WC-2）。
   let speakBlocked = $state(false);
+  // 页内检查行（DeviceChecks）已经在说同一条「虚拟麦缺失」时不再就地重复（triage: 只保留横幅 + 检查行）。
+  const vmicCheckIssue = $derived(
+    !!selftest && !!selfTestActions && vmicCheckShowsIssue(selftest.result?.items ?? null),
+  );
   /** N-1164：发言方式三态（设置页与本组同一份配置，走 speak_mode_set 的既有语义）。 */
   function setSpeakMode(mode: 'off' | 'hold' | 'auto'): void {
     void home.setSpeakMode(mode).then((outcome) => {
@@ -290,7 +297,7 @@
 </script>
 
 <div class="flex flex-col gap-4" data-testid="home-page">
-  {#if !onboardingDone}
+  {#if !onboardingGuided}
     <!-- 引导未走完：页顶「继续设置」回到对应引导步骤（主窗口 §1.2 / §2.10）。不占结论行。 -->
     <div class="onboarding" data-testid="home-onboarding">
       <span>{t('home.onboarding.not_done')} ·</span>
@@ -436,6 +443,7 @@
           {config}
           onConfig={(patch) => void home.patchConfig(patch)}
           onPreview={(args) => commands.voicePreview(args.lang, args.engine, args.voice, null)}
+          onOpenModels={(anchor) => navigate(`settings/sub/models?focus=${anchor}`)}
         />
       </div>
       {#if !runOn}
@@ -506,21 +514,29 @@
         </p>
       {/if}
       {#if paused}
-        <p class="note" data-testid="listen-pause">
+        <!-- 较早的写法是 if / else-if：同时有「设备不可用」与「会话已暂停」时只显示第一条，
+             用户看不到「继续」出口。三个原因各自独立，全部写出。 -->
+        <div class="note" data-testid="listen-pause">
           {#if deviceUnavailable}
-            <span>{t('home.listen.device_unavailable')}</span>
-            <button type="button" class="link" data-testid="listen-recheck" disabled={!runOn} onclick={recheck}>
-              {t('home.listen.recheck')}
-            </button>
-          {:else if volumeZero}
-            <span>{t('home.listen.volume_zero')}</span>
-          {:else if unreadPaused}
-            <span>{t('home.listen.paused')}</span>
-            <button type="button" class="link" data-testid="listen-continue" disabled={!runOn} onclick={() => void home.resumeListen()}>
-              {t('home.listen.continue')}
-            </button>
+            <p class="m-0">
+              <span>{t('home.listen.device_unavailable')}</span>
+              <button type="button" class="link" data-testid="listen-recheck" disabled={!runOn} onclick={recheck}>
+                {t('home.listen.recheck')}
+              </button>
+            </p>
           {/if}
-        </p>
+          {#if volumeZero}
+            <p class="m-0"><span>{t('home.listen.volume_zero')}</span></p>
+          {/if}
+          {#if unreadPaused}
+            <p class="m-0">
+              <span>{t('home.listen.paused')}</span>
+              <button type="button" class="link" data-testid="listen-continue" disabled={!runOn} onclick={() => void home.resumeListen()}>
+                {t('home.listen.continue')}
+              </button>
+            </p>
+          {/if}
+        </div>
       {/if}
     </section>
 
@@ -558,7 +574,7 @@
           {sessionRunning}
           reserveLockLine={holdTry}
         />
-        {#if speakBlocked && !roomBlocked}
+        {#if speakBlocked && !roomBlocked && !vmicCheckIssue}
           <VmicMissingNotice testid="home-speak-vmic-blocked" onInstall={installVirtualMic} />
         {/if}
         {#if home.speakMode === 'hold'}
@@ -776,7 +792,8 @@
   }
   .room-outlet {
     margin-left: 8px;
-    color: var(--ink-3);
+    /* DESIGN.md:151：正文/说明文字用 ink-2，ink-3 只留给图标与非文字装饰。 */
+    color: var(--ink-2);
   }
   /* 票 26：试说卡与上方三态行留出组内节奏，不与控件贴住。 */
   .try-card {

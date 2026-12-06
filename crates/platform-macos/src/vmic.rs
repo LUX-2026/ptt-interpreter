@@ -2,12 +2,13 @@
 
 use crate::ring::{ring, RingConsumer, RingProducer};
 use crate::vmic_logic::*;
+use ptt_platform::vmic_guide::{is_blackhole_target, probe, VirtualMicState, VirtualMicTarget};
 use ptt_platform::{
     AudioDevice, DeviceId, InstallGuide, PResult, PlatformError, ProgressTx, VirtualMicProvider,
     VmicState,
 };
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 
 /// 系统设备表的抽象；真实现读 CoreAudio，测试用 mock。
@@ -19,6 +20,8 @@ pub trait DeviceTable: Send + Sync {
 
 pub struct MacVirtualMic<T: DeviceTable> {
     table: T,
+    /// 目标设备（`devices.virtual_mic_uid` / `devices.virtual_mic` 同步进来；默认推荐 BlackHole）。
+    target: RwLock<VirtualMicTarget>,
     self_streaming: Arc<AtomicBool>,
 }
 
@@ -26,39 +29,65 @@ impl<T: DeviceTable> MacVirtualMic<T> {
     pub fn new(table: T) -> Self {
         Self {
             table,
+            target: RwLock::new(VirtualMicTarget::recommended()),
             self_streaming: Arc::new(AtomicBool::new(false)),
         }
     }
+
+    /// 配置变更时同步目标；探测与写入端下一次调用即跟随。
+    pub fn set_target(&self, target: VirtualMicTarget) {
+        *self.target.write().unwrap_or_else(PoisonError::into_inner) = target;
+    }
+
+    pub fn target(&self) -> VirtualMicTarget {
+        self.target
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// 写入端开始/停止时由调用方置位，用于占用检测排除自身。
     pub fn self_streaming_flag(&self) -> Arc<AtomicBool> {
         self.self_streaming.clone()
     }
-    /// 带错误的引导：设备枚举失败时返回 Err，而不是伪装成“未安装”。
-    pub fn try_install_guide(&self) -> PResult<InstallGuide> {
-        Ok(guide_for(&self.guide_state()?))
+    /// 设备实况 → 状态（冷启动/每次轮询都重算，不缓存“已安装”）。
+    /// 枚举失败收成 `ReadFailed`，不伪装成未安装。
+    pub fn guide_state(&self) -> VirtualMicState {
+        let target = self.target();
+        let driver_on_disk = is_blackhole_target(&target) && self.table.driver_on_disk();
+        probe(&target, self.table.devices(), driver_on_disk)
     }
-    pub fn guide_state(&self) -> PResult<GuideState> {
-        let devs = self.table.devices()?;
-        Ok(decide_guide(self.table.driver_on_disk(), &devs))
+
+    fn display_name_for(&self, state: &VirtualMicState) -> String {
+        // 已就绪时以设备实名为准，避免配置里的旧名称把安装/确认文案带偏；
+        // 未就绪时按配置名称、UID、推荐名依次兜底。
+        if let VirtualMicState::Ready { display_name, .. } = state {
+            return display_name.clone();
+        }
+        let target = self.target();
+        target.display_label().to_string()
     }
 }
 
 impl<T: DeviceTable> VirtualMicProvider for MacVirtualMic<T> {
+    /// 覆盖默认映射：保留 `DriverOnDiskNotVisible` 与 `ReadFailed`，app 只消费这一份状态。
+    fn guide_state(&self) -> VirtualMicState {
+        MacVirtualMic::guide_state(self)
+    }
     fn detect(&self) -> PResult<VmicState> {
-        Ok(to_vmic_state(&self.guide_state()?))
+        match self.guide_state() {
+            VirtualMicState::Ready { device_id, .. } => Ok(VmicState::Present { device_id }),
+            VirtualMicState::NotInstalled | VirtualMicState::DriverOnDiskNotVisible => {
+                Ok(VmicState::Missing)
+            }
+            VirtualMicState::ReadFailed => {
+                Err(PlatformError::Os("virtual mic device read failed".into()))
+            }
+        }
     }
     fn install_guide(&self) -> InstallGuide {
-        // trait 签名不返回 Result：枚举失败时把错误写进引导步骤，不吞掉、不误报“未安装”。
-        match self.try_install_guide() {
-            Ok(g) => g,
-            Err(e) => InstallGuide {
-                steps: vec![
-                    format!("无法枚举音频设备，状态未知：{e}"),
-                    "请重试；持续失败请检查系统音频服务（coreaudiod）".into(),
-                ],
-                needs_admin: false,
-            },
-        }
+        let state = self.guide_state();
+        install_guide_for(&state, &self.display_name_for(&state))
     }
     /// v1 不静默安装（需管理员权限与用户确认），仅提供引导。
     fn install(&self, _progress: ProgressTx) -> PResult<()> {
@@ -66,31 +95,43 @@ impl<T: DeviceTable> VirtualMicProvider for MacVirtualMic<T> {
     }
     fn device(&self) -> Option<DeviceId> {
         match self.guide_state() {
-            Ok(GuideState::Ready(id)) => Some(id),
+            VirtualMicState::Ready { device_id, .. } => Some(device_id),
             _ => None,
         }
     }
     /// 打开写入端时区分「未安装」与「已安装但系统尚未加载」（B6）：后者不能冒充「未安装」。
     fn device_for_open(&self) -> PResult<DeviceId> {
-        match self.guide_state()? {
-            GuideState::Ready(id) => Ok(id),
-            GuideState::InstalledNotVisible => Err(PlatformError::DeviceNotReady),
-            GuideState::NotInstalled => Err(PlatformError::DriverMissing),
+        match self.guide_state() {
+            VirtualMicState::Ready { device_id, .. } => Ok(device_id),
+            VirtualMicState::DriverOnDiskNotVisible => Err(PlatformError::DeviceNotReady),
+            VirtualMicState::NotInstalled => Err(PlatformError::DriverMissing),
+            VirtualMicState::ReadFailed => {
+                Err(PlatformError::Os("virtual mic device read failed".into()))
+            }
         }
     }
     fn display_name(&self) -> String {
-        BLACKHOLE_NAME.to_string()
+        let state = self.guide_state();
+        self.display_name_for(&state)
     }
     fn virtual_mic_in_use(&self) -> PResult<bool> {
-        match self.guide_state()? {
-            GuideState::Ready(id) => Ok(in_use(
-                self.table.running_somewhere(&id)?,
+        match self.guide_state() {
+            VirtualMicState::Ready { device_id, .. } => Ok(in_use(
+                self.table.running_somewhere(&device_id)?,
                 self.self_streaming.load(Ordering::Relaxed),
             )),
-            _ => Err(PlatformError::DriverMissing),
+            VirtualMicState::ReadFailed => {
+                Err(PlatformError::Os("virtual mic device read failed".into()))
+            }
+            VirtualMicState::NotInstalled | VirtualMicState::DriverOnDiskNotVisible => {
+                Err(PlatformError::DriverMissing)
+            }
         }
     }
 }
+
+/// 写入虚拟麦的有效声道数：设备可能是 2/16/64 声道，但只把同一路单声道信号送进前两路。
+const SIGNAL_CHANNELS: usize = 2;
 
 /// 写入端：生产者推 24kHz 单声道 s16，回调侧 `render` 取设备格式交错 f32（欠载补零）。
 pub struct VmicWriter {
@@ -100,6 +141,7 @@ pub struct VmicWriter {
     consumer: Mutex<RingConsumer>,
     /// 重采样器与复用的输出暂存区；参数无效时为 `None`，写入全部丢弃并计入丢弃数。
     resampler: Mutex<Option<(PcmResampler, Vec<f32>)>>,
+    /// 设备总声道数（≥2）；信号只填前两路，其余补零。
     channels: usize,
     device_rate: u32,
     /// 健康统计（G53）：回调里只做原子加/存，不分配不阻塞。
@@ -112,18 +154,18 @@ pub struct VmicWriter {
 
 impl VmicWriter {
     pub fn new(device_rate: u32, channels: usize) -> Self {
-        let cap = (device_rate as usize * channels / 2).max(1024); // 约 0.5s
+        let cap = (device_rate as usize * SIGNAL_CHANNELS / 2).max(1024); // 约 0.5s 的信号样本
         Self::with_capacity(device_rate, channels, cap)
     }
-    /// 指定环容量（样本数，会向下取整到声道数的整数倍）。
+    /// 指定环容量（信号样本数，会向下取整到 2 声道的整数倍）。
     pub fn with_capacity(device_rate: u32, channels: usize, cap: usize) -> Self {
-        let channels = channels.max(1);
-        let (producer, consumer) = ring((cap - cap % channels).max(channels));
+        let channels = channels.max(SIGNAL_CHANNELS);
+        let (producer, consumer) = ring((cap - cap % SIGNAL_CHANNELS).max(SIGNAL_CHANNELS));
         Self {
             producer: Mutex::new(producer),
             consumer: Mutex::new(consumer),
             resampler: Mutex::new(
-                PcmResampler::new(24_000, device_rate, channels)
+                PcmResampler::new(24_000, device_rate, SIGNAL_CHANNELS)
                     .map(|r| (r, Vec::with_capacity(4096))),
             ),
             channels,
@@ -163,16 +205,41 @@ impl VmicWriter {
             .saturating_sub(producer.push_frames(out, self.channels)) // 按帧写，不拆 L/R
     }
     /// 实时回调：不分配、不阻塞（拿不到消费端锁时本次输出静音）。
+    /// 信号只写入前两路；设备有更多声道时其余声道补零（不复制同一路信号）。
     pub fn render(&self, out: &mut [f32]) {
-        // 只取整帧：回调缓冲长度非声道整数倍时也不拆帧
-        let whole = out.len() - out.len() % self.channels;
-        let n = match self.consumer.try_lock() {
-            Ok(mut c) => c.pop_slice(&mut out[..whole]),
-            Err(_) => 0,
-        };
-        out[n..].fill(0.0);
+        let channels = self.channels;
+        let frames = out.len() / channels;
+        let signal_len = frames * SIGNAL_CHANNELS;
+        let mut got = 0usize;
+        if signal_len > 0 {
+            got = match self.consumer.try_lock() {
+                Ok(mut c) => c.pop_slice(&mut out[..signal_len]),
+                Err(_) => 0,
+            };
+        }
+        let frames_got = got / SIGNAL_CHANNELS;
+        if channels == SIGNAL_CHANNELS {
+            out[got..].fill(0.0);
+        } else {
+            // 先倒序把前两路搬到每帧开头（倒序保证不覆盖尚未搬运的源），再把其余声道补零。
+            for k in (0..frames_got).rev() {
+                let src = SIGNAL_CHANNELS * k;
+                let dst = channels * k;
+                out[dst] = out[src];
+                out[dst + 1] = out[src + 1];
+            }
+            for k in 0..frames {
+                let base = channels * k;
+                if k < frames_got {
+                    out[base + SIGNAL_CHANNELS..base + channels].fill(0.0);
+                } else {
+                    out[base..base + channels].fill(0.0);
+                }
+            }
+            out[frames * channels..].fill(0.0);
+        }
         self.callbacks.fetch_add(1, Ordering::Relaxed);
-        if n < whole {
+        if got < signal_len {
             self.underruns.fetch_add(1, Ordering::Relaxed);
         }
         let ms = u64::try_from(self.born.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -199,6 +266,7 @@ impl VmicWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ptt_platform::vmic_guide::{BLACKHOLE_NAME, BLACKHOLE_UID};
     use ptt_platform::Transport;
 
     struct Mock {
@@ -293,9 +361,10 @@ mod tests {
             }
         }
         let m = MacVirtualMic::new(Bad);
-        assert!(m.try_install_guide().is_err());
+        assert_eq!(m.guide_state(), VirtualMicState::ReadFailed);
+        assert!(matches!(m.detect(), Err(PlatformError::Os(_))));
         let g = m.install_guide();
-        assert!(g.steps[0].contains("enum boom"));
+        assert!(g.steps[0].contains("无法读取"));
         assert!(!g.needs_admin);
     }
 

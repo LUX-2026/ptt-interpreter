@@ -1,28 +1,54 @@
-// N-1155：两槽声音列表的纯逻辑（名单、语言过滤、选中→配置、下载态映射）。
+// N-1155 / 票 08：两槽声音列表的纯逻辑（引擎目录、计划候选、写入与下载态映射）。
+// 候选与在用只认后端 `models_status` 的 `voice_slots` / `in_use_slots`，前端不再写死模型 id。
 import { describe, expect, it } from 'vitest';
 import {
   allEnVoices,
   allZhVoices,
-  actualVoiceName,
+  blockedRows,
+  candidateRows,
+  currentVoiceId,
   EN_VOICES,
+  enableableRows,
   expandedVoiceList,
   fullVoiceList,
+  inUseRow,
   kokoroState,
   kokoroVoiceId,
-  MODEL_IDS,
-  modelIdFor,
   needsKokoro,
+  preferenceArgs,
   previewArgs,
-  resolveSlotEngine,
   rowReady,
-  selectedVoiceKey,
-  slotConfigPatch,
+  slotId,
+  voiceItemsFor,
   voiceList,
-  voiceReadiness,
+  voicePatch,
   ZH_VOICES,
+  type VoiceItem,
+  type VoiceModelRow,
 } from './voice-slots';
 
 const cfg = (voice: Record<string, unknown>) => ({ voice });
+
+const row = (over: Partial<VoiceModelRow> = {}): VoiceModelRow => ({
+  id: 'tts_melo',
+  name: 'Melo TTS',
+  status: 'ready',
+  size_bytes: 100,
+  engine: 'melo',
+  languages: ['zh', 'en'],
+  voice_slots: ['tts_zh', 'tts_en'],
+  in_use_slots: [],
+  runnable: true,
+  job: null,
+  ...over,
+});
+
+/** 目录项补上模型来源，供 `previewArgs` / `voicePatch` 使用。 */
+const item = (v: { key: string; name: string; engine: VoiceItem['engine']; voice?: string }, model = 'tts_melo'): VoiceItem => ({
+  ...v,
+  model,
+  key: `${model}:${v.key}`,
+});
 
 describe('声音列表 · 语言过滤', () => {
   it('中文默认列表逐字对契约：女声 · 快 / 中文男声 · 沉稳 / 温柔女声 / 磁性女声', () => {
@@ -71,20 +97,72 @@ describe('声音列表 · 语言过滤', () => {
   });
 });
 
-describe('两槽 · 解析与写入（互不覆盖）', () => {
-  it('空配置按语言取默认来源：中文 melo、英文 vctk', () => {
-    expect(resolveSlotEngine(cfg({}), 'zh')).toBe('melo');
-    expect(resolveSlotEngine(cfg({}), 'en')).toBe('vctk');
-    expect(selectedVoiceKey(cfg({}), 'zh')).toBe('melo');
-    expect(selectedVoiceKey(cfg({}), 'en')).toBe('vctk-259');
+describe('计划候选（票 08：不写死模型 id）', () => {
+  it('槽 id 与 `models.preferences` 一致', () => {
+    expect(slotId('zh')).toBe('tts_zh');
+    expect(slotId('en')).toBe('tts_en');
   });
 
-  it('槽键优先，其次全局 engine；vctk 配到中文槽按 system 显示', () => {
-    expect(resolveSlotEngine(cfg({ engine: 'vctk', zh_engine: 'melo' }), 'zh')).toBe('melo');
-    expect(resolveSlotEngine(cfg({ engine: 'kokoro' }), 'en')).toBe('kokoro');
-    expect(resolveSlotEngine(cfg({ zh_engine: 'vctk' }), 'zh')).toBe('system');
+  it('候选只认后端 `voice_slots`：候选外引擎不进列表', () => {
+    const rows = [
+      row({ id: 'tts_melo', voice_slots: ['tts_zh', 'tts_en'] }),
+      row({ id: 'tts_vctk', engine: 'vctk', languages: ['en'], voice_slots: ['tts_en'] }),
+      row({ id: 'tts_fixed', engine: 'kokoro', voice_slots: [] }),
+    ];
+    expect(candidateRows(rows, 'zh').map((r) => r.id)).toEqual(['tts_melo']);
+    expect(candidateRows(rows, 'en').map((r) => r.id)).toEqual(['tts_melo', 'tts_vctk']);
   });
 
+  it('在用行来自后端 `in_use_slots`，没有就是 null（系统声音）', () => {
+    const rows = [
+      row({ id: 'tts_melo', in_use_slots: [] }),
+      row({ id: 'tts_vctk', engine: 'vctk', languages: ['en'], voice_slots: ['tts_en'], in_use_slots: ['tts_en'] }),
+    ];
+    expect(inUseRow(rows, 'zh')).toBeNull();
+    expect(inUseRow(rows, 'en')?.id).toBe('tts_vctk');
+  });
+
+  it('可运行但不在候选内的模型 → 启用本地声音；下载中/缺失也算', () => {
+    const rows = [
+      row({ id: 'tts_melo', voice_slots: ['tts_zh'] }),
+      row({ id: 'tts_fixed', engine: 'kokoro', status: 'missing', voice_slots: [] }),
+      row({ id: 'tts_vctk', engine: 'vctk', languages: ['en'], voice_slots: [] }),
+    ];
+    expect(enableableRows(rows, 'zh').map((r) => r.id)).toEqual(['tts_fixed']);
+    expect(enableableRows(rows, 'en').map((r) => r.id)).toEqual(['tts_melo', 'tts_fixed', 'tts_vctk']);
+  });
+
+  it('本机不可运行（runnable=false）不进候选也不可启用，只留原因', () => {
+    const rows = [row({ id: 'tts_fixed', engine: 'kokoro', runnable: false, voice_slots: [], languages: ['zh'] })];
+    expect(candidateRows(rows, 'zh')).toEqual([]);
+    expect(enableableRows(rows, 'zh')).toEqual([]);
+    expect(blockedRows(rows, 'zh').map((r) => r.id)).toEqual(['tts_fixed']);
+    expect(blockedRows(rows, 'en')).toEqual([]);
+  });
+
+  it('候选项由模型行 × 引擎目录生成，key 带模型 id 防串', () => {
+    const items = voiceItemsFor(row({ id: 'tts_fixed', engine: 'kokoro' }), 'zh', false);
+    expect(items.map((i) => i.name)).toEqual(['中文男声 · 沉稳', '温柔女声', '磁性女声']);
+    expect(items[0]).toMatchObject({ key: 'tts_fixed:kokoro-82', model: 'tts_fixed', engine: 'kokoro', voice: '82' });
+    expect(voiceItemsFor(row(), 'zh', false).map((i) => i.key)).toEqual(['tts_melo:melo']);
+    expect(voiceItemsFor(row({ id: 'tts_melo', engine: 'melo' }), 'zh', true).map((i) => i.key)).toEqual(['tts_melo:melo']);
+  });
+
+  it('展开后 Kokoro 候选给全量，VCTK 候选给全部已验证男声', () => {
+    expect(voiceItemsFor(row({ id: 'tts_fixed', engine: 'kokoro' }), 'zh', true)).toHaveLength(100);
+    expect(voiceItemsFor(row({ id: 'tts_vctk', engine: 'vctk' }), 'en', true)).toHaveLength(12);
+  });
+
+  it('只有 status=ready 才算就绪', () => {
+    expect(rowReady(row({ status: 'ready' }))).toBe(true);
+    expect(rowReady(row({ status: 'corrupt' }))).toBe(false);
+    expect(rowReady(row({ status: 'missing' }))).toBe(false);
+    expect(rowReady(null)).toBe(false);
+    expect(rowReady(undefined)).toBe(false);
+  });
+});
+
+describe('两槽 · 音色解析与写入（互不覆盖）', () => {
   it('Kokoro 音色 id 走槽键 → fixed_voice → 语言默认（zh 82 / en 0）', () => {
     expect(kokoroVoiceId(cfg({ zh_kokoro_voice: '46' }), 'zh')).toBe('46');
     expect(kokoroVoiceId(cfg({ fixed_voice: '25' }), 'zh')).toBe('25');
@@ -92,110 +170,75 @@ describe('两槽 · 解析与写入（互不覆盖）', () => {
     expect(kokoroVoiceId(cfg({}), 'en')).toBe('0');
   });
 
+  it('当前音色只按引擎取；melo / system 无音色 id', () => {
+    expect(currentVoiceId(cfg({ zh_kokoro_voice: '46' }), 'zh', 'kokoro')).toBe('46');
+    expect(currentVoiceId(cfg({ vctk_sid: 330 }), 'en', 'vctk')).toBe('330');
+    expect(currentVoiceId(cfg({}), 'zh', 'melo')).toBeNull();
+    expect(currentVoiceId(cfg({}), 'zh', 'system')).toBeNull();
+  });
+
   it('中文槽只写 zh_*；英文 Kokoro 只写 en_engine + en_kokoro_voice', () => {
-    expect(slotConfigPatch('zh', ZH_VOICES[3]!)).toEqual({
+    expect(voicePatch('zh', item(ZH_VOICES[3]!, 'tts_fixed'))).toEqual({
       voice: { zh_engine: 'kokoro', zh_kokoro_voice: '46' },
     });
-    expect(slotConfigPatch('zh', ZH_VOICES[0]!)).toEqual({ voice: { zh_engine: 'melo' } });
-    expect(slotConfigPatch('en', EN_VOICES[0]!)).toEqual({ voice: { en_engine: 'vctk', vctk_sid: 259 } });
-    expect(slotConfigPatch('en', EN_VOICES[4]!)).toEqual({
+    expect(voicePatch('zh', item(ZH_VOICES[0]!))).toEqual({ voice: { zh_engine: 'melo' } });
+    expect(voicePatch('en', item(EN_VOICES[0]!, 'tts_vctk'))).toEqual({ voice: { en_engine: 'vctk', vctk_sid: 259 } });
+    expect(voicePatch('en', item(EN_VOICES[4]!, 'tts_fixed'))).toEqual({
       voice: { en_engine: 'kokoro', en_kokoro_voice: '0' },
     });
   });
 
   it('写入任一槽不动另一槽（patch 里没有对方的键）', () => {
-    const zhPatch = slotConfigPatch('zh', ZH_VOICES[1]!);
+    const zhPatch = voicePatch('zh', item(ZH_VOICES[1]!, 'tts_fixed'));
     expect(zhPatch.voice).not.toHaveProperty('en_engine');
     expect(zhPatch.voice).not.toHaveProperty('vctk_sid');
-    const enPatch = slotConfigPatch('en', EN_VOICES[1]!);
+    const enPatch = voicePatch('en', item(EN_VOICES[1]!, 'tts_vctk'));
     expect(enPatch.voice).not.toHaveProperty('zh_engine');
     expect(enPatch.voice).not.toHaveProperty('zh_kokoro_voice');
   });
 
-  it('Kokoro 未下载时行上如实显示系统声音，不改写选择；下载后恢复本名', () => {
-    const c = cfg({ zh_engine: 'kokoro', zh_kokoro_voice: '46' });
-    expect(actualVoiceName(c, 'zh', false)).toBeNull();
-    expect(actualVoiceName(c, 'zh', true)).toBe('磁性女声');
-    expect(selectedVoiceKey(c, 'zh')).toBe('kokoro-46');
-  });
-
-  it('来源失效（vctk 配中文槽）显示系统声音，且不改写用户的槽键', () => {
-    const c = cfg({ zh_engine: 'vctk' });
-    expect(actualVoiceName(c, 'zh', true)).toBeNull();
-    expect((c.voice as Record<string, unknown>).zh_engine).toBe('vctk');
-  });
-
-  it('票 08：模型状态未知（null）不冒充可用', () => {
-    const melo = cfg({ zh_engine: 'melo' });
-    expect(actualVoiceName(melo, 'zh', { melo: null, vctk: null, kokoro: false })).toBeNull();
-  });
-
-  it('必需模型缺失/损坏时同样如实显示系统声音（不只 Kokoro）', () => {
-    const melo = cfg({ zh_engine: 'melo' });
-    expect(actualVoiceName(melo, 'zh', { melo: true, vctk: true, kokoro: true })).toBe('女声 · 快');
-    expect(actualVoiceName(melo, 'zh', { melo: false, vctk: true, kokoro: true })).toBeNull();
-
-    const vctk = cfg({ en_engine: 'vctk', vctk_sid: 259 });
-    expect(actualVoiceName(vctk, 'en', { melo: true, vctk: true, kokoro: true })).toBe('男声 · 中低音');
-    expect(actualVoiceName(vctk, 'en', { melo: true, vctk: false, kokoro: true })).toBeNull();
-  });
-
-  it('模型 id ↔ 来源映射与就绪态：只有 status=ready 才算就绪', () => {
-    expect(MODEL_IDS).toEqual({ kokoro: 'tts_fixed', melo: 'tts_melo', vctk: 'tts_vctk' });
-    expect(modelIdFor('melo')).toBe('tts_melo');
-    expect(modelIdFor('vctk')).toBe('tts_vctk');
-    expect(modelIdFor('kokoro')).toBe('tts_fixed');
-    expect(modelIdFor('system')).toBeNull();
-    expect(rowReady({ status: 'ready', job: null })).toBe(true);
-    expect(rowReady({ status: 'corrupt', job: null })).toBe(false);
-    expect(rowReady(null)).toBe(false);
-    expect(
-      voiceReadiness({
-        tts_melo: { status: 'ready', job: null },
-        tts_vctk: { status: 'missing', job: null },
-        tts_fixed: { status: 'corrupt', job: null },
-      }),
-    ).toEqual({ melo: true, vctk: false, kokoro: false });
-    expect(voiceReadiness({})).toEqual({ melo: false, vctk: false, kokoro: false });
+  it('偏好参数同一条 `models_set_preference`，槽与模型都来自选中行', () => {
+    expect(preferenceArgs('zh', row({ id: 'tts_melo' }))).toEqual({ slot: 'tts_zh', model: 'tts_melo' });
+    expect(preferenceArgs('en', row({ id: 'tts_vctk' }))).toEqual({ slot: 'tts_en', model: 'tts_vctk' });
   });
 
   it('试听参数只带该项来源与音色', () => {
-    expect(previewArgs('zh', ZH_VOICES[1]!)).toEqual({ lang: 'zh', engine: 'kokoro', voice: '82' });
-    expect(previewArgs('en', EN_VOICES[0]!)).toEqual({ lang: 'en', engine: 'vctk', voice: '259' });
-    expect(previewArgs('zh', ZH_VOICES[0]!)).toEqual({ lang: 'zh', engine: 'melo', voice: null });
+    expect(previewArgs('zh', item(ZH_VOICES[1]!, 'tts_fixed'))).toEqual({ lang: 'zh', engine: 'kokoro', voice: '82' });
+    expect(previewArgs('en', item(EN_VOICES[0]!, 'tts_vctk'))).toEqual({ lang: 'en', engine: 'vctk', voice: '259' });
+    expect(previewArgs('zh', item(ZH_VOICES[0]!))).toEqual({ lang: 'zh', engine: 'melo', voice: null });
   });
 });
 
-describe('Kokoro 下载态映射', () => {
+describe('下载态映射', () => {
   it('ready → 已下载；无行 → 去下载', () => {
-    expect(kokoroState({ status: 'ready', job: null })).toEqual({ kind: 'downloaded' });
+    expect(kokoroState(row({ status: 'ready' }))).toEqual({ kind: 'downloaded' });
     expect(kokoroState(null)).toEqual({ kind: 'download' });
   });
 
   it('running 按字节算百分比（封顶 99）；verifying 99；queued 0', () => {
-    expect(kokoroState({ status: 'missing', job: { state: 'running', done_bytes: 50, total_bytes: 200 } })).toEqual({
+    expect(kokoroState(row({ status: 'missing', job: { state: 'running', done_bytes: 50, total_bytes: 200 } }))).toEqual({
       kind: 'downloading',
       percent: 25,
     });
-    expect(kokoroState({ status: 'missing', job: { state: 'running', done_bytes: 999, total_bytes: 100 } })).toEqual({
+    expect(kokoroState(row({ status: 'missing', job: { state: 'running', done_bytes: 999, total_bytes: 100 } }))).toEqual({
       kind: 'downloading',
       percent: 99,
     });
-    expect(kokoroState({ status: 'missing', job: { state: 'verifying', done_bytes: 0, total_bytes: 0 } })).toEqual({
+    expect(kokoroState(row({ status: 'missing', job: { state: 'verifying', done_bytes: 0, total_bytes: 0 } }))).toEqual({
       kind: 'downloading',
       percent: 99,
     });
-    expect(kokoroState({ status: 'missing', job: { state: 'queued', done_bytes: 0, total_bytes: 0 } })).toEqual({
+    expect(kokoroState(row({ status: 'missing', job: { state: 'queued', done_bytes: 0, total_bytes: 0 } }))).toEqual({
       kind: 'downloading',
       percent: 0,
     });
   });
 
   it('failed → 下载失败 · 重试；cancelled → 去下载', () => {
-    expect(kokoroState({ status: 'missing', job: { state: 'failed', done_bytes: 1, total_bytes: 2 } })).toEqual({
+    expect(kokoroState(row({ status: 'missing', job: { state: 'failed', done_bytes: 1, total_bytes: 2 } }))).toEqual({
       kind: 'failed',
     });
-    expect(kokoroState({ status: 'missing', job: { state: 'cancelled', done_bytes: 1, total_bytes: 2 } })).toEqual({
+    expect(kokoroState(row({ status: 'missing', job: { state: 'cancelled', done_bytes: 1, total_bytes: 2 } }))).toEqual({
       kind: 'download',
     });
   });

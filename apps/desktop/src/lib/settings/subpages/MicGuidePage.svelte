@@ -1,18 +1,25 @@
 <script lang="ts">
+  // 设置二级页·同传箱麦克风（工单 21）：与向导第 2 步、状态行、横幅共用后端的四态快照。
+  // 读不到设备 ≠ 没装；只有 `read_failed` 走重试，不伪装成安装引导。
   import { onMount } from 'svelte';
   import { t } from '$lib/i18n';
-  import Button from '$lib/components/Button.svelte';
   import { friendlyMessage } from '$lib/privacy/logic';
-  import { realSubpageServices, type SubpageServices, type VmicStatusView } from './services';
+  import VmicStatusBlock from '$lib/vmic/VmicStatusBlock.svelte';
+  import VmicConfirmCard from '$lib/vmic/VmicConfirmCard.svelte';
+  import type { VmicStatus } from '$lib/vmic/logic';
+  import { realSubpageServices, type SubpageServices } from './services';
 
-  // 设置二级页·同传箱麦克风指引（票 32，主窗口 §4.6.4 / IA-4）：只有「还没装好 / 已安装」两态。
-  // 不说「已接通」——产品读不到会议软件实际选了哪个麦克风；也不显示驱动名/设备 ID 等技术词。
-  let { services = realSubpageServices }: { services?: SubpageServices } = $props();
+  let {
+    services = realSubpageServices,
+    focus = null,
+  }: { services?: SubpageServices; focus?: string | null } = $props();
 
-  let status = $state<VmicStatusView | null>(null);
+  let status = $state<VmicStatus | null>(null);
   let phase = $state<'loading' | 'ready' | 'failed'>('loading');
   let message = $state<string | null>(null);
   let acting = $state(false);
+  /** 「以后再说」只收起本次，不写 ack；下次进入或装好后仍会提醒。 */
+  let confirmDismissed = $state(false);
 
   async function check() {
     phase = 'loading';
@@ -27,17 +34,25 @@
   }
   onMount(check);
 
-  async function run(action: () => Promise<void>) {
+  async function run(action: () => Promise<VmicStatus | void>) {
     message = null;
     acting = true;
     try {
-      await action();
+      const next = await action();
+      if (next) status = next;
+      else await check();
     } catch (e) {
       message = friendlyMessage(e);
     } finally {
       acting = false;
     }
   }
+
+  const setTarget = (uid: string, name: string) =>
+    void run(() => services.virtualMicSetTarget(uid, name));
+
+  const acknowledge = () =>
+    void run(() => services.virtualMicAcknowledge());
 </script>
 
 <section class="flex flex-col gap-4" aria-labelledby="mic-guide-title" data-testid="mic-guide-page">
@@ -66,56 +81,30 @@
     <figcaption class="m-0 text-body" data-testid="mic-guide-why">{t('settings.sub.mic.why')}</figcaption>
   </figure>
 
-  {#if phase === 'failed'}
-    <div class="flex flex-wrap items-center gap-2" data-testid="mic-guide-failed">
-      <p role="alert" class="m-0 text-small" style="color: var(--bad)">{message ?? t('common.load_failed')}</p>
-      <Button size="sm" onclick={() => void check()}>{t('common.retry')}</Button>
-    </div>
-  {:else if phase === 'loading'}
-    <p class="m-0" style="color: var(--ink-2)" data-testid="mic-guide-loading">{t('common.loading')}</p>
-  {:else if status?.installed}
-    <div class="flex flex-col gap-2" data-testid="mic-guide-installed">
-      <p class="m-0 text-title-sm font-semibold" data-testid="mic-guide-state">{t('settings.sub.mic.installed')}</p>
-      <p class="m-0" data-testid="mic-guide-uncertain">{t('settings.sub.mic.uncertain')}</p>
-      <p class="m-0" data-testid="mic-guide-guidance">{t('device.vmic.guidance')}</p>
-      <div class="flex flex-wrap gap-2 pt-1">
-        <Button size="sm" data-testid="mic-guide-open-settings" disabled={acting} onclick={() => void run(services.openSoundSettings)}>
-          {t('selftest.btn.out_is_bh')}
-        </Button>
-        <Button size="sm" variant="secondary" data-testid="mic-guide-recheck" disabled={acting} onclick={() => void check()}>
-          {t('preflight.rerun')}
-        </Button>
-      </div>
-    </div>
-  {:else}
-    <div class="flex flex-col gap-2" data-testid="mic-guide-missing">
-      <p class="m-0 text-title-sm font-semibold" data-testid="mic-guide-state">{t('settings.v3.virtual_mic.missing')}</p>
-      <p class="m-0" data-testid="mic-guide-restart">{t('mic_guide.restart_cost')}</p>
-      {#if status?.steps && status.steps.length > 0}
-        <!-- 安装步骤按平台事实呈现（N-1172）：逐条列出，用户照着做；管理员密码在装之前就说明。 -->
-        <div class="flex flex-col gap-1" data-testid="mic-guide-steps">
-          <p class="m-0 text-body font-medium">{t('settings.sub.mic.steps_title')}</p>
-          {#if status.needs_admin}
-            <p class="m-0 text-small" style="color: var(--ink-2)" data-testid="mic-guide-steps-admin">{t('settings.sub.mic.steps_admin')}</p>
-          {/if}
-          <ol class="m-0 flex list-decimal flex-col gap-1 pl-5">
-            {#each status.steps as step, i (i)}
-              <li class="text-body" data-testid="mic-guide-step-{i}">{step}</li>
-            {/each}
-          </ol>
-        </div>
-      {/if}
-      <div class="flex flex-wrap gap-2 pt-1">
-        <Button size="sm" data-testid="mic-guide-install" disabled={acting} onclick={() => void run(services.openInstaller)}>
-          {t('settings.v3.virtual_mic.install')}
-        </Button>
-      </div>
-      <p class="m-0" data-testid="mic-guide-select-after">{t('settings.sub.mic.select_after_install')}</p>
-    </div>
+  <VmicStatusBlock
+    {status}
+    {phase}
+    message={phase === 'failed' ? message : null}
+    busy={acting}
+    {focus}
+    showPickHint={!(status?.confirmation_pending && !confirmDismissed)}
+    onRecheck={() => void check()}
+    onInstall={() => void run(services.openInstaller)}
+    onSetTarget={setTarget}
+    onOpenSound={() => void run(services.openSoundSettings)}
+    onRestartApp={() => void run(services.restartApp)}
+  />
+
+  {#if status?.confirmation_pending && !confirmDismissed}
+    <VmicConfirmCard
+      name={status.display_name}
+      busy={acting}
+      onAcknowledge={acknowledge}
+      onDismiss={() => (confirmDismissed = true)}
+    />
   {/if}
 
   {#if message && phase !== 'failed'}
     <p role="alert" class="m-0 text-small" style="color: var(--bad)" data-testid="mic-guide-message">{message}</p>
-    <p class="m-0 text-small" style="color: var(--ink-2)" data-testid="mic-guide-next">{t('settings.sub.mic.install_failed_next')}</p>
   {/if}
 </section>

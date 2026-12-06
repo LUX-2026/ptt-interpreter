@@ -393,6 +393,20 @@ pub struct AppHost {
     pub state: crate::ipc::AppState,
 }
 
+/// 启动时是否要跑自测（纯决策，`guided` / `done` / 上次结论）：引导已完成 ∧（从没测过 ∨ 上次没通过）。
+///
+/// 只看 `guided`，不看 `done`：`done` 是四项地基的当前值，权限被撤/模型缺失时会是 false，
+/// 但那次启动自测正是要把环境退化测出来，不能被它挡住（票 22）。
+/// 保留 `done` 入参让调用点把两个事实都显式传来；判定改成读 `done` 会让环境退化时永不启动自测。
+pub fn startup_wanted(guided: bool, done: bool, last_verdict: Option<&str>) -> bool {
+    let _ = done;
+    if !guided {
+        // 引导没完成：向导末步自己会测（trigger=wizard）。
+        return false;
+    }
+    last_verdict.is_none_or(|v| v != "ok")
+}
+
 impl TriggerHost for AppHost {
     fn stopped(&self) -> bool {
         self.state.stopped()
@@ -409,19 +423,12 @@ impl TriggerHost for AppHost {
     }
     fn startup_wanted(&self) -> bool {
         let svc = self.state.services();
-        if !svc
-            .config
-            .get()
-            .get_bool("onboarding.done")
-            .unwrap_or(false)
-        {
-            // 引导没完成：向导末步自己会测（trigger=wizard）。
-            return false;
-        }
-        svc.selftest
-            .get()
-            .and_then(|s| s.last())
-            .is_none_or(|r| r.done.verdict != "ok")
+        let last = svc.selftest.get().and_then(|s| s.last());
+        startup_wanted(
+            svc.config.onboarding_guided(),
+            svc.config.onboarding_done(),
+            last.as_ref().map(|r| r.done.verdict.as_str()),
+        )
     }
     fn start(&self, trigger: &str) -> bool {
         // e2e（`PTT_E2E_NO_SELFTEST=1`）：自动自测会探测麦克风、往虚拟麦写自测音、跑翻译往返，

@@ -14,7 +14,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use ptt_app::listen::engines::{default_factories, embedding_extractor, model_root};
+use ptt_app::composition::model_roots::for_app;
+use ptt_app::listen::engines::{default_factories, embedding_extractor};
 
 fn read_wav(p: &str) -> (Vec<f32>, f64) {
     let mut r = hound::WavReader::open(p).expect("open wav");
@@ -43,9 +44,10 @@ fn main() {
             (p.clone(), s, d)
         })
         .collect();
+    let roots = for_app(None, None);
     println!(
         r#"{{"kind":"env","model_root_set":{},"asr_threads":{}}}"#,
-        model_root(None).is_dir(),
+        roots.resolve().is_dir(),
         std::env::var("ASR_THREADS").unwrap_or_else(|_| "2".into())
     );
 
@@ -53,12 +55,12 @@ fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(2);
-    let (default_f, _) = default_factories(None);
+    let (default_f, _) = default_factories(&roots);
     let asr_f: std::sync::Arc<dyn ptt_app::listen::ports::AsrFactory> = if threads == 2 {
         default_f
     } else {
         std::sync::Arc::new(ptt_app::listen::engines::SherpaAsrFactory {
-            root: model_root(None),
+            roots: roots.clone(),
             threads,
             tune: None,
         })
@@ -95,7 +97,7 @@ fn main() {
     }
 
     // 嵌入
-    let ext = embedding_extractor(None);
+    let ext = embedding_extractor(&roots);
     let mut embed_ms: Vec<f64> = Vec::new();
     if let Some(mut e) = ext {
         let mut out = vec![0f32; e.dim()];
@@ -155,7 +157,7 @@ fn main() {
     // 串行 vs 并行（识别 + 嵌入）：取最长的音频
     if let (Some((_, s, dur)), Some(mut e)) = (
         wavs.iter().max_by(|a, b| a.2.total_cmp(&b.2)),
-        embedding_extractor(None),
+        embedding_extractor(&roots),
     ) {
         let mut out = vec![0f32; e.dim()];
         let mut g = shared.lock().unwrap();
@@ -185,7 +187,7 @@ fn main() {
     {
         use ptt_app::listen::draft::{DraftSink, DraftWorker, RuntimeTune, DRAFT_THROTTLE};
         let tune = Arc::new(RuntimeTune::default());
-        let f = ptt_app::listen::engines::draft_factory(None, &tune);
+        let f = ptt_app::listen::engines::draft_factory(&roots, &tune);
         let t = Instant::now();
         match f.as_ref().map(|f| f.create()) {
             Some(Ok(engine)) => {

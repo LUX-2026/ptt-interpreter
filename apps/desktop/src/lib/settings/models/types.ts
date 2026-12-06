@@ -27,16 +27,28 @@ export interface ModelRow {
   name: string;
   size_bytes: number | null;
   status: ModelStatus;
-  /** 一句话用途（“必需：…”/“可选：…”）；旧后端没有时省略。 */
+  /** 一句话用途与缺了的影响；旧后端没有时省略。 */
   note?: string;
-  /** 必需（首启备齐）/ 可选（按需下载）；缺省按必需处理（旧数据）。 */
-  delivery?: 'required' | 'optional';
+  /** 旁听核心（vad/asr）：没有删除入口，后端也拒绝删除。旧后端没有时按非核心处理。 */
+  core?: boolean;
   /** 已在数据目录 / 随包资源里有（复制即可）/ 需要下载。 */
   source?: 'installed' | 'bundled' | 'download';
   /** 备齐任务；没有任务为 null。 */
   job?: ModelJob | null;
   /** `corrupt` 时的白话原因（例如“关键文件缺失、损坏或大小不对”）；其它状态为 null/省略。 */
   reason?: string | null;
+  /** 属于当前下载计划（`models.plan` 解析出的成员）。 */
+  in_plan?: boolean;
+  /** 本机可运行（架构/档位支持）；false 时不能下载也不能启用。 */
+  runnable?: boolean;
+  /** 声音模型（`purpose=tts`）的装配引擎；非 TTS 为 null/省略。 */
+  engine?: string | null;
+  /** 声音模型能说的语言（`zh`/`en`）；非 TTS 为空。 */
+  languages?: string[];
+  /** 可作为哪些声音槽的候选（`tts_zh`/`tts_en`）；由后端按计划与可用性判定。 */
+  voice_slots?: string[];
+  /** 当前实际在用哪些声音槽；没有为空。 */
+  in_use_slots?: string[];
 }
 
 /** 事件 `download_progress` 的载荷（global，gen 恒 0）。 */
@@ -51,7 +63,7 @@ export interface DownloadProgressEvent {
 }
 
 /** 失败分类（由 `ModelError::code()` 与磁盘检查映射；不向用户展示错误码）。 */
-export type ModelFailureKind = 'download' | 'hash' | 'disk_full';
+export type ModelFailureKind = 'download' | 'hash' | 'disk_full' | 'reinstall';
 
 export interface ModelFailure {
   kind: ModelFailureKind;
@@ -63,3 +75,32 @@ export interface ModelFailure {
 
 /** 失败行允许的按钮（≤2，UI设计 §14）。 */
 export type FailureAction = 'retry' | 'switch_mirror' | 'open_storage';
+
+/** 包型 + 当前组合 + 模型目录所在卷剩余空间（`pack_status`）。 */
+export interface PackInfo {
+  /** 后端读不到或给出未知值时为 `unknown`；不替用户猜成推荐/最小/损坏。 */
+  pack: 'recommended' | 'minimal' | 'broken' | 'unknown';
+  plan: 'recommended' | 'minimal' | 'custom' | 'unknown';
+  /** 模型目录所在卷可用字节；读不到为 null。 */
+  diskFreeBytes: number | null;
+}
+
+/** 一条可回收的旧副本（推荐包成员留在用户根的同 artifact）。 */
+export interface Leftover {
+  id: string;
+  name: string;
+  bytes: number;
+}
+
+/** 旧副本组：总占用 + 逐条字节。 */
+export interface Leftovers {
+  totalBytes: number;
+  items: Leftover[];
+}
+
+/** 删除一条旧副本的结果：本次释放字节 + 删除后的剩余组。 */
+export interface LeftoverDelete {
+  freedBytes: number;
+  totalBytes: number;
+  items: Leftover[];
+}

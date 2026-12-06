@@ -19,11 +19,12 @@
     "hotwords",
     "downloads",
     "privacy",
-    "llm"
+    "llm",
+    "models"
   ],
   "properties": {
     "schema_version": {
-      "const": 5
+      "const": 6
     },
     "preset": {
       "enum": [
@@ -613,7 +614,13 @@
             "string",
             "null"
           ],
-          "default": "BlackHole 2ch"
+          "default": "BlackHole 2ch",
+          "description": "虚拟麦目标设备名（BlackHole 2ch / BlackHole 16ch 或用户安装的其它虚拟声卡名）。uid 非空时优先 uid；uid 为空才按本名称兜底（大小写不敏感）。BlackHole 只是推荐默认，不是硬编码目标"
+        },
+        "virtual_mic_ack": {
+          "type": "boolean",
+          "default": false,
+          "description": "用户是否已确认当前虚拟麦目标。换设备时置回 false；设备消失但未换设备则保持原值（spec §6.10）"
         },
         "allow_same_device_with_cooldown": {
           "type": "boolean",
@@ -647,7 +654,7 @@
         "virtual_mic_uid": {
           "type": "string",
           "default": "",
-          "description": "设备 UID（稳定标识，优先于名称）"
+          "description": "虚拟麦目标设备 UID（稳定标识，优先于名称）。配置了 uid 但设备清单中不存在时按「不可用」处理，不得按同名设备冒充就绪，也不回落到名称；空=按 devices.virtual_mic 名称兜底"
         }
       }
     },
@@ -1528,6 +1535,17 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "guided": {
+          "type": "boolean",
+          "default": false,
+          "description": "流程层：到达过完成页并选择出口后为 true。自动开向导只看本键；`done` 是地基层，两者不得互相冒充（spec §6.10）。旧配置完成过基础四步的，v5→v6 迁移置 true"
+        },
+        "pending": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["system_audio", "microphone", "translate", "models"] },
+          "default": [],
+          "description": "地基层未满足项，固定按 system_audio、microphone、translate、models 顺序；每次启动与事件重算后写回，`done = pending.is_empty()`"
+        },
         "step": {
           "type": "integer",
           "minimum": 1,
@@ -2326,6 +2344,48 @@
       "default": "",
       "description": "会议开始时套用：\"\"=不套用（默认）；\"last\"=套回上次场景；否则为场景 id（含 builtin.*）。套用后在字幕状态栏提示一行并给 [撤销]"
     },
+    "models": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "组合与偏好的持久化（spec §6.6）：只存 id、组合名与偏好，不存路径/来源/artifact 名",
+      "properties": {
+        "plan": {
+          "enum": ["recommended", "minimal", "custom"],
+          "default": "recommended",
+          "description": "已保存的组合。推荐包固定 recommended；最小包可选 recommended/minimal/custom。启动时按当前清单修复悬空槽，不合法则回落到包默认计划并记 plan_repaired"
+        },
+        "slots": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "description": "自定义组合的槽→模型 id。仅 plan=custom 时写全量；其它计划保持 {}，避免留下第二份真值",
+          "properties": {
+            "vad": { "type": "string" },
+            "asr": { "type": "string" },
+            "asr_stream": { "type": "string" },
+            "punct": { "type": "string" },
+            "speaker": { "type": "string" },
+            "tts_zh": { "type": "string" },
+            "tts_en": { "type": "string" }
+          }
+        },
+        "preferences": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "description": "槽→首选模型 id；只能指向候选内的模型。悬空或不在计划内时回落到该槽计划内第一个候选并记 preference_repaired",
+          "properties": {
+            "vad": { "type": "string" },
+            "asr": { "type": "string" },
+            "asr_stream": { "type": "string" },
+            "punct": { "type": "string" },
+            "speaker": { "type": "string" },
+            "tts_zh": { "type": "string" },
+            "tts_en": { "type": "string" }
+          }
+        }
+      }
+    },
     "ui": {
       "type": "object",
       "additionalProperties": false,
@@ -2334,6 +2394,12 @@
           "type": "boolean",
           "default": false,
           "description": "已完成首次彩排/试听"
+        },
+        "pack_notice": {
+          "type": ["string", "null"],
+          "enum": ["recommended", "minimal", null],
+          "default": null,
+          "description": "上次已解释过的包型；`refresh_entry` 比较探测到的包型与它，不同才产生一次性说明，随后写入新值。新装为 null（spec §6.10）"
         },
         "subtitle_hint_shown": {
           "type": "boolean",

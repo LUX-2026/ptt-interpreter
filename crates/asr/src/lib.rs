@@ -25,6 +25,6 @@ pub use hotword::{
 pub use hypothesis::{tokenize, HypothesisBuffer};
 pub use incremental::{DraftSession, IncrementalConfig, SessionUpdate};
 pub use metrics::{cer, wer};
-pub use models::{SherpaModelPaths, StreamModelPaths};
+pub use models::{SherpaModelDirs, SherpaModelPaths, StreamModelPaths};
 #[cfg(feature = "sherpa")]
 pub use sherpa::{SherpaPunctuator, SherpaSenseVoice, SherpaStreaming, SherpaVad};

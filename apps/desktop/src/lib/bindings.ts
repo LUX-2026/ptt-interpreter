@@ -50,6 +50,8 @@ export const commands = {
 	selftestExplain: () => typedError<SelftestExplain, AppErrorDto>(__TAURI_INVOKE("selftest_explain")),
 	/**  一键体检：实时跑一遍全部检查，返回红黄绿结论 + 可复制的摘要全文。只读、不弹授权框、不出声、不落盘。 */
 	healthCheck: () => typedError<HealthReport, AppErrorDto>(__TAURI_INVOKE("health_check")),
+	/**  当前包型、计划与每槽来源（关于页与诊断共用；只读、不落盘、不含路径/文本/密钥）。 */
+	packPlanGet: () => typedError<PackPlanDto, AppErrorDto>(__TAURI_INVOKE("pack_plan_get")),
 	/**  本场延迟指标：读活动日志、取最后一次启动之后的样本，按口径汇聚。只读，不出声、不联网、不读文本。 */
 	diagMetrics: () => typedError<DiagMetricsDto, AppErrorDto>(__TAURI_INVOKE("diag_metrics")),
 	/**
@@ -263,6 +265,8 @@ export const commands = {
 	modelsDiskCheck: (ids: string[]) => typedError<DiskCheckResult, AppErrorDto>(__TAURI_INVOKE("models_disk_check", { ids })),
 	/**  各模型的安装状态、来源与备齐任务进度（廉价：只看文件在不在，不算哈希）。 */
 	modelsStatus: () => typedError<ModelRowDto[], AppErrorDto>(__TAURI_INVOKE("models_status")),
+	/**  包型 + 当前组合 + 核心就绪（只读；判据全在后端，向导按它分流）。 */
+	packStatus: () => typedError<PackStatusDto, AppErrorDto>(__TAURI_INVOKE("pack_status")),
 	/**  校验已装模型：单文件重算 sha256（不符标“已损坏”，不删文件）；`model` 省略 = 全部。返回完整列表。 */
 	modelsVerify: (model: string | null) => typedError<ModelRowDto[], AppErrorDto>(__TAURI_INVOKE("models_verify", { model })),
 	/**  修复一个模型：先校验；已就绪原样返回；缺失/损坏则重新备齐（随包复制或下载），进度走 `download_progress`。 */
@@ -276,8 +280,25 @@ export const commands = {
 	modelsDownload: (ids: string[], switchMirror: boolean | null) => typedError<ModelRowDto[], AppErrorDto>(__TAURI_INVOKE("models_download", { ids, switchMirror })),
 	/**  取消全部进行中与排队中的备齐任务（已下载的部分保留，下次续传）。 */
 	modelsCancel: () => typedError<null, AppErrorDto>(__TAURI_INVOKE("models_cancel")),
-	/**  删除一个可选模型。必需模型/会议中/下载中 → `rejected:*`。返回最新列表。 */
+	/**
+	 *  删除一个模型。核心模型/会议中/下载中 → `rejected:*`；只读配置 → `config_read_only`（在任何文件操作前）。
+	 *  组合内成员先写新计划再删文件，删失败回写旧计划（spec §6.6）。
+	 */
 	modelsDelete: (model: string) => typedError<ModelRowDto[], AppErrorDto>(__TAURI_INVOKE("models_delete", { model })),
+	/**  推荐包里随包成员留在用户根的旧副本：只列当前不再用于解析、可以回收的副本。 */
+	modelsLeftovers: () => typedError<LeftoversDto, AppErrorDto>(__TAURI_INVOKE("models_leftovers")),
+	/**  删除一条旧副本：只落用户根、不改组合；返回释放字节与剩余旧副本组。 */
+	modelsDeleteLeftover: (model: string) => typedError<LeftoverDeleteDto, AppErrorDto>(__TAURI_INVOKE("models_delete_leftover", { model })),
+	/**
+	 *  应用组合（最小包）：`plan` 为 `recommended|minimal|custom`，`slots` 仅 custom 使用。
+	 *  推荐包返回 `rejected:plan_not_applicable`；只读配置返回 `config_read_only`；非法组合返回 `rejected:plan_invalid`。
+	 */
+	modelsSetPlan: (plan: string, slots: PlanSlotDto[] | null) => typedError<PlanDto, AppErrorDto>(__TAURI_INVOKE("models_set_plan", { plan, slots })),
+	/**
+	 *  把声音槽的首选持久化到 `models.preferences.<slot>`，并同批写 `voice.<lang>_engine`。
+	 *  候选判断复用 `models_status` 的同一份行结果；候选外/不可运行 → `rejected:preference_invalid`。
+	 */
+	modelsSetPreference: (slot: string, model: string) => typedError<ModelRowDto[], AppErrorDto>(__TAURI_INVOKE("models_set_preference", { slot, model })),
 	/**  只读：将删除/保留哪些用户数据与大小。 */
 	uninstallPlan: () => typedError<UninstallPlanItem[], AppErrorDto>(__TAURI_INVOKE("uninstall_plan")),
 	/**  执行卸载清理（不删应用本体）。模型与不可恢复项须 `confirm_text == "清除"`；有会议进行时不得清理。 */
@@ -321,13 +342,19 @@ export const commands = {
 	 *  设备状态页打开时读它：只在真被拒时显示一次「通知没开 · 去系统设置打开」（N-1173）。
 	 */
 	notifyPermissionDenied: () => __TAURI_INVOKE<boolean>("notify_permission_denied"),
-	/**  设置→同传箱麦克风指引：当前是否装好、设备在会议软件里叫什么、按平台给安装步骤。 */
-	virtualMicStatus: () => typedError<VirtualMicStatus, AppErrorDto>(__TAURI_INVOKE("virtual_mic_status")),
-	/**
-	 *  「去安装」：用系统安装器打开随包 pkg（不静默安装、不代填管理员密码）。
-	 *  找不到安装包时给白话下一步，而不是让按钮无反应。
-	 */
+	/**  设置页/向导共用：当前状态、设备清单、建议与动作。 */
+	virtualMicStatus: () => typedError<VirtualMicStatusDto, AppErrorDto>(__TAURI_INVOKE("virtual_mic_status")),
+	/**  选择目标：物理输出拦截；未知设备拒绝；已知虚拟麦立即生效。 */
+	virtualMicSetTarget: (uid: string, name: string) => typedError<VirtualMicStatusDto, AppErrorDto>(__TAURI_INVOKE("virtual_mic_set_target", { uid, name })),
+	/**  一次性确认：设备可用且未确认时，用户点「知道了」后不再出现。 */
+	virtualMicAcknowledge: () => typedError<VirtualMicStatusDto, AppErrorDto>(__TAURI_INVOKE("virtual_mic_acknowledge")),
+	/**  「下载并安装」：打开清单里的官方下载页；不再找随包 pkg（验收 15）。 */
 	virtualMicOpenInstaller: () => typedError<null, AppErrorDto>(__TAURI_INVOKE("virtual_mic_open_installer")),
+	/**
+	 *  关于页「第三方许可」：用系统默认方式打开包内 notices。
+	 *  只读本地资源文件，不新增网络请求；缺失时给白话下一步，而不是让按钮无反应。
+	 */
+	licensesOpen: () => typedError<null, AppErrorDto>(__TAURI_INVOKE("licenses_open")),
 	/**  关于页版本号（票 32）：版本号只在关于页显示，取编译期包版本。 */
 	appVersion: () => __TAURI_INVOKE<string>("app_version"),
 	/**  关于页读取构建信息（只读，无副作用）。 */
@@ -980,9 +1007,6 @@ export type DegradedInfo = {
 	reason: string,
 };
 
-/**  必需（首启自动备齐）还是可选（按需拉取），来自清单 `delivery`。 */
-export type DeliveryDto = "required" | "optional";
-
 export type Destination = {
 	backend: string,
 	kind: string,
@@ -1050,6 +1074,8 @@ export type DiagnosticsExport = {
 	revealed: boolean,
 	/**  `诊断摘要.md` 全文（界面“复制摘要”用；已脱敏，与包内文件一致）。 */
 	summary_md: string,
+	/**  包型 / 计划 / 每槽来源（验收 41）；导出入口直接展示，缺失时显示“未知”。 */
+	pack_plan?: PackPlanDto | null,
 };
 
 /**
@@ -1217,6 +1243,8 @@ export type HealthReport = {
 	/**  已按严重程度排序（问题在前）。 */
 	findings: HealthFinding[],
 	summary_md: string,
+	/**  包型 / 计划 / 每槽来源（验收 41）。旧数据或读不到清单时为 `None`，界面显示“未知”。 */
+	pack_plan?: PackPlanDto | null,
 };
 
 export type HeardWordData = {
@@ -1403,6 +1431,28 @@ export type LatencyStatDto = {
 	n: number,
 	/**  最新一个样本（无样本时 `None`）。 */
 	last_ms: number | null,
+};
+
+/**  `models_delete_leftover` 的返回：本次释放字节 + 删除后的剩余组。 */
+export type LeftoverDeleteDto = {
+	freed_bytes: number | null,
+	total_bytes: number | null,
+	items: LeftoverDto[],
+};
+
+/**  一条可回收的用户旧副本（推荐包里随包成员的用户根同 artifact）。 */
+export type LeftoverDto = {
+	id: string,
+	/**  界面白话名（与 `models_status` 同一套）。 */
+	name: string,
+	/**  用户副本实际占用的字节（文件/目录递归）。 */
+	bytes: number | null,
+};
+
+/**  `models_leftovers` 的返回：旧副本组（总占用 + 逐条字节）。 */
+export type LeftoversDto = {
+	total_bytes: number | null,
+	items: LeftoverDto[],
 };
 
 /**  `link_recovered`（fix-04）：云端腿断线后自动重建成功的事实（不中断本场，不放文本）。 */
@@ -1704,14 +1754,27 @@ export type ModelRowDto = {
 	status: ModelStatusDto,
 	/**  用途归因：识别 / 合成 / 标点 / 说话人；设备状态行缺项时据此显示白话组件名。 */
 	role: ModelRoleDto,
-	/**  一句话：干什么用的、缺了影响什么（以“必需：/可选：”开头）。 */
+	/**  是否为旁听核心（vad/asr）。核心没有删除入口，后端也拒绝删除。 */
+	core: boolean,
+	/**  一句话：干什么用的、缺了影响什么。 */
 	note: string,
-	delivery: DeliveryDto,
 	source: ModelSourceDto,
 	/**  正在排队/复制/下载或最近一次失败；没有任务时为空。 */
 	job: ModelJobDto | null,
 	/**  状态为 `corrupt` 时的白话原因（如“关键文件缺失、损坏或大小不对”）；其它状态为空。 */
 	reason?: string | null,
+	/**  属于当前有效计划的成员（与是否在用分开）。 */
+	in_plan?: boolean,
+	/**  本机档位/架构可运行。 */
+	runnable?: boolean,
+	/**  `purpose=tts` 的装配引擎（melo/vctk/kokoro）；其它模型为空。 */
+	engine?: string | null,
+	/**  `purpose=tts` 能说的语言（zh/en）；其它模型为空。 */
+	languages?: string[],
+	/**  该模型是哪些声音槽的候选（`tts_zh`/`tts_en`）；候选判断只在后端。 */
+	voice_slots?: string[],
+	/**  当前实际生效的声音槽（该模型在用）。 */
+	in_use_slots?: string[],
 };
 
 /**  模型从哪来：已在数据目录 / 随包资源里有（复制即可）/ 需要下载。 */
@@ -1840,6 +1903,38 @@ export type OverlayModeReason =
 /**  用户主动切换。 */
 "user";
 
+/**  当前包型与计划解析结果（验收 41）；字段缺失时前端显示“未知”，不得猜。 */
+export type PackPlanDto = {
+	pack: PackTypeDto,
+	plan: PlanNameDto,
+	slots: PackPlanSlotDto[],
+};
+
+/**  计划里一个槽的来源与状态（验收 41）。只含清单 id 与固定枚举，不含路径/文件内容/密钥。 */
+export type PackPlanSlotDto = {
+	/**  槽：`vad` | `asr` | `asr_stream` | `punct` | `speaker` | `tts_zh` | `tts_en`。 */
+	slot: string,
+	/**  清单里的模型 id（不是落盘文件名）。 */
+	model_id: string,
+	origin: PlanSlotOriginDto,
+	status: PlanSlotStatusDto,
+};
+
+/**  安装包/组合/核心就绪的只读快照（向导分流用；前端不猜包型）。 */
+export type PackStatusDto = {
+	/**  `recommended|minimal|broken` */
+	pack: string,
+	/**  当前落盘的有效组合：`recommended|minimal|custom` */
+	plan: string,
+	/**  vad/asr 两个核心槽在本机都就绪。 */
+	core_ready: boolean,
+	/**  模型目录所在卷的剩余字节；读不到为 `null`。 */
+	disk_free_bytes: number | null,
+};
+
+/**  安装包类型（验收 41）。 */
+export type PackTypeDto = "minimal" | "recommended" | "packbroken" | "unknown";
+
 /**  `panic_resume` 的返回：`resumed=false` = 本来就没在全停；`prev` = 这次还原所依据的快照。 */
 export type PanicResumeDto = {
 	resumed: boolean,
@@ -1915,6 +2010,10 @@ export type Persisted = {
 	later_steps: OptionalStep[],
 	/**  本次运行已走到完成页（`done` 或 `done-degraded`）；只放行本次运行的采集闸，不落盘（票 35，WA-13）。 */
 	flow_finished?: boolean,
+	/**  流程层：到达完成页并选择出口。缺省 = 本次不改磁盘值（spec §6.10）。 */
+	guided?: boolean | null,
+	/**  地基层未满足项；提交时后端派生 `done = pending.is_empty()`，前端不直接决定 done。 */
+	pending?: string[] | null,
 };
 
 export type PhaseDto = "idle" | "capturing" | "locked" | "recognizing" | "translating" | "await_confirm" | "synthesizing" | "holding" | "outputting";
@@ -2011,6 +2110,30 @@ export type PipelineStageEvent = {
 	type: string,
 	data: PipelineStageData,
 };
+
+/**  `models_set_plan` 的返回：落盘后的有效组合。 */
+export type PlanDto = {
+	/**  `recommended|minimal|custom` */
+	plan: string,
+	/**  规范槽顺序；`plan` 不是 custom 时也给出该预置计划的槽。 */
+	slots: PlanSlotDto[],
+};
+
+/**  当前计划名（验收 41；`custom` 由计划服务落地后使用）。 */
+export type PlanNameDto = "recommended" | "minimal" | "custom" | "unknown";
+
+/**  组合里的一个槽（`models_set_plan` 的输入与 `PlanDto` 的输出）。 */
+export type PlanSlotDto = {
+	/**  `vad|asr|asr_stream|punct|speaker|tts_zh|tts_en` */
+	slot: string,
+	model: string,
+};
+
+/**  槽的模型来源（spec §3.2）。 */
+export type PlanSlotOriginDto = "bundled" | "user";
+
+/**  槽的就绪状态；`unsupported` = 本机档位/架构不能运行。 */
+export type PlanSlotStatusDto = "ready" | "missing" | "corrupt" | "unsupported" | "unknown";
 
 /**  平台能力（spec/platform-abstraction.md §4 的前端需要的子集）。 */
 export type PlatformCapsDto = {
@@ -3226,18 +3349,52 @@ export type UsageUpdateEvent = {
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 
-/**
- *  设置→同传箱麦克风指引（票 32）的两态数据。只给“装没装 + 给用户看的设备名”，
- *  不带驱动名/设备 ID 等技术细节（页面文案见 `docs/design/DESIGN.md` §4.6.4）。
- *  `steps` / `needs_admin` 来自平台 `install_guide()`：安装步骤按平台事实呈现（N-1172）。
- */
-export type VirtualMicStatus = {
-	installed: boolean,
+export type VirtualMicDeviceDto = {
+	id: string,
+	uid: string,
+	name: string,
+	/**  `built_in|usb|bluetooth|virtual|aggregate|other` */
+	transport: string,
+	/**  已知虚拟麦（界面标「虚拟」）；物理输出为 false。 */
+	known_virtual: boolean,
+};
+
+export type VirtualMicRestartDto = {
+	/**  `app|audio_service|computer` */
+	kind: string,
+	/**  只给可复制命令；应用不代执行。 */
+	command: string | null,
+	app_can_execute: boolean,
+};
+
+/**  前端唯一消费的虚拟麦快照。 */
+export type VirtualMicStatusDto = {
+	/**  `ready|not_installed|driver_on_disk_not_visible|read_failed` */
+	state: string,
+	/**  给用户看的设备名（就绪时是设备实名，否则是配置名/推荐名）。 */
 	display_name: string,
-	/**  平台给的安装/恢复步骤（已就绪时为空）。 */
+	device_id: string | null,
+	device_name: string | null,
+	target_uid: string,
+	target_name: string,
+	acknowledged: boolean,
+	/**  设备可用且未确认 → 首次发言 / 进设置时给一次性卡。 */
+	confirmation_pending: boolean,
+	/**  先前显式选过、现在不可用 → 「之前选的设备不在了」。 */
+	selected_target_missing: boolean,
+	/**  配置只读：选择/确认会被拒绝，界面不得假装成功。 */
+	read_only: boolean,
+	/**  输出设备清单（含物理输出；界面用 `known_virtual` 标「虚拟」）。 */
+	devices: VirtualMicDeviceDto[],
+	/**  已知虚拟麦建议（只读；不自动选中）。 */
+	suggestions: VirtualMicDeviceDto[],
+	/**  平台给的安装/恢复步骤；就绪时为空。 */
 	steps: string[],
-	/**  安装是否需要管理员密码。 */
 	needs_admin: boolean,
+	/**  清单 `driver.urls.official`；没有时为空。 */
+	official_url: string | null,
+	/**  三种重启，互不替代。 */
+	restarts: VirtualMicRestartDto[],
 };
 
 export type VmicDetail = {

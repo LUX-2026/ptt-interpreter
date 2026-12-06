@@ -1,4 +1,4 @@
-"""发布门禁：打 DMG（`scripts/build-dmg.sh --full`）前检查 e2e 证据。
+"""发布门禁：打 DMG（`scripts/build-dmg.sh --pack recommended`）前检查 e2e 证据。
 
 规则（见 `tests/e2e/README.md`）：
   1. 存在“同一 git sha”的报告，且 L1 与 L2 用例都有、均无 FAIL/ERROR；

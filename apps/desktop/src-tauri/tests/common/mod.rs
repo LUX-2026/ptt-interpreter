@@ -16,6 +16,7 @@ use ptt_app::ipc_events::UiOut;
 use ptt_app::listen::fakes::{tone_stream, wait_until, EnergyVadFactory, LangAsr};
 use ptt_app::listen::ports::{AsrFactory, AsrOut, ListenAsr, VadFactory};
 use ptt_app::speak::hotkeys::HK_HOLD;
+use ptt_models::roots::ModelRoots;
 use ptt_platform::mock::{self, MockHandles};
 use ptt_platform::{
     AudioFrame, FrameSource, HotkeyId, PResult, PermKind, PermState, PlatformError,
@@ -573,21 +574,35 @@ pub async fn rig(o: Opts) -> Rig {
     // 票 12：`config_dir` 给定时配置真实落盘（临时目录），用于首启写回/重启读回断言。
     let fresh = o.bare || o.config_dir.is_some();
     let tmp = fresh.then(|| tempfile::tempdir().unwrap());
+    // 夹具也注入一份唯一模型根（与生产同一条解析：`PTT_MODELS_DIR` > 数据目录 > 开发缓存）。
+    // 显式 `Opts.model_root` 时整份替换，供给/自测/横幅/TTS 共用这一份。
+    let model_roots = match &o.model_root {
+        Some(p) => ModelRoots::new(p.clone()),
+        None => ptt_app::composition::model_roots::for_app(None, None),
+    };
     let services = match (&o.config_dir, &tmp) {
-        (Some(dir), _) => Services::new(
+        (Some(dir), _) => Services::with_model_roots(
+            model_roots.clone(),
             ptt_app::composition::config_svc::ConfigService::open(dir)
                 .expect("临时 config 目录应可打开"),
             Box::new(ptt_store::MemoryStore::new()),
             tmp.as_ref().map(|d| d.path().to_path_buf()),
             None,
         ),
-        (None, Some(d)) => Services::new(
+        (None, Some(d)) => Services::with_model_roots(
+            model_roots.clone(),
             ptt_app::composition::config_svc::ConfigService::memory(),
             Box::new(ptt_store::MemoryStore::new()),
             Some(d.path().to_path_buf()),
             None,
         ),
-        (None, None) => Services::in_memory(),
+        (None, None) => Services::with_model_roots(
+            model_roots.clone(),
+            ptt_app::composition::config_svc::ConfigService::memory(),
+            Box::new(ptt_store::MemoryStore::new()),
+            None,
+            None,
+        ),
     };
     if !fresh {
         services
@@ -682,10 +697,7 @@ pub async fn rig(o: Opts) -> Rig {
         tts: TtsLayout {
             resource_dir: None,
             data_dir: o.data_dir.clone(),
-            model_root: o
-                .model_root
-                .clone()
-                .unwrap_or_else(|| PathBuf::from("/nonexistent-ptt-models")),
+            model_roots: model_roots.clone(),
         },
         hardware: o.hardware,
         emit: Emit {

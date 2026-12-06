@@ -2,24 +2,34 @@
 //! `composition::diag_svc::assemble`（纯逻辑，隐私红线测试在那里）→ 界面结论或 zip。
 //!
 //! 复用而非重造：权限/虚拟麦/设备/网络/快捷键判定 = `preflight::collect + evaluate`（会前自检同一份）；
-//! 写端健康 = `ipc_preflight::passive_loopback`（被动，不出声）；模型 = `ipc_models::model_rows/probe_model`；
+//! 写端健康 = `ipc_preflight::passive_loopback`（被动，不出声）；模型 = `ipc_models::model_rows_for_roots/probe_model`；
 //! 上次自测 = `SelfTestService::last`；日志 = `logging::read_recent_lines`；错误码计数 = `Services::error_counts`。
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use ptt_core::diagnostics::report::{Finding, Level, Section};
 use ptt_core::diagnostics::DiagnosticBundle;
 use ptt_core::{AppError, Config, ErrorCode};
+use ptt_models::manifest::Manifest;
+use ptt_models::plan::{
+    build_plan as build_model_plan, member_ids, Origin, PlanName, PlanSelection,
+};
+use ptt_models::roots::{ModelRoots, Pack};
 use ptt_platform::Transport;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager, State};
 
 use crate::composition::diag_svc::{assemble, pick_export_dir, write_zip, Collected};
+use crate::composition::plan_svc;
 use crate::composition::privacy_svc::{build_diagnostics, DiagContext, DIAG_DIR};
-use crate::dto::{DiagnosticsExport, HealthFinding, HealthReport};
+use crate::dto::{
+    DiagnosticsExport, HealthFinding, HealthReport, PackPlanDto, PackPlanSlotDto, PackTypeDto,
+    PlanNameDto, PlanSlotOriginDto, PlanSlotStatusDto,
+};
 use crate::ipc::{AppState, Res};
-use crate::ipc_models::{model_rows, probe_model, DeliveryDto, ModelStatusDto};
+use crate::ipc_models::{model_rows_for_roots, probe_model, ModelStatusDto};
 use crate::preflight::{self, PreflightReport};
 use crate::selftest::explain;
 use crate::windows::WindowKind;
@@ -53,6 +63,191 @@ fn transport_word(t: Transport) -> &'static str {
     }
 }
 
+fn pack_word(pack: PackTypeDto) -> &'static str {
+    match pack {
+        PackTypeDto::Recommended => "推荐包（recommended）",
+        PackTypeDto::Minimal => "最小包（minimal）",
+        PackTypeDto::PackBroken => "安装包不完整（packbroken）",
+        PackTypeDto::Unknown => "未知",
+    }
+}
+
+fn pack_dto(pack: Pack) -> PackTypeDto {
+    match pack {
+        Pack::Minimal => PackTypeDto::Minimal,
+        Pack::Recommended => PackTypeDto::Recommended,
+        Pack::Broken => PackTypeDto::PackBroken,
+    }
+}
+
+fn plan_name_dto(selection: &PlanSelection) -> PlanNameDto {
+    match selection {
+        PlanSelection::Profile(PlanName::Recommended) => PlanNameDto::Recommended,
+        PlanSelection::Profile(PlanName::Minimal) => PlanNameDto::Minimal,
+        PlanSelection::Custom(_) => PlanNameDto::Custom,
+    }
+}
+
+fn slot_status(status: ModelStatusDto) -> PlanSlotStatusDto {
+    match status {
+        ModelStatusDto::Ready => PlanSlotStatusDto::Ready,
+        ModelStatusDto::Missing => PlanSlotStatusDto::Missing,
+        ModelStatusDto::Corrupt => PlanSlotStatusDto::Corrupt,
+    }
+}
+
+/// 包型、计划名与每槽 `{slot, model_id, origin, status}`（验收 41）。
+///
+/// 纯函数、只读：成员与槽行来自 `selection`；就绪按成员各自的读取根探测，`known`
+/// 传入已做必需哈希校验的状态（诊断报告里与「语音模型」同口径），不传则只做廉价探测。
+/// 来源只由 `pack == Recommended && id ∈ profiles.recommended` 决定（spec §3.2），
+/// 与计划选择无关；清单读不出来时返回 `plan=unknown` 与空槽，不编造。
+pub(crate) fn pack_plan_facts(
+    roots: &ModelRoots,
+    manifest: &Manifest,
+    selection: &PlanSelection,
+    arch: &str,
+    tier: Option<&str>,
+    known: Option<&BTreeMap<String, ModelStatusDto>>,
+) -> PackPlanDto {
+    let pack = pack_dto(roots.pack);
+    let mut origins: BTreeMap<String, Origin> = BTreeMap::new();
+    if let Some(profiles) = manifest.profiles.as_ref() {
+        for id in profiles.recommended.slots.0.values() {
+            if roots.sealed_member(manifest, id) {
+                origins.insert(id.to_string(), Origin::Bundled);
+            }
+        }
+    }
+    let Ok(ids) = member_ids(manifest, selection) else {
+        return PackPlanDto {
+            pack,
+            plan: PlanNameDto::Unknown,
+            slots: Vec::new(),
+        };
+    };
+    let mut statuses = BTreeMap::new();
+    let mut ready = BTreeSet::new();
+    for id in &ids {
+        let status = known
+            .and_then(|m| m.get(id))
+            .copied()
+            .or_else(|| {
+                manifest.get(id).ok().map(|entry| {
+                    probe_model(roots.resolve_member(manifest, id), manifest, entry, false)
+                })
+            })
+            .unwrap_or(ModelStatusDto::Missing);
+        if status == ModelStatusDto::Ready {
+            ready.insert(id.clone());
+        }
+        statuses.insert(id.clone(), status);
+    }
+    let Ok(plan) = build_model_plan(manifest, selection, tier, arch, &origins, &ready) else {
+        return PackPlanDto {
+            pack,
+            plan: PlanNameDto::Unknown,
+            slots: Vec::new(),
+        };
+    };
+    let slots = plan
+        .rows
+        .iter()
+        .map(|row| PackPlanSlotDto {
+            slot: row.slot.as_str().to_string(),
+            model_id: row.model_id.clone(),
+            origin: match row.origin {
+                Origin::Bundled => PlanSlotOriginDto::Bundled,
+                Origin::User => PlanSlotOriginDto::User,
+            },
+            status: if row.supported {
+                statuses
+                    .get(&row.model_id)
+                    .map_or(PlanSlotStatusDto::Unknown, |s| slot_status(*s))
+            } else {
+                PlanSlotStatusDto::Unsupported
+            },
+        })
+        .collect();
+    let dto = PackPlanDto {
+        pack,
+        plan: plan_name_dto(selection),
+        slots,
+    };
+    // spec §10：计划解析落 ptt::app；只写清单 id 与固定枚举，不写路径/文件内容/文本/密钥。
+    tracing::info!(
+        target: "ptt::app",
+        pack = dto.pack.as_str(),
+        plan = dto.plan.as_str(),
+        slots = ?dto
+            .slots
+            .iter()
+            .map(|s| (
+                s.slot.as_str(),
+                s.model_id.as_str(),
+                s.origin.as_str(),
+                s.status.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        "model_plan"
+    );
+    dto
+}
+
+/// 包/计划事实 → 诊断摘要的一节。只放清单 id 与固定枚举，不含路径/文件内容/密钥。
+pub(crate) fn pack_plan_section(facts: &PackPlanDto) -> Section {
+    let mut sec = Section::new("安装包与模型计划");
+    sec.row("安装包类型", pack_word(facts.pack));
+    sec.row(
+        "模型计划",
+        if facts.plan == PlanNameDto::Unknown {
+            "未知".to_string()
+        } else {
+            facts.plan.as_str().to_string()
+        },
+    );
+    for slot in &facts.slots {
+        sec.row(
+            &format!("槽 {}", slot.slot),
+            format!(
+                "{}｜来源 {}｜状态 {}",
+                slot.model_id,
+                slot.origin.as_str(),
+                slot.status.as_str()
+            ),
+        );
+    }
+    sec
+}
+
+/// 当前持久化计划的选择（与 `ipc_models::current_plan` 同口径）：只读 config，不写回。
+fn current_selection(config: &Config, manifest: &Manifest, roots: &ModelRoots) -> PlanSelection {
+    plan_svc::effective(config, manifest, roots.pack).selection()
+}
+
+/// 当前计划的成员（诊断哈希校验的“必需项”集合）；计划不可解析时为空。
+fn selection_members(manifest: &Manifest, selection: &PlanSelection) -> BTreeSet<String> {
+    member_ids(manifest, selection)
+        .map(|ids| ids.into_iter().collect())
+        .unwrap_or_default()
+}
+
+/// 从装配好的服务读取当前包/计划（关于页与诊断共用）。
+fn pack_plan_now(state: &AppState) -> PackPlanDto {
+    let svc = state.services();
+    let cfg = svc.config.get();
+    let tier = crate::ipc_auto::effective_tier(&cfg, svc.bench.cached().as_ref());
+    let selection = current_selection(&cfg, svc.models.manifest(), &svc.model_roots);
+    pack_plan_facts(
+        &svc.model_roots,
+        svc.models.manifest(),
+        &selection,
+        svc.models.arch(),
+        tier.as_deref(),
+        None,
+    )
+}
+
 /// 预检项 → 白话结论。`(标题, 正常, 注意, 问题, 下一步)`；探测不到一律“无法自动检测”。
 fn preflight_text(
     id: &str,
@@ -79,7 +274,7 @@ fn preflight_text(
             "打开 系统设置 → 隐私与安全性 → 系统音频录制，勾选同传箱，然后重新体检。",
         ),
         "virtual_mic" => (
-            "虚拟麦克风（BlackHole）",
+            "虚拟麦克风",
             "已就绪",
             "正在安装",
             "没有安装或不可用，译音送不进会议软件",
@@ -164,74 +359,153 @@ fn vmic_write_finding(health: &str) -> Finding {
     Finding::new("vmic_write", level, "虚拟麦克风写入通道", detail, next)
 }
 
-fn model_findings_and_section(state: &AppState) -> (Option<bool>, Finding, Section) {
-    let supply = state.services().models.clone();
-    let rows = model_rows(
-        supply.install_dir(),
-        supply.manifest(),
-        supply.arch(),
-        false,
-        None,
-    );
+/// 推荐包里的成员缺失/损坏 → 单独一条“安装包不完整”，不静默降级（spec §10 / 验收 7）。
+fn pack_incomplete_finding(facts: &PackPlanDto) -> Option<Finding> {
+    if facts.pack != PackTypeDto::Recommended {
+        return None;
+    }
+    let bad: Vec<&str> = facts
+        .slots
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.status,
+                PlanSlotStatusDto::Missing | PlanSlotStatusDto::Corrupt
+            )
+        })
+        .map(|s| s.model_id.as_str())
+        .collect();
+    if bad.is_empty() {
+        return None;
+    }
+    Some(Finding::new(
+        "pack_incomplete",
+        Level::Warn,
+        "安装包完整性",
+        &format!("推荐包内缺少或损坏：{}。", bad.join("、")),
+        Some("重新安装应用；仍不行就导出诊断包。"),
+    ))
+}
+
+fn model_findings_and_section(
+    state: &AppState,
+) -> (
+    Option<bool>,
+    Finding,
+    Section,
+    BTreeMap<String, ModelStatusDto>,
+    PlanSelection,
+) {
+    let svc = state.services();
+    let supply = svc.models.clone();
+    let roots = &svc.model_roots;
+    let manifest = supply.manifest();
+    let cfg = svc.config.get();
+    let selection = current_selection(&cfg, manifest, roots);
+    let plan_members = selection_members(manifest, &selection);
+    let rows = model_rows_for_roots(roots, manifest, supply.arch(), false, None);
     let mut sec = Section::new("语音模型");
-    let mut bad: Vec<String> = Vec::new();
-    let mut required = 0usize;
+    let mut bad: Vec<(String, bool)> = Vec::new();
+    let mut statuses = BTreeMap::new();
     for r in &rows {
-        // 必需模型再做哈希校验（“齐全且校验通过”）；可选模型只做廉价探测。
+        // 必需项以当前持久化计划为准（与 `ipc_models::current_plan` 同口径）；计划成员再做哈希校验，
+        // 计划外模型只做廉价探测。随包成员由签名保证，不做哈希。
+        let in_plan = plan_members.contains(&r.id);
         let mut status = r.status;
-        if r.delivery == DeliveryDto::Required && status == ModelStatusDto::Ready {
-            if let Ok(e) = supply.manifest().get(&r.id) {
-                status = probe_model(supply.install_dir(), supply.manifest(), e, true);
+        if in_plan && status == ModelStatusDto::Ready {
+            if let Ok(e) = manifest.get(&r.id) {
+                status = probe_model(
+                    roots.resolve_member(manifest, &r.id),
+                    manifest,
+                    e,
+                    !roots.sealed_member(manifest, &r.id),
+                );
             }
         }
+        statuses.insert(r.id.clone(), status);
         let word = match status {
             ModelStatusDto::Ready => "已就绪",
             ModelStatusDto::Missing => "缺失",
             ModelStatusDto::Corrupt => "文件损坏（校验未通过）",
         };
-        let kind = if r.delivery == DeliveryDto::Required {
-            required += 1;
-            "必需"
-        } else {
-            "可选"
-        };
+        let kind = if in_plan { "计划内" } else { "计划外" };
         sec.row(&r.id, format!("{kind}，{word}"));
-        if r.delivery == DeliveryDto::Required && status != ModelStatusDto::Ready {
-            bad.push(format!("{}（{word}）", r.id));
+        if in_plan && status != ModelStatusDto::Ready {
+            bad.push((
+                format!("{}（{word}）", r.id),
+                manifest.get(&r.id).is_ok_and(|e| e.core),
+            ));
         }
     }
-    if required == 0 {
+    // 计划成员没出现在展示清单（架构/档位不展示）时也要计入，不能因为看不到就报齐全。
+    for id in &plan_members {
+        if !statuses.contains_key(id) {
+            bad.push((
+                format!("{id}（无法探测）"),
+                manifest.get(id).is_ok_and(|e| e.core),
+            ));
+        }
+    }
+    let listen_ok = crate::ipc_models::required_models_ok(&cfg, roots);
+    if plan_members.is_empty() {
         return (
-            None,
+            listen_ok,
             Finding::new(
                 "models",
                 Level::Unknown,
                 "语音模型",
-                "读不到模型清单。",
+                "读不到模型清单或当前计划无效。",
                 None,
             ),
             sec,
+            statuses,
+            selection,
         );
     }
-    let ok = bad.is_empty();
-    let f = if ok {
+    let core_bad: Vec<&str> = bad
+        .iter()
+        .filter(|(_, core)| *core)
+        .map(|(s, _)| s.as_str())
+        .collect();
+    let other_bad: Vec<&str> = bad
+        .iter()
+        .filter(|(_, core)| !*core)
+        .map(|(s, _)| s.as_str())
+        .collect();
+    let f = if listen_ok.is_none() {
         Finding::new(
             "models",
-            Level::Ok,
+            Level::Unknown,
             "语音模型",
-            "必需模型齐全，校验通过。",
+            "无法判断当前计划是否可用。",
             None,
         )
-    } else {
+    } else if !core_bad.is_empty() {
         Finding::new(
             "models",
             Level::Bad,
             "语音模型",
-            &format!("必需模型不完整：{}。", bad.join("、")),
+            &format!("核心模型不完整：{}。", core_bad.join("、")),
             Some("到 设置 → 语音模型 补齐；或重新安装应用。"),
         )
+    } else if !other_bad.is_empty() {
+        Finding::new(
+            "models",
+            Level::Warn,
+            "语音模型",
+            &format!("当前计划内非核心模型不完整：{}。", other_bad.join("、")),
+            Some("到 设置 → 语音模型 补齐。"),
+        )
+    } else {
+        Finding::new(
+            "models",
+            Level::Ok,
+            "语音模型",
+            "当前计划内模型齐全，校验通过。",
+            None,
+        )
     };
-    (Some(ok), f, sec)
+    (listen_ok, f, sec, statuses, selection)
 }
 
 fn window_rows<R: tauri::Runtime>(app: &AppHandle<R>, cfg: &Config) -> (Section, Vec<Finding>) {
@@ -537,7 +811,8 @@ pub fn collect_blocking<R: tauri::Runtime>(
     let now = jiff::Zoned::now();
     let now_ms = now.timestamp().as_millisecond();
 
-    let (models_ok, models_finding, models_sec) = model_findings_and_section(state);
+    let (models_ok, models_finding, models_sec, model_statuses, selection) =
+        model_findings_and_section(state);
     let inputs = preflight::collect(
         p,
         p.caps.system_audio_perm_precheck,
@@ -563,8 +838,17 @@ pub fn collect_blocking<R: tauri::Runtime>(
         u32::try_from(sys.total_memory() / (1 << 30)).unwrap_or(u32::MAX)
     };
     let devices = p.output.list_devices().unwrap_or_default();
-    let vmic_present = matches!(p.vmic.detect(), Ok(ptt_platform::VmicState::Present { .. }));
+    let vmic_present = p.vmic.guide_state().is_ready();
     let tier = crate::ipc_auto::effective_tier(&cfg, svc.bench.cached().as_ref());
+    let pack_plan = pack_plan_facts(
+        &svc.model_roots,
+        svc.models.manifest(),
+        &selection,
+        svc.models.arch(),
+        tier.as_deref(),
+        Some(&model_statuses),
+    );
+    let pack_sec = pack_plan_section(&pack_plan);
     let bundle = build_diagnostics(
         &cfg,
         DiagContext {
@@ -583,6 +867,9 @@ pub fn collect_blocking<R: tauri::Runtime>(
     let mut findings = preflight_findings(&rep);
     findings.push(vmic_write_finding(vmic_health));
     findings.push(models_finding);
+    if let Some(f) = pack_incomplete_finding(&pack_plan) {
+        findings.push(f);
+    }
     let ai = crate::composition::privacy_svc::ai_check(&cfg);
     findings.push(Finding::new(
         "ai",
@@ -607,6 +894,7 @@ pub fn collect_blocking<R: tauri::Runtime>(
         runtime_section(state, &cfg),
         win_sec,
         devices_section(&bundle, inventory.as_ref()),
+        pack_sec,
         models_sec,
         translate_section(&cfg),
         st_sec,
@@ -620,6 +908,7 @@ pub fn collect_blocking<R: tauri::Runtime>(
         bundle,
         config: cfg.as_value().clone(),
         log_lines_newest_first: logs,
+        pack_plan: Some(pack_plan),
     })
 }
 
@@ -646,6 +935,7 @@ fn to_report(p: &crate::composition::diag_svc::Package) -> HealthReport {
             })
             .collect(),
         summary_md: p.summary_md.clone(),
+        pack_plan: p.pack_plan.clone(),
     }
 }
 
@@ -655,6 +945,13 @@ fn to_report(p: &crate::composition::diag_svc::Package) -> HealthReport {
 pub async fn health_check(app: AppHandle, state: State<'_, AppState>) -> Res<HealthReport> {
     let c = collect(app, state.inner().clone()).await?;
     Ok(to_report(&assemble(c)))
+}
+
+/// 当前包型、计划与每槽来源（关于页与诊断共用；只读、不落盘、不含路径/文本/密钥）。
+#[tauri::command]
+#[specta::specta]
+pub fn pack_plan_get(state: State<'_, AppState>) -> Res<PackPlanDto> {
+    Ok(pack_plan_now(&state))
 }
 
 /// 导出诊断包（zip：`诊断摘要.md` + 脱敏数据 + 脱敏日志）：优先写到用户的“下载”文件夹（好找），拿不到时回落到数据目录
@@ -706,6 +1003,7 @@ pub async fn export_diagnostics(
         overall: report.overall,
         revealed,
         summary_md: report.summary_md,
+        pack_plan: report.pack_plan,
     })
 }
 
@@ -1138,5 +1436,373 @@ mod tests {
         let m = parse_metrics(&lines);
         assert_eq!(m.reconnects, 2);
         assert_eq!(m.degrades, 2);
+    }
+
+    // ───────────── 包型 / 计划 / 每槽来源（验收 41） ─────────────
+
+    const PACK_MARKER: &str = r#"{ "pack": "recommended", "schema_version": 2 }"#;
+    const PACK_SECRET: &str = "sk-DIAG-PACK-SECRET-abcdef";
+    const PACK_TEXT: &str = "我们下周三下午三点和客户讨论报价";
+    const PACK_USER: &str = "zhangsan-secret-name";
+
+    /// 与真实清单同形状的最小 v2 清单；文件都很小，便于在临时目录里造“就绪”。
+    fn pack_manifest() -> ptt_models::manifest::Manifest {
+        let json = format!(
+            r#"{{
+                "schema_version": 2,
+                "install_dir": "models",
+                "models": [
+                    {{ "id": "vad", "name": "vad.onnx", "purpose": "vad", "core": true, "license": {{ "id": "MIT", "notice": "vad" }}, "tiers": ["A", "B", "C"], "size_bytes": 10, "sha256": "00", "urls": {{ "github": "http://127.0.0.1:1/vad.onnx?key={PACK_SECRET}" }} }},
+                    {{ "id": "asr", "name": "asr.onnx", "purpose": "asr", "core": true, "license": {{ "id": "MIT", "notice": "asr" }}, "tiers": ["A", "B", "C"], "size_bytes": 10, "sha256": "00", "urls": {{ "github": "http://127.0.0.1:1/asr.onnx" }} }},
+                    {{ "id": "asr_stream", "name": "asr_stream.onnx", "purpose": "asr_stream", "license": {{ "id": "MIT", "notice": "stream" }}, "tiers": ["A", "B"], "size_bytes": 10, "sha256": "00", "urls": {{ "github": "http://127.0.0.1:1/asr_stream.onnx" }} }}
+                ],
+                "profiles": {{
+                    "recommended": {{ "slots": {{ "vad": "vad", "asr": "asr", "asr_stream": "asr_stream" }} }},
+                    "minimal": {{ "slots": {{ "vad": "vad", "asr": "asr" }} }}
+                }}
+            }}"#
+        );
+        ptt_models::manifest::Manifest::parse(&json).expect("测试清单应可解析")
+    }
+
+    fn write_model(dir: &std::path::Path, name: &str) {
+        std::fs::create_dir_all(dir).expect("建模型目录");
+        std::fs::write(dir.join(name), b"0123456789").expect("写模型文件");
+    }
+
+    fn recommended_resource_dir() -> tempfile::TempDir {
+        let d = tempfile::tempdir().expect("临时目录");
+        std::fs::create_dir_all(d.path().join(ptt_models::roots::BUNDLE_SUBDIR))
+            .expect("建 models");
+        std::fs::write(d.path().join(ptt_models::roots::PACK_MARKER), PACK_MARKER)
+            .expect("写包标记");
+        d
+    }
+
+    fn dump_section(sec: &Section) -> String {
+        let mut out = sec.title.clone();
+        for (k, v) in &sec.rows {
+            out.push_str(&format!("\n{k}: {v}"));
+        }
+        out
+    }
+
+    // 验收 41：推荐包 = 包型 recommended、每槽 bundled、随包文件就地探测为 ready。
+    #[test]
+    fn recommended_pack_reports_bundled_slots_and_ready_status() {
+        let res = recommended_resource_dir();
+        let bundled = res.path().join(ptt_models::roots::BUNDLE_SUBDIR);
+        for name in ["vad.onnx", "asr.onnx", "asr_stream.onnx"] {
+            write_model(&bundled, name);
+        }
+        let user = tempfile::tempdir().expect("user");
+        let roots = ptt_models::roots::ModelRoots::with_resource_dir(user.path(), Some(res.path()));
+
+        let facts = pack_plan_facts(
+            &roots,
+            &pack_manifest(),
+            &PlanSelection::Profile(PlanName::Recommended),
+            "aarch64",
+            Some("A"),
+            None,
+        );
+        assert_eq!(facts.pack, PackTypeDto::Recommended);
+        assert_eq!(facts.plan, PlanNameDto::Recommended);
+        assert_eq!(
+            facts
+                .slots
+                .iter()
+                .map(|s| (
+                    s.slot.as_str(),
+                    s.model_id.as_str(),
+                    s.origin.as_str(),
+                    s.status.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("vad", "vad", "bundled", "ready"),
+                ("asr", "asr", "bundled", "ready"),
+                ("asr_stream", "asr_stream", "bundled", "ready"),
+            ]
+        );
+    }
+
+    // 验收 3/24：最小包同计划、来源为 user；文件就绪不改变来源。
+    #[test]
+    fn minimal_pack_reports_user_slots() {
+        let user = tempfile::tempdir().expect("user");
+        for name in ["vad.onnx", "asr.onnx", "asr_stream.onnx"] {
+            write_model(user.path(), name);
+        }
+        let roots = ptt_models::roots::ModelRoots::new(user.path());
+        let facts = pack_plan_facts(
+            &roots,
+            &pack_manifest(),
+            &PlanSelection::Profile(PlanName::Recommended),
+            "aarch64",
+            Some("A"),
+            None,
+        );
+        assert_eq!(facts.pack, PackTypeDto::Minimal);
+        assert_eq!(facts.plan, PlanNameDto::Recommended);
+        assert!(facts
+            .slots
+            .iter()
+            .all(|s| s.origin == PlanSlotOriginDto::User));
+        assert!(facts
+            .slots
+            .iter()
+            .all(|s| s.status == PlanSlotStatusDto::Ready));
+    }
+
+    // 计划名来自实际选择：最小计划只报两个核心槽，不硬编码 recommended。
+    #[test]
+    fn minimal_selection_is_reported_as_minimal_plan() {
+        let user = tempfile::tempdir().expect("user");
+        for name in ["vad.onnx", "asr.onnx", "asr_stream.onnx"] {
+            write_model(user.path(), name);
+        }
+        let roots = ptt_models::roots::ModelRoots::new(user.path());
+        let facts = pack_plan_facts(
+            &roots,
+            &pack_manifest(),
+            &PlanSelection::Profile(PlanName::Minimal),
+            "aarch64",
+            Some("A"),
+            None,
+        );
+        assert_eq!(facts.pack, PackTypeDto::Minimal);
+        assert_eq!(facts.plan, PlanNameDto::Minimal);
+        assert_eq!(
+            facts
+                .slots
+                .iter()
+                .map(|s| s.slot.as_str())
+                .collect::<Vec<_>>(),
+            vec!["vad", "asr"]
+        );
+    }
+
+    // 20b：最小包的持久化计划由 `models.plan` 决定；计划名与槽不能再固定 recommended。
+    #[test]
+    fn persisted_minimal_plan_drives_pack_plan_facts() {
+        let cfg = crate::composition::config_svc::ConfigService::memory();
+        cfg.set_patch(&serde_json::json!({"models": {"plan": "minimal"}}))
+            .expect("写计划");
+        let user = tempfile::tempdir().expect("user");
+        for name in ["vad.onnx", "asr.onnx", "asr_stream.onnx"] {
+            write_model(user.path(), name);
+        }
+        let roots = ptt_models::roots::ModelRoots::new(user.path());
+        let manifest = pack_manifest();
+        let selection = current_selection(&cfg.get(), &manifest, &roots);
+        let facts = pack_plan_facts(&roots, &manifest, &selection, "aarch64", Some("A"), None);
+        assert_eq!(facts.pack, PackTypeDto::Minimal);
+        assert_eq!(facts.plan, PlanNameDto::Minimal);
+        assert_eq!(
+            facts
+                .slots
+                .iter()
+                .map(|s| s.slot.as_str())
+                .collect::<Vec<_>>(),
+            vec!["vad", "asr"]
+        );
+    }
+
+    // 20b：自定义计划同样从 config 读槽；计划名报 custom。
+    #[test]
+    fn persisted_custom_plan_drives_slots() {
+        let cfg = crate::composition::config_svc::ConfigService::memory();
+        cfg.set_patch(&serde_json::json!({
+            "models": {"plan": "custom", "slots": {"vad": "vad", "asr": "asr"}}
+        }))
+        .expect("写自定义计划");
+        let user = tempfile::tempdir().expect("user");
+        for name in ["vad.onnx", "asr.onnx"] {
+            write_model(user.path(), name);
+        }
+        let roots = ptt_models::roots::ModelRoots::new(user.path());
+        let manifest = pack_manifest();
+        let selection = current_selection(&cfg.get(), &manifest, &roots);
+        let facts = pack_plan_facts(&roots, &manifest, &selection, "aarch64", Some("A"), None);
+        assert_eq!(facts.plan, PlanNameDto::Custom);
+        assert_eq!(
+            facts
+                .slots
+                .iter()
+                .map(|s| s.slot.as_str())
+                .collect::<Vec<_>>(),
+            vec!["vad", "asr"]
+        );
+    }
+
+    // 20b：推荐包即使配置写了 minimal，也固定解析 recommended。
+    #[test]
+    fn recommended_pack_stays_recommended_regardless_of_stored_plan() {
+        let res = recommended_resource_dir();
+        let bundled = res.path().join(ptt_models::roots::BUNDLE_SUBDIR);
+        for name in ["vad.onnx", "asr.onnx", "asr_stream.onnx"] {
+            write_model(&bundled, name);
+        }
+        let user = tempfile::tempdir().expect("user");
+        let roots = ptt_models::roots::ModelRoots::with_resource_dir(user.path(), Some(res.path()));
+        let cfg = crate::composition::config_svc::ConfigService::memory();
+        cfg.set_patch(&serde_json::json!({"models": {"plan": "minimal"}}))
+            .expect("写计划");
+        let manifest = pack_manifest();
+        let selection = current_selection(&cfg.get(), &manifest, &roots);
+        let facts = pack_plan_facts(&roots, &manifest, &selection, "aarch64", Some("A"), None);
+        assert_eq!(facts.pack, PackTypeDto::Recommended);
+        assert_eq!(facts.plan, PlanNameDto::Recommended);
+        assert_eq!(facts.slots.len(), 3);
+        assert!(facts
+            .slots
+            .iter()
+            .all(|s| s.origin == PlanSlotOriginDto::Bundled));
+    }
+
+    // 20b：诊断的“必需项”= 当前计划成员（哈希只做这些），不是清单里的全部 required。
+    #[test]
+    fn diagnostics_hash_set_is_the_persisted_plan_members() {
+        let cfg = crate::composition::config_svc::ConfigService::memory();
+        cfg.set_patch(&serde_json::json!({"models": {"plan": "minimal"}}))
+            .expect("写计划");
+        let user = tempfile::tempdir().expect("user");
+        let roots = ptt_models::roots::ModelRoots::new(user.path());
+        let manifest = pack_manifest();
+        let selection = current_selection(&cfg.get(), &manifest, &roots);
+        let members = selection_members(&manifest, &selection);
+        assert!(members.contains("vad"));
+        assert!(members.contains("asr"));
+        assert!(
+            !members.contains("asr_stream"),
+            "最小计划不含流式识别，不应进入哈希校验集"
+        );
+    }
+
+    // 验收 7：标记在但资源目录不可读 = packbroken；不降级、不当成 bundled。
+    #[test]
+    fn broken_pack_is_reported_as_packbroken() {
+        let res = tempfile::tempdir().expect("res");
+        std::fs::write(res.path().join(ptt_models::roots::PACK_MARKER), PACK_MARKER)
+            .expect("写标记");
+        let user = tempfile::tempdir().expect("user");
+        let roots = ptt_models::roots::ModelRoots::with_resource_dir(user.path(), Some(res.path()));
+        let facts = pack_plan_facts(
+            &roots,
+            &pack_manifest(),
+            &PlanSelection::Profile(PlanName::Recommended),
+            "aarch64",
+            Some("A"),
+            None,
+        );
+        assert_eq!(facts.pack, PackTypeDto::PackBroken);
+        assert!(facts
+            .slots
+            .iter()
+            .all(|s| s.origin == PlanSlotOriginDto::User));
+        assert!(facts
+            .slots
+            .iter()
+            .all(|s| s.status == PlanSlotStatusDto::Missing));
+    }
+
+    // 验收 7 / spec §10：推荐包删了成员要单独报“安装包不完整”，不静默降级。
+    #[test]
+    fn recommended_pack_member_missing_is_reported_as_incomplete() {
+        let slot = |status| PackPlanSlotDto {
+            slot: "asr_stream".into(),
+            model_id: "asr_stream".into(),
+            origin: PlanSlotOriginDto::Bundled,
+            status,
+        };
+        let facts = PackPlanDto {
+            pack: PackTypeDto::Recommended,
+            plan: PlanNameDto::Recommended,
+            slots: vec![
+                slot(PlanSlotStatusDto::Ready),
+                slot(PlanSlotStatusDto::Missing),
+            ],
+        };
+        let f = pack_incomplete_finding(&facts).expect("应报安装包不完整");
+        assert_eq!(f.id, "pack_incomplete");
+        assert_eq!(f.level, Level::Warn);
+        assert!(f.detail.contains("asr_stream"), "{:?}", f.detail);
+        assert!(
+            !f.detail.contains('/') && !f.detail.contains('\\'),
+            "{:?}",
+            f.detail
+        );
+
+        let ready = PackPlanDto {
+            pack: PackTypeDto::Recommended,
+            plan: PlanNameDto::Recommended,
+            slots: vec![slot(PlanSlotStatusDto::Ready)],
+        };
+        assert!(pack_incomplete_finding(&ready).is_none(), "齐全不报");
+        let minimal = PackPlanDto {
+            pack: PackTypeDto::Minimal,
+            plan: PlanNameDto::Recommended,
+            slots: vec![slot(PlanSlotStatusDto::Missing)],
+        };
+        assert!(pack_incomplete_finding(&minimal).is_none(), "最小包不报");
+    }
+
+    // 验收 41 / 隐私红线：这一节只放清单 id 与固定枚举，不出现绝对路径、URL key、文件内容或识别文本。
+    #[test]
+    fn pack_plan_section_never_leaks_paths_url_keys_or_text() {
+        let user = tempfile::tempdir().expect("user");
+        let root = user.path().join(PACK_USER);
+        for name in ["vad.onnx", "asr.onnx", "asr_stream.onnx"] {
+            write_model(&root, name);
+        }
+        // 诱饵文件：报告不得读取/导出文件内容。
+        std::fs::write(root.join("secret.txt"), PACK_SECRET).expect("写诱饵");
+        std::fs::write(root.join("meeting.txt"), PACK_TEXT).expect("写诱饵");
+        let roots = ptt_models::roots::ModelRoots::new(&root);
+
+        let facts = pack_plan_facts(
+            &roots,
+            &pack_manifest(),
+            &PlanSelection::Profile(PlanName::Recommended),
+            "aarch64",
+            Some("A"),
+            None,
+        );
+        let dump = dump_section(&pack_plan_section(&facts));
+        for bad in [
+            PACK_USER,
+            "/Users/",
+            "\\",
+            PACK_SECRET,
+            "http://",
+            PACK_TEXT,
+        ] {
+            assert!(!dump.contains(bad), "包/计划节泄露 {bad:?}：\n{dump}");
+        }
+        assert!(dump.contains("安装包类型"));
+        assert!(dump.contains("模型计划"));
+        assert!(dump.contains("来源 user"));
+        assert!(dump.contains("状态 ready"));
+    }
+
+    // 清单读不出来时给 unknown，不 panic、不编造槽。
+    #[test]
+    fn invalid_manifest_degrades_to_unknown_plan_without_panicking() {
+        let user = tempfile::tempdir().expect("user");
+        let roots = ptt_models::roots::ModelRoots::new(user.path());
+        let facts = pack_plan_facts(
+            &roots,
+            &ptt_models::manifest::Manifest::empty(),
+            &PlanSelection::Profile(PlanName::Recommended),
+            "aarch64",
+            Some("A"),
+            None,
+        );
+        assert_eq!(facts.pack, PackTypeDto::Minimal);
+        assert_eq!(facts.plan, PlanNameDto::Unknown);
+        assert!(facts.slots.is_empty());
+        let dump = dump_section(&pack_plan_section(&facts));
+        assert!(dump.contains("未知"), "{dump}");
     }
 }

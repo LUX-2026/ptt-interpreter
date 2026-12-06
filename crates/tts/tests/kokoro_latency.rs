@@ -27,7 +27,7 @@ use std::time::Instant;
 
 use ptt_tts::engine::{
     plan_chunks, ChunkConfig, ChunkOptions, KokoroEngine, KokoroPaths, SynthAudio, SynthRequest,
-    TtsEngine,
+    TtsEngine, KOKORO_DIR_PREFIX,
 };
 use ptt_tts::numeric_norm::ReadingStyle;
 
@@ -346,7 +346,7 @@ fn write_report(
 #[ignore = "需要本机 Kokoro 模型；首块上限标定（N-1124）"]
 fn kokoro_first_chunk_candidates() {
     let root = models_root();
-    let Ok(paths) = KokoroPaths::locate(&root) else {
+    let Ok(paths) = KokoroPaths::from_dir(&root.join(KOKORO_DIR_PREFIX)) else {
         eprintln!("SKIP: Kokoro 模型不在 {}", root.display());
         return;
     };
@@ -392,7 +392,7 @@ fn kokoro_first_chunk_candidates() {
 #[ignore = "需要本机 Kokoro 模型；手动运行（见文件头命令）"]
 fn kokoro_int8_first_play_latency() {
     let root = models_root();
-    let Ok(paths) = KokoroPaths::locate(&root) else {
+    let Ok(paths) = KokoroPaths::from_dir(&root.join(KOKORO_DIR_PREFIX)) else {
         eprintln!(
             "SKIP: Kokoro 模型不在 {}（先运行 scripts/fetch-models.sh 的 tts_fixed 子集）",
             root.display()

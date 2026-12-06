@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use ptt_core::{Action, Chain, Config, ErrorCode, Lang, SpeakMode, VoiceKind};
+use ptt_models::roots::ModelRoots;
 use ptt_platform::{BoxFuture, SystemSpeech, TtsChunk};
 use ptt_tts::engine::{
     hub::{EngineHub, VoiceConfig},
@@ -50,8 +51,8 @@ pub struct TtsLayout {
     pub resource_dir: Option<PathBuf>,
     /// 应用数据目录（诊断/日志）。
     pub data_dir: Option<PathBuf>,
-    /// 模型根目录（见 `listen::engines::model_root`）。
-    pub model_root: PathBuf,
+    /// 模型根（组合根构造一次并注入；见 [`ModelRoots::resolve`]）。
+    pub model_roots: ModelRoots,
 }
 
 /// 本地（sherpa-onnx）引擎：中文槽 Melo、英文槽 VCTK、可选 Kokoro。
@@ -114,7 +115,10 @@ fn build_locals(layout: &TtsLayout) -> Locals {
         lazy.push((id, e));
     }
 
-    match MeloPaths::locate(&layout.model_root) {
+    match crate::composition::model_roots::member_path(&layout.model_roots, "tts_melo")
+        .ok_or(ptt_tts::engine::EngineError::ModelMissing)
+        .and_then(|d| MeloPaths::from_dir(&d))
+    {
         Ok(paths) => push_lazy(
             EngineId::Melo,
             &["zh", "en"],
@@ -130,7 +134,10 @@ fn build_locals(layout: &TtsLayout) -> Locals {
         ))),
     }
 
-    match VctkPaths::locate(&layout.model_root) {
+    match crate::composition::model_roots::member_path(&layout.model_roots, "tts_vctk")
+        .ok_or(ptt_tts::engine::EngineError::ModelMissing)
+        .and_then(|d| VctkPaths::from_dir(&d))
+    {
         Ok(paths) => push_lazy(
             EngineId::Vctk,
             &["en"],
@@ -146,7 +153,10 @@ fn build_locals(layout: &TtsLayout) -> Locals {
         ))),
     }
 
-    match KokoroPaths::locate(&layout.model_root) {
+    match crate::composition::model_roots::member_path(&layout.model_roots, "tts_fixed")
+        .ok_or(ptt_tts::engine::EngineError::ModelMissing)
+        .and_then(|d| KokoroPaths::from_dir(&d))
+    {
         Ok(paths) => push_lazy(
             EngineId::Kokoro,
             &["zh", "en"],
@@ -698,8 +708,78 @@ mod tests {
         TtsLayout {
             resource_dir: res,
             data_dir: data,
-            model_root: model,
+            model_roots: ModelRoots::new(model),
         }
+    }
+
+    /// 05：本地声音按各自成员根解析；推荐包的 melo/vctk 走 Resources，Kokoro 不随包仍走 user 根。
+    #[test]
+    fn local_voice_dirs_follow_each_members_root() {
+        use ptt_models::roots::{BUNDLE_SUBDIR, PACK_MARKER};
+        let user = tempfile::tempdir().expect("user");
+        let res = tempfile::tempdir().expect("res");
+        std::fs::create_dir_all(res.path().join(BUNDLE_SUBDIR)).expect("bundle dir");
+        std::fs::write(
+            res.path().join(PACK_MARKER),
+            r#"{ "pack": "recommended", "schema_version": 2 }"#,
+        )
+        .expect("marker");
+        let roots = ModelRoots::with_resource_dir(user.path(), Some(res.path()));
+        let bundled = res.path().join(BUNDLE_SUBDIR);
+        assert_eq!(
+            crate::composition::model_roots::member_path(&roots, "tts_melo"),
+            Some(bundled.join("vits-melo-tts-zh_en"))
+        );
+        assert_eq!(
+            crate::composition::model_roots::member_path(&roots, "tts_vctk"),
+            Some(bundled.join("vits-vctk"))
+        );
+        // Kokoro 不在 profiles.recommended：不因推荐包改读 Resources。
+        assert_eq!(
+            crate::composition::model_roots::member_path(&roots, "tts_fixed"),
+            Some(user.path().join("kokoro-int8-multi-lang-v1_1"))
+        );
+
+        let minimal = ModelRoots::new(user.path());
+        assert_eq!(
+            crate::composition::model_roots::member_path(&minimal, "tts_melo"),
+            Some(user.path().join("vits-melo-tts-zh_en"))
+        );
+        assert_eq!(
+            crate::composition::model_roots::member_path(&minimal, "tts_vctk"),
+            Some(user.path().join("vits-vctk"))
+        );
+    }
+
+    /// 05：`from_dir` 只校验传入目录；同一根下有名字更长的诱饵目录也不影响。
+    #[test]
+    fn local_voice_from_dir_uses_the_exact_member_directory() {
+        let user = tempfile::tempdir().expect("user");
+        let roots = ModelRoots::new(user.path());
+        let melo =
+            crate::composition::model_roots::member_path(&roots, "tts_melo").expect("member path");
+        let vctk =
+            crate::composition::model_roots::member_path(&roots, "tts_vctk").expect("member path");
+        for (dir, files) in [
+            (&melo, &["model.onnx", "lexicon.txt", "tokens.txt"][..]),
+            (&vctk, &["vits-vctk.onnx", "lexicon.txt", "tokens.txt"][..]),
+        ] {
+            std::fs::create_dir_all(dir).expect("dir");
+            for f in files {
+                std::fs::write(dir.join(f), b"x").expect("file");
+            }
+        }
+        // 诱饵：同前缀、字典序更大且内容也齐全。
+        let decoy = user.path().join("vits-melo-tts-zh_en-zzz");
+        std::fs::create_dir_all(&decoy).expect("decoy dir");
+        for f in ["model.onnx", "lexicon.txt", "tokens.txt"] {
+            std::fs::write(decoy.join(f), b"x").expect("decoy file");
+        }
+        let melo_paths = ptt_tts::engine::MeloPaths::from_dir(&melo).expect("exact melo");
+        let vctk_paths = ptt_tts::engine::VctkPaths::from_dir(&vctk).expect("exact vctk");
+        assert!(melo_paths.model.starts_with(&melo));
+        assert!(!melo_paths.model.starts_with(&decoy));
+        assert!(vctk_paths.model.starts_with(&vctk));
     }
 
     #[test]
@@ -718,7 +798,7 @@ mod tests {
         );
         assert!(!hub.maybe_unload_idle());
         let ptt_core::config::LoadOutcome::Ok { config: cfg2, .. } =
-            Config::load_str(r#"{"schema_version": 5, "perf": {"idle_unload_min": 1}}"#)
+            Config::load_str(r#"{"schema_version": 6, "perf": {"idle_unload_min": 1}}"#)
         else {
             panic!("配置应能加载");
         };
@@ -831,19 +911,19 @@ mod tests {
 
         for (json, want) in [
             (
-                r#"{"schema_version":5,"listen":{"enabled":true,"voice":true}}"#,
+                r#"{"schema_version":6,"listen":{"enabled":true,"voice":true}}"#,
                 true,
             ),
             (
-                r#"{"schema_version":5,"listen":{"enabled":true,"voice":false}}"#,
+                r#"{"schema_version":6,"listen":{"enabled":true,"voice":false}}"#,
                 false,
             ),
             (
-                r#"{"schema_version":5,"listen":{"enabled":false,"voice":true}}"#,
+                r#"{"schema_version":6,"listen":{"enabled":false,"voice":true}}"#,
                 true,
             ),
             (
-                r#"{"schema_version":5,"listen":{"enabled":false,"voice":false}}"#,
+                r#"{"schema_version":6,"listen":{"enabled":false,"voice":false}}"#,
                 false,
             ),
         ] {
