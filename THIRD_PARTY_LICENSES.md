@@ -6,7 +6,7 @@
 
 - Rust 依赖的完整传递清单由 `Cargo.lock` 固定；许可白名单由 `deny.toml` 约束，`cargo deny check licenses` 是机器门禁。
 - 前端依赖见 `apps/desktop/package.json` 与 `pnpm-lock.yaml`；可用 `pnpm -C apps/desktop licenses list` 生成清单。
-- 如本机安装了 `cargo-about`，可运行 `bash scripts/gen-licenses.sh --write` 生成生产依赖的完整清单；`bash scripts/gen-licenses.sh --notices` 生成随包 `third-party-notices.html`（模型署名 + 许可正文 + Rust 依赖正文），两包都带。
+- 如本机安装了 `cargo-about`，可运行 `bash scripts/gen-licenses.sh --write` 生成机器可读的完整清单 [THIRD_PARTY_LICENSES.generated.json](THIRD_PARTY_LICENSES.generated.json)（包数 + 每包的 name / version / SPDX）；`bash scripts/gen-licenses.sh --notices` 生成随包 `third-party-notices.html`（模型署名 + 许可正文 + Rust 依赖正文），两包都带。
 
 <!-- GEN-LICENSES:COUNT -->Rust 第三方包数量：506（生产依赖 normal+build；与 `cargo tree` 同目标的 union 一致）<!-- /GEN-LICENSES:COUNT -->
 

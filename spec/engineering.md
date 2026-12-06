@@ -116,7 +116,7 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 
 ## 11. 仓库根目录
 
-根目录保持“可开源仓库”的最小集合：`Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`clippy.toml`、`rustfmt.toml`、`README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`、`THIRD_PARTY_LICENSES.md`、`THIRD_PARTY_LICENSES.generated.txt`（`gen-licenses.sh --write` 生成，勿手改）、`PRODUCT.md`、`AGENTS.md`、`CLAUDE.md`、`deny.toml`、`about.toml`、`typos.toml`、`.editorconfig`、`.gitignore`、`.gitattributes`、`.nvmrc`、`.gitleaks.toml`、`.cargo/`、`.github/`；前端清单在 `apps/desktop/package.json`。
+根目录保持“可开源仓库”的最小集合：`Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`clippy.toml`、`rustfmt.toml`、`README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`、`THIRD_PARTY_LICENSES.md`、`THIRD_PARTY_LICENSES.generated.json`（`gen-licenses.sh --write` 生成，勿手改）、`PRODUCT.md`、`AGENTS.md`、`CLAUDE.md`、`deny.toml`、`about.toml`、`typos.toml`、`.editorconfig`、`.gitignore`、`.gitattributes`、`.nvmrc`、`.gitleaks.toml`、`.cargo/`、`.github/`；前端清单在 `apps/desktop/package.json`。
 
 模型、测试音频、安装包、日志与密钥不入 git；例外见 `.gitignore` 与 `THIRD_PARTY_LICENSES.md`。
 

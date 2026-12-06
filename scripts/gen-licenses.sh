@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # 生成/校验 Rust 第三方许可证清单（cargo-about），并可复跑 RustSec 安全公告（cargo-deny）。
 # 用法：bash scripts/gen-licenses.sh [--check | --write | --advisories | --notices | --check-docs | --selftest] [--output <html>] [--help]
-#   --check（默认）：只读。用 cargo-about 生成到临时文件，与 THIRD_PARTY_LICENSES.generated.txt
+#   --check（默认）：只读。用 cargo-about 生成到临时文件，与 THIRD_PARTY_LICENSES.generated.json
 #                    逐字节比较，并核对 THIRD_PARTY_LICENSES.md 的计数、清单署名与该文档一致；任何漂移退出 1。
-#   --write：重新生成 THIRD_PARTY_LICENSES.generated.txt 并更新 THIRD_PARTY_LICENSES.md 的计数行（幂等）。
+#   --write：重新生成 THIRD_PARTY_LICENSES.generated.json 并更新 THIRD_PARTY_LICENSES.md 的计数行（幂等）。
+#   JSON 清单形状：{"schema":"third-party-licenses/1","package_count":N,
+#                  "packages":[{"name","version","license"}]}，排序固定，可逐字节复现。
 #   --check-docs：只读、无需 cargo-about。核对清单每个模型的 license.id / license.notice 都在
 #                 THIRD_PARTY_LICENSES.md 里（验收 16）；不一致退出 1。CI 静态作业跑这一档。
 #   --notices：生成随包 HTML（默认 dist/licenses/third-party-notices.html，可用 --output 指定）。
@@ -52,7 +54,7 @@ done
 
 LIC_ROOT_ENV="${LIC_ROOT:-}"
 LIC_ROOT="${LIC_ROOT:-$PTT_ROOT}"
-GENERATED_REL="THIRD_PARTY_LICENSES.generated.txt"
+GENERATED_REL="THIRD_PARTY_LICENSES.generated.json"
 DOC_REL="THIRD_PARTY_LICENSES.md"
 MANIFEST="${LIC_MANIFEST:-$LIC_ROOT/spec/models-manifest.json}"
 ASSETS="${LIC_ASSETS:-$LIC_ROOT/assets/licenses}"
@@ -134,21 +136,22 @@ compare_sets() { # about 文件 tree 文件
   return 0
 }
 
-# 渲染 THIRD_PARTY_LICENSES.generated.txt 的完整内容。
+# 渲染 THIRD_PARTY_LICENSES.generated.json 的完整内容（排序固定，逐字节可复现）。
 render_generated() { # 清单文件 计数 输出文件
-  local list="$1" count="$2" out="$3"
-  {
-    printf '%s\n\n' '# 第三方许可证清单（自动生成，勿手改）'
-    # 生成文件里的反引号是 Markdown 字面量，不做命令替换。
-    # shellcheck disable=SC2016
-    printf '%s\n' '> 生成入口：`bash scripts/gen-licenses.sh --write`。输入：`Cargo.lock`（--locked）+ `about.toml`。'
-    # shellcheck disable=SC2016
-    printf '%s\n' '> 目标：`aarch64-apple-darwin`、`x86_64-apple-darwin`（macOS universal）；口径：name+version 去重，排除 workspace 成员。'
-    # shellcheck disable=SC2016
-    printf '> 第三方包数量：%s（生产依赖 normal+build；与 `cargo tree` 同目标的 union 一致）。\n\n' "$count"
-    printf '%s\n' '| 包 | 版本 | SPDX 许可证 |' '|---|---|---|'
-    awk -F'\t' '{printf "| %s | %s | %s |\n", $1, $2, $3}' "$list"
-  } > "$out"
+  local list="$1" count="$2" out="$3" pkgs="$WORK_TMP/packages.json"
+  need_cmd jq "brew install jq"
+  jq -Rn '[inputs | split("\t") | {name: .[0], version: .[1], license: .[2]}]' \
+    < "$list" > "$pkgs" || { warn "无法把依赖清单转成 JSON"; return 1; }
+  jq -n --slurpfile packages "$pkgs" --argjson count "$count" '{
+      schema: "third-party-licenses/1",
+      generated_by: "bash scripts/gen-licenses.sh --write",
+      inputs: ["Cargo.lock", "about.toml"],
+      targets: ["aarch64-apple-darwin", "x86_64-apple-darwin"],
+      scope: "production dependencies (normal+build); unique by name+version; workspace members excluded",
+      package_count: $count,
+      packages: $packages[0]
+    }' > "$out" || { warn "无法写入 JSON 清单 $out"; return 1; }
+  [ -s "$out" ] || { warn "生成的 JSON 清单为空"; return 1; }
 }
 
 # 读取 THIRD_PARTY_LICENSES.md 计数标记里的数字。
@@ -193,7 +196,7 @@ run_collect() {
 
 run_check() {
   run_collect || return 1
-  local generated="$WORK_TMP/generated.md" dest="$LIC_ROOT/$GENERATED_REL" dc
+  local generated="$WORK_TMP/generated.json" dest="$LIC_ROOT/$GENERATED_REL" dc
   render_generated "$ABOUT_FINAL" "$COUNT" "$generated" || return 1
   if [ ! -f "$dest" ]; then
     warn "缺少生成清单 ${GENERATED_REL}。下一步：bash scripts/gen-licenses.sh --write"
@@ -216,7 +219,7 @@ run_check() {
 
 run_write() {
   run_collect || return 1
-  local generated="$WORK_TMP/generated.md" dest tmp
+  local generated="$WORK_TMP/generated.json" dest tmp
   dest="$LIC_ROOT/$GENERATED_REL"; tmp="$dest.tmp.$$"
   render_generated "$ABOUT_FINAL" "$COUNT" "$generated" || return 1
   # 这里的 A && B || C 是刻意的两步兜底：cp 或 mv 任一失败都报错退出。
@@ -619,7 +622,15 @@ JSON
   out="$(lic --write 2>&1)"; rc=$?
   [ "$rc" = 0 ] || { echo "  FAIL --write 退出码 ${rc}：$out"; ok=1; }
   [ -f "$root/$GENERATED_REL" ] || { echo "  FAIL --write 没有生成 $GENERATED_REL"; ok=1; }
-  grep -q '第三方包数量：2' "$root/$GENERATED_REL" 2>/dev/null || { echo "  FAIL 生成清单计数不是 2"; ok=1; }
+  jq -e '.schema == "third-party-licenses/1" and .package_count == 2
+         and (.packages | length) == 2
+         and .packages[0] == {name: "alpha", version: "1.0.0", license: "MIT"}
+         and .packages[1] == {name: "beta", version: "2.0.0", license: "Apache-2.0"}' \
+    "$root/$GENERATED_REL" >/dev/null 2>&1 \
+    || { echo "  FAIL 生成清单的 JSON 内容不符（schema / 计数 / packages）"; ok=1; }
+  if grep -q '|' "$root/$GENERATED_REL" 2>/dev/null; then
+    echo "  FAIL 生成清单仍是 Markdown 表格，应为 JSON"; ok=1
+  fi
   grep -q "$MARK_BEGIN.*数量：2.*$MARK_END" "$root/$DOC_REL" 2>/dev/null || { echo "  FAIL 文档计数没有回写 2"; ok=1; }
   sum1="$(cksum "$root/$GENERATED_REL" 2>/dev/null)"
 
