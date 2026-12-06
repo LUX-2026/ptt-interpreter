@@ -73,6 +73,7 @@ if [[ $NEED_FRONT == 0 ]]; then echo "==> 前端：本次改动不涉及，跳�
   echo "==> 模型计划成员守卫"; bash scripts/check-model-plan.sh
   echo "==> 配置真值（键存在 / 重复 writer / 生效时机 / lang.peer=auto）"; bash scripts/check-config-truth.sh
   echo "==> 拒绝码字面量（spec/ipc 的 rejected:<id> ↔ 代码双向一致）"; python3 scripts/check-rejected-codes.py
+  echo "==> 命令覆盖（注册表 ↔ e2e 遍历表）"; python3 scripts/check-command-coverage.py
   echo "==> 丢弃可失败返回值（let _ = 须写理由）"; bash scripts/check-discarded-results.sh
   echo "==> shell 变量编码"; bash scripts/check-shell-var-encoding.sh
   echo "==> CI 选组自检（ci-changed-groups --selftest）"; bash scripts/ci-changed-groups.sh --selftest

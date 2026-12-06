@@ -299,8 +299,9 @@ async fn e2e_wiring_passthrough_without_mic_permission_is_off_with_reason_and_do
     r.mock.perms.revoke(PermKind::Microphone);
     let from = r.events().len();
     r.start_meeting().await;
-    // 并行跑全量套件时这个进程可能被长时间饿着；8s 预算会偶发超时（#66）。
-    // 真实停摆仍然过不了 30s，超时消息带上已见状态，便于下次直接定位。
+    // 装配测试会真实起线程/定时器，并行跑全量套件时可能被调度饥饿；nextest 已让
+    // ptt-app 集成测试各占 2 个槽位（.config/nextest.toml，#66）。30s 是仍要的兜底：
+    // 真实停摆过不了 30s，超时消息带上已见状态，便于下次直接定位。
     assert!(
         wait_until(30, || states(&r)
             .last()
