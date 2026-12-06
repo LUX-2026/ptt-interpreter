@@ -107,6 +107,8 @@ cd apps/desktop && node_modules/.bin/vitest run
 pnpm -C apps/desktop check
 ```
 
+同一工作区不要同时跑两个 `cargo nextest` / `cargo test`：后启动的 cargo 会重建测试二进制，正在执行的进程再 spawn 时失败，报 `double-spawn ... No such file or directory`，看起来像某条用例失败。串行跑，或给第二个进程单独的 `CARGO_TARGET_DIR`。
+
 全量本地测试的准备与 CI 不同：先 `bash scripts/fetch-models.sh` 拉必需模型，再 `bash scripts/fetch-models.sh --only tts_fixed` 拉 Kokoro（fixtures 合成用），然后 `bash scripts/gen-fixtures.sh` 用 Kokoro 生成 `tests/fixtures/synthetic/`（脚本会自动准备 eval 环境，需要 `uv`）。`tests/audio-golden/` 与 `tests/fixtures/` 的用途、来源与生成约定分别见 [测试音频说明](tests/audio-golden/README.md) 与 [测试夹具说明](tests/fixtures/README.md)。缺前置时不是统一 SKIP：`e2e_replay_*` 会直接失败并提示先生成 fixtures；自测装配用例在缺必需模型时判 `models_broken` 而失败；标 `#[ignore]` 的模型集成测试默认不跑，显式 `--ignored` 运行时缺模型会打印 SKIP 并返回。CI 的命令排除了 `e2e_replay`、`e2e_wiring_selftest_auto_pass`/`fix_net_retry` 与 `timeout_kills_and_restarts_helper`（墙钟时序偶发）。默认测试不依赖 Apple Translation helper（该用例注入假 shell helper）；helper 缺失只影响运行期降级（`E_TR_SYSMT_UNAVAILABLE`）。CI 不拉模型、不生成夹具，所以 CI 绿不等于全量本地绿。
 
 提交前必须跑：
@@ -324,9 +326,10 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 2. 一个 PR 只做一件事；提交信息用 Conventional Commits（例如 `feat(asr): 增加流式草稿`）。
 3. 改契约的 PR 必须同时包含 `spec/` 与代码，并在描述里写明契约变更。
 4. 提交前跑完「测试与检查」一节的命令，并在 PR 中附上证据（命令与结果摘要）。
-5. PR 模板会要求确认：测试证据、契约变更、平台隔离、无密钥与隐私数据、UI 按 DESIGN/令牌、UI 审查方向与证据。
-6. 如使用 AI 工具辅助，请在 PR 描述中声明所用工具、AI 参与的部分以及你如何验证结果。
-7. 维护者可能会 squash 合并；合并后删除主题分支。
+5. PR 与 `main` 有冲突时，`pull_request` 触发的检查不会启动（没有可用的合并提交），看起来像 CI 没反应；先解决冲突或更新分支再推送，然后等检查。
+6. PR 模板会要求确认：测试证据、契约变更、平台隔离、无密钥与隐私数据、UI 按 DESIGN/令牌、UI 审查方向与证据。
+7. 如使用 AI 工具辅助，请在 PR 描述中声明所用工具、AI 参与的部分以及你如何验证结果。
+8. 维护者可能会 squash 合并；合并后删除主题分支。
 
 提交即表示你同意按 [PolyForm Noncommercial 1.0.0](LICENSE) 分发你的贡献（inbound = outbound），并同意版权人可另行授予商业许可。参与本项目即表示同意遵守 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 
