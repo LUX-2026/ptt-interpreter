@@ -626,10 +626,10 @@ pub fn onboarding_set(app: AppHandle, state: State<'_, AppState>, args: Persiste
         crate::ipc::emit_applied(&app, &applied);
     }
     // F8：首启只开了向导；向导完成后再开主窗口（已开则只是前置）。
+    // 开窗前先按最新权限/模型实况重算入口（`guided` 刚由 false→true，此前横幅槽被向导期抑制），
+    // 否则主窗口打开时缺项横幅还是旧快照，要等下一次平台事件才补上。
     if fx.open_main {
-        if let Err(e) = crate::windows::open(&app, crate::windows::WindowKind::Main) {
-            tracing::warn!(target: "ptt::app", err = %e, "open main after onboarding failed");
-        }
+        crate::finish_onboarding_entry(&app);
     }
     Ok(())
 }

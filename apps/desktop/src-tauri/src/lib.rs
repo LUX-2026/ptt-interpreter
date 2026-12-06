@@ -139,17 +139,20 @@ pub(crate) fn refresh_entry_core(services: &composition::Services) -> bool {
     !was_done && now_done
 }
 
-/// 启动/模型批次/权限变化/设备变化共用的补齐入口（幂等）：补齐核心 + 补起旁听 + 刷新横幅与托盘。
+/// 启动/模型批次/权限变化/设备变化/向导完成共用的补齐入口（幂等）：补齐核心 + 补起旁听 + 刷新横幅与托盘。
 /// `done` 由 false→true 时补起旁听（与 `onboarding_set` 同一条启动路径）。
 fn refresh_entry(app: &AppHandle) {
-    let Some(state) = app.try_state::<AppState>() else {
-        return;
-    };
-    let services = state.services();
-    if refresh_entry_core(services) {
-        let applied = state.listen_boot();
+    if let Some(applied) = refresh_entry_with(app) {
         ipc::emit_applied(app, &applied);
     }
+}
+
+/// `refresh_entry` 的运行时无关部分：补齐核心、补起旁听、刷新缺项横幅与托盘。
+/// 返回 `done` 由 false→true 时补起的旁听（由 Wry 包装发事件；mock 运行时用于验收“开主窗口前横幅已就绪”）。
+fn refresh_entry_with<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<ipc::Applied> {
+    let state = app.try_state::<AppState>()?;
+    let services = state.services();
+    let applied = refresh_entry_core(services).then(|| state.listen_boot());
     // 缺项横幅按最新模型/权限实况刷新（下载完成、权限变化后不必等下一次平台事件）。
     if let (Some(perms), Some(vmic)) = (services.perms.get().cloned(), services.vmic.get().cloned())
     {
@@ -160,7 +163,17 @@ fn refresh_entry(app: &AppHandle) {
         };
         probe.refresh(services);
     }
-    sync_tray(app);
+    refresh_tray_impl(app, |_| {});
+    applied
+}
+
+/// 向导完成（`guided` false→true）后的入口收尾：先按最新权限/模型实况重算入口状态并刷新横幅，
+/// 再开主窗口（已开则只是前置）。运行时无关，便于用 mock 运行时验收“开窗前横幅已就绪”。
+pub(crate) fn finish_onboarding_entry<R: tauri::Runtime>(app: &AppHandle<R>) {
+    refresh_entry_with(app);
+    if let Err(e) = crate::windows::open(app, crate::windows::WindowKind::Main) {
+        tracing::warn!(target: "ptt::app", err = %e, "open main after onboarding failed");
+    }
 }
 
 /// 托盘图标状态源接线：每次状态变化按最新 `TrayState` 刷新图标与 tooltip。
@@ -1121,5 +1134,78 @@ mod tests {
             .handle()
             .get_webview_window(WindowKind::Main.spec().label)
             .is_none());
+    }
+
+    /// 视觉走查回归（2026-12-06）：向导走完（`guided` false→true）后主窗口立即打开，
+    /// 缺项横幅必须在开窗前按最新权限重算。修复前向导完成只开主窗口、不重算入口，
+    /// 主窗口拿到的是向导期的空横幅槽，要等下一次平台事件才出现缺项卡。
+    /// mock 运行时无法调用 Wry 签名的 `onboarding_set`，这里复刻它完成段的同一组调用
+    /// （`set_onboarding` → `onboarding_effects` → `finish_onboarding_entry`）。
+    #[test]
+    fn wizard_completion_refreshes_missing_item_banner_before_opening_main() {
+        use ptt_platform::{PermKind, PermState};
+
+        let app = tauri::test::mock_app();
+        let svc = crate::composition::Services::in_memory();
+        let (platform, handles) = ptt_platform::mock::build();
+        handles
+            .perms
+            .set_state(PermKind::SystemAudio, PermState::Denied);
+        let perms: std::sync::Arc<dyn ptt_platform::PermissionManager> = platform.perms.clone();
+        let vmic: std::sync::Arc<dyn ptt_platform::VirtualMicProvider> = platform.vmic.clone();
+        assert!(svc.perms.set(perms).is_ok());
+        assert!(svc.vmic.set(vmic).is_ok());
+        app.manage(AppState::with_services(svc));
+        let h = app.handle().clone();
+        let state = h.state::<AppState>();
+        state
+            .services()
+            .config
+            .set_patch(&serde_json::json!({"onboarding": {"guided": false}}))
+            .unwrap();
+        refresh_entry_with(&h);
+        assert_ne!(
+            state.services().quick.banner().map(|b| b.kind),
+            Some(crate::quick::BannerKind::Perm),
+            "向导期（guided=false）不占缺项横幅槽"
+        );
+
+        let old = state.services().config.get();
+        let persisted = crate::dto::Persisted {
+            step: 4,
+            done: false,
+            ai_choice: None,
+            done_steps: Vec::new(),
+            later_steps: Vec::new(),
+            flow_finished: false,
+            guided: Some(true),
+            pending: Some(vec!["system_audio".into(), "translate".into()]),
+        };
+        let new = state
+            .services()
+            .config
+            .set_onboarding(&(&persisted).into())
+            .unwrap();
+        let fx = crate::ipc_settings::onboarding_effects(
+            old.get_bool("onboarding.guided").unwrap_or(false),
+            new.get_bool("onboarding.guided").unwrap_or(false),
+            old.get_bool("onboarding.done").unwrap_or(false),
+            new.get_bool("onboarding.done").unwrap_or(false),
+            persisted.flow_finished,
+        );
+        assert!(fx.open_main, "完成页选择出口后应补开主窗口");
+
+        finish_onboarding_entry(&h);
+
+        assert_eq!(
+            state.services().quick.banner().map(|b| b.kind),
+            Some(crate::quick::BannerKind::Perm),
+            "向导完成后、主窗口打开前，缺项横幅应已按最新权限刷新"
+        );
+        assert!(
+            h.get_webview_window(WindowKind::Main.spec().label)
+                .is_some(),
+            "完成页之后必须把主窗口带出来"
+        );
     }
 }
