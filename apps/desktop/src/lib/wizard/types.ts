@@ -124,7 +124,6 @@ export interface WizardServices {
   /** 选择虚拟麦目标（uid/name 来自设备清单）；物理输出由后端拒绝并给白话原因。 */
   virtualMicSetTarget?(uid: string, name: string): Promise<VmicStatusView>;
   /** 一次性确认（`devices.virtual_mic_ack=true`）：确认后不再出现。 */
-  virtualMicAcknowledge?(): Promise<VmicStatusView>;
   /** 「去安装」：打开清单里的官方下载页（不静默、不代填管理员密码，WA-6）。 */
   openVmicInstaller?(): Promise<void>;
   /** 「打开声音设置」：已安装时打开系统「声音 → 输入」页，让用户先确认 BlackHole 2ch 存在（2026-12-03）。 */

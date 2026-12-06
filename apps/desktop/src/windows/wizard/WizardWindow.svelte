@@ -498,15 +498,6 @@
     }
   }
 
-  async function acknowledgeVmic() {
-    try {
-      if (!services.virtualMicAcknowledge) return;
-      vmicStatus = await services.virtualMicAcknowledge();
-    } catch (e) {
-      notice = friendlyMessage(e);
-    }
-  }
-
   async function installVmic() {
     try {
       await services.openVmicInstaller?.();
@@ -1515,7 +1506,6 @@
               onRestartApp={() => void restartApp()}
               onVmicInstall={() => void installVmic()}
               onVmicSetTarget={(uid, name) => void setVmicTarget(uid, name)}
-              onVmicAcknowledge={() => void acknowledgeVmic()}
               onVmicRecheck={() => void refreshVmic()}
               onOpenSoundSettings={() => void openSoundSettings()}
               onModelDownload={() => void modelsRun(() => mctl.downloadRequired())}

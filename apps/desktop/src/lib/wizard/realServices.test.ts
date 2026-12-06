@@ -20,7 +20,6 @@ function fakeApi(over: Partial<WizardApi> = {}): WizardApi {
     permsOpenSettings: () => ok(null),
     virtualMicStatus: () => ok(vmic()),
     virtualMicSetTarget: () => ok(vmic({ state: 'ready' })),
-    virtualMicAcknowledge: () => ok(vmic({ state: 'ready', acknowledged: true, confirmation_pending: false })),
     virtualMicOpenInstaller: () => ok(null),
     appRestart: () => Promise.resolve(),
     onboardingSet: () => ok(null),
@@ -414,14 +413,12 @@ describe('向导真实服务', () => {
     await expect(cmdErr.translateSample('hello')).rejects.toBeTruthy();
   });
 
-  it('虚拟麦：状态、选择与确认都走类型化命令，返回同一份四态快照', async () => {
+  it('虚拟麦：状态与选择都走类型化命令，返回同一份四态快照', async () => {
     const virtualMicStatus = vi.fn(() => ok(vmic()));
     const virtualMicSetTarget = vi.fn((uid: string, name: string) => ok(vmic({ target_uid: uid, target_name: name })));
-    const virtualMicAcknowledge = vi.fn(() => ok(vmic({ acknowledged: true, confirmation_pending: false })));
-    const s = createWizardServices(fakeApi({ virtualMicStatus, virtualMicSetTarget, virtualMicAcknowledge }), fakeAi());
+    const s = createWizardServices(fakeApi({ virtualMicStatus, virtualMicSetTarget }), fakeAi());
     expect((await s.virtualMicStatus?.())?.state).toBe('not_installed');
     expect((await s.virtualMicSetTarget?.('lb', 'Loopback Audio'))?.target_uid).toBe('lb');
-    expect((await s.virtualMicAcknowledge?.())?.acknowledged).toBe(true);
     expect(virtualMicSetTarget).toHaveBeenCalledWith('lb', 'Loopback Audio');
   });
 

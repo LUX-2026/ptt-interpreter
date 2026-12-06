@@ -14,7 +14,6 @@ export const notReadyServices: WizardServices = {
   openSystemSettings: nr('perms_open_settings'),
   virtualMicStatus: nr('virtual_mic_status'),
   virtualMicSetTarget: nr('virtual_mic_set_target'),
-  virtualMicAcknowledge: nr('virtual_mic_acknowledge'),
   openVmicInstaller: nr('virtual_mic_open_installer'),
   openSoundSettings: nr('perms_open_settings'),
   restartApp: nr('app_restart'),

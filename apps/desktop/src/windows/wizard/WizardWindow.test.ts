@@ -67,7 +67,6 @@ function fakeServices(over: Partial<WizardServices> = {}) {
       vmic({ state: 'ready', device_id: 'bh', device_name: 'BlackHole 2ch', steps: [], needs_admin: false }),
     ),
     virtualMicSetTarget: vi.fn(async (uid: string, name: string) => vmic({ state: 'ready', target_uid: uid, target_name: name })),
-    virtualMicAcknowledge: vi.fn(async () => vmic({ state: 'ready', acknowledged: true, confirmation_pending: false })),
     openVmicInstaller: vi.fn(async () => {}),
     openSoundSettings: vi.fn(async () => {}),
     restartApp: vi.fn(async () => {}),
@@ -712,6 +711,21 @@ describe('权限步（票 36）', () => {
     expect(screen.queryByTestId('vmic-install')).toBeNull();
     await fireEvent.click(screen.getByTestId('vmic-open-sound'));
     expect(s.openSoundSettings).toHaveBeenCalled();
+  });
+
+  // 视觉走查（2026-12-06）：一次性确认卡只在首次发言/进入设置时出现（spec/ipc/04a 第 14 条）。
+  // 引导步还没开过会，提前 ack 会把提醒写死；这里只留就地选麦指引。
+  it('虚拟麦就绪且待确认：引导第 2 步不出一次性确认卡，只留就地指引', async () => {
+    const { s } = fakeServices({
+      virtualMicStatus: vi.fn(async () =>
+        vmic({ state: 'ready', device_id: 'bh', device_name: 'BlackHole 2ch', steps: [], needs_admin: false, confirmation_pending: true }),
+      ),
+    });
+    mount(s);
+    await start();
+    await screen.findByTestId('wizard-vmic');
+    expect(screen.queryByTestId('vmic-confirm-card')).toBeNull();
+    expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent('在会议软件的麦克风设置里选「同传箱麦克风」');
   });
 
   it('文案不出现虚拟声卡 / 驱动 / pkg，也不写「已接通」', async () => {

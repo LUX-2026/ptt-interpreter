@@ -51,7 +51,6 @@ export interface WizardApi {
   permsOpenSettings(kind: string): Promise<IpcResult<null>>;
   virtualMicStatus(): Promise<IpcResult<VirtualMicStatusDto>>;
   virtualMicSetTarget(uid: string, name: string): Promise<IpcResult<VirtualMicStatusDto>>;
-  virtualMicAcknowledge(): Promise<IpcResult<VirtualMicStatusDto>>;
   virtualMicOpenInstaller(): Promise<IpcResult<null>>;
   appRestart(): Promise<void>;
   onboardingSet(p: Persisted): Promise<IpcResult<null>>;
@@ -90,7 +89,6 @@ const realApi: WizardApi = {
   permsOpenSettings: (k) => commands.permsOpenSettings(k),
   virtualMicStatus: () => commands.virtualMicStatus(),
   virtualMicSetTarget: (uid, name) => commands.virtualMicSetTarget(uid, name),
-  virtualMicAcknowledge: () => commands.virtualMicAcknowledge(),
   virtualMicOpenInstaller: () => commands.virtualMicOpenInstaller(),
   appRestart: () => commands.appRestart(),
   onboardingSet: (p) => commands.onboardingSet(p),
@@ -324,9 +322,6 @@ export function createWizardServices(api: WizardApi = realApi, ai: AiServices = 
     },
     virtualMicSetTarget: async (uid, name): Promise<VmicStatusView> => {
       return unwrap(await api.virtualMicSetTarget(uid, name));
-    },
-    virtualMicAcknowledge: async (): Promise<VmicStatusView> => {
-      return unwrap(await api.virtualMicAcknowledge());
     },
     openVmicInstaller: async () => {
       unwrap(await api.virtualMicOpenInstaller());

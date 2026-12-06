@@ -6,6 +6,8 @@
   // 同传箱麦克风按 IA-4 只分「已安装 / 未安装」两态，安装走系统安装器（WA-6）。
   // 选麦指引允许真实设备名 BlackHole 2ch（附注即同传箱麦克风）；不出现虚拟声卡 / 驱动 / pkg 等技术名词；
   // 不自绘授权窗；任何位置不写「已接通」。
+  // 一次性确认卡（`devices.virtual_mic_ack`）只在首次发言或进入设置时出现（spec/ipc/04a 第 14 条）；
+  // 引导步用户还没开过会，这里只给就地指引，不提前确认（否则 ack 写死后真正的首次发言提醒不再出现）。
   import './wizard.css';
   import { t, tf, type MessageKey } from '$lib/i18n';
   import Alert from '$lib/components/Alert.svelte';
@@ -15,7 +17,6 @@
   import type { PermEntry, PermKind, PermState, VmicStatusView } from './types';
   import { permIsOk, type ModelBlockKind } from './flow';
   import VmicStatusBlock from '$lib/vmic/VmicStatusBlock.svelte';
-  import VmicConfirmCard from '$lib/vmic/VmicConfirmCard.svelte';
 
   let {
     perms,
@@ -30,7 +31,6 @@
     onRestartApp,
     onVmicInstall,
     onVmicSetTarget,
-    onVmicAcknowledge,
     onVmicRecheck,
     onOpenSoundSettings,
     onModelDownload,
@@ -59,7 +59,6 @@
     onRestartApp: () => void;
     onVmicInstall: () => void;
     onVmicSetTarget: (uid: string, name: string) => void;
-    onVmicAcknowledge: () => void;
     onVmicRecheck: () => void;
     onOpenSoundSettings: () => void;
     /** 模型未就绪三动作（WA-10）：下载 / 重试 / 换镜像。 */
@@ -102,9 +101,6 @@
 
   const stateOf = (k: PermKind): PermState => perms.find((p) => p.kind === k)?.state ?? 'not_determined';
   const isDenied = (s: PermState) => s === 'denied' || s === 'needs_system_settings';
-
-  /** 「以后再说」只收起本次，不写 ack。 */
-  let vmicConfirmDismissed = $state(false);
 </script>
 
 <section class="flex flex-col gap-3" data-testid="wizard-step-2">
@@ -178,13 +174,6 @@
         />
         {#if vmicInstallerOpened && vmicStatus.state !== 'ready'}
           <span class="text-small text-[var(--ink-2)]" data-testid="wizard-vmic-after-install">{t('wizard.vmic2.after_install')}</span>
-        {/if}
-        {#if vmicStatus.confirmation_pending && !vmicConfirmDismissed}
-          <VmicConfirmCard
-            name={vmicStatus.display_name}
-            onAcknowledge={onVmicAcknowledge}
-            onDismiss={() => (vmicConfirmDismissed = true)}
-          />
         {/if}
       </div>
     </Card>
