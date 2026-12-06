@@ -1,6 +1,6 @@
 # 工程化规范
 
-本文是代码组织、命名、测试与协作的硬约定。行为契约以 `spec/` 其他文件为准，架构与 crate 地图见 [docs/architecture.md](../docs/architecture.md)。
+本文只保留可机械验证或可直接判定的硬约定：目录与依赖方向、命名、测试放置、CI job 划分等。流程、命令与本地操作见 [CONTRIBUTING.md](../CONTRIBUTING.md)；行为契约以 `spec/` 其他文件为准，架构与 crate 地图见 [docs/architecture.md](../docs/architecture.md)。
 
 ## 1. 目录结构与依赖方向
 
@@ -62,23 +62,13 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 
 ## 5. 新增功能流程
 
-契约 → trait 与类型 → 实现 → app 命令/事件薄层 → 前端功能目录 → 测试 → 文档，缺一不可：
+实现顺序、契约文件清单与提交要求见 [CONTRIBUTING.md](../CONTRIBUTING.md)「契约先行」；本文只约束结果，不重复流程。
 
-1. 改 `spec/`：配置键、IPC、错误码、状态机（如涉及）。
-2. 在对应 crate 定义 trait 与类型，先写 mock 与单元测试。
-3. 实现；业务 crate 内不得出现平台 API。
-4. `app` 层只注册命令/事件并转发，不含业务逻辑。
-5. 重新生成 `bindings.ts`。
-6. 前端实现，文案进 `zh-CN.json`。
-7. 补测试并跑 `bash scripts/check.sh`。
-8. 同一次提交更新受影响的 spec 与文档。
+## 6. 版本与依赖锁定
 
-## 6. 分支与提交
-
-- 仓库采用主题分支 + PR；PR 只做一件事，合并前保持 `main` 可构建。
-- 提交信息用 Conventional Commits（如 `feat(asr): 增加流式草稿`）；破坏契约写 `BREAKING CHANGE:` 并同步 spec。
 - 版本用 SemVer，唯一来源是 `[workspace.package].version`；用户可见变化记入 `CHANGELOG.md`。
 - 不升级锁定依赖（Tauri、Svelte、sherpa-onnx、rtrb、tauri-nspanel 等）；升级需单独变更并跑完整检查。
+- 分支、提交信息与 PR 流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)「提交与 PR」。
 
 ## 7. 测试放置
 
@@ -91,42 +81,64 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 | e2e | `tests/e2e/` | Python 度量库 + Rust 装配 + 真实设备（L1/L2/L3），本地手动运行，CI 不跑。 |
 | 真机 | 发布前人工清单 | 真实声卡、权限、Intel、BlackHole 等无法自动化的项。 |
 
-`scripts/check-platform-isolation.sh` 检查平台隔离与依赖方向，已并入 `scripts/check.sh`。`scripts/check.sh` 默认按本次改动涉及的路径选组：纯文档改动不跑 Rust 与前端，纯前端改动不跑 Rust；`--all` 强制全跑。选组规则只有一份，即 `.github/ci-paths.yml`（本地与 CI 共用；读不到就全跑）。
+`scripts/check-platform-isolation.sh` 检查平台隔离与依赖方向，已并入 `scripts/check.sh` 的静态组。选组规则唯一来源是 `.github/ci-paths.yml`（本地 `scripts/check.sh` 与 CI 共用；读不到就全跑）；本地完整门禁是 `bash scripts/check.sh --full`，命令与 `--all`/`--full` 的用法见 [CONTRIBUTING.md](../CONTRIBUTING.md)「测试与检查」。
 
-## 8. 文档与许可
+## 8. 文档、许可与隐私
 
-- 根文档：`README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、`CHANGELOG.md`、`NOTICE`、`PRODUCT.md`。
-- 公开文档：`docs/constraints.md`（约束）、`docs/architecture.md`（架构）、`docs/pitfalls.md`（已知坑）、`docs/design/`（视觉真值）。
+- 根文档与公开文档清单以 `docs/manifest.json` 的 `policy.allowed_root_files` 与 `documents` 为准；文档准入、预算（`policy`）与过程产物禁令由 `scripts/check-docs-manifest.py` 校验，流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)「文档准入与预算」。
 - 契约：`spec/`，改契约先改 spec。
 - 许可：PolyForm Noncommercial 1.0.0（源码公开，仅限非商业使用）；第三方组件、模型、音频与工具登记在 `THIRD_PARTY_LICENSES.md`，许可正文在 `assets/licenses/`。
 - 隐私：会议音频默认不出本机；只有翻译与云端实时同传的文本/音频按用户显式选择外发；密钥只存本地 `0600` 配置文件。
 
-## 9. CI/CD
+## 9. CI job 划分
 
-- GitHub Actions 在 `ubuntu-latest` 与 `macos-26` 上运行：Rust 格式、clippy、Rust 测试（跳过依赖本机模型、合成音频或系统翻译 helper 的用例）、前端 check/test/build、契约检查、平台隔离、配置真值、许可与密钥扫描。PR 上 Rust、Rust 测试与前端 job 按改动路径跳过（规则只有一份 `.github/ci-paths.yml`，本地 `scripts/check.sh` 也读它；任何不确定都跑）：纯文档、agent 规则（`.claude/`、`.cursor/`）与纯前端配置（`.npmrc`、`.nvmrc`、`pnpm-workspace.yaml`）跳过整个 Rust 组；只改脚本、workflow 或 spec Markdown 时保留 Rust lint（它会执行这些脚本、读这些 Markdown），跳过 Rust 测试与实时界测试；push、手动触发与发布流程始终全跑。
-- CI 不跑需要真实音频设备或真实 Key 的 e2e；Rust 测试会通过 `speech-assets` 缓存/拉取语音模型与合成夹具；发布包仍由本机脚本构建。
-- 发布流程见 `spec/packaging.md` 与 `CONTRIBUTING.md`；`scripts/release.sh` 需要同提交的 e2e L1/L2 报告。
+- `static`（`ubuntu-latest`）：gitleaks 密钥扫描、设计令牌、第三方许可清单与自检。
+- `frontend`（`ubuntu-latest`）：`pnpm -C apps/desktop check/test/build`。
+- `e2e-l1`（`ubuntu-latest`）：纯 Python 度量库测试。
+- `rust-lint`（`macos-26`）：`cargo fmt`、`clippy -D warnings`、`cargo deny check licenses`、IPC 绑定漂移、契约检查与漂移对照、平台隔离、配置真值、丢弃返回值、shell 变量编码。
+- `rust-test` / `rust-realtime`（`macos-26`）：Rust 测试；实时界用例单独串行并带重试。
+- `ci-ok`：汇总以上 job，只接受 `success` 或 `skipped`。
+- PR 的跳过规则唯一来源是 `.github/ci-paths.yml`（本地 `scripts/check.sh` 也读它；任何不确定都跑）：纯文档、agent 规则（`.claude/`、`.cursor/`）与纯前端配置跳过整个 Rust 组；只改脚本、workflow 或 spec Markdown 时保留 `rust-lint`，跳过 `rust-test`/`rust-realtime`；push、手动触发与发布流程始终全跑。
+- CI 不跑需要真实音频设备或真实 Key 的 e2e；Rust 测试通过 `speech-assets` 缓存/拉取语音模型与合成夹具；发布包仍由本机脚本构建。
+- 本地完整门禁是 `bash scripts/check.sh --full`；命令与发布流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)。
 
-## 10. AI 协作约定
+## 10. 规则 → 检查对照表
+
+AGENTS.md「硬规则」的机械兜底如下；没有自动检查的条目写「靠评审」。
+
+| 硬规则 | 机械兜底 |
+|---|---|
+| 会议音频默认不出本机；仅显式选择「云端实时同传」并完成首次告知后才外发音频 | 靠评审（`docs/constraints.md` C2/C3） |
+| 日志不写识别/翻译文本与密钥；密钥只存本地 0600 配置 | gitleaks 密钥扫描（CI `static`）；日志内容靠评审 |
+| 业务 crate 不出现平台 API 或 `cfg(target_os)`；平台代码只在 `platform-*` 与 `app` 工厂 | `scripts/check-platform-isolation.sh`（`check.sh` 静态组、CI `rust-lint`） |
+| 非测试代码不 `unwrap`；库 crate 用 `thiserror`，`app` 用 `anyhow` | `cargo clippy --workspace --all-targets -- -D warnings`（workspace lints 拒绝 `unwrap`/`panic`）；错误库分工靠评审 |
+| 不升级锁定依赖；新增依赖需说明用途、许可与维护状态 | `cargo deny check licenses`、`scripts/gen-licenses.sh --check-docs`（`check.sh`、CI `rust-lint`/`static`）；升级理由与维护状态靠评审 |
+| 前端不手改 `bindings.ts`；不写裸色值；视觉按 DESIGN/令牌；改界面按 ui-review 逐页留证据 | `scripts/gen-bindings.sh --check`、`python3 scripts/check-tokens.py`（`check.sh`、CI）；ui-review 证据靠评审 |
+| 改 IPC/config/错误码/状态机：先改 spec，再改代码，同一次提交跑契约检查 | `scripts/check-contracts.sh`、`scripts/check-contract-drift.sh`、`scripts/check-config-truth.sh`（CI `rust-lint`）；`scripts/check-rejected-codes.py`（`check.sh` 静态组） |
+| 新增或移动产品文档先改 `docs/manifest.json`；PR 需 `docs-approved` | `python3 scripts/check-docs-manifest.py --base ... --labels ...`（CI `docs-manifest`） |
+| 仓库只保存已实现且当前有效的状态；过程产物不得入库 | `scripts/check-docs-manifest.py` 的过程路径/文件名与禁止标题门禁 |
+| 改代码影响 `spec/` 或设计文档须同一 PR 同步 | `scripts/check-contract-drift.sh`（契约侧）；设计文档同步靠评审 |
+| 提交前跑完整检查 | `bash scripts/check.sh --full`（Rust + 静态 + 前端 + 契约检查）；CI 全量 job |
+
+## 11. AI 协作约定
 
 - 仓库根 `AGENTS.md` 是工具中立入口；`CLAUDE.md` 仅引用它。
 - 权威顺序：`docs/constraints.md` > `spec/` > `docs/architecture.md` 与 `docs/design/`。
-- 改行为先读 spec；改契约先改 spec 再改代码，并在同一次提交跑契约检查。
-- 不确定的契约问题先停下询问，不自行猜。
+- 改行为先读 spec；契约先行与 PR 中的 AI 声明流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)「契约先行」「提交与 PR」。
 
-## 11. 仓库根目录
+## 12. 仓库根目录
 
 根目录保持“可开源仓库”的最小集合：`Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`clippy.toml`、`rustfmt.toml`、`README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`、`THIRD_PARTY_LICENSES.md`、`THIRD_PARTY_LICENSES.generated.json`（`gen-licenses.sh --write` 生成，勿手改）、`PRODUCT.md`、`AGENTS.md`、`CLAUDE.md`、`deny.toml`、`about.toml`、`typos.toml`、`.editorconfig`、`.gitignore`、`.gitattributes`、`.nvmrc`、`.gitleaks.toml`、`.cargo/`、`.github/`；前端清单在 `apps/desktop/package.json`。
 
 模型、测试音频、安装包、日志与密钥不入 git；例外见 `.gitignore` 与 `THIRD_PARTY_LICENSES.md`。
 
-## 12. 可观测性与崩溃恢复
+## 13. 可观测性与崩溃恢复
 
 - 日志：`~/Library/Logs/<bundle id>/app.log`，JSON 行，`0600`，按大小滚动；字段白名单与出口脱敏，日志永不写用户内容与密钥。
 - 诊断包：脱敏日志、能力报告、配置（密钥替换为 `***`）、版本清单、近期管线耗时、模型校验结果；不含音频与文本；导出前预览清单。
 - 崩溃：写崩溃日志，下次启动提示导出诊断包；不上传任何内容。
 - 配置与数据库迁移：先备份再顺序迁移，失败回滚并提示；不支持降级，遇到更高版本只读并提示。
 
-## 13. 扩展
+## 14. 扩展
 
 新增平台实现放在 `crates/platform-<os>`，通过 `platform` trait 接入；新增业务能力先定义 `core::ports` trait，再在独立实现 crate 落地。不要绕过 `core` 让实现 crate 互相依赖。

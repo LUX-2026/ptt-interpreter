@@ -10,7 +10,7 @@
 | 开发运行 | `pnpm -C apps/desktop tauri dev` |
 | 跑 Rust 测试 | `cargo nextest run`（没有 nextest 时用 `cargo test`；全量需先准备模型与 `scripts/gen-fixtures.sh`，CI 会跳过依赖本机环境的用例） |
 | 跑前端测试 | `pnpm -C apps/desktop test` |
-| 提交前检查 | `bash scripts/check.sh` |
+| 提交前检查 | `bash scripts/check.sh --full` |
 | 检查契约 | `bash scripts/check-contracts.sh` |
 | 检查平台隔离 | `bash scripts/check-platform-isolation.sh` |
 | 检查配置真值 | `bash scripts/check-config-truth.sh` |
@@ -111,17 +111,15 @@ pnpm -C apps/desktop check
 
 全量本地测试的准备与 CI 不同：先 `bash scripts/fetch-models.sh` 拉必需模型，再 `bash scripts/fetch-models.sh --only tts_fixed` 拉 Kokoro（fixtures 合成用），然后 `bash scripts/gen-fixtures.sh` 用 Kokoro 生成 `tests/fixtures/synthetic/`（脚本会自动准备 eval 环境，需要 `uv`）。`tests/audio-golden/` 与 `tests/fixtures/` 的用途、来源与生成约定分别见 [测试音频说明](tests/audio-golden/README.md) 与 [测试夹具说明](tests/fixtures/README.md)。缺前置时不是统一 SKIP：`e2e_replay_*` 会直接失败并提示先生成 fixtures；自测装配用例在缺必需模型时判 `models_broken` 而失败；标 `#[ignore]` 的模型集成测试默认不跑，显式 `--ignored` 运行时缺模型会打印 SKIP 并返回。CI 的命令排除了 `e2e_replay`、`e2e_wiring_selftest_auto_pass`/`fix_net_retry` 与 `timeout_kills_and_restarts_helper`（墙钟时序偶发）。默认测试不依赖 Apple Translation helper（该用例注入假 shell helper）；helper 缺失只影响运行期降级（`E_TR_SYSMT_UNAVAILABLE`）。CI 不拉模型、不生成夹具，所以 CI 绿不等于全量本地绿。
 
-提交前必须跑：
+提交前跑一键门禁：
 
 ```bash
-bash scripts/check.sh
-bash scripts/check-contracts.sh
-bash scripts/check-platform-isolation.sh
-bash scripts/check-config-truth.sh
-bash scripts/check-contract-drift.sh   # 契约与代码双向漂移
+bash scripts/check.sh --full
 ```
 
-`scripts/check.sh` 会并行执行：Rust 格式、clippy、IPC 绑定漂移、许可检查，以及平台隔离、配置真值、丢弃结果、shell 变量编码、设计令牌、前端 check/test/build。默认按本次改动涉及的路径选组（纯文档改动不跑 Rust 与前端，纯前端改动不跑 Rust）；规则只有一份，即 `.github/ci-paths.yml`，CI 也读它。`--all` 强制全跑，首次没有前端依赖时可加 `--require-frontend` 让缺失直接失败。
+`--full` 强制跑 Rust 组、静态组与前端组，并在三组结束后串行运行 `scripts/check-contracts.sh`；前端依赖缺失时直接失败。默认 `bash scripts/check.sh` 按改动路径选组，`--all` 只强制三组、不含契约检查。只跑单项检查时仍可单独执行 `bash scripts/check-contracts.sh`、`bash scripts/check-platform-isolation.sh`、`bash scripts/check-config-truth.sh`、`bash scripts/check-contract-drift.sh`。
+
+`scripts/check.sh` 会并行执行：Rust 格式、clippy、IPC 绑定漂移、许可检查，以及平台隔离、配置真值、丢弃结果、shell 变量编码、设计令牌、前端 check/test/build。默认按本次改动涉及的路径选组，选组规则与 PR 跳过条件见 `spec/engineering.md` §7、§9。`--all` 强制三组全跑；`--full` 在 `--all` 基础上追加契约检查并要求前端依赖存在；首次没有前端依赖、又只想让缺失直接失败时可加 `--require-frontend`。
 
 ### 多 worktree（并行开发）
 
@@ -161,44 +159,28 @@ bash scripts/doctor.sh
 - 音频管线：`spec/audio-pipeline.md` 与分册。
 - 打包与模型交付：`spec/packaging.md`、`spec/models-manifest.json`。
 
+实现顺序：契约 → trait 与类型（先写 mock 与单元测试）→ 实现 → `app` 命令/事件薄层 → 重新生成 `bindings.ts` → 前端（文案进 `zh-CN.json`）→ 测试 → 同一次提交更新受影响的 spec 与文档。
+
 改完后运行 `scripts/check-contracts.sh` 与 `scripts/check-contract-drift.sh`。前端 IPC 类型由 tauri-specta 生成，**不要手改** `apps/desktop/src/lib/bindings.ts`；契约变化后运行 `scripts/gen-bindings.sh`。
 
 ## 平台隔离红线
 
-- 业务 crate（`crates/*` 中除 `platform` 与 `platform-*`）不得出现平台 API、`cfg(target_os)` 或平台依赖。
-- 平台条件编译只允许出现在 `apps/desktop/src-tauri/src/platform.rs` 工厂。
-- 前端不做平台判断，只读后端提供的 `platform_caps`。
-- 实现 crate 之间不得互相依赖；需要协作时由 `core` 或 `app` 组合。
-
-违反以上规则即视为 bug。`scripts/check-platform-isolation.sh` 会自动检查，新增 crate 无需修改脚本。
+规则与依赖方向见 [spec/engineering.md](spec/engineering.md) §1 与 [docs/architecture.md](docs/architecture.md)；违反即 bug。`scripts/check-platform-isolation.sh` 自动检查（已并入 `scripts/check.sh` 静态组），新增 crate 无需修改脚本。
 
 ## 其他硬规则
 
-- 会议音频默认不出本机；默认外联是翻译与纪要的文本请求。只有用户显式选择「云端实时同传」并完成首次告知后，音频才发给所选服务商。
-- 日志不得写识别原文、译文、热词、会议背景、密钥；诊断包按白名单导出。
-- 密钥只存本地配置文件（`0600`），永不进日志、诊断包、配置导出或 git。
-- 非测试代码不得 `unwrap` / `expect`；库 crate 用 `thiserror`，`app` 层用 `anyhow`。
-- 不随手升级锁定依赖（Tauri、Svelte、sherpa-onnx、rtrb、tauri-nspanel 等）；升级需单独变更并跑完整检查。
-- 模型、合成音频、安装包不入 git；测试音频只允许 `tests/audio-golden/` 下的小样本。
-- 界面视觉以 `docs/design/DESIGN.md` 与 `docs/design/令牌.md` 为准，组件里不写裸色值。
+不可违反的硬规则见根 [AGENTS.md](AGENTS.md)「硬规则」；工程化契约见 [spec/engineering.md](spec/engineering.md)，隐私、日志与密钥边界见其 §8、§13。可机械检查的部分由 `bash scripts/check.sh --full` 兜底。
 
 ## 代码风格
 
-Rust：
+Rust 与前端规则（命名、模块、错误处理、日志、令牌、`bindings.ts`、`platform_caps`、ui-review）见 [spec/engineering.md](spec/engineering.md) §2、§3 与 [AGENTS.md](AGENTS.md)「硬规则」。常用命令：
 
-- `cargo fmt --all -- --check` 与 `cargo clippy --workspace --all-targets -- -D warnings` 必须通过。
-- 库 crate 用 `thiserror` 定义错误，`app` 层用 `anyhow`；非测试代码不得 `unwrap` / `expect`。
-- 不升级锁定依赖（Tauri、Svelte、sherpa-onnx、rtrb、tauri-nspanel 等）；新增依赖需说明用途、许可与维护状态。
-- 遵守上面「平台隔离红线」：业务 crate 不出现平台 API 或 `cfg(target_os)`。
-
-Svelte / TypeScript：
-
-- 使用 Svelte 5 runes 与 TypeScript；`pnpm -C apps/desktop check` 必须通过。
-- 组件内不写裸色值，颜色、字号、间距、圆角使用 `docs/design/令牌.md` 的令牌，视觉遵循 `docs/design/DESIGN.md`。
-- 不手改 `apps/desktop/src/lib/bindings.ts`；契约变化后运行 `scripts/gen-bindings.sh`。
-- 前端不做平台判断，只读后端提供的 `platform_caps`。
-- 文案与交互状态遵循 `docs/design/DESIGN.md` 与现有界面行为；改前端后至少运行相关 vitest。
-- 改界面按 `.claude/skills/ui-review/` 逐页过七个审查方向（归属、去重、副作用时机、状态一致、空态降级、键盘朗读、视觉令牌），每页留 spec 行号与截图/测试证据；缺证据视为未审。每个按钮写清它写入的配置键/一次性标记与时机。
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+pnpm -C apps/desktop check
+pnpm -C apps/desktop test
+```
 
 ## Build & Package
 
@@ -323,7 +305,7 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 ## 提交与 PR
 
 1. Fork 仓库，从 `main` 拉出主题分支。
-2. 一个 PR 只做一件事；提交信息用 Conventional Commits（例如 `feat(asr): 增加流式草稿`）。
+2. 一个 PR 只做一件事，合并前保持 `main` 可构建；提交信息用 Conventional Commits（例如 `feat(asr): 增加流式草稿`），破坏契约写 `BREAKING CHANGE:`。
 3. 改契约的 PR 必须同时包含 `spec/` 与代码，并在描述里写明契约变更。
 4. 提交前跑完「测试与检查」一节的命令，并在 PR 中附上证据（命令与结果摘要）。
 5. PR 与 `main` 有冲突时，`pull_request` 触发的检查不会启动（没有可用的合并提交），看起来像 CI 没反应；先解决冲突或更新分支再推送，然后等检查。
@@ -339,7 +321,7 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 
 `docs/manifest.json` 是产品文档的唯一登记处；不在清单里的文档不能进仓库。
 
-新增文档分两步：先在 PR 中把条目录入 `pending`，取得维护者 `docs-approved` 标签并合并；再提交文件、移入 `documents`。预算是文档 30 份 / 3200 行、spec 120 份 / 7000 行，单文档不得超过清单中的 `max_lines`。
+新增文档分两步：先在 PR 中把条目录入 `pending`，取得维护者 `docs-approved` 标签并合并；再提交文件、移入 `documents`。预算（文档/spec 份数与行数、单文档 `max_lines`）定义在 `docs/manifest.json` 的 `policy`，由 `python3 scripts/check-docs-manifest.py` 校验。
 
 文档只保留最新态：禁止更新记录、修订历史、工作日志等流水账；任务卡、调研、临时设计、会议记录，以及 `docs/agents/`、`docs/product/`、`.personal/` 等过程目录不得入库。过时内容直接删除或并入现有文档，不追加历史章节。
 

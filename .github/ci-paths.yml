@@ -15,10 +15,6 @@ no_rust:
     reason: license notice
   - pattern: 'docs/images/'
     reason: screenshots
-  - pattern: 'docs/plans/'
-    reason: planning notes
-  - pattern: 'docs/product/'
-    reason: product notes
   - pattern: 'docs/pitfalls\.md$'
     reason: pitfalls list
   - pattern: 'docs/manifest\.json$'
@@ -41,6 +37,8 @@ no_rust:
     reason: agent rules; not read by the build or tests
   - pattern: '\.github/[^/]*\.md$'
     reason: agent notes and release footer under .github
+  - pattern: '\.github/ci-paths\.yml$'
+    reason: this file; read only by the changed-paths job, which validates it itself
   - pattern: '\.editorconfig$'
     reason: editor defaults
   - pattern: '\.gitignore$'
@@ -87,8 +85,6 @@ no_rust_tests:
     reason: CI pipeline configuration
   - pattern: 'spec/.*\.md$'
     reason: contract text read by the lint job's contract scripts
-  - pattern: '\.github/ci-paths\.yml$'
-    reason: this file; read only by the changed-paths job
 
 # Git pathspecs. scripts/ci-changed-groups.sh fails if a no_rust pattern matches any tracked file under these,
 # so an over-broad pattern is caught instead of silently skipping a check.
