@@ -75,6 +75,7 @@ if [[ $NEED_FRONT == 0 ]]; then echo "==> 前端：本次改动不涉及，跳�
   echo "==> 拒绝码字面量（spec/ipc 的 rejected:<id> ↔ 代码双向一致）"; python3 scripts/check-rejected-codes.py
   echo "==> 丢弃可失败返回值（let _ = 须写理由）"; bash scripts/check-discarded-results.sh
   echo "==> shell 变量编码"; bash scripts/check-shell-var-encoding.sh
+  echo "==> CI 选组自检（ci-changed-groups --selftest）"; bash scripts/ci-changed-groups.sh --selftest
   echo "==> 设计一致性闸（v3 令牌存在 / 旧 v2 归零 / 组件裸 hex 归零 / HUD 皮肤拆分 / 字号基线）"; python3 scripts/check-tokens.py
   echo "==> 文档清单（唯一清单 / 预算 / 过程产物门禁）"; python3 scripts/check-docs-manifest.py
   echo "==> 清单与第三方许可文档一致"; bash scripts/gen-licenses.sh --check-docs
