@@ -17,7 +17,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}), e
 import MainWindow from './MainWindow.svelte';
 
 const tray = (j: unknown) => j as TrayState;
-const loadSetup = async () => ({ onboardingDone: true, aiConfigured: true });
+const loadSetup = async () => ({ onboardingGuided: true, aiConfigured: true });
 
 async function setup(t: TrayState, config: Record<string, unknown> = {}) {
   const f = fakeQuick({ tray: t, scenes: sceneListFx as unknown as SceneList, config });

@@ -26,7 +26,7 @@
 - 只提示一次：已读键沿用 config `ui.subtitle_hint_shown`（无新键、无迁移、不升 `schema_version`、`ui_state` 白名单不变）。首页不再有 `sub-hint` 卡，[显示字幕] 走既有入口（⌃⌥S/设置·简单·显示字幕）。
 
 ## 向导
-- `onboarding_set` 在 `done` 由 false→true 时：起旁听常开（`listen_boot`）、开主窗口。
+- `onboarding_set`：`done` 由 false→true 或提交 `flow_finished` 时起旁听常开（`listen_boot`）；主窗口只在 `guided` 由 false→true 时补开（完成页“稍后”也要进主界面；`done-degraded` 不写 `done`，但 `flow_finished` 仍放行本次采集）。
 - 第 1 步权限被拒：给“打开系统设置”（既有）、**“我已授权，重新检查”**（也在窗口重新获得焦点时自动重检）和**“先跳过权限，继续”**（记 `later_steps` 含 `perms`，进第 2 步）。
 - 向导没做完被关（点“稍后”或直接关窗）：由引导窗关窗气泡就地提示恢复入口（**不再叠系统通知**）；托盘“完成设置”项在 `onboarding.done=false` 时必有且可点（装配测试覆盖，做完消失）。
 - `onboarding.done=true` 的意思 = “必需部分已就绪、旁听可以起”。末步“完成”：语音模型没备齐 → 不写（白话说明，可先“稍后”）；翻译没设置/自测没通过 → 第一次点只出明确二次确认（“仍然完成”），再点才写；`save(done=true)` 失败 → **不关窗**、不改本地进度、给提示。

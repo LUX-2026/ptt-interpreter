@@ -30,8 +30,8 @@ export const realAiServices: AiServices = {
   systemMtPrepare: async () => unwrap(await commands.systemMtPrepare()),
 };
 
-/** 首页“去设置 AI”横幅的数据（`MainWindow` 的 `loadSetup` 默认实现）：向导是否走完 + AI 是否已配好。 */
+/** 首页“去设置 AI”横幅的数据（`MainWindow` 的 `loadSetup` 默认实现）：引导流程是否走完 + AI 是否已配好。 */
 export async function loadSetupState(services: Pick<AiServices, 'getConfig'> = realAiServices): Promise<SetupState> {
   const cfg = await services.getConfig();
-  return { onboardingDone: getPath(cfg, 'onboarding.done') === true, aiConfigured: aiConfigured(cfg) };
+  return { onboardingGuided: getPath(cfg, 'onboarding.guided') === true, aiConfigured: aiConfigured(cfg) };
 }

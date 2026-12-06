@@ -34,6 +34,23 @@ use serde_json::json;
 // 能真失败：横幅探测接线不指向 `tts.model_root` → 看不到“模型”横幅；识别引擎加载失败不上报 → 没有 E_MODEL_MISSING；
 // 失败后把采集或会话卡在“进行中” → `capture.is_active()`/快照断言红；补齐后不能重新开始 → 最后一段红。
 
+/// 按清单的可就绪判据造核心模型（VAD 单文件精确大小；ASR 目录标志文件 + 60% 体积门槛）。
+/// 用 `set_len` 建稀疏文件，不真占磁盘；ONNX 头满足 `onnx_header_ok` 的最小粗检。
+fn make_core_models_ready(root: &std::path::Path) {
+    use std::io::Write;
+    let vad = root.join("silero_vad.onnx");
+    let mut f = std::fs::File::create(&vad).expect("建 VAD 占位文件");
+    f.write_all(&[0x08, 0x07, 0x12, 0x00]).expect("写 ONNX 头");
+    f.set_len(643_854).expect("VAD 置为清单大小");
+
+    let asr = root.join("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17");
+    std::fs::create_dir_all(&asr).expect("建 ASR 目录");
+    let mut m = std::fs::File::create(asr.join("model.int8.onnx")).expect("建 ASR 占位文件");
+    m.write_all(&[0x08, 0x07, 0x12, 0x00]).expect("写 ONNX 头");
+    m.set_len(100_000_000).expect("ASR 置为超过目录体积门槛");
+    std::fs::write(asr.join("tokens.txt"), b"<pad>\n<unk>\n<blank>\n").expect("写 tokens.txt");
+}
+
 #[tokio::test]
 async fn e2e_wiring_missing_required_model_shows_banner_and_next_step_then_works_after_fix() {
     let dir = tempfile::tempdir().unwrap();
@@ -44,6 +61,10 @@ async fn e2e_wiring_missing_required_model_shows_banner_and_next_step_then_works
         })),
         model_root: Some(dir.path().to_path_buf()),
         grant_mic: true,
+        // 入口卡优先级是权限 > 模型：系统声音未授权会先报权限，盖住本用例要验的模型横幅。
+        before_compose_mock: Some(Arc::new(|m| {
+            m.perms.set_state(PermKind::SystemAudio, PermState::Granted);
+        })),
         patch: json!({"onboarding": {"guided": true, "done": true, "pending": ["models"]}}),
         ..Opts::default()
     })
@@ -79,8 +100,9 @@ async fn e2e_wiring_missing_required_model_shows_banner_and_next_step_then_works
     assert!(!r.mock.capture.is_active(), "模型没加载就不应开采集");
     assert_eq!(banner_kind(), Some(ptt_app::quick::BannerKind::Model));
 
-    // 用户在设置里补齐模型：写入文件、模型批次完成重算 pending（生产由 refresh_entry 写回）→ 横幅撤掉
-    std::fs::write(dir.path().join("sense-voice.onnx"), b"x").unwrap();
+    // 用户在设置里补齐模型：写出一份“核心模型已就绪”的目录（入口事实由四项地基重算，
+    // 不再信任手工写的 `pending`）；随后权限事件走 `refresh_entry_core` → 横幅撤掉。
+    make_core_models_ready(dir.path());
     present.store(true, Ordering::SeqCst);
     r.root
         .state

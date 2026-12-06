@@ -3,7 +3,7 @@
 > 主题：实现状态（续，表头见 06）｜条数：0
 
 | `apply_preset{id}` / `restore_recommended` / `config_export` / `config_import{text\|path}` | 同「配置导入导出与预设」节；`restore_recommended` 档位按“未检测”处理；导入文件 >1 MiB 在读入内存前拒绝 |
-| `onboarding_set{step,done,ai_choice?,done_steps[],later_steps[]}` | 写 `config.onboarding.*`（schema 校验；配置层 `done_steps/later_steps` 枚举含旧值 `models|vmic|voice|guide|rehearsal` 与 V2 新增 `perms|ai|mode|selftest`，只增不改；本命令的 IPC 载荷枚举含旧值与新值（`perms|ai|mode|selftest`），只增不改）；`onboarding.done` 同时驱动托盘“完成设置/重新运行向导”与启动是否弹向导（原 `onboarding_done()` 恒 false 已改读配置） |
+| `onboarding_set{step,done,ai_choice?,done_steps[],later_steps[]}` | 写 `config.onboarding.*`（schema 校验；配置层 `done_steps/later_steps` 枚举含旧值 `models|vmic|voice|guide|rehearsal` 与 V2 新增 `perms|ai|mode|selftest`，只增不改；本命令的 IPC 载荷枚举含旧值与新值（`perms|ai|mode|selftest`），只增不改）；`onboarding.done` 是四项地基层（采集放行与托盘“完成设置”），启动是否弹向导只看流程层 `onboarding.guided`；托盘 `onboarding.done` 由 `pending` 派生 |
 | `rehearsal_set{active}` | 记录演练标志（`Services::rehearsal`）；true→false 时写 `ui.rehearsal_done=true`。发言链路唯一出声点 `GatedOutput`（包 `PcmSink`）每块写入前读同一个 `Services::rehearsal` 标志并过 `Rehearsal::gate`，演练中虚拟麦 0 样本（只驱动电平计数）；旁听朗读目标是自己耳机，演练时恒放行 |
 | `hotkeys_check{hotkeys}` | 键名取自 `hotkeys.*`，用候选值覆盖当前配置后调 `meeting_ux::check_hotkey_config`；返回 `[{key,kind:"invalid"\|"app"\|"reserved",detail}]`；未知键名返回 `E_INTERNAL`（`hotkeys_invalid:<n>`） |
 | `hotwords_set{chain,list}` / `hotword_add{term,lang?,side}` / `hotword_pinyin{term}` | `chain`：`listen`→`hotwords.peer`，`speak`→`hotwords.mine`（`global` 报错）；同词去重、每表上限 200（`rejected:glossary_full`；方向合计不设第二套上限）；拼音预览用 `ptt_asr::pinyin_preview` |
