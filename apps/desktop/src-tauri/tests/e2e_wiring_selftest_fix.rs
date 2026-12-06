@@ -567,7 +567,11 @@ async fn e2e_wiring_selftest_fix_never_does_the_five_forbidden_things() {
         v
     };
     let cfg1 = svc_.config.get().as_value().clone();
-    assert_eq!(strip_derived(&cfg0), strip_derived(&cfg1), "自测不改任何用户配置");
+    assert_eq!(
+        strip_derived(&cfg0),
+        strip_derived(&cfg1),
+        "自测不改任何用户配置"
+    );
     r.shutdown();
 }
 
