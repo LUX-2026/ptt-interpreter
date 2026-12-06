@@ -492,7 +492,7 @@ fn language_matches(manifest: &Manifest, slot: Slot, id: &str) -> bool {
 }
 
 /// 偏好候选规则（spec 04:22）：purpose=tts、语言匹配、可运行、计划内或已下载。
-/// 这里只保证清单层（purpose/语言）；可运行与可用由命令层 `annotate_voice_plan` 判定。
+/// 这里只保证清单层（purpose/语言）；可运行与可用由 `ptt_models::voice` 判定。
 fn valid_preference_value(manifest: &Manifest, slot: Slot, id: &str) -> bool {
     valid_slot_value(manifest, slot, id) && language_matches(manifest, slot, id)
 }
