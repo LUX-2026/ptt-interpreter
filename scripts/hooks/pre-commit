@@ -27,17 +27,18 @@ if [ -f scripts/check-platform-isolation.sh ] && [ "${SKIP_PLATFORM_HOOK:-0}" !=
     exit 1
   fi
 fi
-code="$(printf '%s\n' "$files" | grep -E '^(crates/|apps/desktop/src-tauri/)' || true)"
+code="$(grep -E '^(crates/|apps/desktop/src-tauri/)' <<< "$files" || true)"
 [ -n "$code" ] || exit 0
 # 同一次提交已经带了 spec/ 改动：视为已同步，不提醒。
-if printf '%s\n' "$files" | grep -qE '^spec/'; then exit 0; fi
+if grep -qE '^spec/' <<< "$files"; then exit 0; fi
 pat='collect_commands|collect_events|#\[tauri::command\]|event_struct!|event_name|"E_[A-Z0-9_]+"|ErrorCode::|config\.(get|get_bool|get_str|pointer)\(|include_str!\([^)]*spec/'
 hits=""
 for f in $code; do
   case "$f" in
     */ipc*.rs|*/error.rs|*/config*.rs) hits="$hits $f"; continue ;;
   esac
-  git diff --cached -U0 -- "$f" 2>/dev/null | grep -E '^\+' | grep -vE '^\+\+\+' | grep -qE "$pat" && hits="$hits $f"
+  added="$(git diff --cached -U0 -- "$f" 2>/dev/null | grep -E '^\+' | grep -vE '^\+\+\+' || true)"
+  grep -qE "$pat" <<< "$added" && hits="$hits $f"
 done
 [ -n "$hits" ] || exit 0
 {

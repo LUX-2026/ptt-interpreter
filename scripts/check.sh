@@ -59,8 +59,8 @@ if [[ $ALL == 0 ]] && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   if [ -z "$skip_re" ] || [ -z "$extra_re" ] || [ -z "$front_re" ]; then
     echo "!! 读不到 $CI_PATHS 的选组规则，按全组检查处理"
   elif [ -n "$changed" ]; then
-    printf '%s\n' "$changed" | grep -qvE "^($skip_re|$extra_re)" || NEED_RUST=0
-    printf '%s\n' "$changed" | grep -qE "^($front_re)" || NEED_FRONT=0
+    grep -qvE "^($skip_re|$extra_re)" <<< "$changed" || NEED_RUST=0
+    grep -qE "^($front_re)" <<< "$changed" || NEED_FRONT=0
   fi
 fi
 if [[ $NEED_RUST == 0 ]]; then echo "==> Rust：本次改动不涉及，跳过（--all 强制全跑）"; fi
