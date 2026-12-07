@@ -1,0 +1,120 @@
+# CodeRabbit configuration (v2). Review is advisory: it is never a required check.
+# The blocking gates are `PR self-check` (body, screenshot, unloosened gate), `Conventional PR title`
+# and CI; see spec/engineering.md §9–§10. Docs: https://docs.coderabbit.ai/reference/configuration
+language: en-US
+tone_instructions: "Only report findings that could change the merge decision; each with file:line, the rule, and the fix. Do not restate the diff, review prose style, or comment on generated files."
+
+reviews:
+  fail_commit_status: false
+  review_status: true
+  high_level_summary: true
+  collapse_walkthrough: true
+  changed_files_summary: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  related_issues: true
+  related_prs: false
+  suggested_labels: false
+  suggested_reviewers: false
+  in_progress_fortune: false
+  poem: false
+
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 3
+    base_branches: ["main"]
+    ignore_title_keywords: ["WIP", "DO NOT MERGE"]
+
+  # Only exclusions: an include pattern would turn the list into an allowlist.
+  path_filters:
+    - "!apps/desktop/src/lib/bindings.ts"
+    - "!**/Cargo.lock"
+    - "!**/pnpm-lock.yaml"
+    - "!**/*.generated.*"
+    - "!.personal/**"
+
+  path_instructions:
+    - path: "crates/**"
+      instructions: |
+        Non-test code: no unwrap/expect/panic/dbg (workspace lints deny them). Library crates use
+        thiserror; anyhow only in `app`. Flag a test-only helper that leaks the allow into non-test code.
+        Business crates must not reference platform APIs or #[cfg(target_os)]; platform code lives only
+        in platform-* and the app factories.
+        A behavior change must land with the matching file under spec/ in the same PR (ipc, config,
+        errors, state machine). When code and spec/ disagree, say which side is wrong.
+        Logs must never contain recognized/translated text, meeting content, or secrets.
+        No new dependency without a stated purpose, license, and maintenance state; never bump locked
+        dependencies in an unrelated PR.
+    - path: "apps/desktop/**"
+      instructions: |
+        Never hand-edit src/lib/bindings.ts (generated); it changes only via the gen-bindings command.
+        No raw color values: use the tokens in docs/design/令牌.md; visual rules in docs/design/DESIGN.md.
+        A new view states its empty, loading, and error state. Async status is announced (aria-live) and
+        the keyboard focus order is explicit.
+        A confirmation card appears only in the situations spec/ allows. For every new button, state
+        which config key or one-shot flag it writes and at which point. A page must not claim "normal"
+        while still requiring user action.
+        Copy follows PRODUCT.md; strings live in zh-CN.json, not inline.
+    - path: "spec/**"
+      instructions: |
+        Contract-first: IPC, config, error-code, and state-machine changes land here in the same PR as
+        the code. spec/ wins when code disagrees.
+        Describe only implemented behavior. Flag any plan, TODO, "will be", or unlanded design.
+    - path: ".github/**"
+      instructions: |
+        Least privilege: minimal top-level permissions; no pull_request_target with a head checkout;
+        never interpolate github.event.pull_request.* into run: (script injection).
+        A required check must not be gated by a workflow-level paths filter or a job-level if.
+        Pin actions the way the surrounding file pins them.
+    - path: "scripts/**"
+      instructions: |
+        set -euo pipefail, quoted expansions, no rm -rf, no silent failure. Must not print secrets or
+        recognized/translated text. Path selection stays in .github/ci-paths.yml, not duplicated.
+    - path: "**/*.md"
+      instructions: |
+        Do not restate code, config, or commands that have a single source of truth; point at it instead.
+        No stale or aspirational behavior.
+
+  pre_merge_checks:
+    title:
+      mode: warning
+    description:
+      mode: warning
+    issue_assessment:
+      mode: off
+    custom_checks:
+      - mode: warning
+        name: "Frontend screenshot"
+        instructions: |
+          If the diff touches apps/desktop/src/**/*.svelte, apps/desktop/src/**/*.css, or
+          apps/desktop/index.html, the PR body must show at least one GitHub-hosted image attachment
+          under the UI section, captioned with the page it shows. Report only when it is missing; do
+          not judge visual quality.
+      - mode: warning
+        name: "No gate loosening"
+        instructions: |
+          Flag any change that weakens a gate: added #[allow(clippy::unwrap_used)] or
+          #[allow(clippy::panic)], edited [workspace.lints] or clippy.toml allows, changed CI path
+          filters/retries/exclusions, raised an assertion threshold, added a bare #[ignore], or
+          deleted/renamed a test without a replacement. Ask for the "test changes:" line in the body.
+      - mode: warning
+        name: "Spec in same PR"
+        instructions: |
+          If the diff changes an IPC command, event, error code, config key, or state machine, require a
+          spec/ change in the same PR.
+
+  tools:
+    # Build- and runtime-dependent linters are off: they need a macOS SDK or an installed workspace
+    # and would report environment failures as findings. CI runs the real ones.
+    clippy: { enabled: false }
+    eslint: { enabled: false }
+    markdownlint: { enabled: false }
+    yamllint: { enabled: false }
+    languagetool: { enabled: false }
+    vale: { enabled: false }
+    semgrep: { enabled: false }
+    gitleaks: { enabled: true }
+    actionlint: { enabled: true }
+    zizmor: { enabled: true }

@@ -173,7 +173,7 @@ bash scripts/doctor.sh
 
 ## 代码风格
 
-Rust 与前端规则（命名、模块、错误处理、日志、令牌、`bindings.ts`、`platform_caps`、ui-review）见 [spec/engineering.md](spec/engineering.md) §2、§3 与 [AGENTS.md](AGENTS.md)「硬规则」。常用命令：
+Rust 与前端规则（命名、模块、错误处理、日志、令牌、`bindings.ts`、`platform_caps`、界面审查方向）见 [spec/engineering.md](spec/engineering.md) §2、§3、§10 与 [AGENTS.md](AGENTS.md)「硬规则」。常用命令：
 
 ```bash
 cargo fmt --all -- --check
@@ -309,9 +309,11 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 3. 改契约的 PR 必须同时包含 `spec/` 与代码，并在描述里写明契约变更。
 4. 提交前跑完「测试与检查」一节的命令，并在 PR 中附上证据（命令与结果摘要）。
 5. PR 与 `main` 有冲突时，`pull_request` 触发的检查不会启动（没有可用的合并提交），看起来像 CI 没反应；先解决冲突或更新分支再推送，然后等检查。
-6. PR 模板会要求确认：测试证据、契约变更、平台隔离、无密钥与隐私数据、UI 按 DESIGN/令牌、UI 审查方向与证据。
+6. PR 模板要求填写：意图、关联 Issue（或「无 Issue：理由」）、改动内容、测试证据、契约变更、安全与隐私、AI 声明；改界面时在 `## UI` 附 GitHub 截图（写成 `![页面名](https://github.com/user-attachments/assets/...)`）。`PR self-check` 机械校验这些小节、截图与「门禁未被放宽」；改动 `ci.yml`、`ci-paths.yml`、`check.sh`、`ci-changed-groups.sh`、`nextest.toml` 或删除测试时，正文必须写 `测试变更：<原因>`。
 7. 如使用 AI 工具辅助，请在 PR 描述中声明所用工具、AI 参与的部分以及你如何验证结果。
 8. 维护者可能会 squash 合并；合并后删除主题分支。
+
+自动评审：CodeRabbit 会留下代码级评论，它只是建议，不阻断合并；阻断合并的是 `CI OK`、`PR self-check`、`docs-manifest` 等必需检查。
 
 提交即表示你同意按 [PolyForm Noncommercial 1.0.0](LICENSE) 分发你的贡献（inbound = outbound），并同意版权人可另行授予商业许可。参与本项目即表示同意遵守 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 

@@ -98,6 +98,7 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 - `rust-lint`（`macos-26`）：`cargo fmt`、`clippy -D warnings`、`cargo deny check licenses`、IPC 绑定漂移、契约检查与漂移对照、平台隔离、配置真值、丢弃返回值、shell 变量编码。
 - `rust-test` / `rust-realtime`（`macos-26`）：Rust 测试；实时界用例单独串行并带重试。
 - `ci-ok`：汇总以上 job，只接受 `success` 或 `skipped`。
+- 另有两个独立 workflow，不属于 `ci-ok`：`Conventional PR title`（标题格式）与 `PR self-check`（`.github/workflows/pr-check.yml`）。后者从 **base 提交**运行 `scripts/pr-body-check.py`（防止 PR 改自己的门），校验正文必填小节、Issue 关联、前端截图与「门禁未被放宽」；它不设 workflow 级 `paths`、不做 job 级 `if`，fork 也可运行。
 - PR 的跳过规则唯一来源是 `.github/ci-paths.yml`（本地 `scripts/check.sh` 也读它；任何不确定都跑）：纯文档、agent 规则（`.claude/`、`.cursor/`）与纯前端配置跳过整个 Rust 组；只改脚本、workflow 或 spec Markdown 时保留 `rust-lint`，跳过 `rust-test`/`rust-realtime`；push、手动触发与发布流程始终全跑。
 - CI 不跑需要真实音频设备或真实 Key 的 e2e；Rust 测试通过 `speech-assets` 缓存/拉取语音模型与合成夹具；发布包仍由本机脚本构建。
 - 本地完整门禁是 `bash scripts/check.sh --full`；命令与发布流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)。
@@ -113,12 +114,30 @@ AGENTS.md「硬规则」的机械兜底如下；没有自动检查的条目写�
 | 业务 crate 不出现平台 API 或 `cfg(target_os)`；平台代码只在 `platform-*` 与 `app` 工厂 | `scripts/check-platform-isolation.sh`（`check.sh` 静态组、CI `rust-lint`） |
 | 非测试代码不 `unwrap`；库 crate 用 `thiserror`，`app` 用 `anyhow` | `cargo clippy --workspace --all-targets -- -D warnings`（workspace lints 拒绝 `unwrap`/`panic`）；错误库分工靠评审 |
 | 不升级锁定依赖；新增依赖需说明用途、许可与维护状态 | `cargo deny check licenses`、`scripts/gen-licenses.sh --check-docs`（`check.sh`、CI `rust-lint`/`static`）；升级理由与维护状态靠评审 |
-| 前端不手改 `bindings.ts`；不写裸色值；视觉按 DESIGN/令牌；改界面按 ui-review 逐页留证据 | `scripts/gen-bindings.sh --check`、`python3 scripts/check-tokens.py`（`check.sh`、CI）；ui-review 证据靠评审 |
+| 前端不手改 `bindings.ts`；不写裸色值；视觉按 DESIGN/令牌；改界面按 §10 的审查方向逐页留证据 | `scripts/gen-bindings.sh --check`、`python3 scripts/check-tokens.py`（`check.sh`、CI）；审查证据靠评审 |
 | 改 IPC/config/错误码/状态机：先改 spec，再改代码，同一次提交跑契约检查 | `scripts/check-contracts.sh`、`scripts/check-contract-drift.sh`、`scripts/check-config-truth.sh`（CI `rust-lint`）；`scripts/check-rejected-codes.py`（`check.sh` 静态组） |
 | 新增或移动产品文档先改 `docs/manifest.json`；PR 需 `docs-approved` | `python3 scripts/check-docs-manifest.py --base ... --labels ...`（CI `docs-manifest`） |
 | 仓库只保存已实现且当前有效的状态；过程产物不得入库 | `scripts/check-docs-manifest.py` 的过程路径/文件名与禁止标题门禁 |
 | 改代码影响 `spec/` 或设计文档须同一 PR 同步 | `scripts/check-contract-drift.sh`（契约侧）；设计文档同步靠评审 |
 | 提交前跑完整检查 | `bash scripts/check.sh --full`（Rust + 静态 + 前端 + 契约检查）；CI 全量 job |
+
+### 界面审查方向
+
+改界面时逐页过下表，每个方向写结论与证据（spec 行号、测试名、截图）；给不出证据的页面算未审，不算通过。证据表放在 PR 描述里。
+
+| 方向 | 判据 |
+|---|---|
+| 归属 | 页面上每张卡、每个按钮都能在 `spec/` 找到允许它出现的场景；指不到 spec 即缺陷。 |
+| 去重 | 同一屏同一件事只说一遍；两个措辞讲同一动作时删一处。 |
+| 副作用时机 | 逐个按钮写清写入的配置键/一次性标记与写入阶段；用户还不能行动时不得写死「已告知/已完成」，否则该出现的提醒永不出现。 |
+| 状态一致 | 页面说「正常/可用」时不得仍要求用户操作；说「需要授权」时状态必须是未授权。 |
+| 空态降级 | 单设备、读不到状态、安装后未加载、只读配置、清单损坏都有就地说明与下一步；不得把「读不到」写成「没装」。 |
+| 键盘朗读 | 焦点进入/返回、Tab 顺序、Esc、`aria-expanded`/`aria-valuetext`、状态播报不逐字刷屏、24×24 目标。 |
+| 视觉令牌 | 颜色/间距/字号走令牌，无裸值，对比度过阈值。 |
+
+视觉令牌是最后一层：归属、去重、时机、一致性过了才看颜色。
+
+前端视觉面（`apps/desktop/src/**/*.svelte`、`apps/desktop/src/**/*.css`、`apps/desktop/index.html`）有改动时，PR 必须在 `## UI` 内附 GitHub 附件截图并写清页面；`PR self-check` 机械校验截图与标题，语义与视觉质量靠评审。
 
 ## 11. AI 协作约定
 
@@ -128,7 +147,7 @@ AGENTS.md「硬规则」的机械兜底如下；没有自动检查的条目写�
 
 ## 12. 仓库根目录
 
-根目录保持“可开源仓库”的最小集合：`Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`clippy.toml`、`rustfmt.toml`、`README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`、`THIRD_PARTY_LICENSES.md`、`THIRD_PARTY_LICENSES.generated.json`（`gen-licenses.sh --write` 生成，勿手改）、`PRODUCT.md`、`AGENTS.md`、`CLAUDE.md`、`deny.toml`、`about.toml`、`typos.toml`、`.editorconfig`、`.gitignore`、`.gitattributes`、`.nvmrc`、`.gitleaks.toml`、`.cargo/`、`.github/`；前端清单在 `apps/desktop/package.json`。
+根目录保持“可开源仓库”的最小集合：`Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`clippy.toml`、`rustfmt.toml`、`README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`、`THIRD_PARTY_LICENSES.md`、`THIRD_PARTY_LICENSES.generated.json`（`gen-licenses.sh --write` 生成，勿手改）、`PRODUCT.md`、`AGENTS.md`、`CLAUDE.md`、`deny.toml`、`about.toml`、`typos.toml`、`.editorconfig`、`.gitignore`、`.gitattributes`、`.nvmrc`、`.gitleaks.toml`、`.coderabbit.yaml`、`.cargo/`、`.github/`；前端清单在 `apps/desktop/package.json`。
 
 模型、测试音频、安装包、日志与密钥不入 git；例外见 `.gitignore` 与 `THIRD_PARTY_LICENSES.md`。
 

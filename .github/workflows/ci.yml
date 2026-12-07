@@ -66,6 +66,9 @@ jobs:
         run: |
           python3 scripts/check-command-coverage.py --selftest
           python3 scripts/check-command-coverage.py
+      # The body/screenshot/gate rules run on PRs in `pr-check.yml`; this covers the rules themselves.
+      - name: PR self-check selftest
+        run: python3 scripts/pr-body-check.py --selftest
       - name: License and attribution docs match model manifest
         run: bash scripts/gen-licenses.sh --check-docs
       # Offline selftest (fake cargo): tampered committed JSON, byte compare, counts, determinism.

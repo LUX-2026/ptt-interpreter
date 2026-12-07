@@ -21,13 +21,9 @@
 - 业务 crate 不出现平台 API 或 `cfg(target_os)`；平台代码只在 `platform-*` 与 `app` 工厂。
 - 非测试代码不 `unwrap`；库 crate 用 `thiserror`，`app` 用 `anyhow`。
 - 不升级锁定依赖；新增依赖需说明用途、许可与维护状态。
-- 前端不手改 `bindings.ts`；不写裸色值；视觉按 `docs/design/DESIGN.md` 与 `docs/design/令牌.md`；改界面按 `.claude/skills/ui-review/` 逐页过审查方向（归属、去重、副作用时机、状态一致、空态降级、键盘朗读、视觉令牌），每页留 spec 行号与截图/测试证据，缺证据视为未审。
+- 前端不手改 `bindings.ts`；不写裸色值；视觉按 `docs/design/DESIGN.md` 与 `docs/design/令牌.md`；改界面按 `spec/engineering.md` §10 逐页过审查方向（归属、去重、副作用时机、状态一致、空态降级、键盘朗读、视觉令牌），每页留 spec 行号与截图/测试证据，缺证据视为未审。
 - 改 IPC / config / 错误码 / 状态机：先改 `spec/`，再改代码，同一次提交跑 `scripts/check-contracts.sh`。
 - 新增或移动任何产品文档先改 `docs/manifest.json`（新文档先登记 `pending`），PR 需维护者 `docs-approved` 标签。
 - 仓库只保存已实现且当前有效的状态：计划、任务卡、过程记录、调研、临时设计、会议记录、未实现功能的文档都是“尚未实现的东西”，不得进入仓库、issue 或 PR（只留本机 `.personal/`）；文档不得描述已不存在或尚未发生的行为。
 - 改代码若影响 `spec/` 或设计文档，必须在同一 PR 内同步更新，未同步不得合入；冲突以 `spec/` 为准并当场修正；合入 `main` 的变更须让文档、契约、代码同版本。
 - 提交前跑 `bash scripts/check.sh --full`（Rust + 静态 + 前端 + 契约检查）；默认 `bash scripts/check.sh` 按改动路径选组，`--all` 强制三组全跑。
-
-## 可选
-
-- `.claude/skills/setup-harness/` 是一个可选的协作规范生成器；项目不依赖它，装不装随意。

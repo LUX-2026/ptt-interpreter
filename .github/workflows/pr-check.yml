@@ -1,0 +1,45 @@
+name: PR self-check
+
+# Validates the parts of a pull request that CI cannot see: the body contract, the front-end
+# screenshot, and an unloosened gate. The checker is read from the base commit, so a PR cannot
+# edit its own gate. Runs on every PR (no `paths` filter); drafts are checked too.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-self-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  body:
+    name: PR self-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+      # Until this workflow lands on main, its own PR has no checker at the base commit.
+      - name: Bootstrap guard
+        run: |
+          if [ ! -f scripts/pr-body-check.py ]; then
+            echo "::notice::scripts/pr-body-check.py is not on the base branch yet; skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+        id: bootstrap
+      - name: Fetch PR head as diff data only
+        if: steps.bootstrap.outputs.skip != 'true'
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: git fetch --no-tags origin "+refs/pull/${PR}/head:refs/remotes/pr/head"
+      - name: Check body and diff
+        if: steps.bootstrap.outputs.skip != 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 -I scripts/pr-body-check.py --base "$BASE_SHA" --head refs/remotes/pr/head
