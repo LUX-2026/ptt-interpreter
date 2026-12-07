@@ -34,7 +34,7 @@
 #   --allow-real-device-missing （仅推荐包）CI 证据无法覆盖真机层（L3）：没有 L3 证据时默认失败，加此开关才放行，
 #               并醒目警告“真机层未验证”。只在 --e2e-ci-evidence 下有意义。
 #   --allow-e2e-unverified （仅推荐包）跳过计算证据（L1/L2）门禁的唯一开关：非默认，跳过时醒目警告。
-#               本地跑过 bash scripts/e2e.sh 时会自动读到同提交报告，通常不需要它。
+#               与 --e2e-ci-evidence 互斥。本地跑过 bash scripts/e2e.sh 时会自动读到同提交报告，通常不需要它。
 #               门禁引导期（从未有过真实 L3 记录）只警告不阻断；之后自动强制。最小包不检查。所有构建结束后都会断言发布 .app 不含 e2e 钩子。
 #   --dry-run   只打印将执行的步骤，不构建、不签名、不写 dist/、不安装。
 #   --selftest  离线自检：命名、推荐包暂存（含 tar 解压）、model-pack.json、bundle-manifest.json 双向校验、
@@ -140,6 +140,9 @@ if { [ "$ALLOW_NR" = "1" ] || [ "$ALLOW_YELLOW" = "1" ] || [ "$ALLOW_E2E_UNVERIF
 fi
 if [ "$ALLOW_REAL_DEVICE_MISSING" = "1" ] && [ -z "$E2E_CI_EVIDENCE" ]; then
   usage_err "--allow-real-device-missing 只在 --e2e-ci-evidence 下有意义：本地构建直接跑 bash scripts/e2e.sh 拿 L3 证据"
+fi
+if [ "$ALLOW_E2E_UNVERIFIED" = "1" ] && [ -n "$E2E_CI_EVIDENCE" ]; then
+  usage_err "--allow-e2e-unverified 与 --e2e-ci-evidence 互斥：要么用 CI 证据重算，要么显式声明不做计算证据检查"
 fi
 if [ "$INSTALL" = "1" ] && [ "$PACK_MODE" = "both" ]; then
   usage_err "--install 只能用于单包构建；两包请分别 --pack minimal / --pack recommended"
