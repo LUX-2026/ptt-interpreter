@@ -270,7 +270,7 @@ bash scripts/allow-codesign.sh
 bash scripts/release.sh --pack both       # 或 --pack minimal / recommended / --arch aarch64 / --arch x86_64
 ```
 
-`release.sh --pack both` 一次门禁后串行构建两包，并对每个 DMG 跑 `scripts/verify-dmg.sh` 挂载探针；`release-manifest.json` 的 `model_packs[]` 记录两包的 pack/文件名/字节/sha256。`release.sh` 会先跑打包就绪检查与同提交的 e2e 门禁：L1/L2 可读本机 `.cache/e2e/` 的同提交报告，或用 `--e2e-ci-evidence <dir>` 读取同一提交的 CI 产物并机械重算；真机层（L3）始终单独检查，缺失时默认失败，只有 `--allow-real-device-missing` 才放行并醒目警告；确需跳过计算证据只能用具名的 `--allow-e2e-unverified`（旧 `--allow-e2e-stale` 已移除）。随后调用 `build-dmg.sh`，最后校验 DMG、生成 `dist/release-manifest.json` 与 SBOM。没有 e2e 证据时发布会失败；只做本地安装包请直接用 `build-dmg.sh`。`--dry-run` 可预览门禁与构建计划。
+`release.sh --pack both` 一次门禁后串行构建两包，并对每个 DMG 跑 `scripts/verify-dmg.sh` 挂载探针；`release-manifest.json` 的 `model_packs[]` 记录两包的 pack/文件名/字节/sha256。`release.sh` 会先跑打包就绪检查与同提交的 e2e 门禁：L1/L2 可读本机 `.cache/e2e/` 的同提交报告，或用 `--e2e-ci-evidence <dir>` 读取同一提交的 CI 产物并机械重算；真机层（L3）只在推荐包（`--pack recommended` 或 `both`）的 `build-dmg.sh` 预检中单独检查，`--pack minimal` 不检查，缺失时默认失败，只有 `--allow-real-device-missing` 才放行并醒目警告；确需跳过计算证据只能用具名的 `--allow-e2e-unverified`（旧 `--allow-e2e-stale` 已移除）。随后调用 `build-dmg.sh`，最后校验 DMG、生成 `dist/release-manifest.json` 与 SBOM。没有 e2e 证据时发布会失败；只做本地安装包请直接用 `build-dmg.sh`。`--dry-run` 可预览门禁与构建计划。
 
 ### 6. 发布流程演练（dry run）
 
