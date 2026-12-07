@@ -115,7 +115,7 @@ bash scripts/make-signing-cert.sh --apply  # 写入登录钥匙串（需你本�
 
 应用为本地签名、未做 Apple 公证，首次打开需要手动放行，详见下文[「首次启动（Gatekeeper）」](#首次启动gatekeeper)。换机器或换证书后，麦克风与系统音频授权需要重新授予。
 
-需要一条命令完成「门禁 → 构建 → 产物校验 → 发布清单/SBOM」时使用 `bash scripts/release.sh`；它会额外要求同提交的 e2e L1/L2 报告，完整发布流程见 CONTRIBUTING。
+需要一条命令完成「门禁 → 构建 → 产物校验 → 发布清单/SBOM」时使用 `bash scripts/release.sh`；推荐包要求同提交的 e2e 证据（本机报告或同一提交的 CI 产物 `--e2e-ci-evidence <dir>`），真机层需人工验证，完整发布流程见 CONTRIBUTING。
 
 ## 首次启动（Gatekeeper）
 
