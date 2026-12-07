@@ -3,8 +3,10 @@
 规则（见 `tests/e2e/README.md`）：
   1. 存在“同一 git sha”的报告，且 L1 与 L2 用例都有、均无 FAIL/ERROR；
   2. 24 小时内存在 L3 报告：至少一个 L3 用例是 PASS 或 RECORDED（标定期），且无 FAIL/ERROR；全 SKIP 不算通过（= 未验证）。
-引导期：`.cache/e2e/` 下从未出现过非 SKIP 的 L3 用例（还没人授权跑过）→ 只警告、不阻断（状态 `bootstrap`）；
-一旦有过一次真实 L3 记录，之后自动转为强制。显式跳过：build-dmg.sh --allow-e2e-stale。
+引导期：`.cache/e2e/` 下从未出现过非 SKIP 的 L3 用例（还没人授权跑过）→ 缺 L3 只警告、不阻断（状态 `bootstrap`）；
+同提交的 L1/L2 有 FAIL/ERROR 时引导期不豁免，照样失败。一旦有过一次真实 L3 记录，之后自动转为强制。
+显式跳过计算证据：build-dmg.sh --allow-e2e-unverified。
+发布构建（`build-dmg.sh --e2e-ci-evidence <dir>`）读同一提交的 CI 产物，用 `--ci` 重算 L1/L2，再按上面的规则判门禁。
 `scripts/release.sh` 的“同提交 L1+L2”门禁走 `--l12-only`（只看 `l12_ok`，不要求 L3），判据与 `evaluate` 同一份实现。
 `--ci` 是给 CI 用的机械模式：输入全部显式给出（sha、L1 分报告、按组给出的 junit、期望清单），
 不扫描目录、不回退旧报告，任何缺失/损坏/数量不足都判失败（见 `tests/e2e/ci-expectations.toml`）。
@@ -58,6 +60,16 @@ def _bad(cases: list[dict]) -> list[dict]:
     return [c for c in cases if c["status"] in ("FAIL", "ERROR")]
 
 
+def _same_sha_l12(runs: Path, sha: str) -> list[dict] | None:
+    """同一提交最新一份含 L1/L2 的用例；一份都没有时为 None（= 没有证据，而不是证据坏了）。"""
+    for _, r in _reports(runs):
+        if r and r.get("git_sha") == sha:
+            cases = [c for c in r["cases"] if c["level"] in ("l1", "l2")]
+            if cases:
+                return cases
+    return None
+
+
 def l12_ok(runs: Path = RUNS, sha: str | None = None) -> tuple[bool, str]:
     """同一提交的最新一份含 L1/L2 报告里，L1 与 L2 都有且无 FAIL/ERROR。
 
@@ -83,6 +95,21 @@ def l12_ok(runs: Path = RUNS, sha: str | None = None) -> tuple[bool, str]:
     return False, f"同一提交（{sha[:10]}）的最新 L1+L2 报告缺失、无 L1/L2 用例或有 FAIL/ERROR：跑 bash scripts/e2e.sh --level all"
 
 
+def l3_ok(runs: Path = RUNS, now: float | None = None) -> tuple[bool, str]:
+    """24 小时内有 L3 证据：至少一条 PASS/RECORDED 且无 FAIL/ERROR；全 SKIP 不算通过。
+
+    `build-dmg.sh` 用它把真机层与 L1/L2 分开判：跳过计算证据（`--allow-e2e-unverified`）不能连真机层一起放过。
+    """
+    now = now or time.time()
+    for mtime, r in _reports(runs):
+        if r is None or now - mtime > L3_MAX_AGE_S:
+            continue
+        l3 = [c for c in r["cases"] if c["level"] == "l3"]
+        if any(c["status"] in ("PASS", "RECORDED") for c in l3) and not _bad(l3):
+            return True, "24 小时内 L3 报告通过"
+    return False, "24 小时内没有通过的 L3 报告（全 SKIP 不算通过）：授权后跑 bash scripts/e2e.sh --level l3；缺什么看 bash scripts/e2e-doctor.sh"
+
+
 def evaluate(runs: Path = RUNS, sha: str | None = None, now: float | None = None) -> tuple[str, list[str]]:
     """返回 (状态, 说明行)；状态 ∈ ok | bootstrap | fail。"""
     sha, now = sha or _git_sha(), now or time.time()
@@ -95,22 +122,19 @@ def evaluate(runs: Path = RUNS, sha: str | None = None, now: float | None = None
     ok12, l12_msg = l12_ok(runs, sha)
     if not ok12:
         msgs.append(l12_msg)
-    ok3 = False
-    for mtime, r in reps:
-        if r is None or now - mtime > L3_MAX_AGE_S:
-            continue
-        l3 = [c for c in r["cases"] if c["level"] == "l3"]
-        if any(c["status"] in ("PASS", "RECORDED") for c in l3) and not _bad(l3):
-            ok3 = True
-            break
+    ok3, l3_msg = l3_ok(runs, now)
     if not ok3:
-        msgs.append("24 小时内没有通过的 L3 报告（全 SKIP 不算通过）：授权后跑 bash scripts/e2e.sh --level l3；缺什么看 bash scripts/e2e-doctor.sh")
+        msgs.append(l3_msg)
     if corrupt:
         return "fail", msgs
     if ok12 and ok3:
         return "ok", ["e2e 门禁通过（同提交最新 L1+L2 通过，24 小时内 L3 通过）"]
     if not ever_l3:
-        return "bootstrap", ["e2e 门禁引导期：还没有过任何真实 L3 记录，本次只警告不阻断（授权并跑通一次 L3 后自动转为强制）"] + msgs
+        # 引导期只豁免“还没有真实 L3 记录”。同提交的 L1/L2 证据坏了照样失败（上面的消息已写明哪条）；
+        # 完全没有 L1/L2 证据时与“还没授权跑”同属引导期，只警告。
+        if ok12 or _same_sha_l12(runs, sha) is None:
+            return "bootstrap", ["e2e 门禁引导期：还没有过任何真实 L3 记录，本次只警告不阻断（授权并跑通一次 L3 后自动转为强制）"] + msgs
+        return "fail", msgs
     return "fail", msgs
 
 
@@ -289,6 +313,11 @@ def main(argv: list[str]) -> int:
         return _ci_main([a for a in argv if a != "--ci"])
     if "--l12-only" in argv:
         ok, msg = l12_ok()
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        print(f"gate={'ok' if ok else 'fail'}")
+        return 0 if ok else 1
+    if "--l3-only" in argv:
+        ok, msg = l3_ok()
         print(msg, file=sys.stdout if ok else sys.stderr)
         print(f"gate={'ok' if ok else 'fail'}")
         return 0 if ok else 1

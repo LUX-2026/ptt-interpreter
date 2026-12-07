@@ -257,6 +257,16 @@ def test_gate_single_fail_is_rejected(tmp_path: Path):
     assert st == "fail"
 
 
+def test_gate_l13_bootstrap_does_not_forgive_failing_l12(tmp_path: Path):
+    """引导期只豁免“还没有真实 L3 记录”：同提交的 L1/L2 有 FAIL 仍然必须红。"""
+    _put(tmp_path, "bad12", "S", [
+        {"id": "x", "level": "l1", "status": "PASS"},
+        {"id": "y", "level": "l2", "status": "FAIL"},
+    ])
+    st, msgs = gate.evaluate(tmp_path, "S", time.time())
+    assert st == "fail", msgs
+
+
 def test_gate_l3_recorded_counts_as_verified(tmp_path: Path):
     """按实际代码：L3 的 RECORDED（标定期/pending）算"已验证过"，不像全 SKIP 那样判未验证。"""
     _put(tmp_path, "rec", "S", [
@@ -321,6 +331,28 @@ def test_gate_cli_l12_only_exit_code(tmp_path: Path):
     bad = subprocess.run([sys.executable, "-m", "ptt_e2e.gate", "--l12-only"],
                          env=dict(env, PTT_E2E_RUNS=str(tmp_path / "missing")),
                          capture_output=True, text=True)
+    assert bad.returncode == 1
+    assert "gate=fail" in bad.stdout
+
+
+def test_gate_cli_l3_only_exit_code(tmp_path: Path):
+    """真实 CLI：--l3-only 通过退出 0、缺 L3 退出 1（build-dmg.sh 用它与 L1/L2 分开判）。"""
+    with3, only12 = tmp_path / "runs3", tmp_path / "runs12"
+    with3.mkdir(); only12.mkdir()
+    _put(with3, "with3", "S", [
+        {"id": "x", "level": "l1", "status": "PASS"},
+        {"id": "z", "level": "l3", "status": "PASS"},
+    ])
+    # 坏样本：只有 L1/L2，没有 L3 —— 跳过计算证据时这一层仍必须红。
+    _put(only12, "only12", "S", [{"id": "x", "level": "l1", "status": "PASS"},
+                                 {"id": "y", "level": "l2", "status": "PASS"}])
+    env = dict(os.environ, PYTHONPATH=str(E2E_DIR) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    ok = subprocess.run([sys.executable, "-m", "ptt_e2e.gate", "--l3-only"],
+                        env=dict(env, PTT_E2E_RUNS=str(with3)), capture_output=True, text=True)
+    assert ok.returncode == 0, ok.stderr
+    assert "gate=ok" in ok.stdout
+    bad = subprocess.run([sys.executable, "-m", "ptt_e2e.gate", "--l3-only"],
+                         env=dict(env, PTT_E2E_RUNS=str(only12)), capture_output=True, text=True)
     assert bad.returncode == 1
     assert "gate=fail" in bad.stdout
 
