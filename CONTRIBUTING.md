@@ -9,7 +9,7 @@
 | 初始化开发环境 | `bash scripts/bootstrap.sh` |
 | 开发运行 | `pnpm -C apps/desktop tauri dev` |
 | 跑 Rust 测试 | `cargo nextest run`（没有 nextest 时用 `cargo test`；全量需先准备模型与 `scripts/gen-fixtures.sh`，CI 会跳过依赖本机环境的用例） |
-| 跑前端测试 | `pnpm -C apps/desktop test` |
+| 跑前端测试 / 冒烟 | `pnpm -C apps/desktop test`；冒烟先 `pnpm -C apps/desktop exec playwright install chromium`，再 `pnpm -C apps/desktop exec playwright test --grep @smoke` |
 | 提交前检查 | `bash scripts/check.sh --full` |
 | 本地自查 PR 正文 / 截图 / 门禁放宽 | `python3 scripts/pr-body-check.py --body-file <正文文件> --base origin/main --head HEAD` |
 | 检查契约 | `bash scripts/check-contracts.sh` |
@@ -38,7 +38,7 @@
 - Node.js 24 与 pnpm：仓库提供 `.nvmrc`，`packageManager` 固定 pnpm 版本；推荐 `corepack enable`。
 - 基础工具：`jq`（契约检查）、`sqlite3`（macOS 自带）。
 - 可选：`cargo-nextest`（更快的测试）、`cargo-deny`（许可检查）、`cargo-about`（生成随包 `third-party-notices.html`）、`uv`（e2e Python 环境）、BlackHole 2ch（发言写入会议）。
-- 可选：`@playwright/test`（前端 Playwright 冒烟）。默认未安装，缺它时 `pnpm -C apps/desktop exec playwright test --grep @smoke` 不可用；安装：`bash scripts/enable-online-deps.sh --apply --only playwright`（先不带 `--apply` 预览）。冒烟用例的组织与运行方式见 [前端 Playwright 冒烟测试](apps/desktop/e2e/README.md)。
+- 可选：Playwright 浏览器（前端冒烟）。`@playwright/test` 已作为 devDependency 固定在 `apps/desktop/package.json`，`pnpm install` 会装包但不会装浏览器；首次运行前执行 `pnpm -C apps/desktop exec playwright install chromium`。冒烟用例的组织与运行方式见 [前端 Playwright 冒烟测试](apps/desktop/e2e/README.md)，CI 的 `ui-smoke` 作业会在前端路径变化时运行同一套用例。
 
 Homebrew 示例：
 
@@ -336,7 +336,7 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 
 | 必需检查 | 拦什么 | 本地复现 |
 |---|---|---|
-| `CI OK` | `changes` / `static` / `contracts` / `frontend` / `e2e-l1` / `rust-lint` / `rust-test` / `rust-realtime` 的汇总，只接受 success 或 skipped（分组见 [spec/engineering.md](spec/engineering.md) §9） | `bash scripts/check.sh --full` |
+| `CI OK` | `changes` / `static` / `contracts` / `frontend` / `ui-smoke` / `e2e-l1` / `rust-lint` / `rust-test` / `rust-realtime` / `e2e-gate` 的汇总，只接受 success 或 skipped（分组见 [spec/engineering.md](spec/engineering.md) §9）。其中 `ui-smoke` 用 Playwright 跑 mock 了 Tauri IPC 的 `@smoke`，只证明界面渲染，不是 e2e 证据，也不满足发布门禁 | `bash scripts/check.sh --full` |
 | `docs-manifest` | 新/移文档已登记，预算与过程产物门禁 | `python3 scripts/check-docs-manifest.py`；改文档清单或门禁脚本的 PR 需 `docs-approved` |
 | `Rust real-time bounds, run alone (macOS)` | 实时界用例串行执行（见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)） | 同上，`rust-realtime` 作业 |
 | `PR self-check` | 正文必填小节、`Fixes #N` / `Refs #N` 或「无 Issue：理由」、界面截图、spec 路径、门禁放宽是否已由 `测试变更：` 说明 | `gh pr view --json body --jq .body > /tmp/pr.md`，再 `python3 scripts/pr-body-check.py --body-file /tmp/pr.md --base origin/main --head HEAD` |

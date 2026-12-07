@@ -158,6 +158,45 @@ jobs:
       - name: Build
         run: pnpm -C apps/desktop build
 
+  # Browser-level smoke: proves the four windows render and the IPC boundary accepts the mocked
+  # Tauri calls. It is NOT e2e evidence and does not satisfy the release gate (real audio devices,
+  # models and permissions stay local); it only blocks merge when a screen stops rendering.
+  # It shares `frontend` path selection, so docs-only and Rust-only PRs never queue it.
+  ui-smoke:
+    name: UI smoke (Playwright)
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.15.1
+          run_install: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - run: pnpm -C apps/desktop install --frozen-lockfile
+      # Chromium only: the smoke suite has no WebKit/Firefox coverage, and --with-deps installs the
+      # shared OS libraries the browser needs.
+      - name: Install Chromium
+        run: pnpm -C apps/desktop exec playwright install --with-deps chromium
+      - name: Smoke
+        run: pnpm -C apps/desktop exec playwright test --grep @smoke
+      # Trace and the HTML report land in these directories; tests already retried per the config.
+      - name: Upload report and trace
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-smoke-report
+          path: |
+            apps/desktop/playwright-report
+            apps/desktop/test-results
+          retention-days: 7
+
   e2e-l1:
     name: E2E L1 (pure Python)
     runs-on: ubuntu-latest
@@ -312,7 +351,7 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [changes, static, contracts, frontend, e2e-l1, rust-lint, rust-test, rust-realtime, e2e-gate]
+    needs: [changes, static, contracts, frontend, ui-smoke, e2e-l1, rust-lint, rust-test, rust-realtime, e2e-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
