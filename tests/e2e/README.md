@@ -31,10 +31,11 @@ bash scripts/e2e.sh           # L1 + L2 + L3；报告在 .cache/e2e/<时间戳>/
 
 | 目的 | 命令 |
 |---|---|
-| 看有哪些场景 | `bash scripts/e2e.sh --list` |
-| 只看 L4 有哪些场景（不执行） | `bash scripts/e2e.sh --list --level l4` |
+| 看有哪些场景 | `bash scripts/e2e.sh --list`（层级列是机器 id，层名列是可读名称） |
+| 只看某几层的场景（不执行） | `bash scripts/e2e.sh --list --level l1,l2`；只看 L4 用 `--list --level l4` |
 | 只跑 L1（纯 Python，随时可跑） | `bash scripts/e2e.sh --level l1` |
 | 只跑 L2（Rust 装配，无设备） | `bash scripts/e2e.sh --level l2` |
+| 两个计算层一起跑，写出 gate 消费的同一份报告 | `bash scripts/e2e.sh --level l1,l2`（`ptt_e2e.gate --l12-only` 认这份报告） |
 | 跑 L4（真实外联，默认关闭；agent 不执行） | `PTT_E2E_CLOUD=1 bash scripts/e2e.sh --level l4` |
 | 只跑某个场景 | `bash scripts/e2e.sh --scenario R2`（也可用卡号族：`--scenario M1` = M1-a + M1-b、`--scenario M2` = M2-a + M2-b、`--scenario M5` = M5-a + M5-b、`--scenario M4` = M4-a + M4-b） |
 | 强制重建测试 app | `bash scripts/e2e-setup.sh --rebuild` |
@@ -49,6 +50,7 @@ bash scripts/e2e.sh           # L1 + L2 + L3；报告在 .cache/e2e/<时间戳>/
 L4 验证「真实云端腿」：C1 纯云端旁听（Gemini 云端 translate 模式，夹具音频→字幕）、C2 纯云端发言（Gemini 云端 live 模式，H3 wav→云→译音经 BlackHole 2ch 录回）、C3 本地 ASR + 真实文本 LLM（本机 magpie，OpenAI 兼容）。它与 L1/L2/L3 分开：
 
 - **默认不跑**：`--level all` 只跑 l1→l2→l3；`--level l4` 必须同时设置 `PTT_E2E_CLOUD=1`，否则入口直接拒绝。
+- **只能单独跑**：含 L4 的组合（如 `--level l1,l4`）会被直接拒绝——它联网、可能计费/出声，不允许混在一次批量运行里。
 - **不进发布门禁**：`ptt_e2e.gate` 只认 l1/l2/l3；L4 失败/缺失不影响打 DMG。
 - **只用夹具**：`tests/audio-golden/` 的音频与固定样例句；**禁止真实会议音频、用户文本、真实 Key**。
 - **可能计费/出声**：C1/C2 走 Gemini ADC；C3 走 magpie 的 OpenCode Go 额度。跑之前确认你知情；C1/C2 可能被听到，agent 不得执行。
@@ -59,7 +61,7 @@ L4 验证「真实云端腿」：C1 纯云端旁听（Gemini 云端 translate �
 
 ## 如何读报告
 
-`.cache/e2e/<时间戳>/report.md`：每个场景一节——状态（通过/失败/只记录/跳过）、每个指标的 实测值 / 要求 / 判定、缺项、留证路径；`report.json` 给机器读。**RECORDED** = 该项不判定（`thresholds.toml` 里标 `pending` 的待查项，或性能等只记录项）——不代表通过；`pending` 必须同时带 `expires = "YYYY-MM-DD"` 与 `tracking = "N-xxxx"`（缺任一加载就报错），过期即判 FAIL，且 pending 项占比超过 `policy.pending_max_ratio` 时汇总直接失败（E-07）。**SKIP** = 缺条件，未验证。阈值已过标定期、按 `value` 强制判定（流程与实测见本文件与 `tests/e2e/thresholds.toml`）。失败自动留证在同目录子目录：`recorded.wav`（录回）、`baseline.wav`（差分基线）、`events.ndjson`（app 事件，含识别/翻译文本，仅本地）、`app.stdout.txt`。
+`.cache/e2e/<时间戳>/report.md`：每个场景一节——状态（通过/失败/只记录/跳过）、每个指标的 实测值 / 要求 / 判定、缺项、留证路径；`report.json` 给机器读。报告标题与 `--list` 的层名列用可读层名（L1 度量与基础设施单测、L2 Rust 装配测试、L3 真实设备端到端、L4 真实外联层），机器 id（`l1`–`l4`）不变。**RECORDED** = 该项不判定（`thresholds.toml` 里标 `pending` 的待查项，或性能等只记录项）——不代表通过；`pending` 必须同时带 `expires = "YYYY-MM-DD"` 与 `tracking = "N-xxxx"`（缺任一加载就报错），过期即判 FAIL，且 pending 项占比超过 `policy.pending_max_ratio` 时汇总直接失败（E-07）。**SKIP** = 缺条件，未验证。阈值已过标定期、按 `value` 强制判定（流程与实测见本文件与 `tests/e2e/thresholds.toml`）。失败自动留证在同目录子目录：`recorded.wav`（录回）、`baseline.wav`（差分基线）、`events.ndjson`（app 事件，含识别/翻译文本，仅本地）、`app.stdout.txt`。
 
 报告末尾的**性能**一节是每条 L3 用例的快照：CPU/内存、`tts_underrun`、事件流流水线延迟（动作 ack → 事件）与 app.log 的 `latency_*` 打点。优先读产品的 `sys_stats`（1Hz，`PTT_E2E=1` 时发送、H1 落盘）；本轮收不到时报告会标 `source=ps`（退回 `ps` 采样被测进程）并写明原因——两种来源不可直接比较，`perf.*` 阈值只记录不判定。
 

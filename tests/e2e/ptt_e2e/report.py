@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import paths
+from . import levels, paths
 from .thresholds import FAIL, PASS, RECORDED, Verdict
 
 SKIP, ERROR = "SKIP", "ERROR"
@@ -126,7 +126,7 @@ def to_markdown(rep: dict) -> str:
     s = rep["summary"]
     icon = {"PASS": "通过", "FAIL": "失败", "SKIP": "跳过（未验证）", "RECORDED": "只记录（未判定）", "ERROR": "出错"}
     lines = [
-        f"# e2e 报告（{rep['level']}）", "",
+        f"# e2e 报告（{levels.title(rep['level'])}）", "",
         f"- git：`{rep['git_sha'][:12]}`　时间：{rep['started_at']}",
         f"- 汇总：通过 {s['pass']}｜失败 {s['fail']}｜出错 {s['error']}｜只记录 {s['recorded']}｜跳过 {s['skip']}",
         "- 说明：SKIP = 未验证，**不算通过**；RECORDED = 该项不判定（`pending` 待查或性能等只记录项），不进 PASS 数但也不拦门禁（见 tests/e2e/thresholds.toml）。",

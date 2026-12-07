@@ -12,7 +12,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from . import report
+from . import levels, report
 from .thresholds import Thresholds
 
 
@@ -65,7 +65,13 @@ def aggregate(run_dir: Path, junit: Path | list[Path] | None = None, level: str 
     缺任何一层就抛 ValueError（E-06：pytest 收集到 0 个用例时退出码 5，不能让整层静默消失还判绿）。
     `junit` 可以是一份，也可以是多份（CI 的 ci/realtime 两个 profile 各一份）；两份里出现同一用例 ID
     即报错——重叠意味着同一批用例被算了两遍。
-    E-07：`pending` 项占比超过 `policy.pending_max_ratio` 时同样抛 ValueError（不能让改配置把门禁变绿）。"""
+    E-07：`pending` 项占比超过 `policy.pending_max_ratio` 时同样抛 ValueError（不能让改配置把门禁变绿）。
+    `level` 与运行用同一套层选择（`ptt_e2e.levels`）：`l1,l2` 合法，含 L4 的组合与未知层抛 ValueError。"""
+    try:
+        ids = levels.parse(level)
+    except levels.LevelError as e:
+        raise ValueError(str(e)) from e
+    level = "all" if level.strip() == "all" else ",".join(ids)
     over = pending_over_limit(thresholds if thresholds is not None else Thresholds.load())
     if over:
         raise ValueError(over)

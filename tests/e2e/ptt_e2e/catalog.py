@@ -1,14 +1,18 @@
 """场景目录（`scripts/e2e.sh --list`）：用标准库 ast 扫描 l3/、l4/ 下带 `@pytest.mark.scenario("ID")` 的用例 + 静态的 L1/L2 清单。
 
 纯标准库（无 venv 也能 --list）。加新场景只需在用例上打 `scenario` 标记并写好 docstring 第一行，本目录自动出现。
-`--level l4` 只列 e2e L4（真实外联层）；裸 `--list` 列出全部层级（含 L4），但不会执行任何用例。
+`--level` 与运行用同一套选择（`ptt_e2e.levels`）：`l1,l2` 只列这两层；`l4` 只列 e2e L4（真实外联层）；
+`all` 列出全部层级（含 L4），但不会执行任何用例。
 """
 
 from __future__ import annotations
 
 import ast
 import sys
+import unicodedata
 from pathlib import Path
+
+from . import levels
 
 E2E = Path(__file__).resolve().parents[1]
 
@@ -59,13 +63,23 @@ def all_scenarios() -> list[dict]:
     return rows
 
 
+def _width(s: str) -> int:
+    """终端显示宽度：CJK 全角字符占两列（否则可读层名一列会让整个表错位）。"""
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in s)
+
+
+def _pad(s: str, n: int) -> str:
+    return s + " " * max(0, n - _width(s))
+
+
 def render(level: str = "all") -> str:
-    rows = all_scenarios()
-    if level != "all":
-        rows = [r for r in rows if r["level"] == level]
-    lines = ["层级  场景            位置                                       说明"]
+    """按层选择渲染场景表；`层` 列是机器 id，`名称` 列给可读层名。"""
+    sel = levels.parse(level, for_list=True)
+    rows = [r for r in all_scenarios() if r["level"] in sel]
+    lines = [f"{_pad('层', 4)}{_pad('名称', 24)}{_pad('场景', 16)}{_pad('位置', 42)}说明"]
     for r in rows:
-        lines.append(f"{r['level']:<5} {r['id']:<15} {r['where']:<42} {r['desc']}")
+        lines.append(f"{_pad(r['level'], 4)}{_pad(levels.name(r['level']), 24)}"
+                     f"{_pad(r['id'], 16)}{_pad(r['where'], 42)}{r['desc']}")
     return "\n".join(lines)
 
 
@@ -99,7 +113,11 @@ def main(argv: list[str]) -> int:
         i = argv.index("--level")
         if i + 1 < len(argv):
             level = argv[i + 1]
-    print(render(level))
+    try:
+        print(render(level))
+    except levels.LevelError as e:
+        print(f"[e2e] {e}", file=sys.stderr)
+        return 2
     return 0
 
 
