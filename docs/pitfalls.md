@@ -121,12 +121,12 @@
 - **正确做法**：模型由 `scripts/fetch-models.sh` 下载并按清单校验；音频只允许 `tests/audio-golden/` 等小样本；安装包与 `.cache/` 不入库。
 - **自动检查**：`.gitignore` 与评审；`scripts/verify-models.sh` 校验模型。
 
-## 18. shell 的隐式边界：bash 3.2 与 Linux 环境变量
+## 18. shell 的隐式边界：多字节、环境变量与 SIGPIPE
 
-- **症状**：脚本报 `unbound variable`（尤其是 `$NAME，`、`$ID）` 这类写法）；或同一个自检本机通过、CI 输出为空且退出 1，被调用的脚本根本没运行。
-- **原因**：macOS 自带 bash 3.2 把多字节字符的首字节并入变量名；Linux 单个环境变量上限 128 KiB（macOS 高得多），超限时整个 exec 失败。
-- **正确做法**：变量后接中文或全角标点时一律写 `${NAME}`；大输入走临时文件或 stdin，必须用变量时把总量压到 100 KiB 以内。
-- **自动检查**：`scripts/check-shell-var-encoding.sh`（已接入 `scripts/check.sh`）；`scripts/ci-changed-groups.sh --selftest` 的管道用例同时卡住 64 KiB 管道缓冲与环境变量上限。
+- **症状**：脚本报 `unbound variable`（尤其是 `$NAME，`、`$ID）` 这类写法）；或同一个自检本机通过、CI 输出为空且退出 1，被调用的脚本根本没运行；或选组判定成「不涉及 Rust」、Rust 作业整组被跳过，日志里先出现 `grep: write error: Broken pipe`。
+- **原因**：macOS 自带 bash 3.2 把多字节字符的首字节并入变量名；Linux 单个环境变量上限 128 KiB（macOS 高得多），超限时整个 exec 失败；`set -o pipefail` 下 `产生方 | grep -q 模式`，`grep -q` 命中一行就退出，写端收到 SIGPIPE（退出码 141），整条管道被判失败——是否触发取决于时序，小输入侥幸通过、真实 PR 才暴露。
+- **正确做法**：变量后接中文或全角标点时一律写 `${NAME}`；大输入走临时文件或 stdin，必须用变量时把总量压到 100 KiB 以内；不要用管道给 `grep -q` 收尾——有现成列表时用 here-string `grep -q 模式 <<< "$list"`，必须用管道时先存进变量（`x="$(... || true)"`）再判空。判定「某组是否被跳过」的脚本要带一个撑满管道缓冲的回归用例。
+- **自动检查**：`scripts/check-shell-var-encoding.sh`（已接入 `scripts/check.sh`）；`scripts/ci-changed-groups.sh --selftest` 的管道用例同时卡住 64 KiB 管道缓冲、环境变量上限与 SIGPIPE 时序。
 
 ## 19. 命令与测试挂死
 
@@ -177,29 +177,29 @@
 - **正确做法**：每个写入点先列出读取该状态的模块（入口判定、托盘/横幅、运行期引擎、其它窗口），写明各自的刷新时机（同步或后台），并同批写入派生键（例如偏好与 `voice.*_engine`）。契约文档把触发时机写成清单，代码按清单接线。
 - **自动检查**：每个触发点一条回归测试（写入后读取方立即得到新值）；派生键一致性由 `check-contracts.sh` / `check-config-truth.sh` 对账。
 
-## 26. `pipefail` 下用 `grep -q` 收尾管道
-
-- **症状**：CI 的 `Detect changes` 判定为「不涉及 Rust」，Rust lint/tests 全被跳过；日志里先出现 `grep: write error: Broken pipe`。改动越大越容易出现，小改动时又恢复正常。
-- **原因**：`set -o pipefail` 下写 `产生方 | grep -q 模式`：`grep -q` 命中一行就退出，前面的进程继续写时收到 SIGPIPE（退出码 141），整条管道被判失败。输出是否已写进管道缓冲取决于时序，所以同类写法在小输入上侥幸通过，在真实 PR 上才暴露。
-- **正确做法**：不要用管道给 `grep -q` 收尾。有一份现成列表时用 here-string：`grep -q 模式 <<< "$list"`；必须用管道时先把结果存进变量（`x="$(... || true)"`）再判空。判定「某组是否被跳过」的脚本要带一个撑满管道缓冲的回归用例。
-- **自动检查**：`bash scripts/ci-changed-groups.sh --selftest`（`scripts/check.sh` 静态组会跑）；`scripts/check-shell-var-encoding.sh` 不覆盖这一类，靠自检用例兜底。
-
-## 27. 用放宽门禁换绿
+## 26. 用放宽门禁换绿
 
 - **症状**：CI 红了，PR 里多出一行 `#[allow(clippy::unwrap_used)]`、一个裸 `#[ignore]`、一个调窄的选组规则，或一个改松的阈值；测试「通过」了，但没有新行为被验证。
 - **原因**：把红灯当成要消掉的噪声，而不是要解释的信号；审查只看测试结果，不看测试本身改了什么。
 - **正确做法**：放宽必须是有说明的决定——正文写 `测试变更：<放开了什么、为什么、由哪条测试补上>`；能补测试就先补测试，阈值只因口径变化而改并给出前后数据。
 - **自动检查**：`PR self-check` 对新增 `#[allow]`（含 `#![allow]`、多 lint 与 `all`/`warnings`）、`[workspace.lints]`、`clippy.toml`、CI 选组文件、裸 `#[ignore]`、`#[cfg_attr(…, ignore)]`、`.only`/`.skip`/`.todo` 与删测试判红，并要求足够具体的 `测试变更：` 行。
 
-## 28. 生成物依赖本机 locale
+## 27. 生成物依赖本机 locale
 
 - **症状**：`gen-licenses.sh --check` 在一台机器上绿，换台机器、`Cargo.lock` 没动就红；diff 里全是同名包换位置。
 - **原因**：生成时 `sort` 没固定 locale。带 locale 的 collation 大小写不敏感，`Inflector` 排到小写包之后；C locale 按字节排，它在最前。清单写着「可逐字节复现」，实际只在生成机上成立。
 - **正确做法**：要逐字节比较的生成物，脚本里固定 `LC_ALL=C` 并在同一提交重新生成；只变顺序的 diff 先按 `name@version@license` 排序确认集合没变，再提交。
 - **自动检查**：本机 `check.sh --full` 在装有 cargo-about 时跑 `gen-licenses.sh --check` 与 `--selftest`；CI 静态作业只跑不依赖 cargo-about 的 `--check-docs`，这类漂移靠本机门禁兜底。
 
-## 29. 排队超时被取消，不是测试失败
+## 28. 排队超时被取消，不是测试失败
 
 - **症状**：macOS job 在 PR 上红叉，点进去 `conclusion` 是 `cancelled`、`runner_name` 为空、日志 404；同一提交本地全绿，重跑就过。
 - **原因与正确做法**：macOS runner 容量争用——合并与 PR 同时跑时一轮要 6 个 job，而账号可用并发实测在 2–5 之间浮动，排队约 15 分钟后被取消（两次实测均为 15 分 02 秒，官方文档未写明这条上限）。不要当测试失败去改代码：`CI OK` 会输出 `::error title=Runner capacity::` 并点名是哪个 job，按提示 `gh run rerun <id> --failed`。
 - **自动检查**：`ci-ok` 的 capacity 分支（`runner_name` 为空且结论为 `cancelled`/`failure`/`abandoned`）。容量本身不可控，这条只保证红叉可解释、可恢复。
+
+## 29. 公开仓里 `pull_request_target` 起不来
+
+- **症状**：workflow 在 PR 上显示 `startup_failure`，零 job、无日志、`gh run rerun` 拒绝重跑；门禁从此静默失效，PR 照常合入。
+- **原因与正确做法**：本组织的**公开仓**不启动 `pull_request_target`——同一批 workflow 在私有仓全绿，翻转可见性后 3 分钟内全红，最小裸 `on: pull_request_target` 也复现（2026-12-07 实测，两个一次性仓库，API 读不到组织策略）。不要再去改 YAML。改用 `pull_request` 触发，检查器仍从 **base 提交**取，再把该检查设为必需：必需检查不出现同样禁止合入，所以 PR 删掉 workflow 也过不去；改 workflow 或检查器本身则要 `docs-approved`。
+- **自动检查**：`docs-manifest` 的 `SENSITIVE_PATHS`（含 `pr-check.yml` 与 `pr-body-check.py`）要求 `docs-approved`；检查缺失由必需检查拦住。
+

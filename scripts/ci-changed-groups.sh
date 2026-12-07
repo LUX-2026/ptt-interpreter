@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Usage: bash scripts/ci-changed-groups.sh <base-sha>
-# Prints "rust=<bool>", "rust_tests=<bool>" and "frontend=<bool>" on stdout (for $GITHUB_OUTPUT);
-# diagnostics go to stderr. Groups come from .github/ci-paths.yml:
-#   rust       — rust=false only when every changed file matches a no_rust pattern.
-#   rust_tests — false when every changed file matches no_rust or no_rust_tests (tooling, CI config,
-#                spec Markdown: the lint job still runs and exercises them, the test jobs add nothing).
-#   frontend   — false only when no changed file matches a frontend_paths pattern.
-# Any change under a rust_tests_required path forces rust=true and rust_tests=true, whatever the
-# pattern sections say: the force list is the second line of defence against an over-broad pattern.
+# Prints "rust=<bool>" and "frontend=<bool>" on stdout (for $GITHUB_OUTPUT); diagnostics go to stderr.
+# Groups come from .github/ci-paths.yml, with the same meaning scripts/check.sh gives them locally:
+#   rust     — rust=false only when every changed file matches a no_rust or no_rust_tests pattern:
+#              nothing is compiled, so the three macOS jobs are skipped. The ubuntu contract job runs
+#              unconditionally and exercises scripts/, workflows and spec Markdown instead.
+#   frontend — false only when no changed file matches a frontend_paths pattern.
+# Any change under a rust_tests_required path forces rust=true, whatever the pattern sections say:
+# the force list is the second line of defence against an over-broad pattern.
 # Any doubt (yq or the config missing, empty pattern list, empty or unreadable diff) means true.
 # Test hooks: CI_PATHS_FILE overrides the config path, CI_CHANGED_FILES replaces the git diff.
 # 自检：bash scripts/ci-changed-groups.sh --selftest（需要 yq；缺 yq 时跳过）。除选组用例外还校验
@@ -42,16 +42,16 @@ selftest() {
     fi
   }
   run_case "docs + rust" \
-    "$(printf 'rust=true\nrust_tests=true\nfrontend=false')" \
+    "$(printf 'rust=true\nfrontend=false')" \
     "$(printf 'docs/pitfalls.md\napps/desktop/src-tauri/src/lib.rs')"
-  run_case "spec/tooling only: lint yes, tests no" \
-    "$(printf 'rust=true\nrust_tests=false\nfrontend=true')" \
+  run_case "spec/tooling only: no macOS job, the contract job covers it" \
+    "$(printf 'rust=false\nfrontend=true')" \
     "$(printf '.github/workflows/ci.yml\nspec/ipc/04-settings-subpages.md\nscripts/check.sh')"
   run_case "docs only" \
-    "$(printf 'rust=false\nrust_tests=false\nfrontend=false')" \
+    "$(printf 'rust=false\nfrontend=false')" \
     "$(printf 'README.md\ndocs/pitfalls.md')"
   run_case "frontend" \
-    "$(printf 'rust=true\nrust_tests=true\nfrontend=true')" \
+    "$(printf 'rust=true\nfrontend=true')" \
     "$(printf 'apps/desktop/src/lib/home/HomePage.svelte')"
   # 旧写法 `grep -v ... | grep -q .` 在 pipefail 下会因 SIGPIPE 误判：后者命中一行就退出，
   # 前者还在写就被打断。只有非跳过行足够多、撑满管道缓冲（Linux 64 KiB）时才稳定复现。
@@ -62,10 +62,10 @@ selftest() {
   i=1
   while [ "$i" -le 1200 ]; do many="$many$(printf '\napps/desktop/src-tauri/src/%s%d.rs' "$pad" "$i")"; i=$((i + 1)); done
   run_case "rust line first, many rust lines after (pipe buffer)" \
-    "$(printf 'rust=true\nrust_tests=true\nfrontend=false')" "$many"
+    "$(printf 'rust=true\nfrontend=false')" "$many"
   # 攻击反例：攻击者删掉 never_skip 再写一条过宽的模式，试图跳过 Rust 作业。
   # no_rust 命中 rust_tests_required 下的已跟踪文件时守卫直接拒绝配置；
-  # no_rust_tests 不被守卫覆盖，靠 rust_tests_required 命中即强制两个作业兜住。
+  # no_rust_tests 不被守卫覆盖，靠 rust_tests_required 命中即强制 Rust 作业兜住。
   cat >"$tmpdir/attack-no-rust.yml" <<'YAML'
 no_rust:
   - pattern: 'crates/'
@@ -99,7 +99,7 @@ rust_tests_required:
 never_skip: []
 YAML
   run_case "attack: no_rust_tests matches crates/ is overridden" \
-    "$(printf 'rust=true\nrust_tests=true\nfrontend=false')" \
+    "$(printf 'rust=true\nfrontend=false')" \
     "crates/store/src/sqlite.rs" "$tmpdir/attack-no-tests.yml"
   # 空或缺失的 rust_tests_required 必须按「全跑」处理：它是 include_str! 目标的唯一兜底，
   # 静默为空就等于让改 spec 里的运行时提示词绕过测试。
@@ -116,7 +116,7 @@ frontend_paths:
 never_skip: []
 YAML
   run_case "missing rust_tests_required runs every job" \
-    "$(printf 'rust=true\nrust_tests=true\nfrontend=true')" \
+    "$(printf 'rust=true\nfrontend=true')" \
     "scripts/fetch-models.sh" "$tmpdir/no-required.yml"
   # 不变量 1：no_rust 不得命中 never_skip ∪ rust_tests_required 下的已跟踪文件。
   # （运行期同样执行；这里在自检里再跑一次，让配置错误在改配置时就暴露。）
@@ -181,7 +181,7 @@ if [ "$base" = "--selftest" ]; then
   exit $?
 fi
 
-all() { echo "rust=true"; echo "rust_tests=true"; echo "frontend=true"; echo "ci-changed-groups: running all jobs ($1)" >&2; exit 0; }
+all() { echo "rust=true"; echo "frontend=true"; echo "ci-changed-groups: running all jobs ($1)" >&2; exit 0; }
 
 command -v yq >/dev/null || all "yq not found"
 [ -f "$cfg" ] || all "$cfg not found"
@@ -214,20 +214,12 @@ echo "changed files:" >&2; echo "$changed" >&2
 
 # 不要在 pipefail 下写 `grep -v ... | grep -q .`：后者命中一行就退出，前者收到 SIGPIPE
 # （"grep: write error: Broken pipe"）并被 pipefail 判为失败，结果永远走 else、Rust job 被跳过。
-non_skip="$(grep -vE "^($skip_patterns)" <<< "$changed" || true)"
-if [ -n "$non_skip" ]; then
+non_rust="$(grep -vE "^($skip_patterns|$extra_patterns)" <<< "$changed" || true)"
+if [ -n "$non_rust" ]; then
   rust=true
 else
   rust=false
-  echo "ci-changed-groups: nothing that affects Rust changed, skipping Rust jobs" >&2
-fi
-
-non_tests="$(grep -vE "^($skip_patterns|$extra_patterns)" <<< "$changed" || true)"
-if [ -n "$non_tests" ]; then
-  rust_tests=true
-else
-  rust_tests=false
-  echo "ci-changed-groups: tooling/docs change, skipping Rust test and real-time jobs" >&2
+  echo "ci-changed-groups: no changed file is compiled, skipping the macOS Rust jobs; the ubuntu contract job covers scripts, workflows and spec Markdown" >&2
 fi
 
 if grep -qE "^($front_patterns)" <<< "$changed"; then
@@ -238,13 +230,11 @@ else
 fi
 
 if [ -n "$required_patterns" ] && grep -qE "^($required_patterns)" <<< "$changed"; then
-  if [ "$rust" = false ] || [ "$rust_tests" = false ]; then
-    echo "ci-changed-groups: rust_tests_required matched; forcing Rust jobs" >&2
+  if [ "$rust" = false ]; then
+    echo "ci-changed-groups: rust_tests_required matched; forcing the Rust jobs" >&2
   fi
   rust=true
-  rust_tests=true
 fi
 
 echo "rust=$rust"
-echo "rust_tests=$rust_tests"
 echo "frontend=$frontend"

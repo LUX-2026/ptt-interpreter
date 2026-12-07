@@ -3,12 +3,16 @@ name: PR self-check
 # Validates the parts of a pull request that CI cannot see: the body contract, the front-end
 # screenshot, and an unloosened gate.
 #
-# `pull_request_target`, not `pull_request`: the workflow definition then comes from the base
-# branch, so a PR cannot delete or neuter the check that judges it. Everything executed is from
-# the base commit; the PR head is fetched as diff data only and is never checked out or run.
-# Keep it that way: no head checkout, no script from the head, no secrets in this job.
+# `pull_request`, not `pull_request_target`: this organization's public repositories never start a
+# `pull_request_target` run (every event is a startup_failure with zero jobs; the same workflow in a
+# private repository runs, so it is the event, not this file). A gate that silently never runs is
+# worse than one a PR could edit, so the gate is the required check `PR self-check` (a check that
+# never appears blocks the merge) plus `docs-approved` on any edit of this file or the checker.
+#
+# Everything executed is taken from the base commit; the PR head is fetched as diff data only and is
+# never checked out or run. Keep it that way: no head checkout, no script from the head, no secrets.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
     branches: [main]
 

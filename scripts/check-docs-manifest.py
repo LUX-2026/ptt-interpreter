@@ -38,6 +38,10 @@ SENSITIVE_PATHS = {
     # The change selector decides which CI jobs run, so editing it can silence checks.
     ".github/ci-paths.yml",
     ".github/workflows/ci.yml",
+    # The PR body gate: the check runs the base commit's copy, so an edit here is what a PR could
+    # use to weaken its own review. Editing it needs the maintainer's docs-approved label.
+    ".github/workflows/pr-check.yml",
+    "scripts/pr-body-check.py",
     # The nextest profiles hold the test filters, so editing them changes which tests CI runs.
     ".config/nextest.toml",
     "scripts/ci-changed-groups.sh",
@@ -933,12 +937,25 @@ class Checker:
 
     def changed_files_for_labels(self) -> set[str]:
         paths: set[str] = set()
+        # --no-renames: a rename is reported as delete+add, so a gate file moved out of
+        # SENSITIVE_PATHS still shows up under its original path.
         if has_head(self.root):
-            paths |= set(split_z(git(self.root, "diff", "--name-only", "-z", "HEAD")))
-            paths |= set(split_z(git(self.root, "diff", "--cached", "--name-only", "-z", "HEAD")))
+            paths |= set(split_z(git(self.root, "diff", "--no-renames", "--name-only", "-z", "HEAD")))
+            paths |= set(
+                split_z(git(self.root, "diff", "--no-renames", "--cached", "--name-only", "-z", "HEAD"))
+            )
             if self.args.base:
                 paths |= set(
-                    split_z(git(self.root, "diff", "--name-only", "-z", f"{self.args.base}...HEAD"))
+                    split_z(
+                        git(
+                            self.root,
+                            "diff",
+                            "--no-renames",
+                            "--name-only",
+                            "-z",
+                            f"{self.args.base}...HEAD",
+                        )
+                    )
                 )
         paths |= set(split_z(git(self.root, "ls-files", "-z", "--others", "--exclude-standard")))
         return paths
@@ -1263,6 +1280,27 @@ def run_self_test() -> int:
             _st_check(
                 "缺 docs-approved 标签红",
                 _st_run(root, "--base", "HEAD", "--labels", ""),
+                1,
+                "docs-approved",
+            )
+        )
+
+        # 10b. 门禁文件被重命名移出 SENSITIVE_PATHS，仍要 docs-approved。
+        # 文件要足够大，git 才会把它判成重命名（小文件按内容相似度算不出来）。
+        root = parent / "rename"
+        _st_build(root)
+        gate = "#!/bin/sh\n" + "".join(f"echo step-{i}\n" for i in range(40))
+        _st_write(root, "scripts/check.sh", gate)
+        _st_git(root, "add", "scripts/check.sh")
+        _st_git(root, "commit", "-q", "-m", "selftest: add a gate script")
+        _st_git(root, "mv", "scripts/check.sh", "scripts/gate-moved.sh")
+        _st_write(root, "scripts/gate-moved.sh", gate + "echo moved-out-of-sensitive-paths\n")
+        _st_git(root, "add", "scripts/gate-moved.sh")
+        _st_git(root, "commit", "-q", "-m", "selftest: move the gate script")
+        results.append(
+            _st_check(
+                "门禁文件重命名移出仍需 docs-approved",
+                _st_run(root, "--base", "HEAD~1", "--labels", ""),
                 1,
                 "docs-approved",
             )
