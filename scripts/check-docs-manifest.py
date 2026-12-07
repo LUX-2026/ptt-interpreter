@@ -38,6 +38,8 @@ SENSITIVE_PATHS = {
     # The change selector decides which CI jobs run, so editing it can silence checks.
     ".github/ci-paths.yml",
     ".github/workflows/ci.yml",
+    # The nextest profiles hold the test filters, so editing them changes which tests CI runs.
+    ".config/nextest.toml",
     "scripts/ci-changed-groups.sh",
     "scripts/check.sh",
 }

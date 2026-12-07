@@ -71,7 +71,7 @@ if [[ $ALL == 0 ]] && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   extra_re="$(ci_patterns no_rust_tests || true)"; extra_re="${extra_re%|}"
   front_re="$(ci_patterns frontend_paths || true)"; front_re="${front_re%|}"
   required_re="$(ci_paths rust_tests_required || true)"; required_re="${required_re%|}"
-  if [ -z "$skip_re" ] || [ -z "$extra_re" ] || [ -z "$front_re" ]; then
+  if [ -z "$skip_re" ] || [ -z "$extra_re" ] || [ -z "$front_re" ] || [ -z "$required_re" ]; then
     echo "!! 读不到 $CI_PATHS 的选组规则，按全组检查处理"
   elif [ -n "$changed" ]; then
     grep -qvE "^($skip_re|$extra_re)" <<< "$changed" || NEED_RUST=0

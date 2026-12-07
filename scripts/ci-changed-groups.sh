@@ -101,6 +101,23 @@ YAML
   run_case "attack: no_rust_tests matches crates/ is overridden" \
     "$(printf 'rust=true\nrust_tests=true\nfrontend=false')" \
     "crates/store/src/sqlite.rs" "$tmpdir/attack-no-tests.yml"
+  # 空或缺失的 rust_tests_required 必须按「全跑」处理：它是 include_str! 目标的唯一兜底，
+  # 静默为空就等于让改 spec 里的运行时提示词绕过测试。
+  cat >"$tmpdir/no-required.yml" <<'YAML'
+no_rust:
+  - pattern: '^README\.md$'
+    reason: x
+no_rust_tests:
+  - pattern: 'scripts/'
+    reason: x
+frontend_paths:
+  - pattern: 'apps/'
+    reason: x
+never_skip: []
+YAML
+  run_case "missing rust_tests_required runs every job" \
+    "$(printf 'rust=true\nrust_tests=true\nfrontend=true')" \
+    "scripts/fetch-models.sh" "$tmpdir/no-required.yml"
   # 不变量 1：no_rust 不得命中 never_skip ∪ rust_tests_required 下的已跟踪文件。
   # （运行期同样执行；这里在自检里再跑一次，让配置错误在改配置时就暴露。）
   if guard_err="$(bash "$0" HEAD 2>&1 >/dev/null)"; then
@@ -175,6 +192,7 @@ required_patterns="$(yq '(.rust_tests_required // [])[].path' "$cfg" | paste -sd
 [ -n "$skip_patterns" ] || all "no no_rust patterns"
 [ -n "$extra_patterns" ] || all "no no_rust_tests patterns"
 [ -n "$front_patterns" ] || all "no frontend_paths patterns"
+[ -n "$required_patterns" ] || all "no rust_tests_required paths"
 
 # Guard: a no_rust pattern must never match a tracked file under never_skip or rust_tests_required.
 # core.quotePath=false keeps non-ASCII paths literal so they can be matched at all.

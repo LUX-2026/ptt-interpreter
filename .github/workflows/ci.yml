@@ -56,11 +56,31 @@ jobs:
           mb="$(git merge-base "$BASE_SHA" HEAD)"
           if git cat-file -e "$BASE_SHA:.github/ci-paths.yml" 2>/dev/null \
              && git cat-file -e "$BASE_SHA:scripts/ci-changed-groups.sh" 2>/dev/null; then
-            mkdir -p .ci-base
-            git show "$BASE_SHA:.github/ci-paths.yml" > .ci-base/ci-paths.yml
-            git show "$BASE_SHA:scripts/ci-changed-groups.sh" > .ci-base/ci-changed-groups.sh
+            # Extract outside the PR checkout: a PR can commit a path under .ci-base/ as a symlink,
+            # and the redirect would write through the link instead, leaving the selector with no
+            # input. The temporary directory is created fresh per run, so nothing in the checkout
+            # can name it.
+            base_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ci-base.XXXXXX")"
+            git show "$BASE_SHA:.github/ci-paths.yml" > "$base_dir/ci-paths.yml"
+            git show "$BASE_SHA:scripts/ci-changed-groups.sh" > "$base_dir/ci-changed-groups.sh"
             echo "selector: base $BASE_SHA, diff $mb..HEAD" >&2
-            CI_PATHS_FILE=.ci-base/ci-paths.yml bash .ci-base/ci-changed-groups.sh "$mb" >> "$GITHUB_OUTPUT"
+            if ! selection="$(CI_PATHS_FILE="$base_dir/ci-paths.yml" bash "$base_dir/ci-changed-groups.sh" "$mb")"; then
+              echo "selector: script failed; running all jobs" >&2
+              selection=""
+            fi
+            # The selector prints exactly three keys; any missing key means it did not run.
+            for key in rust rust_tests frontend; do
+              case $'\n'"$selection" in
+                *$'\n'"$key="*) ;;
+                *) selection=""; break ;;
+              esac
+            done
+            if [ -n "$selection" ]; then
+              printf '%s\n' "$selection" >> "$GITHUB_OUTPUT"
+            else
+              echo "selector: incomplete output; running all jobs" >&2
+              printf 'rust=true\nrust_tests=true\nfrontend=true\n' >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "selector: base $BASE_SHA has no config/script; running all jobs" >&2
             {
