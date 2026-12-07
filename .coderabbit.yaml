@@ -77,6 +77,8 @@ reviews:
         Do not restate code, config, or commands that have a single source of truth; point at it instead.
         No stale or aspirational behavior.
 
+  # Custom pre-merge checks are Team-plan only and do nothing on this free public repo;
+  # the same rules live in path_instructions and in the blocking `PR self-check`.
   pre_merge_checks:
     title:
       mode: warning
@@ -84,26 +86,6 @@ reviews:
       mode: warning
     issue_assessment:
       mode: off
-    custom_checks:
-      - mode: warning
-        name: "Frontend screenshot"
-        instructions: |
-          If the diff touches apps/desktop/src/**/*.svelte, apps/desktop/src/**/*.css, or
-          apps/desktop/index.html, the PR body must show at least one GitHub-hosted image attachment
-          under the UI section, captioned with the page it shows. Report only when it is missing; do
-          not judge visual quality.
-      - mode: warning
-        name: "No gate loosening"
-        instructions: |
-          Flag any change that weakens a gate: added #[allow(clippy::unwrap_used)] or
-          #[allow(clippy::panic)], edited [workspace.lints] or clippy.toml allows, changed CI path
-          filters/retries/exclusions, raised an assertion threshold, added a bare #[ignore], or
-          deleted/renamed a test without a replacement. Ask for the "test changes:" line in the body.
-      - mode: warning
-        name: "Spec in same PR"
-        instructions: |
-          If the diff changes an IPC command, event, error code, config key, or state machine, require a
-          spec/ change in the same PR.
 
   tools:
     # Build- and runtime-dependent linters are off: they need a macOS SDK or an installed workspace
