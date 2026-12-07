@@ -656,6 +656,11 @@ def selftest() -> int:
         0,
     )
 
+    renamed_test_away = Changes(
+        status={"crates/core/a.rs": "R100"}, origin={"crates/core/a.rs": "crates/core/tests/a.rs"}
+    )
+    case("test renamed out of tests/", GOOD_BODY, renamed_test_away, 1)
+
     deleted = Changes(status={"crates/core/tests/old.rs": "D"})
     case("deleted test", GOOD_BODY, deleted, 1)
 
