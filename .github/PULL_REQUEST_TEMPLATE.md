@@ -27,7 +27,7 @@
 
 ## UI（仅当改了界面）
 
-<!-- 改了 apps/desktop/src 下的 .svelte / .css 或 apps/desktop/index.html 时必填：每个改动页面一张 GitHub 附件截图，
+<!-- 改了 apps/desktop/src 下的 .svelte / .css 或 apps/desktop/src/windows/*/index.html 时必填：每个改动页面一张 GitHub 附件截图，
      写成 ![页面或组件名](https://github.com/user-attachments/assets/...)，并列出页面清单。
      同时逐页核对 spec/engineering.md §10 的审查方向（十个方向与判据均以 §10 为准），
      每页留 spec 行号与截图/测试证据。 -->

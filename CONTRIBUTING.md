@@ -326,7 +326,7 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 | 小节只留模板提示 | 提示是 HTML 注释，不算内容；每节写实际内容 |
 | 「无 Issue」不写理由 | `无 Issue：<至少 6 字的理由>` |
 | 截图用本机路径或外链 | 把图拖进 PR 后粘贴 `https://github.com/user-attachments/assets/…`，写成 `![页面名](…)` |
-| 改了 `apps/desktop/src` 下的 `.svelte` / `.css` 或 `apps/desktop/index.html` 却没截图 | `## UI` 每页一张，标题写页面名 |
+| 改了 `apps/desktop/src` 下的 `.svelte` / `.css` 或 `apps/desktop/src/windows/*/index.html` 却没截图 | `## UI` 每页一张，标题写页面名 |
 | 改了 `spec/` 但「契约变更」没点名 | 列出受影响的 `spec/` 路径 |
 | 为过 CI 加 `#[allow(clippy::…)]`、裸 `#[ignore]`、`.only`、收窄选组或删测试 | 先补测试；确需放宽就写 `测试变更：<放开什么、为什么、哪条测试补上>` |
 
