@@ -12,8 +12,10 @@ permissions:
   contents: read
 
 concurrency:
+  # No cancel-in-progress: `edited` and `synchronize` often land together, and a cancelled run
+  # would leave a cancelled check on the head commit. The job takes seconds, so let both finish.
   group: pr-self-check-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   body:
