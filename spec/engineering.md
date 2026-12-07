@@ -92,13 +92,14 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 
 ## 9. CI job 划分
 
-- `static`（`ubuntu-latest`）：gitleaks 密钥扫描、设计令牌、第三方许可清单与自检。
+- `static`（`ubuntu-latest`）：gitleaks 密钥扫描、设计令牌、第三方许可清单与自检、PR 正文检查器自检。
 - `frontend`（`ubuntu-latest`）：`pnpm -C apps/desktop check/test/build`。
 - `e2e-l1`（`ubuntu-latest`）：纯 Python 度量库测试。
 - `rust-lint`（`macos-26`）：`cargo fmt`、`clippy -D warnings`、`cargo deny check licenses`、IPC 绑定漂移、契约检查与漂移对照、平台隔离、配置真值、丢弃返回值、shell 变量编码。
 - `rust-test` / `rust-realtime`（`macos-26`）：Rust 测试；实时界用例单独串行并带重试。
 - `ci-ok`：汇总以上 job，只接受 `success` 或 `skipped`。
 - 另有两个独立 workflow，不属于 `ci-ok`：`Conventional PR title`（标题格式）与 `PR self-check`（`.github/workflows/pr-check.yml`）。后者从 **base 提交**运行 `scripts/pr-body-check.py`（防止 PR 改自己的门），校验正文必填小节、Issue 关联、前端截图与「门禁未被放宽」；它不设 workflow 级 `paths`、不做 job 级 `if`，fork 也可运行。
+- `.coderabbit.yaml` 是 advisory 代码评审，**永不设为必需检查**：它的 skipped 与 rate-limited 都算通过；它不能加载 skill、看不到截图，自定义 pre-merge check 要 Team 档。所以仓库规则以 `path_instructions` 文本与 `PR self-check` 为准。
 - PR 的跳过规则唯一来源是 `.github/ci-paths.yml`（本地 `scripts/check.sh` 也读它；任何不确定都跑）：纯文档、agent 规则（`.claude/`、`.cursor/`）与纯前端配置跳过整个 Rust 组；只改脚本、workflow 或 spec Markdown 时保留 `rust-lint`，跳过 `rust-test`/`rust-realtime`；push、手动触发与发布流程始终全跑。
 - CI 不跑需要真实音频设备或真实 Key 的 e2e；Rust 测试通过 `speech-assets` 缓存/拉取语音模型与合成夹具；发布包仍由本机脚本构建。
 - 本地完整门禁是 `bash scripts/check.sh --full`；命令与发布流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)。
