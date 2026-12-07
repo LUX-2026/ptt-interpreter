@@ -74,6 +74,12 @@ jobs:
   verify:
     name: Full CI on the release commit
     needs: prepare
+    # A reusable workflow may only use scopes its caller grants. `ci-ok` reads this run's jobs to
+    # tell a capacity cancellation apart from a test failure, so the caller has to grant
+    # `actions: read` next to the repository-wide `contents: read`.
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/ci.yml
 
   build:
