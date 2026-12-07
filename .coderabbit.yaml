@@ -24,8 +24,9 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
-    auto_incremental_review: true
-    auto_pause_after_reviewed_commits: 10
+    # One automatic pass when the PR opens; ask for another with `@coderabbitai review`
+    # in the PR, so each fix push does not restart a full review and CI cycle.
+    auto_incremental_review: false
     base_branches: ["main"]
     ignore_title_keywords: ["WIP", "DO NOT MERGE"]
 

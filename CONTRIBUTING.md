@@ -347,7 +347,7 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 
 还没开 PR 时，把打算写的正文存成文件，用同一命令自查。`PR self-check` 的 workflow 与检查器都来自 **base 分支**（`pull_request_target`），PR 改不了自己的门；`bash scripts/check.sh --full` 不覆盖 PR 正文，正文、截图与门禁放宽只能靠上表自查。
 
-自动评审：CodeRabbit 会留下代码级评论，它只是建议，永不阻断合并。
+自动评审：CodeRabbit 在 PR 打开时自动评审一次并留下代码级评论；它只是建议，永不阻断合并。之后推送修复不会再自动评审，需要再看一轮时在 PR 里评论 `@coderabbitai review`。
 
 提交即表示你同意按 [PolyForm Noncommercial 1.0.0](LICENSE) 分发你的贡献（inbound = outbound），并同意版权人可另行授予商业许可。参与本项目即表示同意遵守 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 
