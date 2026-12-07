@@ -26,14 +26,28 @@ BLOCK_SPLIT = re.compile(
 SKIP_DIR_PARTS = {"node_modules"}
 TEST_DIR_PARTS = {"__tests__", "fixtures", "__fixtures__"}
 TEST_SUFFIXES = (".test.", ".spec.")
-# A `/` starts a regex literal (not division) after these characters. A quote
-# inside the literal must not open a string, or a following `//` comment would
-# survive the scan and be reported as hardcoded UI text.
+# A `/` starts a regex literal (not division) unless the previous token ends an
+# expression: an operand, or a postfix `++`/`--`. A quote inside the literal must
+# not open a string, or a following `//` comment would survive the scan and be
+# reported as hardcoded UI text.
 REGEX_PRECEDERS = set("(,=:[!&|?{};+-*%<>~^")
+OPERAND_END = set(")]}'\"`_")
 
 
-def regex_allowed(previous: str | None) -> bool:
-    return previous is None or previous in REGEX_PRECEDERS
+def regex_allowed(recent: str) -> bool:
+    """`recent` is the last three non-space characters emitted."""
+    if not recent:
+        return True
+    previous = recent[-1]
+    if previous in "+-":
+        postfix = len(recent) >= 2 and recent[-2] == previous
+        before = recent[-3] if len(recent) >= 3 else ""
+        return not (postfix and (before.isalnum() or before in OPERAND_END))
+    return previous in REGEX_PRECEDERS
+
+
+def remember(recent: str, char: str) -> str:
+    return recent if char.isspace() else (recent + char)[-3:]
 
 
 def skip_regex(text: str, index: int) -> int:
@@ -78,7 +92,7 @@ def strip_js_comments(code: str) -> str:
     """Remove JS comments outside strings and regex literals without shifting line numbers."""
     out: list[str] = []
     index = 0
-    last: str | None = None
+    recent = ""
     while index < len(code):
         char = code[index]
         if char in ("'", '"', "`"):
@@ -94,7 +108,7 @@ def strip_js_comments(code: str) -> str:
                 index += 1
                 if code[index - 1] == quote:
                     break
-            last = quote
+            recent = remember(recent, quote)
             continue
         if code.startswith("//", index):
             end = code.find("\n", index)
@@ -109,15 +123,14 @@ def strip_js_comments(code: str) -> str:
             out.append("\n" * block.count("\n"))
             index = len(code) if end == -1 else end + 2
             continue
-        if char == "/" and regex_allowed(last):
+        if char == "/" and regex_allowed(recent):
             end = skip_regex(code, index)
             out.append(code[index:end])
-            last = code[end - 1]
+            recent = remember(recent, code[end - 1])
             index = end
             continue
         out.append(char)
-        if not char.isspace():
-            last = char
+        recent = remember(recent, char)
         index += 1
     return "".join(out)
 
@@ -128,7 +141,7 @@ def strip_markup_expressions(text: str) -> str:
     index = 0
     depth = 0
     quote: str | None = None
-    last: str | None = None
+    recent = ""
     while index < len(text):
         char = text[index]
         if quote is not None:
@@ -139,7 +152,7 @@ def strip_markup_expressions(text: str) -> str:
                 continue
             if char == quote:
                 quote = None
-                last = char
+                recent = remember(recent, char)
             index += 1
             continue
         if depth:
@@ -161,21 +174,32 @@ def strip_markup_expressions(text: str) -> str:
                 out.append("\n" * block.count("\n"))
                 index = len(text) if end == -1 else end + 2
                 continue
-            if char == "/" and regex_allowed(last):
+            if char == "/" and regex_allowed(recent):
                 end = skip_regex(text, index)
                 out.append(text[index:end])
-                last = text[end - 1]
+                recent = remember(recent, text[end - 1])
                 index = end
                 continue
             depth += {"{": 1, "}": -1}.get(char, 0)
             out.append(char)
-            if not char.isspace():
-                last = char
+            recent = remember(recent, char)
             index += 1
             continue
         if char == "{":
+            # Svelte block tags (`{#if}`, `{:else}`, `{/if}`, `{@html}`) are markup,
+            # not JS expressions. Treating `{/if}` as an expression leaves `depth`
+            # open and turns a later URL's `//` into a comment.
+            if index + 1 < len(text) and text[index + 1] in "#:/@":
+                end = text.find("}", index + 1)
+                if end == -1:
+                    out.append(text[index:])
+                    break
+                out.append(text[index:end + 1])
+                recent = "}"
+                index = end + 1
+                continue
             depth = 1
-            last = char
+            recent = "{"
         out.append(char)
         index += 1
     return "".join(out)
@@ -231,6 +255,8 @@ def selftest() -> int:
             "windows/ExprComment.svelte": "<button onclick={() => { // 中文注释\n op(); }}>x</button>",
             "windows/RegexQuote.svelte": '<script>\nconst quoted = /"/.test(value); // 中文注释\n</script>\n',
             "windows/ExprRegex.svelte": '<button onclick={() => { const q = /"/.test(v); // 中文注释\n op(); }}>x</button>',
+            "windows/PostfixDivision.svelte": "<script>\nlet ratio = count++ / total; // 中文注释\n</script>\n",
+            "windows/BlockUrl.svelte": "{#if visible}OK{/if}\nhttps://example.com/中文",
             "windows/StringQuote.svelte": '<script>\nconst label = "中文"; // 注释\n</script>\n',
             "windows/Url.svelte": '<a href="https://example.com">帮助</a>',
             "windows/StyleUrl.svelte": "<style>\n.x { background: url(https://cdn.example.com/中文.png); }\n</style>",
@@ -247,6 +273,7 @@ def selftest() -> int:
                 handle.write(body)
         hits = scan(root)
         expected = [
+            "apps/desktop/src/windows/BlockUrl.svelte:2",
             "apps/desktop/src/windows/Main.svelte:1",
             "apps/desktop/src/windows/StringQuote.svelte:2",
             "apps/desktop/src/windows/StyleUrl.svelte:2",

@@ -135,6 +135,8 @@ def lint_level(value: str) -> str | None:
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)[^/]+\.(?:test|spec)\.[a-z0-9]+$")
 PLACEHOLDER = re.compile(r"^[<\[（(].*[>\]）)]$")
 ALLOW_ATTR_START = re.compile(r"#!?\s*\[\s*allow\s*\(")
+# A lint name inside a comment or string argument is documentation, not an allowance.
+ATTRIBUTE_NOISE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', re.S)
 
 
 def allowed_weak_lints(text: str) -> Counter[str]:
@@ -142,7 +144,8 @@ def allowed_weak_lints(text: str) -> Counter[str]:
 
     Counting occurrences, not per-file membership, catches a new allowance for a
     lint the file already allows elsewhere; comparing two revisions catches a lint
-    added inside an attribute whose opening line did not change.
+    added inside an attribute whose opening line did not change. Comments and
+    string arguments are removed first, so a lint named in prose is not counted.
     """
     allowed: Counter[str] = Counter()
     position = 0
@@ -152,7 +155,8 @@ def allowed_weak_lints(text: str) -> Counter[str]:
         while index < len(text) and depth:
             depth += {"(": 1, ")": -1}.get(text[index], 0)
             index += 1
-        allowed.update(re.findall(rf"\b{WEAK_LINTS}\b", text[match.end():index]))
+        body = ATTRIBUTE_NOISE.sub("", text[match.end():index])
+        allowed.update(re.findall(rf"\b{WEAK_LINTS}\b", body))
         position = index
     return allowed
 
@@ -905,6 +909,18 @@ def selftest() -> int:
             },
         ),
         1,
+    )
+    commented_allow = "#[allow(/* unwrap_used is intentional */ clippy::unwrap_used)]\nfn a() {}\n"
+    case(
+        "lint named in a comment is not a new allowance",
+        GOOD_BODY,
+        Changes(
+            status={"crates/core/src/lib.rs": "M"},
+            added={"crates/core/src/lib.rs": ["/* unwrap_used is intentional */"]},
+            before={"crates/core/src/lib.rs": "#[allow(clippy::unwrap_used)]\nfn a() {}\n"},
+            after={"crates/core/src/lib.rs": commented_allow},
+        ),
+        0,
     )
     for name, line in {
         "skipIf": "it.skipIf(cond)('a', () => {})",
