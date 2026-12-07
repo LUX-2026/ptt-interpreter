@@ -6,20 +6,24 @@
 #   rust_tests — false when every changed file matches no_rust or no_rust_tests (tooling, CI config,
 #                spec Markdown: the lint job still runs and exercises them, the test jobs add nothing).
 #   frontend   — false only when no changed file matches a frontend_paths pattern.
+# Any change under a rust_tests_required path forces rust=true and rust_tests=true, whatever the
+# pattern sections say: the force list is the second line of defence against an over-broad pattern.
 # Any doubt (yq or the config missing, empty pattern list, empty or unreadable diff) means true.
 # Test hooks: CI_PATHS_FILE overrides the config path, CI_CHANGED_FILES replaces the git diff.
-# 自检：bash scripts/ci-changed-groups.sh --selftest（需要 yq；缺 yq 时跳过）。历史上曾在
-# pipefail 下用 `grep -v | grep -q` 判组，SIGPIPE 让 Rust job 永远被跳过；用例 5 专门覆盖这条路径。
+# 自检：bash scripts/ci-changed-groups.sh --selftest（需要 yq；缺 yq 时跳过）。除选组用例外还校验
+# 三条不变量：no_rust 不得命中 never_skip/rust_tests_required 下的已跟踪文件；每个 pattern 至少
+# 命中一个已跟踪文件（抓死模式）；每处 include_str! 的目标都被 rust_tests_required 覆盖。
 set -euo pipefail
 base="${1:?usage: ci-changed-groups.sh <base-sha> | --selftest}"
 cfg="${CI_PATHS_FILE:-.github/ci-paths.yml}"
 
 selftest() {
   command -v yq >/dev/null 2>&1 || { echo "!! 跳过：未安装 yq"; return 0; }
-  local fail=0 name want files got i many
+  local fail=0 name want files got cfgf i many pad tmpdir
+  tmpdir="$(mktemp -d)"
   run_case() {
-    name="$1"; want="$2"; files="$3"
-    got="$(CI_CHANGED_FILES="$files" bash "$0" HEAD 2>/dev/null || true)"
+    name="$1"; want="$2"; files="$3"; cfgf="${4:-$cfg}"
+    got="$(CI_PATHS_FILE="$cfgf" CI_CHANGED_FILES="$files" bash "$0" HEAD 2>/dev/null || true)"
     if [ "$got" = "$want" ]; then
       echo "ok   $name"
     else
@@ -27,6 +31,14 @@ selftest() {
       echo "  got:  $(echo "$got" | tr '\n' ' ')"
       echo "  want: $(echo "$want" | tr '\n' ' ')"
       fail=1
+    fi
+  }
+  run_expect_reject() {
+    name="$1"; files="$2"; cfgf="$3"
+    if CI_PATHS_FILE="$cfgf" CI_CHANGED_FILES="$files" bash "$0" HEAD >/dev/null 2>&1; then
+      echo "FAIL $name: selector accepted an over-broad config"; fail=1
+    else
+      echo "ok   $name"
     fi
   }
   run_case "docs + rust" \
@@ -51,10 +63,99 @@ selftest() {
   while [ "$i" -le 1200 ]; do many="$many$(printf '\napps/desktop/src-tauri/src/%s%d.rs' "$pad" "$i")"; i=$((i + 1)); done
   run_case "rust line first, many rust lines after (pipe buffer)" \
     "$(printf 'rust=true\nrust_tests=true\nfrontend=false')" "$many"
+  # 攻击反例：攻击者删掉 never_skip 再写一条过宽的模式，试图跳过 Rust 作业。
+  # no_rust 命中 rust_tests_required 下的已跟踪文件时守卫直接拒绝配置；
+  # no_rust_tests 不被守卫覆盖，靠 rust_tests_required 命中即强制两个作业兜住。
+  cat >"$tmpdir/attack-no-rust.yml" <<'YAML'
+no_rust:
+  - pattern: 'crates/'
+    reason: attack
+no_rust_tests:
+  - pattern: 'scripts/'
+    reason: x
+frontend_paths:
+  - pattern: 'apps/'
+    reason: x
+rust_tests_required:
+  - path: crates/
+    reason: the Rust sources
+never_skip: []
+YAML
+  run_expect_reject "attack: no_rust matching crates/ is rejected" \
+    "crates/store/src/sqlite.rs" "$tmpdir/attack-no-rust.yml"
+  cat >"$tmpdir/attack-no-tests.yml" <<'YAML'
+no_rust:
+  - pattern: 'README\.md$'
+    reason: x
+no_rust_tests:
+  - pattern: 'crates/.*/src/'
+    reason: attack
+frontend_paths:
+  - pattern: 'apps/'
+    reason: x
+rust_tests_required:
+  - path: crates/
+    reason: the Rust sources
+never_skip: []
+YAML
+  run_case "attack: no_rust_tests matches crates/ is overridden" \
+    "$(printf 'rust=true\nrust_tests=true\nfrontend=false')" \
+    "crates/store/src/sqlite.rs" "$tmpdir/attack-no-tests.yml"
+  # 不变量 1：no_rust 不得命中 never_skip ∪ rust_tests_required 下的已跟踪文件。
+  # （运行期同样执行；这里在自检里再跑一次，让配置错误在改配置时就暴露。）
+  if guard_err="$(bash "$0" HEAD 2>&1 >/dev/null)"; then
+    echo "ok   guard: no_rust does not cover never_skip/rust_tests_required"
+  else
+    echo "FAIL guard: $(printf '%s' "$guard_err" | head -1)"; fail=1
+  fi
+  # 不变量 2：每个 pattern 至少命中一个已跟踪文件，否则就是永远不生效的死模式。
+  local section pat n
+  for section in no_rust no_rust_tests frontend_paths; do
+    while IFS= read -r pat; do
+      [ -n "$pat" ] || continue
+      n="$(git -c core.quotePath=false ls-files | grep -cE "^($pat)" || true)"
+      if [ "$n" -eq 0 ]; then
+        echo "FAIL dead pattern in $section: '$pat' matches no tracked file"; fail=1
+      fi
+    done < <(yq "(.$section // [])[].pattern" "$cfg")
+  done
+  [ "$fail" -ne 0 ] || echo "ok   every pattern matches at least one tracked file"
+  # 不变量 3：每处 include_str! 的目标都必须被 rust_tests_required 覆盖，否则改它就能跳过测试。
+  if command -v python3 >/dev/null 2>&1; then
+    if REQ_PATHS="$(yq '(.rust_tests_required // [])[].path' "$cfg")" python3 - <<'PY'
+import os, re, sys
+req = [p for p in os.environ.get("REQ_PATHS", "").splitlines() if p]
+def covered(p):
+    return any(p.startswith(r) if r.endswith("/") else p == r for r in req)
+bad = []
+for base in ("crates", "apps"):
+    for dirpath, _, files in os.walk(base):
+        for name in files:
+            if not name.endswith(".rs"):
+                continue
+            src = os.path.join(dirpath, name)
+            try:
+                text = open(src, encoding="utf-8").read()
+            except OSError:
+                continue
+            for m in re.finditer(r'include_str!\(\s*"([^"]+)"', text):
+                target = os.path.normpath(os.path.join(os.path.dirname(src), m.group(1)))
+                if not covered(target):
+                    bad.append(f"{src}: include_str! {target}")
+for line in sorted(set(bad)):
+    print(f"FAIL not covered by rust_tests_required: {line}")
+sys.exit(1 if bad else 0)
+PY
+    then echo "ok   every include_str! target is covered"; else fail=1; fi
+  else
+    echo "!! 跳过 include_str! 覆盖检查：未安装 python3"
+  fi
   if [ "$fail" -ne 0 ]; then
+    rm -r "$tmpdir"
     echo "ci-changed-groups 自检：未通过"
     return 1
   fi
+  rm -r "$tmpdir"
   echo "ci-changed-groups 自检通过"
 }
 
@@ -67,23 +168,27 @@ all() { echo "rust=true"; echo "rust_tests=true"; echo "frontend=true"; echo "ci
 
 command -v yq >/dev/null || all "yq not found"
 [ -f "$cfg" ] || all "$cfg not found"
-skip_patterns="$(yq '.no_rust[].pattern' "$cfg" | paste -sd'|' - || true)"
-extra_patterns="$(yq '.no_rust_tests[].pattern' "$cfg" | paste -sd'|' - || true)"
-front_patterns="$(yq '.frontend_paths[].pattern' "$cfg" | paste -sd'|' - || true)"
+skip_patterns="$(yq '(.no_rust // [])[].pattern' "$cfg" | paste -sd'|' - || true)"
+extra_patterns="$(yq '(.no_rust_tests // [])[].pattern' "$cfg" | paste -sd'|' - || true)"
+front_patterns="$(yq '(.frontend_paths // [])[].pattern' "$cfg" | paste -sd'|' - || true)"
+required_patterns="$(yq '(.rust_tests_required // [])[].path' "$cfg" | paste -sd'|' - || true)"
 [ -n "$skip_patterns" ] || all "no no_rust patterns"
 [ -n "$extra_patterns" ] || all "no no_rust_tests patterns"
 [ -n "$front_patterns" ] || all "no frontend_paths patterns"
 
-# Guard: a no_rust pattern must never match a tracked file under a never_skip path.
+# Guard: a no_rust pattern must never match a tracked file under never_skip or rust_tests_required.
+# core.quotePath=false keeps non-ASCII paths literal so they can be matched at all.
+guard_paths="$({ yq '(.never_skip // [])[].path' "$cfg"; yq '(.rust_tests_required // [])[].path' "$cfg"; } | sort -u)" \
+  || all "cannot read $cfg"
 while IFS= read -r path; do
   [ -n "$path" ] || continue
-  bad="$(git ls-files -- "$path" | grep -E "^($skip_patterns)" | head -3 || true)"
+  bad="$(git -c core.quotePath=false ls-files -- "$path" | grep -E "^($skip_patterns)" | head -3 || true)"
   if [ -n "$bad" ]; then
-    echo "ci-changed-groups: config error: a no_rust pattern matches files under never_skip '$path':" >&2
+    echo "ci-changed-groups: config error: a no_rust pattern matches files under never_skip/rust_tests_required '$path':" >&2
     echo "$bad" >&2
     exit 1
   fi
-done < <(yq '.never_skip[].path' "$cfg")
+done <<< "$guard_paths"
 
 changed="${CI_CHANGED_FILES-$(git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD)}"
 echo "changed files:" >&2; echo "$changed" >&2
@@ -112,6 +217,14 @@ if grep -qE "^($front_patterns)" <<< "$changed"; then
 else
   frontend=false
   echo "ci-changed-groups: no frontend paths changed, skipping the frontend job" >&2
+fi
+
+if [ -n "$required_patterns" ] && grep -qE "^($required_patterns)" <<< "$changed"; then
+  if [ "$rust" = false ] || [ "$rust_tests" = false ]; then
+    echo "ci-changed-groups: rust_tests_required matched; forcing Rust jobs" >&2
+  fi
+  rust=true
+  rust_tests=true
 fi
 
 echo "rust=$rust"

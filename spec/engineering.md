@@ -96,11 +96,11 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 - `frontend`（`ubuntu-latest`）：`pnpm -C apps/desktop check/test/build`。
 - `e2e-l1`（`ubuntu-latest`）：纯 Python 度量库测试。
 - `rust-lint`（`macos-26`）：`cargo fmt`、`clippy -D warnings`、`cargo deny check licenses`、IPC 绑定漂移、契约检查与漂移对照、平台隔离、配置真值、丢弃返回值、shell 变量编码。
-- `rust-test` / `rust-realtime`（`macos-26`）：Rust 测试；实时界用例单独串行并带重试。
+- `rust-test` / `rust-realtime`（`macos-26`）：Rust 测试；用例选择、重试与并行度都在 `.config/nextest.toml` 的 `ci` / `realtime` profile（`ci` 并行跑全量减去时序/速率敏感用例，`realtime` 单线程带重试只跑这些用例），workflow 只传 `--profile`。
 - `ci-ok`：汇总以上 job，只接受 `success` 或 `skipped`。
 - 另有三个独立 workflow，不属于 `ci-ok`：`Conventional PR title`（标题格式）、`docs-manifest`（文档登记与预算）与 `PR self-check`（`.github/workflows/pr-check.yml`）。`PR self-check` 用 `pull_request_target` 从 base 分支取 workflow、从 **base 提交**运行 `scripts/pr-body-check.py`，PR 不能删除或改写自己的门；head 只作为 diff 数据抓取，从不检出或执行。校验正文必填小节、Issue 关联、测试证据里有没有命令、前端截图，以及门禁放宽是否已由 `测试变更：` 说明；不设 workflow 级 `paths`、不做 job 级 `if`，fork 也可运行。哪些检查当前是必需检查以实现为准，清单见 [CONTRIBUTING.md](../CONTRIBUTING.md)「合并前会跑什么」。
 - `.coderabbit.yaml` 是 advisory 代码评审，**永不设为必需检查**：它的 skipped 与 rate-limited 都算通过；它只在 PR 打开时自动评审一次（`auto_incremental_review: false`），之后再评审需在 PR 评论 `@coderabbitai review`；它不能加载 skill、看不到截图，自定义 pre-merge check 要 Team 档。所以仓库规则以 `path_instructions` 文本与 `PR self-check` 为准。
-- PR 的跳过规则唯一来源是 `.github/ci-paths.yml`（本地 `scripts/check.sh` 也读它；任何不确定都跑）：纯文档、agent 规则（`.claude/`、`.cursor/`）与纯前端配置跳过整个 Rust 组；只改脚本、workflow 或 spec Markdown 时保留 `rust-lint`，跳过 `rust-test`/`rust-realtime`；push、手动触发与发布流程始终全跑。
+- PR 的跳过规则唯一来源是 `.github/ci-paths.yml` 与 `scripts/ci-changed-groups.sh`（本地 `scripts/check.sh` 也读它；任何不确定都跑）。PR 事件下 `changes` job 从 **base 提交**读取这两个文件再执行（diff 仍按 merge-base 算），PR 不能用自己的副本把自己判成「无需测试」；规则改动从合入后的下一个 PR 起生效。`rust_tests_required` 是第二道防线：命中其中的路径强制跑两个 Rust 作业。纯文档、agent 规则（`.cursor/`）与纯前端配置跳过整个 Rust 组；只改脚本、workflow 或 spec Markdown 时保留 `rust-lint`，跳过 `rust-test`/`rust-realtime`；push、手动触发与发布流程始终全跑。`--selftest` 另外强制三条不变量：每个 pattern 至少命中一个已跟踪文件（抓死模式）、`no_rust` 不覆盖 `never_skip`/`rust_tests_required` 下的文件、每处 `include_str!` 的目标都在 `rust_tests_required` 里。
 - CI 不跑需要真实音频设备或真实 Key 的 e2e；Rust 测试通过 `speech-assets` 缓存/拉取语音模型与合成夹具；发布包仍由本机脚本构建。
 - 本地完整门禁是 `bash scripts/check.sh --full`；命令与发布流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)。
 
@@ -118,6 +118,7 @@ AGENTS.md「硬规则」的机械兜底如下；没有自动检查的条目写�
 | 前端不手改 `bindings.ts`；不写裸色值；视觉按 DESIGN/令牌；改界面按 §10 的审查方向逐页留证据 | `scripts/gen-bindings.sh --check`、`python3 scripts/check-tokens.py`（`check.sh`、CI）；审查证据靠评审 |
 | 改 IPC/config/错误码/状态机：先改 spec，再改代码，同一次提交跑契约检查 | `scripts/check-contracts.sh`、`scripts/check-contract-drift.sh`、`scripts/check-config-truth.sh`（CI `rust-lint`）；`scripts/check-rejected-codes.py`（`check.sh` 静态组） |
 | 新增或移动产品文档先改 `docs/manifest.json`；PR 需 `docs-approved` | `python3 scripts/check-docs-manifest.py --base ... --labels ...`（CI `docs-manifest`） |
+| 改 CI 选组、CI workflow 或门禁脚本需维护者审批 | `scripts/check-docs-manifest.py` 的 `SENSITIVE_PATHS`（CI `docs-manifest`：改这些文件缺 `docs-approved` 即失败） |
 | 仓库只保存已实现且当前有效的状态；过程产物不得入库 | `scripts/check-docs-manifest.py` 的过程路径/文件名与禁止标题门禁 |
 | 改代码影响 `spec/` 或设计文档须同一 PR 同步 | `scripts/check-contract-drift.sh`（契约侧）；设计文档同步靠评审 |
 | 提交前跑完整检查 | `bash scripts/check.sh --full`（Rust + 静态 + 前端 + 契约检查）；CI 全量 job |

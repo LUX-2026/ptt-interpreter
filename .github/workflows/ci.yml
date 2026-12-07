@@ -40,6 +40,11 @@ jobs:
           # Rust group only when every changed file is docs-only, skip the Rust test/realtime jobs for tooling and
           # spec-Markdown changes, and skip the frontend only when no changed file can affect it, per
           # .github/ci-paths.yml; any doubt runs them (see scripts/ci-changed-groups.sh).
+          #
+          # A pull_request run executes the PR's own workflow and checkout, so classifying the diff with the PR's
+          # copy of the config and script would let a PR label its own changes "no tests". Read both from the base
+          # commit instead: a rule change takes effect from the next PR after it merges. The diff stays relative to
+          # the merge base, so only the PR's own commits are classified.
           if [ "$EVENT" != "pull_request" ]; then
             {
               echo "rust=true"
@@ -48,7 +53,22 @@ jobs:
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          bash scripts/ci-changed-groups.sh "$BASE_SHA" >> "$GITHUB_OUTPUT"
+          mb="$(git merge-base "$BASE_SHA" HEAD)"
+          if git cat-file -e "$BASE_SHA:.github/ci-paths.yml" 2>/dev/null \
+             && git cat-file -e "$BASE_SHA:scripts/ci-changed-groups.sh" 2>/dev/null; then
+            mkdir -p .ci-base
+            git show "$BASE_SHA:.github/ci-paths.yml" > .ci-base/ci-paths.yml
+            git show "$BASE_SHA:scripts/ci-changed-groups.sh" > .ci-base/ci-changed-groups.sh
+            echo "selector: base $BASE_SHA, diff $mb..HEAD" >&2
+            CI_PATHS_FILE=.ci-base/ci-paths.yml bash .ci-base/ci-changed-groups.sh "$mb" >> "$GITHUB_OUTPUT"
+          else
+            echo "selector: base $BASE_SHA has no config/script; running all jobs" >&2
+            {
+              echo "rust=true"
+              echo "rust_tests=true"
+              echo "frontend=true"
+            } >> "$GITHUB_OUTPUT"
+          fi
 
   static:
     name: Static checks
@@ -156,12 +176,9 @@ jobs:
           tools: cargo-nextest
       - uses: ./.github/actions/speech-assets
       - name: Tests
-        # The rate-override e2e compares written sample counts across utterances; it runs in
-        # rust-realtime (alone, with retries) because the full parallel suite can push the
-        # ratio over its 0.8 bound without any behavior change (issue #66).
-        run: >-
-          cargo nextest run --workspace --no-fail-fast -E
-          'not (test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/drop_grace_runs_on_a_multi_thread_runtime/) | test(/e2e_wiring_confirm_send_rate_override_changes_that_sentence_only/) | binary(e2e_closed_loop) | binary(e2e_wiring_link))'
+        # Filter, retries and thread count live in .config/nextest.toml (`ci`/`realtime` profiles),
+        # so local runs with the same profile select the same tests.
+        run: cargo nextest run --workspace --profile ci
 
   rust-realtime:
     name: Rust real-time bounds, run alone (macOS)
@@ -179,17 +196,9 @@ jobs:
       - uses: ./.github/actions/speech-assets
       - name: Tests (real-time bounds, run alone)
         id: realtime
-        # issue #35: the assertions measure the sink against per-block push times, so producer
-        # scheduling jitter cancels out and a real stall still goes red. The job now gates merges
-        # (it is in `CI OK`'s needs) and is a required check in the main-branch ruleset.
-        # A shared macOS VM can still deschedule the sink thread for >150 ms; retrying a failed
-        # timing test filters that transient noise while a real stall fails every attempt.
-        # The 150 ms bound itself is unchanged. The confirm rate-override test joins this job
-        # for the same reason: its sample-count ratio across utterances is scheduling/load
-        # sensitive, and the assertion itself is unchanged (issue #66).
-        run: >-
-          cargo nextest run -p ptt-app -p ptt-platform-macos --no-fail-fast --test-threads 1 --retries 3 -E
-          'test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link) | test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/e2e_wiring_confirm_send_rate_override_changes_that_sentence_only/)'
+        # See the `realtime` profile in .config/nextest.toml: single-threaded, retried, and the
+        # timing/rate-sensitive tests that the `ci` profile excludes.
+        run: cargo nextest run -p ptt-app -p ptt-platform-macos --profile realtime
 
   ci-ok:
     name: CI OK
