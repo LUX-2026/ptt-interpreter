@@ -121,12 +121,12 @@
 - **正确做法**：模型由 `scripts/fetch-models.sh` 下载并按清单校验；音频只允许 `tests/audio-golden/` 等小样本；安装包与 `.cache/` 不入库。
 - **自动检查**：`.gitignore` 与评审；`scripts/verify-models.sh` 校验模型。
 
-## 18. bash 3.2 变量后紧邻中文
+## 18. shell 的隐式边界：bash 3.2 与 Linux 环境变量
 
-- **症状**：脚本报 `unbound variable`，尤其是 `$NAME，`、`$ID）` 这类写法。
-- **原因**：macOS 自带 bash 3.2 把多字节字符的首字节并入变量名。
-- **正确做法**：变量后接中文或全角标点时一律写 `${NAME}`。
-- **自动检查**：`scripts/check-shell-var-encoding.sh`（已接入 `scripts/check.sh`）。
+- **症状**：脚本报 `unbound variable`（尤其是 `$NAME，`、`$ID）` 这类写法）；或同一个自检本机通过、CI 输出为空且退出 1，被调用的脚本根本没运行。
+- **原因**：macOS 自带 bash 3.2 把多字节字符的首字节并入变量名；Linux 单个环境变量上限 128 KiB（macOS 高得多），超限时整个 exec 失败。
+- **正确做法**：变量后接中文或全角标点时一律写 `${NAME}`；大输入走临时文件或 stdin，必须用变量时把总量压到 100 KiB 以内。
+- **自动检查**：`scripts/check-shell-var-encoding.sh`（已接入 `scripts/check.sh`）；`scripts/ci-changed-groups.sh --selftest` 的管道用例同时卡住 64 KiB 管道缓冲与环境变量上限。
 
 ## 19. 命令与测试挂死
 
@@ -198,8 +198,8 @@
 - **正确做法**：要逐字节比较的生成物，脚本里固定 `LC_ALL=C` 并在同一提交重新生成；只变顺序的 diff 先按 `name@version@license` 排序确认集合没变，再提交。
 - **自动检查**：本机 `check.sh --full` 在装有 cargo-about 时跑 `gen-licenses.sh --check` 与 `--selftest`；CI 静态作业只跑不依赖 cargo-about 的 `--check-docs`，这类漂移靠本机门禁兜底。
 
-## 29. 环境变量传大输入，在 Linux 上整个调用失败
+## 29. 排队超时被取消，不是测试失败
 
-- **症状**：同一个自检本机通过、CI 输出为空且退出 1，被调用的脚本根本没运行。Linux 单个环境变量上限 128 KiB，macOS 高得多。
-- **正确做法**：大输入走临时文件或 stdin；必须用变量时把总量压到 100 KiB 以内。
-- **自动检查**：`scripts/ci-changed-groups.sh --selftest` 的管道用例同时卡住 64 KiB 管道缓冲与这个上限。
+- **症状**：macOS job 在 PR 上红叉，点进去 `conclusion` 是 `cancelled`、`runner_name` 为空、日志 404；同一提交本地全绿，重跑就过。
+- **原因与正确做法**：macOS runner 容量争用——合并与 PR 同时跑时一轮要 6 个 job，而账号可用并发实测在 2–5 之间浮动，排队约 15 分钟后被取消（两次实测均为 15 分 02 秒，官方文档未写明这条上限）。不要当测试失败去改代码：`CI OK` 会输出 `::error title=Runner capacity::` 并点名是哪个 job，按提示 `gh run rerun <id> --failed`。
+- **自动检查**：`ci-ok` 的 capacity 分支（`runner_name` 为空且结论为 `cancelled`/`failure`/`abandoned`）。容量本身不可控，这条只保证红叉可解释、可恢复。
