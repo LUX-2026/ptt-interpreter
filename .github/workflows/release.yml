@@ -97,6 +97,33 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: brew install jq
+      # 证据门禁要重算 L1/L2（`ptt_e2e.gate --ci` 读 TOML 需要 tomllib → Python 3.11+），
+      # 而 macOS runner 自带的 python3 是 3.9。装一份新的并放到 PATH 前面。
+      - name: Python for the evidence gate
+        if: matrix.pack == 'recommended'
+        run: |
+          brew install python@3.13
+          echo "$(brew --prefix python@3.13)/bin" >> "$GITHUB_PATH"
+      # 推荐包的证据来自本次 run 的 CI（`verify` 作业）：三份原始 artifact 在这里重算，不读构建机上的旧报告。
+      # 缺 artifact 时不在这里拦住——build-dmg.sh 的消息会点名 E2E evidence gate 和要重跑什么。
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.pack == 'recommended'
+        continue-on-error: true
+        with:
+          name: e2e-l1-report
+          path: evidence/l1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.pack == 'recommended'
+        continue-on-error: true
+        with:
+          name: e2e-l2-ci-junit
+          path: evidence/ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.pack == 'recommended'
+        continue-on-error: true
+        with:
+          name: e2e-l2-realtime-junit
+          path: evidence/realtime
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 11.15.1
@@ -122,7 +149,10 @@ jobs:
       - name: Build DMG
         run: |
           flags=(--pack "${{ matrix.pack }}" --adhoc --arch universal)
-          if [ "${{ matrix.pack }}" = recommended ]; then flags+=(--allow-e2e-stale --allow-yellow); fi
+          if [ "${{ matrix.pack }}" = recommended ]; then
+            # 证据只认同一提交的 CI 产物；真机层（L3）在 runner 上不存在，必须显式声明，产物不声称已验证。
+            flags+=(--e2e-ci-evidence evidence --allow-real-device-missing --allow-yellow)
+          fi
           bash scripts/build-dmg.sh "${flags[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

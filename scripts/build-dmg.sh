@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 用法: bash scripts/build-dmg.sh [--pack minimal|recommended|both] [--arch universal|aarch64|x86_64] [--adhoc] [--install] [--allow-e2e-stale] [--dry-run] [--stage-only] [--selftest] [--help]
+# 用法: bash scripts/build-dmg.sh [--pack minimal|recommended|both] [--arch universal|aarch64|x86_64] [--adhoc] [--install] [--e2e-ci-evidence <dir>] [--allow-real-device-missing] [--allow-e2e-unverified] [--dry-run] [--stage-only] [--selftest] [--help]
 #
 # 本机构建 → 固定自签证书签名 → 打 dmg（个人自用；不做公证、不做分发）。
 #   一次构建产出两个 DMG（默认 --pack both，串行构建）：
@@ -28,7 +28,13 @@
 #   --arch      目标架构，默认 universal（universal-apple-darwin；一次不成功时见 docs/pitfalls.md 第 9 条）。
 #   --adhoc     没有固定证书时允许回落 ad-hoc 签名（每次构建授权都会失效；默认没有证书就失败，避免悄悄丢授权）。
 #   --install   构建后把 .app 覆盖安装到 /Applications（app 正在运行时拒绝）。只允许单包构建；不带此参数只打印安装提示。
-#   --allow-e2e-stale  （仅推荐包）显式跳过 e2e 发布门禁（同提交 L1+L2 通过 + 24 小时内 L3 通过，见 tests/e2e/README.md）；跳过会醒目提示。
+#   --e2e-ci-evidence <dir>  （仅推荐包）用同一提交的 CI 证据重算 L1/L2：<dir> 下须有 l1/report-l1.json、
+#               ci/junit.xml、realtime/junit.xml（ci.yml 三个 artifact 的下载结果）。重算结果写进 .cache/e2e-ci/
+#               （每次先清空），不读 .cache/e2e/ 的旧报告——构建机上的历史证据不能顶替本次提交。
+#   --allow-real-device-missing （仅推荐包）CI 证据无法覆盖真机层（L3）：没有 L3 证据时默认失败，加此开关才放行，
+#               并醒目警告“真机层未验证”。只在 --e2e-ci-evidence 下有意义。
+#   --allow-e2e-unverified （仅推荐包）跳过计算证据（L1/L2）门禁的唯一开关：非默认，跳过时醒目警告。
+#               本地跑过 bash scripts/e2e.sh 时会自动读到同提交报告，通常不需要它。
 #               门禁引导期（从未有过真实 L3 记录）只警告不阻断；之后自动强制。最小包不检查。所有构建结束后都会断言发布 .app 不含 e2e 钩子。
 #   --dry-run   只打印将执行的步骤，不构建、不签名、不写 dist/、不安装。
 #   --selftest  离线自检：命名、推荐包暂存（含 tar 解压）、model-pack.json、bundle-manifest.json 双向校验、
@@ -76,7 +82,9 @@ STAGE_ONLY=0
 SELFTEST=0
 ALLOW_NR=0
 ALLOW_YELLOW=0
-ALLOW_E2E_STALE=0
+ALLOW_E2E_UNVERIFIED=0
+ALLOW_REAL_DEVICE_MISSING=0
+E2E_CI_EVIDENCE=""
 set_pack_mode() { # <minimal|recommended|both> <旗标名>
   if [ "$PACK_SET" = "1" ] && [ "$PACK_MODE" != "$1" ]; then
     usage_err "--pack / --full / --lite 只能指定一种包（当前 ${PACK_MODE}，又给了 $2）"
@@ -88,7 +96,10 @@ while [ $# -gt 0 ]; do
     --help|-h) usage; exit 0 ;;
     --allow-needs-review) ALLOW_NR=1 ;;
     --allow-yellow) ALLOW_YELLOW=1 ;;
-    --allow-e2e-stale) ALLOW_E2E_STALE=1 ;;
+    --allow-e2e-unverified) ALLOW_E2E_UNVERIFIED=1 ;;
+    --allow-real-device-missing) ALLOW_REAL_DEVICE_MISSING=1 ;;
+    --e2e-ci-evidence) shift; [ $# -gt 0 ] || usage_err "--e2e-ci-evidence 需要参数（下载好的 CI 证据目录）"; E2E_CI_EVIDENCE="$1" ;;
+    --e2e-ci-evidence=*) E2E_CI_EVIDENCE="${1#--e2e-ci-evidence=}" ;;
     --arch) shift; [ $# -gt 0 ] || usage_err "--arch 需要参数"; ARCH="$1" ;;
     --adhoc) ADHOC=1 ;;
     --install) INSTALL=1 ;;
@@ -123,8 +134,12 @@ esac
 if [ "$STAGE_ONLY" = "1" ] && ! pack_included recommended; then
   usage_err "--stage-only 须包含推荐包（--pack recommended 或 both）"
 fi
-if { [ "$ALLOW_NR" = "1" ] || [ "$ALLOW_YELLOW" = "1" ] || [ "$ALLOW_E2E_STALE" = "1" ]; } && ! pack_included recommended; then
-  usage_err "--allow-needs-review / --allow-yellow / --allow-e2e-stale 须包含推荐包（--pack recommended 或 both）"
+if { [ "$ALLOW_NR" = "1" ] || [ "$ALLOW_YELLOW" = "1" ] || [ "$ALLOW_E2E_UNVERIFIED" = "1" ] \
+     || [ "$ALLOW_REAL_DEVICE_MISSING" = "1" ] || [ -n "$E2E_CI_EVIDENCE" ]; } && ! pack_included recommended; then
+  usage_err "--allow-needs-review / --allow-yellow / --allow-e2e-unverified / --allow-real-device-missing / --e2e-ci-evidence 须包含推荐包（--pack recommended 或 both）"
+fi
+if [ "$ALLOW_REAL_DEVICE_MISSING" = "1" ] && [ -z "$E2E_CI_EVIDENCE" ]; then
+  usage_err "--allow-real-device-missing 只在 --e2e-ci-evidence 下有意义：本地构建直接跑 bash scripts/e2e.sh 拿 L3 证据"
 fi
 if [ "$INSTALL" = "1" ] && [ "$PACK_MODE" = "both" ]; then
   usage_err "--install 只能用于单包构建；两包请分别 --pack minimal / --pack recommended"
@@ -875,17 +890,52 @@ preflight_recommended() {
       pre_fail "随包模型存在 status=needs_review（许可/音质待评审）的条目：${needs_review_ids}，推荐包拒绝打包。下一步：评审后改清单 status 为 verified；个人自用不分发构建可加 --allow-needs-review。"
     fi
   fi
-  # e2e 发布门禁（tests/e2e/README.md）：同提交 L1+L2 通过 + 24 小时内 L3 通过；引导期（从未有过真实 L3 记录）只警告；--allow-e2e-stale 显式跳过。
+  # e2e 发布门禁（tests/e2e/README.md）：同提交 L1+L2 通过 + 24 小时内 L3 通过；引导期（从未有过真实 L3 记录）只警告。
+  # --e2e-ci-evidence：从同一提交的 CI 产物重算 L1/L2，判定不依赖构建机上的历史报告。
+  # --allow-e2e-unverified：唯一跳过计算证据的开关，非默认，跳过时醒目警告。
   if [ "$STAGE_ONLY" != "1" ]; then
-    if [ "$ALLOW_E2E_STALE" = "1" ]; then
-      warn "已用 --allow-e2e-stale 跳过 e2e 发布门禁：本次推荐包没有“同提交 L1+L2 + 24 小时内 L3 通过”的证据。"
+    if [ "$ALLOW_E2E_UNVERIFIED" = "1" ]; then
+      warn "=================================================================="
+      warn "已用 --allow-e2e-unverified 跳过 e2e 计算证据门禁：本次推荐包没有同提交 L1/L2 证据。"
+      warn "这不是默认行为；发布构建请改用 --e2e-ci-evidence <dir> 读取该提交的 CI 产物。"
+      warn "=================================================================="
     else
-      grc=0; gout="$(PYTHONPATH="$ROOT/tests/e2e" python3 -m ptt_e2e.gate 2>&1)" || grc=$?
+      e2e_runs="$ROOT/.cache/e2e"
+      if [ -n "$E2E_CI_EVIDENCE" ]; then
+        e2e_sha="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
+        [ -n "$e2e_sha" ] || pre_fail "取不到当前提交的 git sha，无法把 CI 证据绑定到构建提交。下一步：在 git 检出里构建（发布 workflow 会自动带 sha）。"
+        for f in "$E2E_CI_EVIDENCE/l1/report-l1.json" "$E2E_CI_EVIDENCE/ci/junit.xml" "$E2E_CI_EVIDENCE/realtime/junit.xml"; do
+          [ -f "$f" ] || pre_fail "缺少 CI 证据 ${f}：该提交的 CI 里 E2E evidence gate 没有产出这三份 artifact（作业可能被跳过或因排队取消）。下一步：确认该提交的 CI 运行里 E2E evidence gate 为 success，失败或被取消就 gh run rerun <id> --failed；纯文档提交不触发 Rust 作业，需换一个跑过 Rust 作业的提交，或手动用 rust_tests_required=true 触发 CI。"
+        done
+        rm -r "$ROOT/.cache/e2e-ci" 2>/dev/null || true
+        crc=0; cout="$(PYTHONPATH="$ROOT/tests/e2e" python3 -m ptt_e2e.gate --ci \
+          --sha "$e2e_sha" --run-dir "$ROOT/.cache/e2e-ci/$e2e_sha" \
+          --l1-report "$E2E_CI_EVIDENCE/l1/report-l1.json" \
+          --junit "ci=$E2E_CI_EVIDENCE/ci/junit.xml" \
+          --junit "realtime=$E2E_CI_EVIDENCE/realtime/junit.xml" \
+          --manifest "$ROOT/tests/e2e/ci-expectations.toml" 2>&1)" || crc=$?
+        printf '%s\n' "$cout" | sed 's/^/  /' >&2
+        if [ "$crc" != "0" ]; then
+          pre_fail "同一提交的 CI 证据没有通过机械门禁：不要用 --allow-e2e-unverified 掩盖，先修上面点名的用例或下限。"
+        fi
+        e2e_runs="$ROOT/.cache/e2e-ci"
+      fi
+      grc=0; gout="$(PTT_E2E_RUNS="$e2e_runs" PYTHONPATH="$ROOT/tests/e2e" python3 -m ptt_e2e.gate 2>&1)" || grc=$?
+      printf '%s\n' "$gout" | sed 's/^/  /' >&2
       if [ "$grc" != "0" ]; then
-        printf '%s\n' "$gout" >&2
-        pre_fail "e2e 发布门禁未通过。下一步：bash scripts/e2e.sh（全量；L3 缺授权先看 bash scripts/e2e-doctor.sh）；确需跳过加 --allow-e2e-stale。"
-      else
-        printf '%s\n' "$gout" | sed 's/^/  /' >&2
+        pre_fail "e2e 发布门禁未通过。下一步：bash scripts/e2e.sh（全量；L3 缺授权先看 bash scripts/e2e-doctor.sh）；确需跳过计算证据加 --allow-e2e-unverified。"
+      fi
+      case "$gout" in
+        *gate=bootstrap*)
+          if [ -n "$E2E_CI_EVIDENCE" ] && [ "$ALLOW_REAL_DEVICE_MISSING" != "1" ]; then
+            pre_fail "真机层（L3）没有证据：CI 证据只能覆盖 L1/L2，真机层必须人工跑。确认本次可以不带真机验证发布后，加 --allow-real-device-missing（会醒目警告，产物不声称真机层已验证）。"
+          fi
+          ;;
+      esac
+      if [ "$ALLOW_REAL_DEVICE_MISSING" = "1" ]; then
+        warn "=================================================================="
+        warn "已用 --allow-real-device-missing：本次推荐包只有 L1/L2 证据，真机层（L3）未验证。"
+        warn "=================================================================="
       fi
     fi
   fi

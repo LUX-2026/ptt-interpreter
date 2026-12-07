@@ -257,6 +257,16 @@ def test_gate_single_fail_is_rejected(tmp_path: Path):
     assert st == "fail"
 
 
+def test_gate_l13_bootstrap_does_not_forgive_failing_l12(tmp_path: Path):
+    """引导期只豁免“还没有真实 L3 记录”：同提交的 L1/L2 有 FAIL 仍然必须红。"""
+    _put(tmp_path, "bad12", "S", [
+        {"id": "x", "level": "l1", "status": "PASS"},
+        {"id": "y", "level": "l2", "status": "FAIL"},
+    ])
+    st, msgs = gate.evaluate(tmp_path, "S", time.time())
+    assert st == "fail", msgs
+
+
 def test_gate_l3_recorded_counts_as_verified(tmp_path: Path):
     """按实际代码：L3 的 RECORDED（标定期/pending）算"已验证过"，不像全 SKIP 那样判未验证。"""
     _put(tmp_path, "rec", "S", [

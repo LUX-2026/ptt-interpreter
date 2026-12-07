@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 用法: bash scripts/release.sh [--pack minimal|recommended|both] [--arch universal|aarch64|x86_64] [--allow-e2e-stale] [--dry-run] [--help]
+# 用法: bash scripts/release.sh [--pack minimal|recommended|both] [--arch universal|aarch64|x86_64] [--e2e-ci-evidence <dir>] [--allow-real-device-missing] [--allow-e2e-unverified] [--dry-run] [--help]
 #
 # 一条命令完成「门禁 → 构建 → 产物校验 → 元数据」。本脚本只编排，构建/签名/打 dmg 全部交给
 # scripts/build-dmg.sh（不重写其逻辑；--pack/--arch/--dry-run 原样透传）。
@@ -7,7 +7,10 @@
 #               --full/--lite 是兼容别名（= recommended/minimal）。--pack both 一次门禁后串行构建两包。
 #   --arch      目标架构，默认 universal；只影响构建目标，不写入产物名以外的元数据。
 #   --dry-run   只打印门禁、构建计划与发布清单预览，不跑门禁、不构建、不写 dist/；退出 0。
-#   --allow-e2e-stale  透传 build-dmg.sh：显式跳过其 e2e 发布门禁的 L3 段（同提交 L1+L2 仍必须通过）。
+#   --e2e-ci-evidence <dir>  透传 build-dmg.sh：用同一提交的 CI 证据（l1/report-l1.json、ci/junit.xml、
+#              realtime/junit.xml）重算 L1/L2，不读构建机上的旧报告。
+#   --allow-real-device-missing  透传 build-dmg.sh：CI 证据无法覆盖真机层（L3），没有 L3 时默认失败，加此开关才放行并警告。
+#   --allow-e2e-unverified  透传 build-dmg.sh：唯一跳过计算证据（L1/L2）门禁的开关，非默认。
 #
 # 门禁（真实构建前必须全过）：
 #   1) bash scripts/packaging-readiness.sh --no-fix --arch <arch> 退出码必须为 0；
@@ -46,7 +49,9 @@ PACK="minimal"
 PACK_SET=0
 ARCH="universal"
 DRY_RUN=0
-ALLOW_E2E_STALE=0
+ALLOW_E2E_UNVERIFIED=0
+ALLOW_REAL_DEVICE_MISSING=0
+E2E_CI_EVIDENCE=""
 set_pack_mode() { # <minimal|recommended> <旗标名>
   if [ "$PACK_SET" = "1" ] && [ "$PACK" != "$1" ]; then
     usage_err "--pack / --full / --lite 只能指定一种包（当前 ${PACK}，又给了 $2）"
@@ -57,7 +62,10 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --help|-h) usage; exit 0 ;;
     --dry-run) DRY_RUN=1 ;;
-    --allow-e2e-stale) ALLOW_E2E_STALE=1 ;;
+    --allow-e2e-unverified) ALLOW_E2E_UNVERIFIED=1 ;;
+    --allow-real-device-missing) ALLOW_REAL_DEVICE_MISSING=1 ;;
+    --e2e-ci-evidence) shift; [ $# -gt 0 ] || usage_err "--e2e-ci-evidence 需要参数"; E2E_CI_EVIDENCE="$1" ;;
+    --e2e-ci-evidence=*) E2E_CI_EVIDENCE="${1#--e2e-ci-evidence=}" ;;
     --arch) shift; [ $# -gt 0 ] || usage_err "--arch 需要参数"; ARCH="$1" ;;
     --pack) shift; [ $# -gt 0 ] || usage_err "--pack 需要参数（minimal|recommended|both）"; set_pack_mode "$1" "--pack" ;;
     --pack=*) set_pack_mode "${1#--pack=}" "--pack" ;;
@@ -78,9 +86,10 @@ case "$ARCH" in
   *) usage_err "--arch 只能是 universal、aarch64、x86_64。" ;;
 esac
 BUILD_ARGS=(--pack "$PACK" --arch "$ARCH")
-[ "$ALLOW_E2E_STALE" = "1" ] && BUILD_ARGS+=(--allow-e2e-stale)
-STALE_DISPLAY=""
-[ "$ALLOW_E2E_STALE" = "1" ] && STALE_DISPLAY=" --allow-e2e-stale"
+EXTRA_DISPLAY=""
+[ -n "$E2E_CI_EVIDENCE" ] && { BUILD_ARGS+=(--e2e-ci-evidence "$E2E_CI_EVIDENCE"); EXTRA_DISPLAY+=" --e2e-ci-evidence $E2E_CI_EVIDENCE"; }
+[ "$ALLOW_REAL_DEVICE_MISSING" = "1" ] && { BUILD_ARGS+=(--allow-real-device-missing); EXTRA_DISPLAY+=" --allow-real-device-missing"; }
+[ "$ALLOW_E2E_UNVERIFIED" = "1" ] && { BUILD_ARGS+=(--allow-e2e-unverified); EXTRA_DISPLAY+=" --allow-e2e-unverified"; }
 
 need_cmd jq "brew install jq"
 need_cmd shasum
@@ -138,10 +147,14 @@ if [ "$DRY_RUN" = "1" ]; then
   say ""
   say "-- 门禁（空跑不执行，真实构建前必须全过一次）："
   say "  1) bash scripts/packaging-readiness.sh --no-fix --arch ${ARCH}（退出码须为 0）"
-  say "  2) PYTHONPATH=tests/e2e python3 -m ptt_e2e.gate --l12-only（同提交 L1+L2 报告存在且无 FAIL/ERROR）"
+  if [ -n "$E2E_CI_EVIDENCE" ]; then
+    say "  2) L1+L2 由 build-dmg.sh --e2e-ci-evidence ${E2E_CI_EVIDENCE} 用同一提交的 CI 产物重算"
+  else
+    say "  2) PYTHONPATH=tests/e2e python3 -m ptt_e2e.gate --l12-only（同提交 L1+L2 报告存在且无 FAIL/ERROR）"
+  fi
   say ""
   say "-- 构建（透传 build-dmg.sh）："
-  say "  PTT_RELEASE_VERSION=${VERSION} bash scripts/build-dmg.sh --pack ${PACK} --arch ${ARCH}${STALE_DISPLAY} --dry-run"
+  say "  PTT_RELEASE_VERSION=${VERSION} bash scripts/build-dmg.sh --pack ${PACK} --arch ${ARCH}${EXTRA_DISPLAY} --dry-run"
   say ""
   PTT_RELEASE_VERSION="$VERSION" PTT_DIST_DIR="$DIST" bash "$PTT_ROOT/scripts/build-dmg.sh" "${BUILD_ARGS[@]}" --dry-run
 
@@ -183,18 +196,24 @@ fi
 say "  打包就绪总检通过。"
 
 # ---- 2. 门禁：同提交 L1+L2（与 build-dmg.sh 同一份 gate.py 口径）
-say "-- 门禁 2/2：同提交 L1+L2 报告（tests/e2e/ptt_e2e/gate.py --l12-only）"
-command -v python3 >/dev/null 2>&1 || die "缺少 python3，无法检查 e2e 报告。下一步：xcode-select --install 或安装 python3。"
-grc=0
-gout="$(PYTHONPATH="$PTT_ROOT/tests/e2e" python3 -m ptt_e2e.gate --l12-only 2>&1)" || grc=$?
-printf '%s\n' "$gout" | sed 's/^/  /'
-if [ "$grc" != "0" ]; then
-  die "同提交 L1+L2 报告未通过。下一步：bash scripts/e2e.sh --level all（一次跑完 L1+L2+L3，写进同一份 report.json）后重试。"
+if [ -n "$E2E_CI_EVIDENCE" ]; then
+  # 证据来自 CI 时，本地 .cache/e2e 里可能本来就没有报告；判据由 build-dmg.sh 用同一份 gate.py 重算，
+  # 而且比这里的 --l12-only 更严（sha 绑定、PASS 下限、必需用例）。
+  say "-- 门禁 2/2：L1+L2 判据交给 build-dmg.sh --e2e-ci-evidence 重算（本机旧报告不参与）"
+else
+  say "-- 门禁 2/2：同提交 L1+L2 报告（tests/e2e/ptt_e2e/gate.py --l12-only）"
+  command -v python3 >/dev/null 2>&1 || die "缺少 python3，无法检查 e2e 报告。下一步：xcode-select --install 或安装 python3。"
+  grc=0
+  gout="$(PYTHONPATH="$PTT_ROOT/tests/e2e" python3 -m ptt_e2e.gate --l12-only 2>&1)" || grc=$?
+  printf '%s\n' "$gout" | sed 's/^/  /'
+  if [ "$grc" != "0" ]; then
+    die "同提交 L1+L2 报告未通过。下一步：bash scripts/e2e.sh --level all（一次跑完 L1+L2+L3，写进同一份 report.json）后重试。"
+  fi
 fi
 
 # ---- 3. 构建（透传 build-dmg.sh；both 时由它串行构建两包）
 say ""
-say "-- 构建：PTT_RELEASE_VERSION=${VERSION} bash scripts/build-dmg.sh --pack ${PACK} --arch ${ARCH}${STALE_DISPLAY}"
+say "-- 构建：PTT_RELEASE_VERSION=${VERSION} bash scripts/build-dmg.sh --pack ${PACK} --arch ${ARCH}${EXTRA_DISPLAY}"
 PTT_RELEASE_VERSION="$VERSION" PTT_DIST_DIR="$DIST" bash "$PTT_ROOT/scripts/build-dmg.sh" "${BUILD_ARGS[@]}"
 
 # ---- 4. 逐包挂载探针（独立脚本读包内 bundle-manifest.json，不依赖构建内存状态）
