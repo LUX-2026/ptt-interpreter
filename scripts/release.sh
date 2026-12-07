@@ -9,7 +9,7 @@
 #   --dry-run   只打印门禁、构建计划与发布清单预览，不跑门禁、不构建、不写 dist/；退出 0。
 #   --e2e-ci-evidence <dir>  透传 build-dmg.sh：用同一提交的 CI 证据（l1/report-l1.json、ci/junit.xml、
 #              realtime/junit.xml）重算 L1/L2，不读构建机上的旧报告。
-#   --allow-real-device-missing  透传 build-dmg.sh：CI 证据无法覆盖真机层（L3），没有 L3 时默认失败，加此开关才放行并警告。
+#   --allow-real-device-missing  透传 build-dmg.sh：真机层（L3）没有证据时默认失败，加此开关才放行并警告。
 #   --allow-e2e-unverified  透传 build-dmg.sh：唯一跳过计算证据（L1/L2）门禁的开关，非默认。
 #
 # 门禁（真实构建前必须全过）：
@@ -149,6 +149,8 @@ if [ "$DRY_RUN" = "1" ]; then
   say "  1) bash scripts/packaging-readiness.sh --no-fix --arch ${ARCH}（退出码须为 0）"
   if [ -n "$E2E_CI_EVIDENCE" ]; then
     say "  2) L1+L2 由 build-dmg.sh --e2e-ci-evidence ${E2E_CI_EVIDENCE} 用同一提交的 CI 产物重算"
+  elif [ "$ALLOW_E2E_UNVERIFIED" = "1" ]; then
+    say "  2) L1+L2 由 --allow-e2e-unverified 显式跳过（真机层仍检查）"
   else
     say "  2) PYTHONPATH=tests/e2e python3 -m ptt_e2e.gate --l12-only（同提交 L1+L2 报告存在且无 FAIL/ERROR）"
   fi
@@ -200,6 +202,8 @@ if [ -n "$E2E_CI_EVIDENCE" ]; then
   # 证据来自 CI 时，本地 .cache/e2e 里可能本来就没有报告；判据由 build-dmg.sh 用同一份 gate.py 重算，
   # 而且比这里的 --l12-only 更严（sha 绑定、PASS 下限、必需用例）。
   say "-- 门禁 2/2：L1+L2 判据交给 build-dmg.sh --e2e-ci-evidence 重算（本机旧报告不参与）"
+elif [ "$ALLOW_E2E_UNVERIFIED" = "1" ]; then
+  say "-- 门禁 2/2：L1+L2 已由 --allow-e2e-unverified 显式跳过（真机层仍由 build-dmg.sh 检查）"
 else
   say "-- 门禁 2/2：同提交 L1+L2 报告（tests/e2e/ptt_e2e/gate.py --l12-only）"
   command -v python3 >/dev/null 2>&1 || die "缺少 python3，无法检查 e2e 报告。下一步：xcode-select --install 或安装 python3。"

@@ -95,6 +95,21 @@ def l12_ok(runs: Path = RUNS, sha: str | None = None) -> tuple[bool, str]:
     return False, f"同一提交（{sha[:10]}）的最新 L1+L2 报告缺失、无 L1/L2 用例或有 FAIL/ERROR：跑 bash scripts/e2e.sh --level all"
 
 
+def l3_ok(runs: Path = RUNS, now: float | None = None) -> tuple[bool, str]:
+    """24 小时内有 L3 证据：至少一条 PASS/RECORDED 且无 FAIL/ERROR；全 SKIP 不算通过。
+
+    `build-dmg.sh` 用它把真机层与 L1/L2 分开判：跳过计算证据（`--allow-e2e-unverified`）不能连真机层一起放过。
+    """
+    now = now or time.time()
+    for mtime, r in _reports(runs):
+        if r is None or now - mtime > L3_MAX_AGE_S:
+            continue
+        l3 = [c for c in r["cases"] if c["level"] == "l3"]
+        if any(c["status"] in ("PASS", "RECORDED") for c in l3) and not _bad(l3):
+            return True, "24 小时内 L3 报告通过"
+    return False, "24 小时内没有通过的 L3 报告（全 SKIP 不算通过）：授权后跑 bash scripts/e2e.sh --level l3；缺什么看 bash scripts/e2e-doctor.sh"
+
+
 def evaluate(runs: Path = RUNS, sha: str | None = None, now: float | None = None) -> tuple[str, list[str]]:
     """返回 (状态, 说明行)；状态 ∈ ok | bootstrap | fail。"""
     sha, now = sha or _git_sha(), now or time.time()
@@ -107,16 +122,9 @@ def evaluate(runs: Path = RUNS, sha: str | None = None, now: float | None = None
     ok12, l12_msg = l12_ok(runs, sha)
     if not ok12:
         msgs.append(l12_msg)
-    ok3 = False
-    for mtime, r in reps:
-        if r is None or now - mtime > L3_MAX_AGE_S:
-            continue
-        l3 = [c for c in r["cases"] if c["level"] == "l3"]
-        if any(c["status"] in ("PASS", "RECORDED") for c in l3) and not _bad(l3):
-            ok3 = True
-            break
+    ok3, l3_msg = l3_ok(runs, now)
     if not ok3:
-        msgs.append("24 小时内没有通过的 L3 报告（全 SKIP 不算通过）：授权后跑 bash scripts/e2e.sh --level l3；缺什么看 bash scripts/e2e-doctor.sh")
+        msgs.append(l3_msg)
     if corrupt:
         return "fail", msgs
     if ok12 and ok3:
@@ -305,6 +313,11 @@ def main(argv: list[str]) -> int:
         return _ci_main([a for a in argv if a != "--ci"])
     if "--l12-only" in argv:
         ok, msg = l12_ok()
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        print(f"gate={'ok' if ok else 'fail'}")
+        return 0 if ok else 1
+    if "--l3-only" in argv:
+        ok, msg = l3_ok()
         print(msg, file=sys.stdout if ok else sys.stderr)
         print(f"gate={'ok' if ok else 'fail'}")
         return 0 if ok else 1

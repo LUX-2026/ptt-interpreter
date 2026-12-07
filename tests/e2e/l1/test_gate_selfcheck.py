@@ -335,6 +335,28 @@ def test_gate_cli_l12_only_exit_code(tmp_path: Path):
     assert "gate=fail" in bad.stdout
 
 
+def test_gate_cli_l3_only_exit_code(tmp_path: Path):
+    """真实 CLI：--l3-only 通过退出 0、缺 L3 退出 1（build-dmg.sh 用它与 L1/L2 分开判）。"""
+    with3, only12 = tmp_path / "runs3", tmp_path / "runs12"
+    with3.mkdir(); only12.mkdir()
+    _put(with3, "with3", "S", [
+        {"id": "x", "level": "l1", "status": "PASS"},
+        {"id": "z", "level": "l3", "status": "PASS"},
+    ])
+    # 坏样本：只有 L1/L2，没有 L3 —— 跳过计算证据时这一层仍必须红。
+    _put(only12, "only12", "S", [{"id": "x", "level": "l1", "status": "PASS"},
+                                 {"id": "y", "level": "l2", "status": "PASS"}])
+    env = dict(os.environ, PYTHONPATH=str(E2E_DIR) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    ok = subprocess.run([sys.executable, "-m", "ptt_e2e.gate", "--l3-only"],
+                        env=dict(env, PTT_E2E_RUNS=str(with3)), capture_output=True, text=True)
+    assert ok.returncode == 0, ok.stderr
+    assert "gate=ok" in ok.stdout
+    bad = subprocess.run([sys.executable, "-m", "ptt_e2e.gate", "--l3-only"],
+                         env=dict(env, PTT_E2E_RUNS=str(only12)), capture_output=True, text=True)
+    assert bad.returncode == 1
+    assert "gate=fail" in bad.stdout
+
+
 # ---------------------------------------------------------------- calibration --check（真实 CLI）
 
 def _round(root: Path, name: str, sha: str = "S", status: str = "PASS") -> None:

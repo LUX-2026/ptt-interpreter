@@ -98,11 +98,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: brew install jq
       # 证据门禁要重算 L1/L2（`ptt_e2e.gate --ci` 读 TOML 需要 tomllib → Python 3.11+），
-      # 而 macOS runner 自带的 python3 是 3.9。装一份新的并放到 PATH 前面。
+      # 而 macOS runner 自带的 python3 是 3.9。Homebrew 把不带版本号的 `python3` 链在 libexec/bin，
+      # 只加 bin/ 拿到的是 `python3.13`，所以这里放 libexec/bin 并排在 PATH 最前。
       - name: Python for the evidence gate
         if: matrix.pack == 'recommended'
         run: |
           brew install python@3.13
+          echo "$(brew --prefix python@3.13)/libexec/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix python@3.13)/bin" >> "$GITHUB_PATH"
       # 推荐包的证据来自本次 run 的 CI（`verify` 作业）：三份原始 artifact 在这里重算，不读构建机上的旧报告。
       # 缺 artifact 时不在这里拦住——build-dmg.sh 的消息会点名 E2E evidence gate 和要重跑什么。
