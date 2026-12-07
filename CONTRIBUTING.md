@@ -164,6 +164,8 @@ bash scripts/doctor.sh
 
 改完后运行 `scripts/check-contracts.sh` 与 `scripts/check-contract-drift.sh`。前端 IPC 类型由 tauri-specta 生成，**不要手改** `apps/desktop/src/lib/bindings.ts`；契约变化后运行 `scripts/gen-bindings.sh`。
 
+「先行」在哪一层是机械的：命令、事件、错误码、配置键由 `check-contract-drift.sh` 在同一个 PR 的树上双向对照，代码或 spec 缺任一侧都红；状态机、行为语义与动态拼接的配置键没有符号级对照，靠评审和 PR 正文的「契约变更」小节，写「不涉及」前先核对本节的改动清单。
+
 ## 平台隔离红线
 
 规则与依赖方向见 [spec/engineering.md](spec/engineering.md) §1 与 [docs/architecture.md](docs/architecture.md)；违反即 bug。`scripts/check-platform-isolation.sh` 自动检查（已并入 `scripts/check.sh` 静态组），新增 crate 无需修改脚本。
