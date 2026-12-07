@@ -11,6 +11,7 @@
 | 跑 Rust 测试 | `cargo nextest run`（没有 nextest 时用 `cargo test`；全量需先准备模型与 `scripts/gen-fixtures.sh`，CI 会跳过依赖本机环境的用例） |
 | 跑前端测试 | `pnpm -C apps/desktop test` |
 | 提交前检查 | `bash scripts/check.sh --full` |
+| 本地自查 PR 正文 / 截图 / 门禁放宽 | `python3 scripts/pr-body-check.py --body-file <正文文件> --base origin/main --head HEAD` |
 | 检查契约 | `bash scripts/check-contracts.sh` |
 | 检查平台隔离 | `bash scripts/check-platform-isolation.sh` |
 | 检查配置真值 | `bash scripts/check-config-truth.sh` |
@@ -312,6 +313,19 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 6. PR 模板要求填写：意图、关联 Issue（或「无 Issue：理由」）、改动内容、测试证据、契约变更、安全与隐私、AI 声明；改界面时在 `## UI` 附 GitHub 截图（写成 `![页面名](https://github.com/user-attachments/assets/...)`）。`PR self-check` 机械校验这些小节、截图与「门禁未被放宽」；改动 `ci.yml`、`ci-paths.yml`、`check.sh`、`ci-changed-groups.sh`、`nextest.toml` 或删除测试时，正文必须写 `测试变更：<原因>`。
 7. 如使用 AI 工具辅助，请在 PR 描述中声明所用工具、AI 参与的部分以及你如何验证结果。
 8. 维护者可能会 squash 合并；合并后删除主题分支。
+
+### 合并前会跑什么
+
+四条检查阻断合并，本地复现方式如下：
+
+| 检查 | 拦什么 | 本地复现 |
+|---|---|---|
+| `CI OK` | Rust lint/测试、前端、静态组的汇总，只接受 success 或 skipped（分组见 [spec/engineering.md](spec/engineering.md) §9） | `bash scripts/check.sh --full` |
+| `PR self-check` | 正文必填小节、`Fixes #N` / `Refs #N` 或「无 Issue：理由」、界面截图、spec 路径、门禁未被放宽 | `gh pr view --json body --jq .body > /tmp/pr.md`，再 `python3 scripts/pr-body-check.py --body-file /tmp/pr.md --base origin/main --head HEAD` |
+| `Conventional PR title` | 标题为 `type(scope): 摘要`，类型表在 [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml) | 按该 workflow 的 `types` 人工核对 |
+| `docs-manifest` | 新/移文档已登记，预算与过程产物门禁 | `python3 scripts/check-docs-manifest.py`；改文档清单或门禁脚本的 PR 需 `docs-approved` |
+
+还没开 PR 时，把打算写的正文存成文件，用同一命令自查。`PR self-check` 从 **base 提交**运行检查器，改这个脚本不会改变本 PR 的判定；`bash scripts/check.sh --full` 不覆盖 PR 正文，正文、截图与门禁放宽只能靠上表第二行自查。
 
 自动评审：CodeRabbit 会留下代码级评论，它只是建议，不阻断合并；阻断合并的是 `CI OK`、`PR self-check`、`docs-manifest` 等必需检查。
 

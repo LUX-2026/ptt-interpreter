@@ -170,3 +170,7 @@ if [[ $FRONT_SKIPPED == 1 ]]; then
 else
   echo "全部通过"
 fi
+
+# 本脚本看不到 PR 正文：正文小节、界面截图与门禁放宽由 CI 的 PR self-check 校验。
+echo "提示：PR 正文、界面截图与门禁放宽不在本脚本内；开 PR 前自查："
+echo "      python3 scripts/pr-body-check.py --body-file <正文文件> --base origin/main --head HEAD"
