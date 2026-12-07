@@ -109,10 +109,9 @@ cd apps/desktop && node_modules/.bin/vitest run
 # 类型检查与 lint
 pnpm -C apps/desktop check
 ```
-
 同一工作区不要同时跑两个 `cargo nextest` / `cargo test`：后启动的 cargo 会重建测试二进制，正在执行的进程再 spawn 时失败，报 `double-spawn ... No such file or directory`，看起来像某条用例失败。串行跑，或给第二个进程单独的 `CARGO_TARGET_DIR`。
 
-全量本地测试的准备与 CI 相同，只是 CI 在 runner 上做：先 `bash scripts/fetch-models.sh` 拉必需模型，再 `bash scripts/fetch-models.sh --only tts_fixed` 拉 Kokoro（fixtures 合成用），然后 `bash scripts/gen-fixtures.sh` 用 Kokoro 生成 `tests/fixtures/synthetic/`（脚本会自动准备 eval 环境，需要 `uv`）。`tests/audio-golden/` 与 `tests/fixtures/` 的用途、来源与生成约定分别见 [测试音频说明](tests/audio-golden/README.md) 与 [测试夹具说明](tests/fixtures/README.md)。缺前置时不是统一 SKIP：`e2e_replay_*` 会直接失败并提示先生成 fixtures；自测装配用例在缺必需模型时判 `models_broken` 而失败；标 `#[ignore]` 的模型集成测试默认不跑，显式 `--ignored` 运行时缺模型会打印 SKIP 并返回。CI 的 `rust-test` / `rust-realtime` 由 `.github/actions/speech-assets` 拉模型：必需模型每次都拉（脚本校验 sha256），`tests/fixtures/synthetic/` 与模型目录按 `spec/models-manifest.json` 和 `scripts/py/gen_fixtures.py` 的哈希缓存，未命中时现场生成（PR 只恢复不保存缓存）。默认测试不依赖 Apple Translation helper（该用例注入假 shell helper）；helper 缺失只影响运行期降级（`E_TR_SYSMT_UNAVAILABLE`）。CI 真正排除的只有 `.config/nextest.toml` 里 `ci` profile 过滤的时序/速率敏感用例，它们由 `realtime` profile 单线程重试运行。
+全量本地测试的准备与 CI 相同，只是 CI 在 runner 上做：先 `bash scripts/fetch-models.sh` 拉必需模型，再 `bash scripts/fetch-models.sh --only tts_fixed` 拉 Kokoro（fixtures 合成用），然后 `bash scripts/gen-fixtures.sh` 用 Kokoro 生成 `tests/fixtures/synthetic/`（脚本会自动准备 eval 环境，需要 `uv`）。`tests/audio-golden/` 与 `tests/fixtures/` 的用途、来源与生成约定分别见 [测试音频说明](tests/audio-golden/README.md) 与 [测试夹具说明](tests/fixtures/README.md)。缺前置时不是统一 SKIP：`e2e_replay_*` 会直接失败并提示先生成 fixtures；自测装配用例在缺必需模型时判 `models_broken` 而失败；标 `#[ignore]` 的模型集成测试默认不跑，显式 `--ignored` 运行时缺模型会打印 SKIP 并返回。CI 的 `rust-test` / `rust-realtime` 由 `.github/actions/speech-assets` 拉模型：必需模型每次都拉（脚本校验 sha256），`tests/fixtures/synthetic/` 与模型目录按 `spec/models-manifest.json` 和 `scripts/py/gen_fixtures.py` 的哈希缓存，未命中时现场生成（PR 只恢复不保存缓存）。默认测试不依赖 Apple Translation helper（该用例注入假 shell helper）；helper 缺失只影响运行期降级（`E_TR_SYSMT_UNAVAILABLE`）。CI 真正排除的只有 `.config/nextest.toml` 里 `ci` profile 过滤的时序/速率敏感用例，它们由 `realtime` profile 单线程重试运行；`ci` 的排除集与 `realtime` 的包含集逐条相同（`tests/e2e/l1/test_levels.py` 机械比对，任一侧漏改即失败）。`scripts/e2e.sh` 的 L2 用 default profile（不过滤）跑 `ptt-app`，junit 来自 `[profile.default.junit]`，没有单独的 e2e profile。
 
 提交前跑一键门禁：
 
@@ -306,7 +305,8 @@ bash scripts/e2e.sh --level l2 # Rust 装配测试
 bash scripts/e2e.sh            # L1 + L2 + L3
 ```
 
-缺授权、缺设备或缺可选模型时，对应用例会 SKIP 并写明缺项；SKIP 表示未验证，不算通过。`scripts/e2e.sh` 的退出码 0 只代表没有失败（全 SKIP 也是 0），不代表通过；发布门禁看 `bash scripts/e2e.sh --check-gate` 与报告，不看退出码。
+
+缺授权、缺设备或缺可选模型时，对应用例会 SKIP 并写明缺项；SKIP 表示未验证，不算通过。`scripts/e2e.sh` 的退出码 0 只代表没有失败（全 SKIP 也是 0），不代表通过；发布门禁看 `bash scripts/e2e.sh --check-gate` 与报告，不看退出码。层选择与 `--list` 是同一套：`l1`/`l2`/`l3` 可单跑或组合（`--level l1,l2` 一次写出 gate 消费的同一份报告），`all` = L1+L2+L3，`l4` 只能单独跑，含 L4 的组合直接拒绝。
 
 ## 提交与 PR
 

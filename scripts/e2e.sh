@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# 用法: bash scripts/e2e.sh [--level l1|l2|l3|l4|all] [--scenario ID[,ID]] [--list] [--real-input] [--run-dir DIR] [--check-gate] [--help]
+# 用法: bash scripts/e2e.sh [--level l1[,l2][,l3]|l4|all] [--scenario ID[,ID]] [--list] [--real-input] [--run-dir DIR] [--check-gate] [--help]
 #
-# 一条命令跑端到端测试（同传箱 e2e，架构与用法见 tests/e2e/README.md）：
-#   l1   度量库/阈值/报告/预检单测（纯 Python，无设备、无授权，<1 分钟）
+# 一条命令跑端到端测试（同传箱 e2e，架构与用法见 tests/e2e/README.md）。四个层（名字只用于显示，机器 id 就是 l1–l4）：
+#   l1   度量与基础设施单测（纯 Python，无设备、无授权，<1 分钟）
 #   l2   Rust 装配测试（cargo nextest，无设备替身；M3-a 与 R2 的无设备版本、度量口径对拍、既有发言链路/闭环测试）
-#   l3   真实 e2e app + 真实 CoreAudio（BlackHole 2ch 录回）：缺授权/设备/构建时对应用例 SKIP 并列出缺项（SKIP = 未验证，不算通过）
-#   l4   e2e L4 真实外联层（默认关闭）：必须设置 PTT_E2E_CLOUD=1；联网/可能计费/可能出声，agent 不执行；不进 --level all。
+#   l3   真实设备端到端（真实 e2e app + 真实 CoreAudio，BlackHole 2ch 录回）：缺授权/设备/构建时对应用例 SKIP 并列出缺项（SKIP = 未验证，不算通过）
+#   l4   真实外联层（默认关闭）：必须设置 PTT_E2E_CLOUD=1；联网/可能计费/可能出声，agent 不执行；只能单独跑，不能与其它层组合。
 #   all  （默认）l1 → l2 → l3（**永不自动加入 l4**）
+#   --level     可只选一层，也可组合计算层（如 l1,l2，一次写出 gate 消费的同一份 report.json）；含 l4 的组合直接拒绝。
 #   --scenario  只跑指定场景（M3-a、R2、C1…；--list 看全部）。l3/l4 用 pytest 标记筛选；l2 按 scenario 对应的测试二进制筛选。
-#   --list      列出场景（层级、位置、说明）后退出，不跑任何测试；可配 --level l4 只看 L4，也不需要 PTT_E2E_CLOUD。
+#   --list      列出场景（层级、层名、位置、说明）后退出，不跑任何测试；接受与运行相同的 --level（如 l1,l2），也可配 --level l4 只看 L4，不需要 PTT_E2E_CLOUD。
 #   --real-input  启用需要 CGEvent 真实键鼠的用例（需辅助功能授权；P1 暂无此类用例）。
 #   --run-dir   指定产物目录（缺省 .cache/e2e/<时间戳>/；已存在的内容绝不删除）。
 #   --check-gate  只检查发布门禁（同提交 L1+L2 通过 + 24 小时内 L3 通过），不跑测试；build-dmg.sh --pack recommended 会调用同一检查。
@@ -34,14 +35,15 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-case "$LEVEL" in l1|l2|l3|l4|all) ;; *) usage_err "--level 只能是 l1|l2|l3|l4|all" ;; esac
-# e2e L4 默认关闭：真正跑 l4 必须显式 PTT_E2E_CLOUD=1；--list/--check-gate 只读，不执行用例，不拦。
-if [ "$LEVEL" = l4 ] && [ "$LIST" = 0 ] && [ "$GATE" = 0 ] && [ "${PTT_E2E_CLOUD:-}" != 1 ]; then
-  need_user "e2e L4 是真实外联层（联网、可能计费、可能出声），默认关闭。要运行请显式设置 PTT_E2E_CLOUD=1；只列场景可加 --list。"
-fi
 enter_root
 SYS_PY="$(command -v python3 || true)"
 [ -n "$SYS_PY" ] || need_user "找不到 python3。下一步：brew install python"
+# 层选择只在 ptt_e2e/levels.py 解析一次：`l1,l2` 这类组合合法，未知层与含 L4 的组合在这里就以退出码 2 拒绝。
+RUN_LEVELS="$(PYTHONPATH=tests/e2e "$SYS_PY" -m ptt_e2e.levels --run "$LEVEL")" || exit 2
+# e2e L4 默认关闭：真正跑 l4 必须显式 PTT_E2E_CLOUD=1；--list/--check-gate 只读，不执行用例，不拦。
+if [ "$RUN_LEVELS" = l4 ] && [ "$LIST" = 0 ] && [ "$GATE" = 0 ] && [ "${PTT_E2E_CLOUD:-}" != 1 ]; then
+  need_user "e2e L4 是真实外联层（联网、可能计费、可能出声），默认关闭。要运行请显式设置 PTT_E2E_CLOUD=1；只列场景可加 --list。"
+fi
 
 if [ "$LIST" = 1 ]; then PYTHONPATH=tests/e2e "$SYS_PY" -m ptt_e2e.catalog --level "$LEVEL"; exit $?; fi
 if [ "$GATE" = 1 ]; then PYTHONPATH=tests/e2e exec "$SYS_PY" -m ptt_e2e.gate; fi
@@ -98,17 +100,18 @@ run_l2() {
   fi
   # 不带 --test 时 nextest 会跑 ptt-app 的全部测试目标（含 35 个 e2e_*.rs）——E-01：
   # 不再维护白名单，新增的 e2e_*.rs 自动纳入；有 --scenario 时才按场景映射的二进制筛选。
-  # nextest 的 junit 路径是**相对路径**（.config/nextest.toml 里 `path = "junit.xml"`），
-  # 它落在 workspace 的 `target/nextest/e2e/` 下——实测 `CARGO_TARGET_DIR` 不参与这里的解析
-  # （2026-11-07 在本 worktree 实测：设了 CARGO_TARGET_DIR 仍写到 `<repo>/target/nextest/e2e/junit.xml`）。
+  # L2 用 default profile（不过滤，跑 ptt-app 全量），junit 由 .config/nextest.toml 的
+  # `[profile.default.junit]` 输出——不再单独维护一个与 default 完全相同的 e2e profile。
+  # nextest 的 junit 路径是**相对路径**（`path = "junit.xml"`），它落在 workspace 的
+  # `target/nextest/default/` 下——实测 `CARGO_TARGET_DIR` 不参与这里的解析
+  # （2026-11-07 在本 worktree 实测：设了 CARGO_TARGET_DIR 仍写到 `<repo>/target/nextest/default/junit.xml`）。
   # 两个位置都找，避免 target 目录在两者间切换时“跑过了却没有分报告”。
   local tgt="${CARGO_TARGET_DIR:-$PTT_ROOT/target}"
-  local j1="$tgt/nextest/e2e/junit.xml" j2="$PTT_ROOT/target/nextest/e2e/junit.xml" rt
+  local j1="$tgt/nextest/default/junit.xml" j2="$PTT_ROOT/target/nextest/default/junit.xml" rt
   rm -f "$j1" "$j2"   # 只删上一次的 junit，避免编译失败时误读旧结果
-  # nextest 的 e2e profile 输出 junit（.config/nextest.toml）；缺 cargo-nextest 时退回 cargo test（无 junit，L2 只看退出码）。
   if cargo nextest --version >/dev/null 2>&1; then
     # shellcheck disable=SC2086
-    cargo nextest run --profile e2e -p ptt-app $args --no-fail-fast 2>&1 | tail -n 40
+    cargo nextest run -p ptt-app $args --no-fail-fast 2>&1 | tail -n 40
     rt=${PIPESTATUS[0]:-$?}
     JUNIT=""
     [ -f "$j1" ] && JUNIT="$j1"
@@ -172,19 +175,24 @@ run_l4() {
   layer_rc l4 $? "$allow"
 }
 
-case "$LEVEL" in
-  l1) run_l1 ;;
-  l2) run_l2 ;;
-  l3) run_l3 ;;
-  l4) run_l4 ;;
-  all)
-    [ -n "$SCEN" ] || run_l1
-    run_l2
-    # N-1138：L3 跟在 L2 后连跑，期间插拔音频设备/切换默认输出会被判环境错误；日常建议 L1/L2 与 L3 分开跑。
-    warn "注意：--level all 会把 L3 跟在 L2 后面连着跑。L3 期间不要插拔音频设备或切换默认输出，否则用例会被判为环境错误（见 tests/e2e/README.md）。"
-    run_l3
-    ;;
-esac
+run_level() {
+  case "$1" in
+    l1) run_l1 ;;
+    l2) run_l2 ;;
+    l3) run_l3 ;;
+    l4) run_l4 ;;
+  esac
+}
+
+for lv in $(printf '%s' "$RUN_LEVELS" | tr ',' ' '); do
+  # `--level all` 且给了 --scenario：L1 没有场景可筛，跑全部 L1 会与“只看这个场景”相悖，保持原行为只跑 L2/L3。
+  if [ "$lv" = l1 ] && [ -n "$SCEN" ] && [ "$LEVEL" = all ]; then continue; fi
+  # N-1138：L3 与别的层连着跑时，期间插拔音频设备/切换默认输出会被判环境错误；日常建议 L1/L2 与 L3 分开跑。
+  if [ "$lv" = l3 ] && [ "$RUN_LEVELS" != l3 ]; then
+    warn "注意：这次运行里 L3 跟在其它层后面连着跑。L3 期间不要插拔音频设备或切换默认输出，否则用例会被判为环境错误（见 tests/e2e/README.md）。"
+  fi
+  run_level "$lv"
+done
 
 AGG="--level $LEVEL"
 [ -n "$JUNIT" ] && AGG="$AGG --junit $RUN_ABS/l2-junit.xml"

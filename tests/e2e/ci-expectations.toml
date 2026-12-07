@@ -17,13 +17,14 @@ required_in_ci = [
   "e2e_metrics_parity",
 ]
 
-# 必须以 PASS 出现在 realtime 组里的用例：这 6 项是 .config/nextest.toml 从 ci 组排除、
+# 必须以 PASS 出现在 realtime 组里的用例：这 7 项是 .config/nextest.toml 从 ci 组排除、
 # 由单线程 job 补跑的时序/速率敏感用例；少了任何一项都说明筛选规则漂移了。
 required_in_realtime = [
   "system_mt::tests::timeout_kills_and_restarts_helper",
   "drop_grace_runs_on_a_multi_thread_runtime",
   "e2e_wiring_confirm_send_rate_override_changes_that_sentence_only",
   "power::tests::network_poller_emits_only_on_change",
+  "listen::ports::punct_tests::worker_is_idle_after_a_timed_out_call",
   "e2e_closed_loop",
   "e2e_wiring_link",
 ]
