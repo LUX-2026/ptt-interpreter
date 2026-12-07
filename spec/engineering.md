@@ -76,10 +76,10 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 |---|---|---|
 | 单元 | 与代码同文件 `#[cfg(test)] mod tests`；前端 `*.test.ts` 与源文件同目录 | `cargo nextest`、Vitest；状态机、配置迁移、prompt 组装、热词校正必须有。 |
 | 契约 | `scripts/check-contracts.sh`、`scripts/check-contract-drift.sh`、`scripts/check-rejected-codes.sh` | schema、IPC、错误码、状态机与代码一致；`bindings.ts` 无漂移；spec/ipc 里登记的 `rejected:<id>` 在代码中有同名字面量。 |
-| 集成 | `apps/desktop/src-tauri/tests/` | 用平台 mock 驱动完整链路，不依赖真实声卡与权限。 |
+| 集成 | `apps/desktop/src-tauri/tests/` | 用平台 mock 驱动完整链路，不依赖真实声卡与权限；装配断言走真实 `compose`/`platform::services()`，同时断言输入（真实来源的值到达请求）与输出（结果到达用户可见处），不得用 mock 能力或手传布尔冒充接线。 |
 | 音频黄金集 | `tests/audio-golden/` | 中/英/噪声/重叠/长静音；断言 CER/WER 不劣于基线；基线变更须在提交说明写原因。 |
 | e2e | `tests/e2e/` | Python 度量库 + Rust 装配 + 真实设备（L1/L2/L3），本地手动运行，CI 不跑。 |
-| 真机 | 发布前人工清单 | 真实声卡、权限、Intel、BlackHole 等无法自动化的项。 |
+| 真机 | 发布前人工清单 | 先分诊：A 类（系统或三方行为，查文档、上游 issue 能答）不占真机；B 类（真实声卡、权限、Intel、BlackHole、装配后的行为与延迟、签名）必须真机，结果记「已验证」或「未验证」。 |
 
 `scripts/check-platform-isolation.sh` 检查平台隔离与依赖方向，已并入 `scripts/check.sh` 的静态组。选组规则唯一来源是 `.github/ci-paths.yml`（本地 `scripts/check.sh` 与 CI 共用；读不到就全跑）；本地完整门禁是 `bash scripts/check.sh --full`，命令与 `--all`/`--full` 的用法见 [CONTRIBUTING.md](../CONTRIBUTING.md)「测试与检查」。
 
@@ -92,7 +92,7 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 
 ## 9. CI job 划分
 
-- `static`（`ubuntu-latest`）：gitleaks 密钥扫描、设计令牌、第三方许可清单与自检、PR 正文检查器自检。
+- `static`（`ubuntu-latest`）：gitleaks 密钥扫描、设计令牌、硬编码界面文案、脚本套件（语法 / 孤儿门禁 / 离线自检）、第三方许可清单与自检。
 - `frontend`（`ubuntu-latest`）：`pnpm -C apps/desktop check/test/build`。
 - `e2e-l1`（`ubuntu-latest`）：纯 Python 度量库测试。
 - `rust-lint`（`macos-26`）：`cargo fmt`、`clippy -D warnings`、`cargo deny check licenses`、IPC 绑定漂移、契约检查与漂移对照、平台隔离、配置真值、丢弃返回值、shell 变量编码。
@@ -129,7 +129,7 @@ AGENTS.md「硬规则」的机械兜底如下；没有自动检查的条目写�
 | 方向 | 判据 |
 |---|---|
 | 归属 | 页面上每张卡、每个按钮都能在 `spec/` 找到允许它出现的场景；指不到 spec 即缺陷。 |
-| 去重 | 同一屏同一件事只说一遍；两个措辞讲同一动作时删一处。 |
+| 去重 | 同一事实全应用只有一处实现、一处展示、一处控制；派生值不得各算各的；同屏同一件事也只说一遍。 |
 | 文案 | 按钮、标题、错误、空态各只说一件事；错误要给下一步，不给错误码；同一动作全应用同一措辞；无内部术语与未翻译残留；字符串进 `zh-CN.json`，不写在组件里。 |
 | 副作用时机 | 逐个按钮写清写入的配置键/一次性标记与写入阶段；用户还不能行动时不得写死「已告知/已完成」，否则该出现的提醒永不出现。 |
 | 状态一致 | 页面说「正常/可用」时不得仍要求用户操作；说「需要授权」时状态必须是未授权。 |
@@ -141,7 +141,7 @@ AGENTS.md「硬规则」的机械兜底如下；没有自动检查的条目写�
 
 视觉令牌是最后一层：归属、去重、文案、时机、一致性过了才看颜色。信息架构不单列一步——归属与去重两行就是它的判据；流程完整性只在新增窗口或步骤时才需要走满。
 
-前端视觉面（`apps/desktop/src/**/*.svelte`、`apps/desktop/src/**/*.css`、`apps/desktop/index.html`）有改动时，PR 必须在 `## UI` 内附 GitHub 附件截图并写清页面；`PR self-check` 机械校验截图与标题，语义与视觉质量靠评审。
+前端视觉面（`apps/desktop/src/**/*.svelte`、`apps/desktop/src/**/*.css`、`apps/desktop/index.html`）有改动时，PR 必须在 `## UI` 内附 GitHub 附件截图并写清页面；`PR self-check` 机械校验截图与标题，语义与视觉质量靠评审。截图只证明像素，不证明接线：改动还要在真实启动里走完入口 → 操作 → 结果 → 失败 → 退出，写进 PR「测试证据」。
 
 ## 11. AI 协作约定
 

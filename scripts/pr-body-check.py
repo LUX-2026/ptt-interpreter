@@ -57,9 +57,13 @@ REQUIRED_SECTIONS = ("intent", "issue", "changes", "evidence", "contract", "secu
 # Files whose change can loosen a gate; touching one needs a "test changes:" line.
 GATE_FILES = {
     ".github/workflows/ci.yml",
+    ".github/workflows/pr-check.yml",
     ".github/ci-paths.yml",
     "scripts/check.sh",
+    "scripts/check-scripts.py",
     "scripts/ci-changed-groups.sh",
+    "scripts/pr-body-check.py",
+    "scripts/py/check_hardcoded_cn.py",
     "nextest.toml",
 }
 

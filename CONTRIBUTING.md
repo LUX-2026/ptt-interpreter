@@ -120,7 +120,7 @@ bash scripts/check.sh --full
 
 `--full` 强制跑 Rust 组、静态组与前端组，并在三组结束后串行运行 `scripts/check-contracts.sh`；前端依赖缺失时直接失败。默认 `bash scripts/check.sh` 按改动路径选组，`--all` 只强制三组、不含契约检查。只跑单项检查时仍可单独执行 `bash scripts/check-contracts.sh`、`bash scripts/check-platform-isolation.sh`、`bash scripts/check-config-truth.sh`、`bash scripts/check-contract-drift.sh`。
 
-`scripts/check.sh` 会并行执行：Rust 格式、clippy、IPC 绑定漂移、许可检查，以及平台隔离、配置真值、丢弃结果、shell 变量编码、设计令牌、前端 check/test/build。默认按本次改动涉及的路径选组，选组规则与 PR 跳过条件见 `spec/engineering.md` §7、§9。`--all` 强制三组全跑；`--full` 在 `--all` 基础上追加契约检查并要求前端依赖存在；首次没有前端依赖、又只想让缺失直接失败时可加 `--require-frontend`。
+`scripts/check.sh` 会并行执行：Rust 格式、clippy、IPC 绑定漂移、许可检查，以及平台隔离、配置真值、硬编码界面文案、脚本套件（语法 / 孤儿门禁 / 离线自检）、丢弃结果、shell 变量编码、设计令牌、前端 check/test/build。默认按本次改动涉及的路径选组，选组规则与 PR 跳过条件见 `spec/engineering.md` §7、§9。`--all` 强制三组全跑；`--full` 在 `--all` 基础上追加契约检查并要求前端依赖存在；首次没有前端依赖、又只想让缺失直接失败时可加 `--require-frontend`。
 
 ### 多 worktree（并行开发）
 
@@ -131,6 +131,7 @@ bash scripts/setup-worktree.sh          # 从主检出软链上述资源；--dry
 ```
 
 - 软链是本地资源，收尾用 `--unlink` 清掉，不要提交。
+- 只按路径 `git add <文件>`；共享 worktree 内不要 `git stash`、`reset`、`checkout --`、`clean`，会混掉并行改动。
 - 不要在 worktree 里重跑 `pnpm install`（会替换 node_modules 软链）；直接用其中的工具。
 - 每个 worktree 用自己的 `target/`；共享编译缓存用 sccache，不要共享 `CARGO_TARGET_DIR`（会等锁）。
 - 长命令用 `scripts/wt-run.sh` 限时并落日志；输出太大时接 `scripts/filter-cargo-output.sh`。
@@ -172,7 +173,7 @@ bash scripts/doctor.sh
 
 ## 其他硬规则
 
-不可违反的产品约束见 [docs/constraints.md](docs/constraints.md)；工程化规则见 [spec/engineering.md](spec/engineering.md)（§10 是规则与检查的对照表），隐私、日志与密钥边界见其 §8、§13。根 [AGENTS.md](AGENTS.md) 是给 AI 代理的入口摘要。可机械检查的部分由 `bash scripts/check.sh --full` 兜底。
+不可违反的产品约束见 [docs/constraints.md](docs/constraints.md)；工程化规则见 [spec/engineering.md](spec/engineering.md)（§10 是规则与检查的对照表），隐私、日志与密钥边界见其 §8、§13。根 [AGENTS.md](AGENTS.md) 是给 AI 代理的入口摘要。发现缺陷时先补能拦住它的检查层（单测、门禁脚本或自检），补不了再写进 [docs/pitfalls.md](docs/pitfalls.md)；没有落点视为未修完。可机械检查的部分由 `bash scripts/check.sh --full` 兜底。
 
 ## 代码风格
 

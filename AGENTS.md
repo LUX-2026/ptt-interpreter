@@ -19,5 +19,8 @@
 - 不升级锁定依赖；新增依赖需说明用途、许可与维护状态。
 - 前端不手改 `bindings.ts`；不写裸色值；改界面按 `spec/engineering.md` §10 逐页过审查方向，每页留 spec 行号与截图/测试证据。
 - 改 IPC / config / 错误码 / 状态机：先改 `spec/`，同一次提交跑 `scripts/check-contracts.sh`。
+- 提交只按路径 `git add <文件>`；共享 worktree 内不用 `git stash`、`reset`、`checkout --`、`clean`。
+- 版本、API、许可与性能数字不凭记忆断言：给出来源；未验证就标「未验证」。
+- 修缺陷先找该拦住它的层：能机械检查就补检查，否则补 `docs/pitfalls.md`；没有落点不算修完。
 - 文档：新增或移动先改 `docs/manifest.json`；只写已实现的行为，计划、过程记录与未实现内容不得入库（见 CONTRIBUTING「文档准入与预算」）。
 - 提交前跑 `bash scripts/check.sh --full`；PR 正文由 `PR self-check` 校验，自查见 CONTRIBUTING「合并前会跑什么」。

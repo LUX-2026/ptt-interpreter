@@ -60,22 +60,19 @@ jobs:
           detect --source /repo --no-git --redact --verbose --config /repo/.gitleaks.toml
       - name: Design tokens
         run: python3 scripts/check-tokens.py
-      # Fast feedback for the registry↔traversal-table rule that the macOS e2e suite also enforces
-      # at runtime: a new command missing from the traversal table fails here in seconds.
       - name: Command registry covered by e2e traversal
-        run: |
-          python3 scripts/check-command-coverage.py --selftest
-          python3 scripts/check-command-coverage.py
-      # The body/screenshot/gate rules run on PRs in `pr-check.yml`; this covers the rules themselves.
-      - name: PR self-check selftest
-        run: python3 scripts/pr-body-check.py --selftest
+        run: python3 scripts/check-command-coverage.py
+      # UI copy must go through i18n; comments are stripped before scanning.
+      - name: Hardcoded UI text
+        run: python3 -I scripts/py/check_hardcoded_cn.py .
+      # Syntax of every script, no orphan check-* gate, and the offline selftests of the gate
+      # scripts themselves (the runner is covered by scripts/check.sh too).
+      - name: Script suite
+        run: python3 -I scripts/check-scripts.py
+      # The full --check needs cargo-about and a cross-target fetch; it runs in scripts/check.sh
+      # locally and stays out of this 15-minute job.
       - name: License and attribution docs match model manifest
         run: bash scripts/gen-licenses.sh --check-docs
-      # Offline selftest (fake cargo): tampered committed JSON, byte compare, counts, determinism.
-      # The full --check needs cargo-about + a cross-target fetch; it runs in scripts/check.sh for
-      # developers who have the tool, and stays out of this 15-minute job.
-      - name: License check selftest
-        run: bash scripts/gen-licenses.sh --selftest
 
   frontend:
     name: Frontend

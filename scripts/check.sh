@@ -77,14 +77,13 @@ if [[ $NEED_FRONT == 0 ]]; then echo "==> 前端：本次改动不涉及，跳�
   echo "==> 配置真值（键存在 / 重复 writer / 生效时机 / lang.peer=auto）"; bash scripts/check-config-truth.sh
   echo "==> 拒绝码字面量（spec/ipc 的 rejected:<id> ↔ 代码双向一致）"; python3 scripts/check-rejected-codes.py
   echo "==> 命令覆盖（注册表 ↔ e2e 遍历表）"; python3 scripts/check-command-coverage.py
-  echo "==> PR 正文/截图/门禁放宽自检"; python3 scripts/pr-body-check.py --selftest
+  echo "==> 硬编码中文（界面文案须走 i18n）"; python3 -I scripts/py/check_hardcoded_cn.py .
+  echo "==> 脚本套件（语法 / 孤儿门禁 / 离线自检）"; python3 -I scripts/check-scripts.py
   echo "==> 丢弃可失败返回值（let _ = 须写理由）"; bash scripts/check-discarded-results.sh
   echo "==> shell 变量编码"; bash scripts/check-shell-var-encoding.sh
-  echo "==> CI 选组自检（ci-changed-groups --selftest）"; bash scripts/ci-changed-groups.sh --selftest
   echo "==> 设计一致性闸（v3 令牌存在 / 旧 v2 归零 / 组件裸 hex 归零 / HUD 皮肤拆分 / 字号基线）"; python3 scripts/check-tokens.py
   echo "==> 文档清单（唯一清单 / 预算 / 过程产物门禁）"; python3 scripts/check-docs-manifest.py
   echo "==> 清单与第三方许可文档一致"; bash scripts/gen-licenses.sh --check-docs
-  echo "==> 第三方许可清单自检（--selftest，离线、假 cargo）"; bash scripts/gen-licenses.sh --selftest
   echo "==> 生成清单漂移（cargo-about --check）"
   if cargo about --version >/dev/null 2>&1; then
     bash scripts/gen-licenses.sh --check

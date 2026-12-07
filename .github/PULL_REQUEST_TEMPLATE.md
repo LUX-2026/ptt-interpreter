@@ -12,11 +12,14 @@
 
 ## 测试证据
 
-<!-- 贴命令与结果摘要，例如 bash scripts/check.sh --full、cargo nextest run、pnpm -C apps/desktop test。 -->
+<!-- 贴命令与结果摘要，例如 bash scripts/check.sh --full、cargo nextest run、pnpm -C apps/desktop test。
+     界面或行为改动还要写真实启动走查：进入 → 操作 → 结果 → 失败 → 退出；截图不算走查。
+     无法验证的项写「未验证：<项与原因>」。 -->
 
 ## 契约变更
 
-<!-- 写「不涉及」，或列出受影响的 spec/ 路径；改了 spec/ 就必须在这里点名。 -->
+<!-- 写「不涉及」，或列出受影响的 spec/ 路径；改了 spec/ 就必须在这里点名。
+     有对应产品约束或裁定时写 C#/R#。 -->
 
 ## 安全与隐私
 
@@ -44,6 +47,7 @@
 - [ ] 已阅读 `CONTRIBUTING.md`
 - [ ] PR 正文已按「PR 正文常见错误」核对
 - [ ] 已运行 `bash scripts/check.sh --full`
+- [ ] 界面或行为改动已在真实启动里走查（进入 → 操作 → 结果 → 失败 → 退出）
 - [ ] 文档已随行为变更同步更新
 - [ ] 本 PR 新增/移动文档时已先改 `docs/manifest.json` 并取得 `docs-approved`（不涉及可勾「不涉及」）
 
