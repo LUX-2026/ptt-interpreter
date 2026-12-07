@@ -25,7 +25,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       rust: ${{ steps.diff.outputs.rust }}
-      rust_tests: ${{ steps.diff.outputs.rust_tests }}
       frontend: ${{ steps.diff.outputs.frontend }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,10 +35,11 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          # The macOS Rust jobs and the frontend job are expensive: always run them outside PRs. On PRs, skip the whole
-          # Rust group only when every changed file is docs-only, skip the Rust test/realtime jobs for tooling and
-          # spec-Markdown changes, and skip the frontend only when no changed file can affect it, per
-          # .github/ci-paths.yml; any doubt runs them (see scripts/ci-changed-groups.sh).
+          # The macOS Rust jobs and the frontend job are expensive: always run them outside PRs. On PRs,
+          # skip the whole Rust group only when nothing changed that is compiled (docs, spec Markdown,
+          # scripts, CI config — the ubuntu `contracts` job still runs those), and skip the frontend only
+          # when no changed file can affect it, per .github/ci-paths.yml; any doubt runs them (see
+          # scripts/ci-changed-groups.sh).
           #
           # A pull_request run executes the PR's own workflow and checkout, so classifying the diff with the PR's
           # copy of the config and script would let a PR label its own changes "no tests". Read both from the base
@@ -48,7 +48,6 @@ jobs:
           if [ "$EVENT" != "pull_request" ]; then
             {
               echo "rust=true"
-              echo "rust_tests=true"
               echo "frontend=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
@@ -68,8 +67,8 @@ jobs:
               echo "selector: script failed; running all jobs" >&2
               selection=""
             fi
-            # The selector prints exactly three keys; any missing key means it did not run.
-            for key in rust rust_tests frontend; do
+            # The selector prints exactly two keys; any missing key means it did not run.
+            for key in rust frontend; do
               case $'\n'"$selection" in
                 *$'\n'"$key="*) ;;
                 *) selection=""; break ;;
@@ -79,13 +78,12 @@ jobs:
               printf '%s\n' "$selection" >> "$GITHUB_OUTPUT"
             else
               echo "selector: incomplete output; running all jobs" >&2
-              printf 'rust=true\nrust_tests=true\nfrontend=true\n' >> "$GITHUB_OUTPUT"
+              printf 'rust=true\nfrontend=true\n' >> "$GITHUB_OUTPUT"
             fi
           else
             echo "selector: base $BASE_SHA has no config/script; running all jobs" >&2
             {
               echo "rust=true"
-              echo "rust_tests=true"
               echo "frontend=true"
             } >> "$GITHUB_OUTPUT"
           fi
@@ -115,6 +113,25 @@ jobs:
       # locally and stays out of this 15-minute job.
       - name: License and attribution docs match model manifest
         run: bash scripts/gen-licenses.sh --check-docs
+
+  # The contract and guard scripts are plain python/bash: they read spec/, the sources and the docs
+  # and need no toolchain. Running them here instead of inside the macOS job means a PR that only
+  # touches spec, docs, scripts or workflows finishes in about a minute instead of paying the macOS
+  # queue plus toolchain setup (measured: 8m45s, of which these checks were ~35s). This job has no
+  # `needs.changes` condition: it is the only place these checks run on a `main` push, where the
+  # macOS lint job is skipped.
+  contracts:
+    name: Contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # check-contracts.sh runs check-contract-drift.sh itself.
+      - run: bash scripts/check-contracts.sh
+      - run: bash scripts/check-platform-isolation.sh
+      - run: bash scripts/check-config-truth.sh
+      - run: bash scripts/check-discarded-results.sh
+      - run: bash scripts/check-shell-var-encoding.sh
 
   frontend:
     name: Frontend
@@ -161,8 +178,10 @@ jobs:
   # run is still in flight (3 + 3 against an account limit observed as low as 2 concurrent runners).
   # Tag pushes (the release workflow calls this file) and `workflow_dispatch` still run everything.
   rust-lint:
-    name: Rust lint and contracts (macOS)
+    name: Rust lint (macOS)
     needs: changes
+    # `rust`, not a lint-specific key: since the contract scripts moved to the ubuntu `contracts` job,
+    # the lint job compiles like the test jobs, so a change either needs the toolchain or needs none.
     if: needs.changes.outputs.rust == 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main')
     # macOS 26 SDK: the system-mt Swift helper uses its Translation APIs.
     runs-on: macos-26
@@ -179,17 +198,11 @@ jobs:
         env:
           GEN_BINDINGS_TIMEOUT: 580
         run: bash scripts/gen-bindings.sh --check
-      - run: bash scripts/check-contracts.sh
-      - run: bash scripts/check-contract-drift.sh
-      - run: bash scripts/check-platform-isolation.sh
-      - run: bash scripts/check-config-truth.sh
-      - run: bash scripts/check-discarded-results.sh
-      - run: bash scripts/check-shell-var-encoding.sh
 
   rust-test:
     name: Rust tests (macOS)
     needs: changes
-    if: needs.changes.outputs.rust_tests == 'true'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -208,7 +221,7 @@ jobs:
     name: Rust real-time bounds, run alone (macOS)
     needs: changes
     # Same rule as rust-lint: a PR gate, not repeated on main.
-    if: needs.changes.outputs.rust_tests == 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main')
+    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main')
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -228,7 +241,7 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [changes, static, frontend, e2e-l1, rust-lint, rust-test, rust-realtime]
+    needs: [changes, static, contracts, frontend, e2e-l1, rust-lint, rust-test, rust-realtime]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:

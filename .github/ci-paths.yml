@@ -1,6 +1,7 @@
 # Which pull-request changes may skip the macOS Rust CI jobs (rust-lint, rust-test, rust-realtime).
 # Read by scripts/ci-changed-groups.sh and scripts/check.sh (the local pre-commit selection uses the same file).
-# A PR skips the Rust jobs only when EVERY changed file matches a no_rust pattern; any other path runs them.
+# A PR skips the Rust jobs only when EVERY changed file matches a no_rust or no_rust_tests pattern;
+# any other path runs them.
 # The frontend job is decided independently by frontend_paths. If unsure whether something belongs here,
 # leave it out: a missing entry costs one extra run, a wrong entry silently skips a check.
 #
@@ -75,8 +76,11 @@ frontend_paths:
   - pattern: '\.github/workflows/ci\.yml$'
     reason: the workflow itself
 
-# Changes that cannot affect compiled Rust behavior or its fixtures. They still run the Rust lint job
-# (it executes the scripts and reads spec Markdown), but the test and real-time jobs add nothing.
+# Changes that are never compiled. They are still exercised, by the ubuntu contract job, which runs the
+# scripts and reads the spec Markdown — so all three macOS Rust jobs add nothing and are skipped.
+# Kept separate from no_rust because the guard below forbids a no_rust pattern from touching a
+# never_skip or rust_tests_required path, while these entries deliberately cover scripts/ and spec/:
+# not compiled, but read by the contract job.
 no_rust_tests:
   - pattern: 'scripts/'
     reason: tooling scripts; exercised by the lint job itself
@@ -87,10 +91,10 @@ no_rust_tests:
   - pattern: 'docs/design/'
     reason: design notes; scripts/check-config-truth.sh reads them, the tests do not
 
-# Git pathspecs. Any change under these forces BOTH Rust jobs, whatever no_rust/no_rust_tests say.
+# Git pathspecs. Any change under these forces the Rust jobs, whatever no_rust/no_rust_tests say.
 # The selector fails when a no_rust pattern matches a tracked file under here, so an over-broad
 # pattern is caught instead of silently skipping a check; rust_tests_required is checked separately
-# and also forces the test jobs when a no_rust_tests pattern (or a future edit) would have skipped them.
+# and also forces the Rust jobs when a no_rust_tests pattern (or a future edit) would have skipped them.
 rust_tests_required:
   - path: crates/
     reason: the Rust sources
@@ -130,7 +134,7 @@ rust_tests_required:
 # Additional git pathspecs where no_rust must not apply, on top of rust_tests_required.
 # scripts/ci-changed-groups.sh fails if a no_rust pattern matches any tracked file under either list,
 # so an over-broad pattern is caught instead of silently skipping a check. These paths may still skip
-# the Rust tests (the lint job covers them), which is why they are not in rust_tests_required.
+# the Rust jobs (the ubuntu contract job covers them), which is why they are not in rust_tests_required.
 never_skip:
   - path: docs/design/
     reason: scripts/check-config-truth.sh reads it

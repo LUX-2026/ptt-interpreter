@@ -336,7 +336,7 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 
 | 必需检查 | 拦什么 | 本地复现 |
 |---|---|---|
-| `CI OK` | `changes` / `static` / `frontend` / `e2e-l1` / `rust-lint` / `rust-test` / `rust-realtime` 的汇总，只接受 success 或 skipped（分组见 [spec/engineering.md](spec/engineering.md) §9） | `bash scripts/check.sh --full` |
+| `CI OK` | `changes` / `static` / `contracts` / `frontend` / `e2e-l1` / `rust-lint` / `rust-test` / `rust-realtime` 的汇总，只接受 success 或 skipped（分组见 [spec/engineering.md](spec/engineering.md) §9） | `bash scripts/check.sh --full` |
 | `docs-manifest` | 新/移文档已登记，预算与过程产物门禁 | `python3 scripts/check-docs-manifest.py`；改文档清单或门禁脚本的 PR 需 `docs-approved` |
 | `Rust real-time bounds, run alone (macOS)` | 实时界用例串行执行（见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)） | 同上，`rust-realtime` 作业 |
 | `PR self-check` | 正文必填小节、`Fixes #N` / `Refs #N` 或「无 Issue：理由」、界面截图、spec 路径、门禁放宽是否已由 `测试变更：` 说明 | `gh pr view --json body --jq .body > /tmp/pr.md`，再 `python3 scripts/pr-body-check.py --body-file /tmp/pr.md --base origin/main --head HEAD` |
