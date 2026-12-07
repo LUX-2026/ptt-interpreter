@@ -156,10 +156,14 @@ jobs:
 
   # The Rust work runs as three parallel jobs (they used to run one after another in a single ~26 minute job).
   # Public repositories get standard macOS runners for free, so parallelism costs no minutes.
+  # On `main` only `rust-test` runs: the merged tree is the tree the PR already gated with all three
+  # jobs, and repeating lint/realtime there doubles the macOS demand of a merge that lands while a PR
+  # run is still in flight (3 + 3 against an account limit observed as low as 2 concurrent runners).
+  # Tag pushes (the release workflow calls this file) and `workflow_dispatch` still run everything.
   rust-lint:
     name: Rust lint and contracts (macOS)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main')
     # macOS 26 SDK: the system-mt Swift helper uses its Translation APIs.
     runs-on: macos-26
     timeout-minutes: 60
@@ -203,7 +207,8 @@ jobs:
   rust-realtime:
     name: Rust real-time bounds, run alone (macOS)
     needs: changes
-    if: needs.changes.outputs.rust_tests == 'true'
+    # Same rule as rust-lint: a PR gate, not repeated on main.
+    if: needs.changes.outputs.rust_tests == 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main')
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -226,6 +231,10 @@ jobs:
     needs: [changes, static, frontend, e2e-l1, rust-lint, rust-test, rust-realtime]
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    permissions:
+      contents: read
+      # Read this run's jobs to tell a capacity cancellation apart from a test failure.
+      actions: read
     steps:
       - name: Require every needed job to pass (skipped Rust jobs are fine)
         env:
@@ -240,3 +249,22 @@ jobs:
               *) echo "needed job did not pass: $r" >&2; exit 1 ;;
             esac
           done
+      - name: Explain a cancellation that never got a runner
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          # A job cancelled before any runner was assigned is capacity, not a failing test: the
+          # queue timed out. The gate above still fails, so nothing merges untested; this step only
+          # says which job it was and how to recover, so the red check is not mistaken for a defect.
+          gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[]
+                  | select(.conclusion == "cancelled" or .conclusion == "failure" or .conclusion == "abandoned")
+                  | select(.runner_name == "" or .runner_name == null)
+                  | .name' \
+            | while IFS= read -r job; do
+                [ -n "$job" ] || continue
+                echo "::error title=Runner capacity::$job never got a runner and was cancelled while queued. This is infrastructure, not a test failure. Recover with: gh run rerun $RUN_ID --failed"
+              done
