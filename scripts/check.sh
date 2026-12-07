@@ -23,7 +23,6 @@ done
 enter_root
 # shellcheck disable=SC1091
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
-need_cmd cargo "先运行 bash scripts/bootstrap.sh（安装 Rust），或 source ~/.cargo/env"
 
 TMP="$(mktemp -d)"; trap 'rm -r "$TMP"' EXIT
 FAILED=""
@@ -52,7 +51,7 @@ if [[ $ALL == 0 ]] && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   base="$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD 2>/dev/null || true)"
   changed="${CHECK_CHANGED_FILES-}"
   if [ -z "$changed" ] && [ -n "$base" ]; then
-    changed="$(git diff --name-only --no-renames "$base" 2>/dev/null || true)"
+    changed="$(git -c core.quotePath=false diff --name-only --no-renames "$base" 2>/dev/null || true)"
     changed="$changed$(printf '\n%s' "$(git ls-files --others --exclude-standard 2>/dev/null || true)")"
   fi
   changed="$(printf '%s\n' "$changed" | sed '/^[[:space:]]*$/d')"
@@ -114,6 +113,8 @@ fi
 # 组 1：Rust 主线（fmt → clippy → 绑定漂移 → 许可；均需 cargo 锁，串行）
 RUST_PID=""
 if [[ $NEED_RUST == 1 ]]; then
+  # 只有真的要跑 Rust 组才要求 cargo：纯文档/纯前端改动在不装 Rust 的机器上也能自查。
+  need_cmd cargo "先运行 bash scripts/bootstrap.sh（安装 Rust），或 source ~/.cargo/env"
   {
     echo "==> cargo fmt";    cargo fmt --all -- --check
     echo "==> cargo clippy"; cargo clippy --workspace --all-targets -- -D warnings

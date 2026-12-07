@@ -51,6 +51,6 @@
 - [ ] 文档已随行为变更同步更新
 - [ ] 本 PR 新增/移动文档时已先改 `docs/manifest.json` 并取得 `docs-approved`（不涉及可勾「不涉及」）
 
-<!-- 改动了门禁文件（完整列表是 scripts/pr-body-check.py 里的 GATE_FILES）或删除/重命名测试时，
+<!-- 改动了门禁文件（规则是 scripts/pr-body-check.py 里的 GATE_PATTERNS）或删除/重命名测试时，
      删掉下一行的注释并写清原因。 -->
 <!-- 测试变更：<放开了什么、为什么、由哪条测试补上> -->

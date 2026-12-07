@@ -25,10 +25,15 @@ SELFTESTS = [
     ("ci selection", ["bash", "scripts/ci-changed-groups.sh", "--selftest"], 180),
     ("license list", ["bash", "scripts/gen-licenses.sh", "--selftest"], 180),
     ("PR body", ["python3", "-I", "scripts/pr-body-check.py", "--selftest"], 120),
+    ("hardcoded UI text", ["python3", "-I", "scripts/py/check_hardcoded_cn.py", "--selftest"], 120),
 ]
 # 单项超时之和大于 static 作业预算；整体再设上限，慢自检不能把作业拖超时。
 TOTAL_BUDGET = 480
-CHECK_GLOBS = ("scripts/**/check-*.sh", "scripts/**/check-*.py")
+CHECK_GLOBS = (
+    "scripts/**/check-*.sh",
+    "scripts/**/check-*.py",
+    "scripts/py/check_*.py",
+)
 
 
 def text_files(root: Path):
@@ -38,7 +43,7 @@ def text_files(root: Path):
         if path.stat().st_size > 512 * 1024:
             continue
         try:
-            yield path, path.read_text(encoding="utf-8")
+            yield path, path.read_text(encoding="utf-8-sig")
         except (UnicodeDecodeError, OSError):
             continue
 
@@ -54,9 +59,12 @@ def syntax_failures(root: Path) -> list[str]:
             failures.append(f"syntax {path.relative_to(root)}: {detail}")
     for path in sorted(root.glob("scripts/**/*.py")):
         try:
-            ast.parse(path.read_text(encoding="utf-8"))
+            # utf-8-sig: a BOM is legal Python but ast.parse rejects it as non-printable.
+            ast.parse(path.read_text(encoding="utf-8-sig"))
         except SyntaxError as exc:
             failures.append(f"syntax {path.relative_to(root)}: line {exc.lineno}: {exc.msg}")
+        except UnicodeDecodeError:
+            failures.append(f"syntax {path.relative_to(root)}: 不是 UTF-8")
     return failures
 
 
@@ -66,6 +74,9 @@ def orphan_failures(root: Path) -> list[str]:
         return [f"orphans: {root}/scripts 下没有任何 check-* 脚本（路径不对？）"]
     referenced: dict[str, set[Path]] = {p.name: set() for p in checks}
     for path, text in text_files(root):
+        # Dotfiles (.gitignore and friends) list paths, they do not call anything.
+        if path.name.startswith("."):
+            continue
         for name in referenced:
             if name in text:
                 referenced[name].add(path)
@@ -121,12 +132,23 @@ def selftest() -> int:
         (root / "scripts/check-orphan.sh").write_text("#!/usr/bin/env bash\ntrue\n", encoding="utf-8")
         (root / "scripts/broken.sh").write_text("if [ 1 ; then\n", encoding="utf-8")
         (root / "scripts/broken.py").write_text("def f(:\n", encoding="utf-8")
+        (root / "scripts/py").mkdir()
+        (root / "scripts/py/check_orphan_underscore.py").write_text("x = 1\n", encoding="utf-8")
+        (root / "scripts/broken_bom.py").write_text("\ufeffx = 1\n", encoding="utf-8")
+        (root / ".gitignore").write_text("scripts/check-orphan.sh\n", encoding="utf-8")
         (root / "scripts/lib.sh").write_text("true\n", encoding="utf-8")
         found = run(root, with_selftests=False)
-        wanted = ("syntax scripts/broken.sh", "syntax scripts/broken.py", "orphan scripts/check-orphan.sh")
+        wanted = (
+            "syntax scripts/broken.sh",
+            "syntax scripts/broken.py",
+            "orphan scripts/check-orphan.sh",
+            "orphan scripts/py/check_orphan_underscore.py",
+        )
         for key in wanted:
             if not any(item.startswith(key) for item in found):
                 failures.append(f"selftest of selftest: 未捕获 {key}（实际 {found}）")
+        if any("broken_bom" in item for item in found):
+            failures.append(f"selftest of selftest: BOM 文件被误判为语法错误（{found}）")
         if any("check-used" in item for item in found):
             failures.append(f"selftest of selftest: 被引用的脚本误报（{found}）")
     if failures:

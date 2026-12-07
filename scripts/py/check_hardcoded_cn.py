@@ -1,51 +1,113 @@
 #!/usr/bin/env python3
-"""硬编码中文守卫（独立脚本，也可接入自定义检查流程）。
+"""界面文案必须走 i18n（`t('键')`），不得直接写在 .svelte 里。
 
-界面文案必须走 i18n（`t('键')`），不得直接写在 .svelte 里。扫描 apps/desktop/src 下的 .svelte
-（排除 windows/_gallery 开发画廊、测试夹具），去掉注释（`<!-- -->`、`/* */`、`//` 行尾）后仍含汉字的行报 FAIL。
+扫描 apps/desktop/src 下的 .svelte，排除 windows/_gallery 开发画廊与测试夹具
+（`__tests__/`、`*.test.*`、`*.spec.*`、`fixtures/`），跳过 node_modules；去掉注释
+（`<!-- -->`、`/* */`、`//` 到行尾）后仍含汉字的行报 FAIL。
 .ts 里的汉字（热键保留名镜像 Rust 表、热词 CSV 表头、供应商品牌名等）属数据/契约，不在本守卫范围。
 
 用法：python3 -I scripts/py/check_hardcoded_cn.py <仓库根>
-退出码：0 通过；1 命中（输出 FAIL: 文件:行 与下一步）。
+      python3 -I scripts/py/check_hardcoded_cn.py --selftest
+退出码：0 通过；1 命中或根目录不存在；2 用法错误。
 """
 import os
 import re
 import sys
+import tempfile
 
-CN = re.compile(r'[一-鿿]')
+CN = re.compile(r"[一-鿿]")
+SKIP_DIR_PARTS = {"node_modules"}
+TEST_DIR_PARTS = {"__tests__", "fixtures", "__fixtures__"}
+TEST_SUFFIXES = (".test.", ".spec.")
+
+
+def skip_dir(rel: str) -> bool:
+    parts = rel.split("/") if rel != "." else []
+    if any(part in SKIP_DIR_PARTS for part in parts):
+        return True
+    # Gallery is a developer harness, not shipping UI; match the directory, not a prefix.
+    return rel == "windows/_gallery" or rel.startswith("windows/_gallery/")
+
+
+def is_test(rel: str, name: str) -> bool:
+    if any(part in TEST_DIR_PARTS for part in rel.split("/")):
+        return True
+    return any(suffix in name for suffix in TEST_SUFFIXES)
+
+
+def strip_comments(text: str) -> str:
+    text = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
+    text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
+    return "\n".join(re.sub(r"//.*$", "", line) for line in text.split("\n"))
 
 
 def scan(root: str) -> list[str]:
-    base = os.path.join(root, 'apps', 'desktop', 'src')
+    base = os.path.join(root, "apps", "desktop", "src")
     hits: list[str] = []
     for dp, _dn, fns in os.walk(base):
-        rel = os.path.relpath(dp, base).replace(os.sep, '/')
-        if rel.startswith('windows/_gallery') or '/node_modules' in rel:
+        rel = os.path.relpath(dp, base).replace(os.sep, "/")
+        if skip_dir(rel):
             continue
         for fn in fns:
-            if not fn.endswith('.svelte') or '.test.' in fn:
+            if not fn.endswith(".svelte") or is_test(rel, fn):
                 continue
-            p = os.path.join(dp, fn)
-            s = open(p, encoding='utf8').read()
-            s = re.sub(r'<!--.*?-->', lambda m: '\n' * m.group(0).count('\n'), s, flags=re.S)
-            s = re.sub(r'/\*.*?\*/', lambda m: '\n' * m.group(0).count('\n'), s, flags=re.S)
-            for i, line in enumerate(s.split('\n'), 1):
-                line = re.sub(r'(^|\s)//.*$', '', line)
+            path = os.path.join(dp, fn)
+            with open(path, encoding="utf8") as handle:
+                body = strip_comments(handle.read())
+            for number, line in enumerate(body.split("\n"), 1):
                 if CN.search(line):
-                    hits.append(f"{os.path.relpath(p, root)}:{i}")
+                    hits.append(f"{os.path.relpath(path, root)}:{number}")
     return sorted(hits)
 
 
+def selftest() -> int:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = os.path.join(tmp, "repo")
+        src = os.path.join(root, "apps", "desktop", "src")
+        files = {
+            "windows/Main.svelte": "<h1>你好</h1>",
+            "windows/Clean.svelte": "<h1>{t('home.title')}</h1>",
+            "windows/Comment.svelte": "<!-- 中文注释 -->\n// 行内注释\nconst x = 1;// 中文\n",
+            "windows/Url.svelte": '<a href="https://example.com/中文">x</a>',
+            "windows/node_modules/Vendored.svelte": "<p>第三方</p>",
+            "windows/__tests__/Fixture.svelte": "<p>夹具</p>",
+            "windows/Widget.test.svelte": "<p>测试</p>",
+            "windows/_gallery/Dev.svelte": "<p>画廊</p>",
+            "windows/_gallery_helpers/Dev.svelte": "<p>画廊辅助</p>",
+        }
+        for rel, body in files.items():
+            path = os.path.join(src, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf8") as handle:
+                handle.write(body)
+        hits = scan(root)
+        expected = [
+            "apps/desktop/src/windows/Main.svelte:1",
+            "apps/desktop/src/windows/_gallery_helpers/Dev.svelte:1",
+        ]
+        if hits != expected:
+            print(f"selftest 失败：期望 {expected}，实际 {hits}", file=sys.stderr)
+            return 1
+    print("selftest: all cases passed")
+    return 0
+
+
 def main() -> int:
-    root = sys.argv[1] if len(sys.argv) > 1 else '.'
+    if len(sys.argv) > 1 and sys.argv[1] == "--selftest":
+        return selftest()
+    root = sys.argv[1] if len(sys.argv) > 1 else "."
+    base = os.path.join(root, "apps", "desktop", "src")
+    if not os.path.isdir(base):
+        print(f"FAIL: 扫描根不存在：{base}", file=sys.stderr)
+        return 1
     hits = scan(root)
-    for h in hits:
-        print(f'FAIL: {h} 含硬编码中文（界面文案须走 i18n）')
+    for hit in hits:
+        print(f"FAIL: {hit} 含硬编码中文（界面文案须走 i18n）")
     if hits:
-        print('下一步：把文案挪进 apps/desktop/src/lib/i18n/zh-CN.json 并改用 t(\'键\')；确属开发画廊请放在 windows/_gallery。')
+        print("下一步：把文案挪进 apps/desktop/src/lib/i18n/zh-CN.json 并改用 t('键')；确属开发画廊请放在 windows/_gallery。")
         return 1
     return 0
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     sys.exit(main())

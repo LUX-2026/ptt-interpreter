@@ -85,7 +85,7 @@ while IFS= read -r path; do
   fi
 done < <(yq '.never_skip[].path' "$cfg")
 
-changed="${CI_CHANGED_FILES-$(git diff --name-only --no-renames "$base" HEAD)}"
+changed="${CI_CHANGED_FILES-$(git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD)}"
 echo "changed files:" >&2; echo "$changed" >&2
 [ -n "$changed" ] || all "empty diff"
 

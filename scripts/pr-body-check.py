@@ -57,21 +57,23 @@ SECTION_LABELS = {
 REQUIRED_SECTIONS = ("intent", "issue", "changes", "evidence", "contract", "security", "ai")
 
 # Files whose change can loosen a gate; touching one needs a "test changes:" line.
-GATE_FILES = {
-    ".github/workflows/ci.yml",
-    ".github/workflows/pr-check.yml",
-    ".github/ci-paths.yml",
-    "scripts/check.sh",
-    "scripts/check-scripts.py",
-    "scripts/ci-changed-groups.sh",
-    "scripts/pr-body-check.py",
-    "scripts/py/check_hardcoded_cn.py",
-    "clippy.toml",
-    "nextest.toml",
-}
+# Patterns, not a list: a hand-maintained list quietly misses the next gate script.
+GATE_PATTERNS = (
+    r"^\.github/workflows/[^/]+\.ya?ml$",
+    r"^\.github/ci-paths\.yml$",
+    r"^scripts/(?:check|gen)(?:[-_.][^/]*)?\.(?:sh|py)$",
+    r"^scripts/py/check_[^/]+\.py$",
+    r"^(?:about|nextest|clippy|deny|rust-toolchain)\.toml$",
+    r"^\.config/nextest\.toml$",
+    r"^\.gitleaks\.toml$",
+    r"^\.cargo/config\.toml$",
+)
+
+
+def is_gate_file(path: str) -> bool:
+    return any(re.match(pattern, path) for pattern in GATE_PATTERNS)
 
 VISUAL_SUFFIXES = (".svelte", ".css")
-VISUAL_FILES = ("apps/desktop/index.html",)
 
 SCREENSHOT_HOSTS = (
     "https://github.com/user-attachments/assets/",
@@ -86,20 +88,25 @@ HTML_ALT = re.compile(r"\balt=\"([^\"]*)\"", re.I)
 # Any spelling that silences a lint the workspace denies: inner or outer attribute,
 # one lint or a list, or a blanket `all` / `warnings`.
 WEAK_LINTS = r"(?:unwrap_used|expect_used|dbg_macro|panic|all|warnings)"
-ALLOW_LINT = re.compile(rf"#!?\[allow\((?=[^)]*\b{WEAK_LINTS}\b)[^)]*\)\]")
-BARE_IGNORE = re.compile(r"#\[ignore\][ \t]*(?://.*)?$")
-CFG_ATTR_IGNORE = re.compile(r"#\[cfg_attr\([^)]*\bignore\b")
+# Matched against a file's joined added lines, so a multi-line attribute and stray spaces count.
+ALLOW_LINT = re.compile(rf"#!?\s*\[\s*allow\s*\((?:[^()]*\b{WEAK_LINTS}\b[^()]*)\)\s*\]", re.S)
+BARE_IGNORE = re.compile(r"#\s*\[\s*ignore\s*\](?!\s*=)")
+CFG_ATTR_IGNORE = re.compile(r"#\s*\[\s*cfg_attr\s*\([^)]*\bignore\b")
 FOCUSED_TEST = re.compile(
-    r"\.(?:only|skip)\(|\b(?:it|test|describe)\.todo\(|\b(?:xit|fdescribe|fit)\("
+    r"\.\s*(?:only|skip)\s*\(|\b(?:it|test|describe|context)\.\s*todo\s*\("
+    r"|\b(?:xit|xdescribe|fdescribe|fit)\s*\(|\bskipIf\s*\("
 )
+# Removing a #[test] without adding one back is the same as deleting a test file.
+TEST_ATTR = re.compile(r"#\[\s*(?:tokio::)?(?:test|rstest)\s*\]")
 # A command in the evidence section; prose alone does not count as evidence.
 COMMAND_HINT = re.compile(
     r"```|^\s*\$ |\b(?:bash|sh|python3?|cargo|pnpm|npm|node|gh|xcodebuild|swift|rustup|make|git)\b"
     r"|`[^`]*(?:/[^`]*|\s[^`]*)`",
     re.M,
 )
+UNVERIFIED = re.compile(r"(?im)^\s*(?:[-*]\s*)?未验证\s*[:：]\s*(\S.{3,})$")
 MIN_TEST_CHANGES = 10
-MIN_SECTION = 8
+MIN_SECTION = 4
 # Sections that must say something; contract/security legitimately answer "不涉及".
 SUBSTANTIVE_SECTIONS = ("intent", "changes", "evidence")
 MIN_ISSUE_REASON = 6
@@ -119,9 +126,9 @@ def lint_level(value: str) -> str | None:
         return table.group(1)
     return None
 
-TEST_PATH = re.compile(
-    r"(^|/)(tests?|__tests__|spec)/|(^|/)[^/]+\.(?:test|spec)\.[a-z0-9]+$"
-)
+# `spec/` is the contract directory here, not a test directory: deleting a spec file is not
+# deleting a test. Only tests/ dirs and *.test.* / *.spec.* files count.
+TEST_PATH = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)[^/]+\.(?:test|spec)\.[a-z0-9]+$")
 PLACEHOLDER = re.compile(r"^[<\[（(].*[>\]）)]$")
 
 
@@ -167,12 +174,22 @@ def parse_sections(body: str) -> dict[str, str]:
     buffer: list[str] = []
 
     def flush() -> None:
-        if current is not None and current not in sections:
-            sections[current] = "\n".join(buffer).strip()
+        if current is None:
+            return
+        text = "\n".join(buffer).strip()
+        # An empty duplicate section must not shadow the real one that follows it.
+        if current not in sections or (not meaningful(sections[current]) and meaningful(text)):
+            sections[current] = text
 
+    in_fence = False
     for line in body.splitlines():
-        heading = re.match(r"^(#{1,6})\s*(.+?)\s*$", line)
-        if heading:
+        if re.match(r"^\s*(?:```|~~~)", line):
+            in_fence = not in_fence
+            buffer.append(line)
+            continue
+        heading = None if in_fence else re.match(r"^(#{1,6})\s*(.+?)\s*$", line)
+        # `### 脚本` under `## 改动内容` is content, not a new section.
+        if heading and len(heading.group(1)) <= 2:
             flush()
             buffer = []
             key = norm_heading(heading.group(2))
@@ -180,6 +197,15 @@ def parse_sections(body: str) -> dict[str, str]:
                 (canon for canon, aliases in SECTION_ALIASES.items() if key in aliases),
                 None,
             )
+            if current is None:
+                current = next(
+                    (
+                        canon
+                        for canon, aliases in SECTION_ALIASES.items()
+                        if any(key.startswith(alias) for alias in aliases)
+                    ),
+                    None,
+                )
             continue
         buffer.append(line)
     flush()
@@ -207,6 +233,17 @@ def issue_reason(body: str, sections: dict[str, str]) -> str | None:
     return "缺少关联 Issue：写 `Fixes #N` / `Refs #N`，或 `无 Issue：<至少 6 字的理由>`"
 
 
+def outside_fences(text: str) -> str:
+    kept, in_fence = [], False
+    for line in text.splitlines():
+        if re.match(r"^\s*(?:```|~~~)", line):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            kept.append(line)
+    return "\n".join(kept)
+
+
 def screenshot_findings(sections: dict[str, str]) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -214,10 +251,11 @@ def screenshot_findings(sections: dict[str, str]) -> tuple[list[str], list[str]]
     if not meaningful(ui):
         return ["前端视觉面有改动，但正文没有 `## UI` 小节或内容为空"], warnings
 
+    visible_ui = outside_fences(ui)
     shots: list[tuple[str, str]] = []
-    for alt, url in IMAGE_MD.findall(ui):
+    for alt, url in IMAGE_MD.findall(visible_ui):
         shots.append((alt.strip(), url.strip()))
-    for tag in re.findall(r"<img\b[^>]*>", ui, re.I):
+    for tag in re.findall(r"<img\b[^>]*>", visible_ui, re.I):
         src = re.search(r"\bsrc=\"([^\"]+)\"", tag, re.I)
         alt = HTML_ALT.search(tag)
         if src:
@@ -229,7 +267,7 @@ def screenshot_findings(sections: dict[str, str]) -> tuple[list[str], list[str]]
             "前端视觉面有改动，但 `## UI` 里没有 GitHub 附件截图"
             "（需 `https://github.com/user-attachments/assets/...` 这类链接）"
         )
-    uncaptioned = [alt for alt, _ in hosted if len(alt) < 3]
+    uncaptioned = [alt for alt, _ in hosted if len(alt.strip()) < 2]
     if uncaptioned:
         errors.append(
             f"有 {len(uncaptioned)} 张截图没有说明页面：写成 `![页面或组件名](截图链接)`"
@@ -304,7 +342,10 @@ def parse_diff(text: str) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
 
 def git(*args: str) -> str:
     result = subprocess.run(
-        ["git", *args], capture_output=True, text=True, check=False
+        ["git", "-c", "core.quotePath=false", *args],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     if result.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
@@ -318,9 +359,9 @@ def collect_changes(base: str, head: str) -> Changes:
 
 
 def is_visual(path: str) -> bool:
-    if path in VISUAL_FILES:
-        return True
-    return path.startswith("apps/desktop/src/") and path.endswith(VISUAL_SUFFIXES)
+    if not path.startswith("apps/desktop/"):
+        return False
+    return path.endswith(VISUAL_SUFFIXES) or path.endswith("/index.html")
 
 
 def test_changes_stated(body: str) -> bool:
@@ -345,18 +386,24 @@ def gate_findings(changes: Changes, body: str) -> tuple[list[str], list[str]]:
         # (pitfalls #27); without that line it blocks.
         (warnings if explained else errors).append(message)
 
-    for path, line in changes.added_lines():
+    for path, lines in changes.added.items():
+        added = "\n".join(lines)
         if path.endswith(".rs"):
-            if ALLOW_LINT.search(line):
-                loosen(f"{path}: 新增 `#[allow(clippy::…)]` 放行 lint：{line.strip()}")
-            if CFG_ATTR_IGNORE.search(line):
-                loosen(f"{path}: 新增 `#[cfg_attr(…, ignore)]`：{line.strip()}")
-            if BARE_IGNORE.search(line):
+            for match in ALLOW_LINT.finditer(added):
+                snippet = " ".join(match.group(0).split())
+                loosen(f"{path}: 新增 `#[allow(…)]` 放行 lint：{snippet}")
+            if CFG_ATTR_IGNORE.search(added):
+                loosen(f"{path}: 新增 `#[cfg_attr(…, ignore)]`")
+            if BARE_IGNORE.search(added):
                 loosen(
                     f"{path}: 新增裸 `#[ignore]`；写成 `#[ignore = \"理由\"]` 或在正文写 `测试变更：`"
                 )
-        if path.endswith(JS_TEST_SUFFIXES) and TEST_PATH.search(path) and FOCUSED_TEST.search(line):
-            loosen(f"{path}: 新增聚焦/跳过测试（`.only` / `.skip` / `xit`）：{line.strip()}")
+            removed = len(TEST_ATTR.findall("\n".join(changes.removed.get(path, []))))
+            kept = len(TEST_ATTR.findall(added))
+            if removed > kept:
+                loosen(f"{path}: 删除的 `#[test]` 多于新增（-{removed - kept}）")
+        if path.endswith(JS_TEST_SUFFIXES) and TEST_PATH.search(path) and FOCUSED_TEST.search(added):
+            loosen(f"{path}: 新增聚焦/跳过测试（`.only` / `.skip` / `todo` / `skipIf`）")
 
     workspace = Path("Cargo.toml")
     if workspace.exists():
@@ -382,7 +429,12 @@ def gate_findings(changes: Changes, body: str) -> tuple[list[str], list[str]]:
         if re.match(r"^\s*allow-[a-z-]+\s*=\s*true\s*$", line):
             loosen(f"clippy.toml: 新增放行 `{line.strip()}`")
 
-    needs_reason = sorted(GATE_FILES.intersection(changes.status))
+    needs_reason = sorted(path for path in changes.status if is_gate_file(path))
+    renamed_gates = sorted(
+        old
+        for new, old in changes.origin.items()
+        if is_gate_file(old) and not is_gate_file(new)
+    )
     deleted_tests = sorted(
         path
         for path, code in changes.status.items()
@@ -393,8 +445,8 @@ def gate_findings(changes: Changes, body: str) -> tuple[list[str], list[str]]:
         for new, old in changes.origin.items()
         if TEST_PATH.search(old) and not TEST_PATH.search(new)
     )
-    if (needs_reason or deleted_tests or renamed_away) and not explained:
-        detail = ", ".join([*needs_reason, *deleted_tests, *renamed_away])
+    if (needs_reason or renamed_gates or deleted_tests or renamed_away) and not explained:
+        detail = ", ".join([*needs_reason, *renamed_gates, *deleted_tests, *renamed_away])
         errors.append(
             f"改动了门禁/测试（{detail}），正文缺少 `测试变更：` 行"
             "（写清放开什么、为什么、由哪条测试补上）"
@@ -421,14 +473,14 @@ def analyze(body: str, changes: Changes) -> Report:
         report.error(issue)
 
     evidence = sections.get("evidence", "")
-    if meaningful(evidence) and not COMMAND_HINT.search(evidence):
+    if meaningful(evidence) and not (COMMAND_HINT.search(evidence) or UNVERIFIED.search(evidence)):
         report.error("`## 测试证据` 里没有可复现的命令；贴命令与结果，或写「未验证：<项与原因>」")
 
     spec_touched = any(path.startswith("spec/") for path in changes.paths())
     for problem in contract_findings(sections, spec_touched):
         report.error(problem)
 
-    if any(is_visual(path) for path in changes.paths()):
+    if any(is_visual(path) and changes.status.get(path) != "D" for path in changes.paths()):
         errors, warnings = screenshot_findings(sections)
         for problem in errors:
             report.error(problem)
@@ -723,6 +775,131 @@ def selftest() -> int:
         "![设置页](https://github.com/user-attachments/assets/abc-123)", "设置页已改。"
     )
     case("visual with empty UI section", ui_no_image, visual, 1)
+
+    # Valid Rust/TS spellings that must still count as a loosened gate.
+    for name, lines in {
+        "allow with space": ["#![allow (clippy::unwrap_used)]"],
+        "multi-line allow": ["#[allow(", "    clippy::unwrap_used,", ")]"],
+        "ignore next to another attribute": ["#[ignore] #[should_panic]"],
+        "ignore with block comment": ["#[ignore] /* flaky */"],
+    }.items():
+        case(
+            name,
+            GOOD_BODY,
+            Changes(
+                status={"crates/core/src/lib.rs": "M"},
+                added={"crates/core/src/lib.rs": lines},
+            ),
+            1,
+        )
+    for name, line in {
+        "skipIf": "it.skipIf(cond)('a', () => {})",
+        "xdescribe": "xdescribe('a', () => {})",
+    }.items():
+        case(
+            name,
+            GOOD_BODY,
+            Changes(
+                status={"apps/desktop/src/a.test.ts": "M"},
+                added={"apps/desktop/src/a.test.ts": [line]},
+            ),
+            1,
+        )
+    case(
+        "test attribute removed",
+        GOOD_BODY,
+        Changes(
+            status={"crates/core/src/lib.rs": "M"},
+            added={"crates/core/src/lib.rs": ["fn a() {}"]},
+            removed={"crates/core/src/lib.rs": ["#[test]", "fn a() {}"]},
+        ),
+        1,
+    )
+    case(
+        "renamed gate file",
+        GOOD_BODY,
+        Changes(status={"scripts/checks.sh": "R100"}, origin={"scripts/checks.sh": "scripts/check.sh"}),
+        1,
+    )
+    case(
+        "gate script touched",
+        GOOD_BODY,
+        Changes(status={"scripts/check-contracts.sh": "M"}),
+        1,
+    )
+    case(
+        "spec deletion is not a test deletion",
+        GOOD_BODY.replace("不涉及。", "`spec/ipc.md` 已移除。"),
+        Changes(status={"spec/ipc.md": "D"}),
+        0,
+    )
+    case(
+        "deleted svelte needs no screenshot",
+        GOOD_BODY,
+        Changes(status={"apps/desktop/src/Old.svelte": "D"}),
+        0,
+    )
+    case(
+        "window entry html is visual",
+        GOOD_BODY,
+        Changes(status={"apps/desktop/src/windows/main/index.html": "M"}),
+        1,
+    )
+    case(
+        "unverified evidence",
+        GOOD_BODY.replace(
+            "`python3 -I scripts/pr-body-check.py --selftest` 全绿；`bash scripts/check.sh --full`。",
+            "未验证：本机没有 macOS 26 SDK，无法启动应用。",
+        ),
+        clean,
+        0,
+    )
+    case(
+        "heading only inside a fence",
+        GOOD_BODY.replace(
+            "## 意图\n\n让 PR 正文可校验。",
+            "```\n## 意图\n让 PR 正文可校验。\n```",
+        ),
+        clean,
+        1,
+    )
+    case(
+        "screenshot only inside a fence",
+        UI_BODY.replace(
+            "![设置页](https://github.com/user-attachments/assets/abc-123)",
+            "```\n![设置页](https://github.com/user-attachments/assets/abc-123)\n```",
+        ),
+        visual,
+        1,
+    )
+
+    case(
+        "subheading stays in its section",
+        GOOD_BODY.replace(
+            "加 `scripts/pr-body-check.py` 与 `PR self-check` workflow。",
+            "### 脚本\n\n加 `scripts/pr-body-check.py` 与 `PR self-check` workflow。",
+        ),
+        clean,
+        0,
+    )
+    case(
+        "heading with a suffix alias",
+        GOOD_BODY.replace("## 改动内容", "## 改动内容 - 脚本"),
+        clean,
+        0,
+    )
+    case(
+        "empty duplicate section does not shadow the real one",
+        GOOD_BODY.replace("## 意图", "## 意图\n\n## 意图"),
+        clean,
+        0,
+    )
+    case(
+        "two-character caption",
+        UI_BODY.replace("![设置页]", "![首页]"),
+        visual,
+        0,
+    )
 
     # The template itself must never pass, even though every heading is present.
     template = Path(".github/PULL_REQUEST_TEMPLATE.md")
