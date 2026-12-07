@@ -95,6 +95,7 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 - `static`（`ubuntu-latest`）：gitleaks 密钥扫描、设计令牌、命令覆盖（注册表 ↔ e2e 遍历表）、硬编码界面文案、脚本套件（语法 / 孤儿门禁 / 离线自检）、第三方许可清单与自检。
 - `frontend`（`ubuntu-latest`）：`pnpm -C apps/desktop check/test/build`。
 - `e2e-l1`（`ubuntu-latest`）：纯 Python 度量库测试。
+- `e2e-gate`（`ubuntu-latest`）：唯一消费证据的 job。下载 `e2e-l1` 的分层报告与 `rust-test` / `rust-realtime` 的 junit，用本次提交的 sha 跑 `ptt_e2e.gate --ci` 重算判定；输入缺失、损坏、数量不足或出现 FAIL/ERROR 即失败。它随两个 Rust job 运行，`main` push（只跑 `rust-test`）时跳过，不因缺实时证据而误红。
 - `contracts`（`ubuntu-latest`，无条件运行）：`check-contracts.sh`（内含 `check-contract-drift.sh`）、`check-platform-isolation.sh`、`check-config-truth.sh`、`check-discarded-results.sh`、`check-shell-var-encoding.sh`。这些都是纯 python/bash，读 `spec/`、源码与文档，不需要工具链，所以放在 ubuntu 上：只改脚本、workflow、spec 或 docs 的 PR 约一分钟跑完，不必付 macOS 排队与装工具链的代价（实测这些检查本身约 35 秒，原先整个 `rust-lint` 为 8 分 45 秒）。push 到 `main` 时 `rust-lint` 被跳过，这几项只在这里跑。
 - `rust-lint`（`macos-26`，PR、`workflow_dispatch` 与发布流程）：`cargo fmt`、`clippy -D warnings`、`cargo deny check licenses`、IPC 绑定漂移。
 - `rust-test` / `rust-realtime`（`macos-26`；`rust-realtime` 只在 PR、`workflow_dispatch` 与发布流程跑）：Rust 测试；用例选择、重试与并行度都在 `.config/nextest.toml` 的 `ci` / `realtime` profile（`ci` 并行跑全量减去时序/速率敏感用例，`realtime` 单线程带重试只跑这些用例），workflow 只传 `--profile`。

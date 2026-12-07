@@ -186,10 +186,16 @@ def _ci_bad(cases: list[report.CaseResult]) -> list[str]:
 
 
 def _ci_require(band: str, cases: list[report.CaseResult], patterns: list[str]) -> None:
-    ids = [c.id for c in cases]
-    missing = [p for p in patterns if not any(re.search(p, i) for i in ids)]
+    # 只认 PASS：SKIP 说明用例没执行，而清单里的每条都代表“这一组确实跑到了它”。
+    passed = [c.id for c in cases if c.status == "PASS"]
+    missing = []
+    for p in patterns:
+        if any(re.search(p, i) for i in passed):
+            continue
+        seen = next((c.status for c in cases if re.search(p, c.id)), None)
+        missing.append(f"{p}（{f'状态 {seen}' if seen else '没有这条用例'}）")
     if missing:
-        raise CiEvidenceError(f"{band} 缺少清单要求的用例（正则匹配）：{', '.join(missing)}")
+        raise CiEvidenceError(f"{band} 缺少清单要求的用例（正则匹配；只认 PASS）：{', '.join(missing)}")
 
 
 def _ci_main(argv: list[str]) -> int:

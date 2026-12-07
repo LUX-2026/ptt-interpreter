@@ -488,6 +488,18 @@ def test_ci_gate_rejects_missing_required_realtime_case(tmp_path: Path):
     assert "缺少清单要求" in r.stderr and "e2e_wiring_link" in r.stderr
 
 
+def test_ci_gate_rejects_required_case_that_did_not_pass(tmp_path: Path):
+    """清单要求的是“执行到了”，SKIP 不算：别的用例凑够下限也不能把它掩盖过去。"""
+    l1, junits, manifest = _good_ci(tmp_path)
+    rt = tmp_path / "realtime.xml"
+    _junit_xml(rt, [("ptt-app::e2e_closed_loop", "b", "SKIP"), ("ptt-app::other", "c", "PASS")])
+    _ci_manifest(manifest, l2_min=1, req_ci=["e2e_metrics_parity"], req_rt=["e2e_closed_loop"])
+    r = _ci_run(tmp_path, l1, [("ci", junits[0][1]), ("realtime", rt)], manifest)
+    assert r.returncode == 1
+    assert "缺少清单要求" in r.stderr and "e2e_closed_loop" in r.stderr and "SKIP" in r.stderr
+    assert not (tmp_path / "run" / "report.json").exists()
+
+
 def test_ci_gate_rejects_overlapping_junit_groups(tmp_path: Path):
     l1, junits, manifest = _good_ci(tmp_path)
     rt = tmp_path / "realtime.xml"

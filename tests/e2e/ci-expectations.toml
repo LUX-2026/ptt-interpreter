@@ -1,6 +1,7 @@
 # CI 证据门禁（`python3 -m ptt_e2e.gate --ci`）的期望清单。
-# 只声明下限与必须出现的用例：任何一项不满足都判失败，防止“跑过了但什么都没验证”。
-# `min_pass` 是 PASS 条数的下限（不含 SKIP / RECORDED / FAIL）。
+# 只声明下限与必须 PASS 的用例：任何一项不满足都判失败，防止“跑过了但什么都没验证”。
+# `min_pass` 是 PASS 条数的下限（不含 SKIP / RECORDED / FAIL）；required_* 里的用例同样只认 PASS，
+# SKIP 说明没执行，不能拿来证明这一组跑到了它。
 # 用例匹配用正则，对 junit 的 `classname::name` 组合做 search。
 
 [l1]
@@ -11,12 +12,12 @@ min_pass = 130
 # rust-test（--profile ci）与 rust-realtime（--profile realtime）合并后的 PASS 下限。
 min_pass = 50
 
-# 必须出现在 ci 组（rust-test）里的用例：证明并行组真的跑到了装配测试。
+# 必须以 PASS 出现在 ci 组（rust-test）里的用例：证明并行组真的跑到了装配测试。
 required_in_ci = [
   "e2e_metrics_parity",
 ]
 
-# 必须出现在 realtime 组里的用例：这 6 项是 .config/nextest.toml 从 ci 组排除、
+# 必须以 PASS 出现在 realtime 组里的用例：这 6 项是 .config/nextest.toml 从 ci 组排除、
 # 由单线程 job 补跑的时序/速率敏感用例；少了任何一项都说明筛选规则漂移了。
 required_in_realtime = [
   "system_mt::tests::timeout_kills_and_restarts_helper",
