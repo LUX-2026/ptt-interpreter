@@ -1,9 +1,0 @@
-{
-  "title": "多仓工作区",
-  "answer": "一个工作区下管着多个独立 git 仓时：提交怎么分、规则以谁为准、文档放哪一层、跨仓改动按什么顺序做",
-  "when": "一个工作区目录下管理多个独立 git 仓（各有自己的 .git）",
-  "default": false,
-  "depends": [],
-  "roles": ["repo-rules", "requirements", "architecture", "decisions", "adr", "changelog", "backlog", "traps", "state", "scratch"],
-  "must": ["一次提交只属于一个仓.md", "进子仓照子仓的规则.md", "跨仓改动的顺序.md"]
-}

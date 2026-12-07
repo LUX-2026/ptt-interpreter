@@ -1,0 +1,52 @@
+name: PR self-check
+
+# Validates the parts of a pull request that CI cannot see: the body contract, the front-end
+# screenshot, and an unloosened gate.
+#
+# `pull_request_target`, not `pull_request`: the workflow definition then comes from the base
+# branch, so a PR cannot delete or neuter the check that judges it. Everything executed is from
+# the base commit; the PR head is fetched as diff data only and is never checked out or run.
+# Keep it that way: no head checkout, no script from the head, no secrets in this job.
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # No cancel-in-progress: `edited` and `synchronize` often land together, and a cancelled run
+  # would leave a cancelled check on the head commit. The job takes seconds, so let both finish.
+  group: pr-self-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  body:
+    name: PR self-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+      # If the workflow lands before the checker (e.g. cherry-picked alone), the base has no
+      # script; skip with a notice instead of failing on a missing file.
+      - name: Bootstrap guard
+        run: |
+          if [ ! -f scripts/pr-body-check.py ]; then
+            echo "::notice::scripts/pr-body-check.py is not on the base branch yet; skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+        id: bootstrap
+      - name: Fetch PR head as diff data only
+        if: steps.bootstrap.outputs.skip != 'true'
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: git fetch --no-tags origin "+refs/pull/${PR}/head:refs/remotes/pr/head"
+      - name: Check body and diff
+        if: steps.bootstrap.outputs.skip != 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 -I scripts/pr-body-check.py --base "$BASE_SHA" --head refs/remotes/pr/head

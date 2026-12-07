@@ -1,9 +1,0 @@
-{
-  "title": "界面设计",
-  "answer": "写界面契约、出图、照契约开发和验收界面、处理设计与代码冲突时读",
-  "when": "仓库有用户界面（网页、桌面、移动端或可交互的终端界面）",
-  "default": false,
-  "depends": [],
-  "roles": ["design", "scratch", "glossary", "requirements", "archive"],
-  "must": ["界面契约怎么写.md", "照契约开工照稿验收.md", "失败路径要有出口.md", "设计权威链.md"]
-}

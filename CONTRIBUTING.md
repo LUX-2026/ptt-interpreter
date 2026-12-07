@@ -11,6 +11,7 @@
 | 跑 Rust 测试 | `cargo nextest run`（没有 nextest 时用 `cargo test`；全量需先准备模型与 `scripts/gen-fixtures.sh`，CI 会跳过依赖本机环境的用例） |
 | 跑前端测试 | `pnpm -C apps/desktop test` |
 | 提交前检查 | `bash scripts/check.sh --full` |
+| 本地自查 PR 正文 / 截图 / 门禁放宽 | `python3 scripts/pr-body-check.py --body-file <正文文件> --base origin/main --head HEAD` |
 | 检查契约 | `bash scripts/check-contracts.sh` |
 | 检查平台隔离 | `bash scripts/check-platform-isolation.sh` |
 | 检查配置真值 | `bash scripts/check-config-truth.sh` |
@@ -119,7 +120,7 @@ bash scripts/check.sh --full
 
 `--full` 强制跑 Rust 组、静态组与前端组，并在三组结束后串行运行 `scripts/check-contracts.sh`；前端依赖缺失时直接失败。默认 `bash scripts/check.sh` 按改动路径选组，`--all` 只强制三组、不含契约检查。只跑单项检查时仍可单独执行 `bash scripts/check-contracts.sh`、`bash scripts/check-platform-isolation.sh`、`bash scripts/check-config-truth.sh`、`bash scripts/check-contract-drift.sh`。
 
-`scripts/check.sh` 会并行执行：Rust 格式、clippy、IPC 绑定漂移、许可检查，以及平台隔离、配置真值、丢弃结果、shell 变量编码、设计令牌、前端 check/test/build。默认按本次改动涉及的路径选组，选组规则与 PR 跳过条件见 `spec/engineering.md` §7、§9。`--all` 强制三组全跑；`--full` 在 `--all` 基础上追加契约检查并要求前端依赖存在；首次没有前端依赖、又只想让缺失直接失败时可加 `--require-frontend`。
+`scripts/check.sh` 会并行执行：Rust 格式、clippy、IPC 绑定漂移、许可检查，以及平台隔离、配置真值、模型计划成员、拒绝码字面量、命令覆盖、硬编码界面文案、脚本套件（语法 / 孤儿门禁 / 离线自检）、丢弃结果、shell 变量编码、设计令牌、文档清单、前端 check/test/build。默认按本次改动涉及的路径选组，选组规则与 PR 跳过条件见 `spec/engineering.md` §7、§9。`--all` 强制三组全跑；`--full` 在 `--all` 基础上追加契约检查并要求前端依赖存在；首次没有前端依赖、又只想让缺失直接失败时可加 `--require-frontend`。
 
 ### 多 worktree（并行开发）
 
@@ -130,6 +131,7 @@ bash scripts/setup-worktree.sh          # 从主检出软链上述资源；--dry
 ```
 
 - 软链是本地资源，收尾用 `--unlink` 清掉，不要提交。
+- 只按路径 `git add <文件>`；共享 worktree 内不要 `git stash`、`reset`、`checkout --`、`clean`，会混掉并行改动。
 - 不要在 worktree 里重跑 `pnpm install`（会替换 node_modules 软链）；直接用其中的工具。
 - 每个 worktree 用自己的 `target/`；共享编译缓存用 sccache，不要共享 `CARGO_TARGET_DIR`（会等锁）。
 - 长命令用 `scripts/wt-run.sh` 限时并落日志；输出太大时接 `scripts/filter-cargo-output.sh`。
@@ -163,17 +165,19 @@ bash scripts/doctor.sh
 
 改完后运行 `scripts/check-contracts.sh` 与 `scripts/check-contract-drift.sh`。前端 IPC 类型由 tauri-specta 生成，**不要手改** `apps/desktop/src/lib/bindings.ts`；契约变化后运行 `scripts/gen-bindings.sh`。
 
+「先行」在哪一层是机械的：命令、事件、错误码、配置键由 `check-contract-drift.sh` 在同一个 PR 的树上双向对照，代码或 spec 缺任一侧都红；状态机、行为语义与动态拼接的配置键没有符号级对照，靠评审和 PR 正文的「契约变更」小节，写「不涉及」前先核对本节的改动清单。
+
 ## 平台隔离红线
 
 规则与依赖方向见 [spec/engineering.md](spec/engineering.md) §1 与 [docs/architecture.md](docs/architecture.md)；违反即 bug。`scripts/check-platform-isolation.sh` 自动检查（已并入 `scripts/check.sh` 静态组），新增 crate 无需修改脚本。
 
 ## 其他硬规则
 
-不可违反的硬规则见根 [AGENTS.md](AGENTS.md)「硬规则」；工程化契约见 [spec/engineering.md](spec/engineering.md)，隐私、日志与密钥边界见其 §8、§13。可机械检查的部分由 `bash scripts/check.sh --full` 兜底。
+不可违反的产品约束见 [docs/constraints.md](docs/constraints.md)；工程化规则见 [spec/engineering.md](spec/engineering.md)（§10 是规则与检查的对照表），隐私、日志与密钥边界见其 §8、§13。根 [AGENTS.md](AGENTS.md) 是给 AI 代理的入口摘要。发现缺陷时先补能拦住它的检查层（单测、门禁脚本或自检），补不了再写进 [docs/pitfalls.md](docs/pitfalls.md)；没有落点视为未修完。可机械检查的部分由 `bash scripts/check.sh --full` 兜底。
 
 ## 代码风格
 
-Rust 与前端规则（命名、模块、错误处理、日志、令牌、`bindings.ts`、`platform_caps`、ui-review）见 [spec/engineering.md](spec/engineering.md) §2、§3 与 [AGENTS.md](AGENTS.md)「硬规则」。常用命令：
+Rust 与前端规则（命名、模块、错误处理、日志、令牌、`bindings.ts`、`platform_caps`、界面审查方向）见 [spec/engineering.md](spec/engineering.md) §2、§3、§10 与 [AGENTS.md](AGENTS.md)「硬规则」。常用命令：
 
 ```bash
 cargo fmt --all -- --check
@@ -309,9 +313,41 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 3. 改契约的 PR 必须同时包含 `spec/` 与代码，并在描述里写明契约变更。
 4. 提交前跑完「测试与检查」一节的命令，并在 PR 中附上证据（命令与结果摘要）。
 5. PR 与 `main` 有冲突时，`pull_request` 触发的检查不会启动（没有可用的合并提交），看起来像 CI 没反应；先解决冲突或更新分支再推送，然后等检查。
-6. PR 模板会要求确认：测试证据、契约变更、平台隔离、无密钥与隐私数据、UI 按 DESIGN/令牌、UI 审查方向与证据。
+6. 按 PR 模板填写正文；`PR self-check` 机械校验小节、Issue、截图与门禁放宽，常见错误见下表。
 7. 如使用 AI 工具辅助，请在 PR 描述中声明所用工具、AI 参与的部分以及你如何验证结果。
 8. 维护者可能会 squash 合并；合并后删除主题分支。
+
+### PR 正文常见错误
+
+| 错误 | 正确写法 |
+|---|---|
+| 小节只留模板提示 | 提示是 HTML 注释，不算内容；每节写实际内容 |
+| 「无 Issue」不写理由 | `无 Issue：<至少 6 字的理由>` |
+| 截图用本机路径或外链 | 把图拖进 PR 后粘贴 `https://github.com/user-attachments/assets/…`，写成 `![页面名](…)` |
+| 改了 `apps/desktop/src` 下的 `.svelte` / `.css` 或 `apps/desktop/index.html` 却没截图 | `## UI` 每页一张，标题写页面名 |
+| 改了 `spec/` 但「契约变更」没点名 | 列出受影响的 `spec/` 路径 |
+| 为过 CI 加 `#[allow(clippy::…)]`、裸 `#[ignore]`、`.only`、收窄选组或删测试 | 先补测试；确需放宽就写 `测试变更：<放开什么、为什么、哪条测试补上>` |
+
+### 合并前会跑什么
+
+必需检查由仓库规则集定义（不在 git 里），当前是这三条：
+
+| 必需检查 | 拦什么 | 本地复现 |
+|---|---|---|
+| `CI OK` | `changes` / `static` / `frontend` / `e2e-l1` / `rust-lint` / `rust-test` / `rust-realtime` 的汇总，只接受 success 或 skipped（分组见 [spec/engineering.md](spec/engineering.md) §9） | `bash scripts/check.sh --full` |
+| `docs-manifest` | 新/移文档已登记，预算与过程产物门禁 | `python3 scripts/check-docs-manifest.py`；改文档清单或门禁脚本的 PR 需 `docs-approved` |
+| `Rust real-time bounds, run alone (macOS)` | 实时界用例串行执行（见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)） | 同上，`rust-realtime` 作业 |
+
+另有两条已上线、但**尚未设为必需**，观察一段时间后再决定是否加入：
+
+| 检查 | 拦什么 | 本地复现 |
+|---|---|---|
+| `PR self-check` | 正文必填小节、`Fixes #N` / `Refs #N` 或「无 Issue：理由」、界面截图、spec 路径、门禁放宽是否已由 `测试变更：` 说明 | `gh pr view --json body --jq .body > /tmp/pr.md`，再 `python3 scripts/pr-body-check.py --body-file /tmp/pr.md --base origin/main --head HEAD` |
+| `Conventional PR title` | 标题为 `type(scope?): 摘要`，类型表在 [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml) | 按该 workflow 的 `types` 人工核对 |
+
+还没开 PR 时，把打算写的正文存成文件，用同一命令自查。`PR self-check` 的 workflow 与检查器都来自 **base 分支**（`pull_request_target`），PR 改不了自己的门；`bash scripts/check.sh --full` 不覆盖 PR 正文，正文、截图与门禁放宽只能靠上表自查。
+
+自动评审：CodeRabbit 会留下代码级评论，它只是建议，永不阻断合并。
 
 提交即表示你同意按 [PolyForm Noncommercial 1.0.0](LICENSE) 分发你的贡献（inbound = outbound），并同意版权人可另行授予商业许可。参与本项目即表示同意遵守 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 

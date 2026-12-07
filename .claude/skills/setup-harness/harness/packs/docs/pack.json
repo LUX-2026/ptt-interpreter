@@ -1,9 +1,0 @@
-{
-  "title": "文档维护",
-  "answer": "新内容该写到哪、文档怎么生怎么死、完成怎么收口、决定和折衷怎么留痕时读",
-  "when": "项目要长期维护文档（需求、决定、现状）",
-  "default": true,
-  "depends": [],
-  "roles": ["state", "glossary", "requirements", "architecture", "decisions", "adr", "open-questions", "backlog", "traps", "frictions", "research-notes", "review-log", "changelog", "design", "archive", "scratch", "repo-rules"],
-  "must": ["内容去向表.md", "四类文档与生老病死.md", "完成即关闭.md", "写结论不写叙事.md"]
-}

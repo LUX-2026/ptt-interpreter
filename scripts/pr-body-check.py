@@ -1,0 +1,1164 @@
+#!/usr/bin/env python3
+"""Check a pull request's body and diff against the repo's review contract.
+
+Runs from the base commit (never from the PR head) so a PR cannot edit its own gate.
+Only stdlib; Python 3.12+.
+
+What it enforces:
+  * every required template section has content;
+  * an issue link, or an explicit "no issue" reason;
+  * a front-end visual change ships a GitHub-hosted screenshot with a caption;
+  * a spec/ change is named in the contract section;
+  * no gate was loosened (allows in any spelling, workspace lints, clippy.toml,
+    CI selectors, #[ignore]/#[cfg_attr(…, ignore)], focused/skipped/todo tests,
+    deleted tests) without a stated reason;
+  * the evidence section carries a command, not just a verdict.
+
+Usage:
+  python3 -I scripts/pr-body-check.py                       # reads GITHUB_EVENT_PATH and git
+  python3 -I scripts/pr-body-check.py --base SHA --head REF
+  python3 -I scripts/pr-body-check.py --selftest            # no network; a temp repo tests the merge base
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+
+# --- template contract -------------------------------------------------------
+
+# Canonical section key -> accepted headings (normalized by norm_heading()).
+SECTION_ALIASES = {
+    "intent": ["意图", "目的", "intent", "why", "purpose"],
+    "issue": ["关联issue", "issue", "linkedissue", "关联的issue"],
+    "changes": ["改动内容", "改动", "changes", "whatchanged"],
+    "evidence": ["测试证据", "证据", "evidence", "tests", "testevidence"],
+    "contract": ["契约变更", "契约", "contract", "contractchanges"],
+    "security": ["安全与隐私", "安全", "security", "securityandprivacy"],
+    "ai": ["ai辅助声明", "ai协助声明", "ai", "aideclaration", "aiassistance"],
+    "ui": ["ui", "界面", "截图", "screenshots"],
+}
+SECTION_LABELS = {
+    "intent": "意图 / Intent",
+    "issue": "关联 Issue",
+    "changes": "改动内容 / Changes",
+    "evidence": "测试证据 / Evidence",
+    "contract": "契约变更 / Contract",
+    "security": "安全与隐私 / Security",
+    "ai": "AI 辅助声明 / AI",
+    "ui": "UI（截图）",
+}
+REQUIRED_SECTIONS = ("intent", "issue", "changes", "evidence", "contract", "security", "ai")
+
+# Files whose change can loosen a gate; touching one needs a "test changes:" line.
+# Patterns, not a list: a hand-maintained list quietly misses the next gate script.
+GATE_PATTERNS = (
+    r"^\.github/workflows/[^/]+\.ya?ml$",
+    r"^\.github/ci-paths\.yml$",
+    r"^scripts/(?:check|gen)(?:[-_.][^/]*)?\.(?:sh|py)$",
+    r"^scripts/ci-changed-groups\.sh$",
+    r"^scripts/pr-body-check\.py$",
+    r"^scripts/py/check_[^/]+\.py$",
+    r"^(?:about|nextest|clippy|deny|rust-toolchain)\.toml$",
+    r"^\.config/nextest\.toml$",
+    r"^\.gitleaks\.toml$",
+    r"^\.cargo/config\.toml$",
+)
+
+
+def is_gate_file(path: str) -> bool:
+    return any(re.match(pattern, path) for pattern in GATE_PATTERNS)
+
+VISUAL_SUFFIXES = (".svelte", ".css")
+
+SCREENSHOT_HOSTS = (
+    "https://github.com/user-attachments/assets/",
+    "https://user-images.githubusercontent.com/",
+    "https://private-user-images.githubusercontent.com/",
+)
+
+IMAGE_MD = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+IMAGE_HTML = re.compile(r"<img\b[^>]*\bsrc=\"([^\"]+)\"[^>]*>", re.I)
+HTML_ALT = re.compile(r"\balt=\"([^\"]*)\"", re.I)
+
+# Any spelling that silences a lint the workspace denies: inner or outer attribute,
+# one lint or a list, or a blanket `all` / `warnings`.
+WEAK_LINTS = r"(?:unwrap_used|expect_used|dbg_macro|panic|all|warnings)"
+# Matched against a file's joined added lines, so a multi-line attribute and stray spaces count.
+ALLOW_LINT = re.compile(rf"#!?\s*\[\s*allow\s*\((?:[^()]*\b{WEAK_LINTS}\b[^()]*)\)\s*\]", re.S)
+BARE_IGNORE = re.compile(r"#\s*\[\s*ignore\s*\](?!\s*=)")
+CFG_ATTR_IGNORE = re.compile(r"#\s*\[\s*cfg_attr\s*\([^)]*\bignore\b")
+FOCUSED_TEST = re.compile(
+    r"\.\s*(?:only|skip)\s*\(|\b(?:it|test|describe|context)\.\s*todo\s*\("
+    r"|\b(?:xit|xdescribe|fdescribe|fit)\s*\(|\bskipIf\s*\("
+)
+# Removing a #[test] without adding one back is the same as deleting a test file.
+TEST_ATTR = re.compile(r"#\[\s*(?:tokio::)?(?:test|rstest)\s*\]")
+# A command in the evidence section; prose alone does not count as evidence.
+COMMAND_HINT = re.compile(
+    r"```|^\s*\$ |\b(?:bash|sh|python3?|cargo|pnpm|npm|node|gh|xcodebuild|swift|rustup|make|git)\b"
+    r"|`[^`]*(?:/[^`]*|\s[^`]*)`",
+    re.M,
+)
+UNVERIFIED = re.compile(r"(?im)^\s*(?:[-*]\s*)?未验证\s*[:：]\s*(\S.{3,})$")
+MIN_TEST_CHANGES = 10
+MIN_SECTION = 4
+# Sections that must say something; contract/security legitimately answer "不涉及".
+SUBSTANTIVE_SECTIONS = ("intent", "changes", "evidence")
+MIN_ISSUE_REASON = 6
+# Focused/skipped tests exist only in JS/TS test runners; Rust `.iter().skip(n)` is not one.
+JS_TEST_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+LINT_KEY = re.compile(r"^\s*(unwrap_used|expect_used|panic|dbg_macro)\s*=\s*(.+?)\s*$")
+
+
+def lint_level(value: str) -> str | None:
+    """Return 'deny'/'warn'/'allow' for a lint value, or None for unrelated keys like panic = "abort"."""
+    value = value.strip()
+    quoted = re.fullmatch(r"\"(deny|warn|allow)\"", value)
+    if quoted:
+        return quoted.group(1)
+    table = re.search(r"level\s*=\s*\"(deny|warn|allow)\"", value)
+    if table:
+        return table.group(1)
+    return None
+
+# `spec/` is the contract directory here, not a test directory: deleting a spec file is not
+# deleting a test. Only tests/ dirs and *.test.* / *.spec.* files count.
+TEST_PATH = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)[^/]+\.(?:test|spec)\.[a-z0-9]+$")
+PLACEHOLDER = re.compile(r"^[<\[（(].*[>\]）)]$")
+ALLOW_ATTR_START = re.compile(r"#!?\s*\[\s*allow\s*\(")
+# A lint name inside a comment or string argument is documentation, not an allowance.
+ATTRIBUTE_NOISE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', re.S)
+
+
+def allowed_weak_lints(text: str) -> Counter[str]:
+    """Occurrences of weak lints in complete `#[allow(…)]` attributes.
+
+    Counting occurrences, not per-file membership, catches a new allowance for a
+    lint the file already allows elsewhere; comparing two revisions catches a lint
+    added inside an attribute whose opening line did not change. Comments and
+    string arguments are removed first, so a lint named in prose is not counted.
+    """
+    allowed: Counter[str] = Counter()
+    position = 0
+    while match := ALLOW_ATTR_START.search(text, position):
+        depth = 1
+        index = match.end()
+        while index < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[index], 0)
+            index += 1
+        body = ATTRIBUTE_NOISE.sub("", text[match.end():index])
+        allowed.update(re.findall(rf"\b{WEAK_LINTS}\b", body))
+        position = index
+    return allowed
+
+
+# --- findings ----------------------------------------------------------------
+
+
+@dataclass
+class Report:
+    errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+    def error(self, message: str) -> None:
+        self.errors.append(message)
+
+    def warn(self, message: str) -> None:
+        self.warnings.append(message)
+
+    def note(self, message: str) -> None:
+        self.notes.append(message)
+
+
+# --- body parsing ------------------------------------------------------------
+
+
+def norm_heading(text: str) -> str:
+    text = text.strip().lower()
+    text = re.sub(r"[*`_]", "", text)
+    text = re.sub(r"[（(][^）)]*[）)]", "", text)
+    text = text.replace("：", ":")
+    text = text.strip(" :")
+    return re.sub(r"\s+", "", text)
+
+
+def strip_comments(text: str) -> str:
+    return re.sub(r"<!--.*?-->", "", text, flags=re.S)
+
+
+def parse_sections(body: str) -> dict[str, str]:
+    body = strip_comments(body)
+    sections: dict[str, str] = {}
+    current: str | None = None
+    buffer: list[str] = []
+
+    def flush() -> None:
+        if current is None:
+            return
+        text = "\n".join(buffer).strip()
+        # An empty duplicate section must not shadow the real one that follows it.
+        if current not in sections or (not meaningful(sections[current]) and meaningful(text)):
+            sections[current] = text
+
+    in_fence = False
+    for line in body.splitlines():
+        if re.match(r"^\s*(?:```|~~~)", line):
+            in_fence = not in_fence
+            buffer.append(line)
+            continue
+        heading = None if in_fence else re.match(r"^(#{1,6})\s*(.+?)\s*$", line)
+        # `### 脚本` under `## 改动内容` is content, not a new section.
+        if heading and len(heading.group(1)) <= 2:
+            flush()
+            buffer = []
+            key = norm_heading(heading.group(2))
+            current = next(
+                (canon for canon, aliases in SECTION_ALIASES.items() if key in aliases),
+                None,
+            )
+            if current is None:
+                current = next(
+                    (
+                        canon
+                        for canon, aliases in SECTION_ALIASES.items()
+                        if any(key.startswith(alias) for alias in aliases)
+                    ),
+                    None,
+                )
+            continue
+        buffer.append(line)
+    flush()
+    return sections
+
+
+def meaningful(text: str) -> bool:
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    text = re.sub(r"^\s*[-*]\s*\[[ xX]?\]\s*$", "", text, flags=re.M)
+    return bool(re.sub(r"[\s\-*_`>#]+", "", text))
+
+
+def issue_reason(body: str, sections: dict[str, str]) -> str | None:
+    if re.search(r"(?i)\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|refs?)\b\s*:?\s*#\d+", body):
+        return None
+    if re.search(r"#\d+", sections.get("issue", "")):
+        return None
+    line = re.search(
+        r"(?im)^.*?(?:无[ \t]*issue|no[ \t]+issue)[ \t]*[:：][ \t]*([^\n]+)$", body
+    )
+    if line:
+        reason = re.sub(r"\s", "", line.group(1))
+        if len(reason) >= MIN_ISSUE_REASON and not PLACEHOLDER.match(reason):
+            return None
+    return "缺少关联 Issue：写 `Fixes #N` / `Refs #N`，或 `无 Issue：<至少 6 字的理由>`"
+
+
+def outside_fences(text: str) -> str:
+    kept, in_fence = [], False
+    for line in text.splitlines():
+        if re.match(r"^\s*(?:```|~~~)", line):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def screenshot_findings(sections: dict[str, str]) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    ui = sections.get("ui", "")
+    if not meaningful(ui):
+        return ["前端视觉面有改动，但正文没有 `## UI` 小节或内容为空"], warnings
+
+    visible_ui = outside_fences(ui)
+    shots: list[tuple[str, str]] = []
+    for alt, url in IMAGE_MD.findall(visible_ui):
+        shots.append((alt.strip(), url.strip()))
+    for tag in re.findall(r"<img\b[^>]*>", visible_ui, re.I):
+        src = re.search(r"\bsrc=\"([^\"]+)\"", tag, re.I)
+        alt = HTML_ALT.search(tag)
+        if src:
+            shots.append((alt.group(1).strip() if alt else "", src.group(1).strip()))
+
+    hosted = [s for s in shots if any(s[1].startswith(h) for h in SCREENSHOT_HOSTS)]
+    if not hosted:
+        errors.append(
+            "前端视觉面有改动，但 `## UI` 里没有 GitHub 附件截图"
+            "（需 `https://github.com/user-attachments/assets/...` 这类链接）"
+        )
+    uncaptioned = [alt for alt, _ in hosted if len(alt.strip()) < 2]
+    if uncaptioned:
+        errors.append(
+            f"有 {len(uncaptioned)} 张截图没有说明页面：写成 `![页面或组件名](截图链接)`"
+        )
+    return errors, warnings
+
+
+def contract_findings(sections: dict[str, str], spec_touched: bool) -> list[str]:
+    content = sections.get("contract", "")
+    if not meaningful(content):
+        # A missing/empty section is already reported by the required-section check.
+        return []
+    if spec_touched and not re.search(r"spec/[A-Za-z0-9._/-]+\.[A-Za-z0-9]+", content):
+        return ["本 PR 改了 `spec/`，但 `## 契约变更` 没有列出任何 `spec/` 路径"]
+    return []
+
+
+# --- diff analysis -----------------------------------------------------------
+
+
+@dataclass
+class Changes:
+    status: dict[str, str] = field(default_factory=dict)  # new path -> status
+    origin: dict[str, str] = field(default_factory=dict)  # new path -> old path (renames)
+    added: dict[str, list[str]] = field(default_factory=dict)
+    removed: dict[str, list[str]] = field(default_factory=dict)
+    before: dict[str, str] = field(default_factory=dict)  # path -> base file text (Rust only)
+    after: dict[str, str] = field(default_factory=dict)  # path -> head file text (Rust only)
+
+    def paths(self) -> list[str]:
+        return sorted(self.status)
+
+    def added_lines(self) -> list[tuple[str, str]]:
+        return [(path, line) for path, lines in self.added.items() for line in lines]
+
+    def removed_lines(self) -> list[tuple[str, str]]:
+        return [(path, line) for path, lines in self.removed.items() for line in lines]
+
+
+def parse_name_status(text: str) -> tuple[dict[str, str], dict[str, str]]:
+    status: dict[str, str] = {}
+    origin: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        code = parts[0][:1]
+        if code in ("R", "C") and len(parts) >= 3:
+            status[parts[2]] = code
+            origin[parts[2]] = parts[1]
+        elif len(parts) >= 2:
+            status[parts[1]] = code
+    return status, origin
+
+
+def parse_diff(text: str) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    added: dict[str, list[str]] = {}
+    removed: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in text.splitlines():
+        if line.startswith("diff --git "):
+            current = None
+        elif line.startswith("+++ "):
+            target = line[4:].strip()
+            current = None if target == "/dev/null" else re.sub(r"^b/", "", target)
+        elif line.startswith("--- ") or line.startswith("@@"):
+            continue
+        elif current is not None and line.startswith("+"):
+            added.setdefault(current, []).append(line[1:])
+        elif current is not None and line.startswith("-"):
+            removed.setdefault(current, []).append(line[1:])
+    return added, removed
+
+
+def git(*args: str) -> str:
+    result = subprocess.run(
+        ["git", "-c", "core.quotePath=false", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
+    return result.stdout
+
+
+def collect_changes(base: str, head: str) -> Changes:
+    # `git diff base...head` compares from the merge base, so the before snapshots
+    # must come from the same revision. Reading them from `base` would attribute
+    # changes made on the base branch after the fork to this PR.
+    try:
+        snapshot = git("merge-base", base, head).strip() or base
+    except RuntimeError:
+        snapshot = base
+    status, origin = parse_name_status(git("diff", "--name-status", "-M", f"{base}...{head}"))
+    added, removed = parse_diff(git("diff", "-U0", "-M", f"{base}...{head}"))
+    before: dict[str, str] = {}
+    after: dict[str, str] = {}
+    for path, code in status.items():
+        if not path.endswith(".rs"):
+            continue
+        try:
+            after[path] = git("show", f"{head}:{path}")
+        except RuntimeError:
+            pass
+        if code == "A":
+            continue
+        try:
+            before[path] = git("show", f"{snapshot}:{origin.get(path, path)}")
+        except RuntimeError:
+            pass
+    return Changes(
+        status=status,
+        origin=origin,
+        added=added,
+        removed=removed,
+        before=before,
+        after=after,
+    )
+
+
+def is_visual(path: str) -> bool:
+    if not path.startswith("apps/desktop/"):
+        return False
+    return path.endswith(VISUAL_SUFFIXES) or path.endswith("/index.html")
+
+
+def test_changes_stated(body: str) -> bool:
+    for match in re.finditer(
+        r"(?im)^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?(?:测试变更|test[ \t]+changes?)"
+        r"(?:\*\*)?[ \t]*[:：][ \t]*([^\n]+)$",
+        body,
+    ):
+        value = re.sub(r"\s", "", match.group(1))
+        if len(value) >= MIN_TEST_CHANGES and not PLACEHOLDER.match(value):
+            return True
+    return False
+
+
+def gate_findings(changes: Changes, body: str) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    explained = test_changes_stated(body)
+
+    def loosen(message: str) -> None:
+        # A loosened gate is allowed when the body says what was loosened and why
+        # (pitfalls #27); without that line it blocks.
+        (warnings if explained else errors).append(message)
+
+    for path in sorted(changes.added.keys() | changes.removed.keys()):
+        added = "\n".join(changes.added.get(path, []))
+        removed = "\n".join(changes.removed.get(path, []))
+        if path.endswith(".rs"):
+            before_text = changes.before.get(path)
+            after_text = changes.after.get(path)
+            if before_text is not None or after_text is not None:
+                newly_allowed = allowed_weak_lints(after_text or "") - allowed_weak_lints(
+                    before_text or ""
+                )
+                if newly_allowed:
+                    loosen(
+                        f"{path}: 新增 `#[allow(…)]` 放行 lint："
+                        + ", ".join(sorted(newly_allowed))
+                    )
+            else:
+                for match in ALLOW_LINT.finditer(added):
+                    snippet = " ".join(match.group(0).split())
+                    loosen(f"{path}: 新增 `#[allow(…)]` 放行 lint：{snippet}")
+            if CFG_ATTR_IGNORE.search(added):
+                loosen(f"{path}: 新增 `#[cfg_attr(…, ignore)]`")
+            if BARE_IGNORE.search(added):
+                loosen(
+                    f"{path}: 新增裸 `#[ignore]`；写成 `#[ignore = \"理由\"]` 或在正文写 `测试变更：`"
+                )
+            removed_tests = len(TEST_ATTR.findall(removed))
+            kept = len(TEST_ATTR.findall(added))
+            if removed_tests > kept:
+                loosen(f"{path}: 删除的 `#[test]` 多于新增（-{removed_tests - kept}）")
+        if path.endswith(JS_TEST_SUFFIXES) and TEST_PATH.search(path) and FOCUSED_TEST.search(added):
+            loosen(f"{path}: 新增聚焦/跳过测试（`.only` / `.skip` / `todo` / `skipIf`）")
+
+    workspace = Path("Cargo.toml")
+    if workspace.exists():
+        removed_keys = {
+            m.group(1)
+            for m in map(LINT_KEY.match, changes.removed.get("Cargo.toml", []))
+            if m and lint_level(m.group(2)) == "deny"
+        }
+        for line in changes.added.get("Cargo.toml", []):
+            match = LINT_KEY.match(line)
+            if not match:
+                continue
+            level = lint_level(match.group(2))
+            if level is None:
+                continue
+            if level != "deny":
+                loosen(f"Cargo.toml: `{match.group(1)}` 不再 deny：{line.strip()}")
+            removed_keys.discard(match.group(1))
+        for key in sorted(removed_keys):
+            loosen(f"Cargo.toml: `{key}` 的 lint 配置被删除")
+
+    for line in changes.added.get("clippy.toml", []):
+        if re.match(r"^\s*allow-[a-z-]+\s*=\s*true\s*$", line):
+            loosen(f"clippy.toml: 新增放行 `{line.strip()}`")
+
+    needs_reason = sorted(path for path in changes.status if is_gate_file(path))
+    renamed_gates = sorted(
+        old
+        for new, old in changes.origin.items()
+        if is_gate_file(old) and not is_gate_file(new)
+    )
+    deleted_tests = sorted(
+        path
+        for path, code in changes.status.items()
+        if code == "D" and TEST_PATH.search(path)
+    )
+    renamed_away = sorted(
+        old
+        for new, old in changes.origin.items()
+        if TEST_PATH.search(old) and not TEST_PATH.search(new)
+    )
+    if (needs_reason or renamed_gates or deleted_tests or renamed_away) and not explained:
+        detail = ", ".join([*needs_reason, *renamed_gates, *deleted_tests, *renamed_away])
+        errors.append(
+            f"改动了门禁/测试（{detail}），正文缺少 `测试变更：` 行"
+            "（写清放开什么、为什么、由哪条测试补上）"
+        )
+
+    return errors, warnings
+
+
+def analyze(body: str, changes: Changes) -> Report:
+    report = Report()
+    # Template hints live in HTML comments; they must never satisfy a rule.
+    body = strip_comments(body)
+    sections = parse_sections(body)
+
+    for key in REQUIRED_SECTIONS:
+        text = sections.get(key, "")
+        if not meaningful(text):
+            report.error(f"缺少或为空的小节：`## {SECTION_LABELS[key]}`")
+        elif key in SUBSTANTIVE_SECTIONS and len(re.sub(r"\s", "", strip_comments(text))) < MIN_SECTION:
+            report.error(f"`## {SECTION_LABELS[key]}` 只有占位内容；写实际内容")
+
+    issue = issue_reason(body, sections)
+    if issue:
+        report.error(issue)
+
+    evidence = sections.get("evidence", "")
+    if meaningful(evidence) and not (COMMAND_HINT.search(evidence) or UNVERIFIED.search(evidence)):
+        report.error("`## 测试证据` 里没有可复现的命令；贴命令与结果，或写「未验证：<项与原因>」")
+
+    spec_touched = any(path.startswith("spec/") for path in changes.paths())
+    for problem in contract_findings(sections, spec_touched):
+        report.error(problem)
+
+    if any(is_visual(path) and changes.status.get(path) != "D" for path in changes.paths()):
+        errors, warnings = screenshot_findings(sections)
+        for problem in errors:
+            report.error(problem)
+        for problem in warnings:
+            report.warn(problem)
+        report.note("前端视觉面有改动，已要求 GitHub 附件截图")
+
+    gate_errors, gate_warnings = gate_findings(changes, body)
+    for problem in gate_errors:
+        report.error(problem)
+    for problem in gate_warnings:
+        report.warn(problem)
+
+    if not report.errors:
+        report.note("正文与 diff 符合模板契约")
+    return report
+
+
+# --- event / output ----------------------------------------------------------
+
+
+def load_event() -> dict:
+    path = os.environ.get("GITHUB_EVENT_PATH")
+    if not path or not Path(path).exists():
+        raise RuntimeError("GITHUB_EVENT_PATH 未设置；本地请用 --body-file")
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def annotations(report: Report) -> str:
+    lines = [f"::error title=PR self-check::{error}" for error in report.errors]
+    lines += [f"::warning title=PR self-check::{warning}" for warning in report.warnings]
+    return "\n".join(lines)
+
+
+def render(report: Report) -> str:
+    lines = ["## PR self-check", ""]
+    if report.errors:
+        lines.append(f"**{len(report.errors)} blocker(s)**")
+        lines.append("")
+        for error in report.errors:
+            lines.append(f"- ❌ {error}")
+    else:
+        lines.append("**No blockers.**")
+    for warning in report.warnings:
+        lines.append(f"- ⚠️ {warning}")
+    lines.append("")
+    for note in report.notes:
+        lines.append(f"- {note}")
+    return "\n".join(lines)
+
+
+def emitted(report: Report) -> int:
+    if annotations(report):
+        print(annotations(report))
+    print(render(report))
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(render(report) + "\n")
+    return 1 if report.errors else 0
+
+
+# --- selftest ----------------------------------------------------------------
+
+GOOD_BODY = """## 意图
+
+让 PR 正文可校验。
+
+## 关联 Issue
+
+Fixes #42
+
+## 改动内容
+
+加 `scripts/pr-body-check.py` 与 `PR self-check` workflow。
+
+## 测试证据
+
+`python3 -I scripts/pr-body-check.py --selftest` 全绿；`bash scripts/check.sh --full`。
+
+## 契约变更
+
+不涉及。
+
+## 安全与隐私
+
+不涉及密钥、日志与音频外发。
+
+## AI 辅助声明
+
+Claude Code 起草，作者逐条复核。
+"""
+
+UI_BODY = GOOD_BODY.replace(
+    "## 契约变更",
+    "## UI（如适用）\n\n![设置页](https://github.com/user-attachments/assets/abc-123)\n\n## 契约变更",
+)
+
+
+def selftest() -> int:
+    failures: list[str] = []
+
+    def case(
+        name: str,
+        body: str,
+        changes: Changes,
+        expect_errors: int,
+        expect_warnings: int | None = None,
+    ) -> None:
+        report = analyze(body, changes)
+        if len(report.errors) != expect_errors:
+            failures.append(
+                f"{name}: 期望 {expect_errors} 个 blocker，实际 {len(report.errors)}：{report.errors}"
+            )
+        if expect_warnings is not None and len(report.warnings) != expect_warnings:
+            failures.append(
+                f"{name}: 期望 {expect_warnings} 个 warning，实际 {len(report.warnings)}：{report.warnings}"
+            )
+
+    explained = GOOD_BODY.replace("## 安全与隐私", "测试变更：放行有说明，并有回归测试。\n\n## 安全与隐私")
+
+    clean = Changes(status={"README.md": "M"})
+    case("good body", GOOD_BODY, clean, 0)
+    case("untouched template", "## 意图\n\n<!-- hint -->\n\n## 改动内容\n", clean, 8)
+
+    visual = Changes(status={"apps/desktop/src/home/Home.svelte": "M"})
+    case("visual without screenshot", GOOD_BODY, visual, 1)
+    case("visual with screenshot", UI_BODY, visual, 0)
+
+    no_caption = UI_BODY.replace(
+        "![设置页](https://github.com/user-attachments/assets/abc-123)",
+        "![](https://github.com/user-attachments/assets/abc-123)",
+    )
+    case("screenshot without caption", no_caption, visual, 1)
+
+    not_github = UI_BODY.replace("https://github.com/user-attachments/assets/abc-123",
+                                 "https://example.com/a.png")
+    case("screenshot not on GitHub", not_github, visual, 1)
+
+    spec = Changes(status={"spec/ipc.md": "M"})
+    case("spec without path", GOOD_BODY, spec, 1)
+    case("spec with path", GOOD_BODY.replace("不涉及。", "`spec/ipc.md` 新增 `foo` 命令。"), spec, 0)
+
+    allow = Changes(
+        status={"crates/core/src/lib.rs": "M"},
+        added={"crates/core/src/lib.rs": ["#[allow(clippy::unwrap_used)]"]},
+    )
+    case("added allow", GOOD_BODY, allow, 1)
+    case("added allow with stated reason", explained, allow, 0, expect_warnings=1)
+
+    ignore = Changes(
+        status={"crates/core/tests/a.rs": "M"},
+        added={"crates/core/tests/a.rs": ["    #[ignore]"]},
+    )
+    case("bare ignore", GOOD_BODY, ignore, 1)
+    case("bare ignore with stated reason", explained, ignore, 0, expect_warnings=1)
+    case(
+        "ignore with reason",
+        GOOD_BODY,
+        Changes(
+            status={"crates/core/tests/a.rs": "M"},
+            added={"crates/core/tests/a.rs": ['    #[ignore = "flaky on CI"]']},
+        ),
+        0,
+    )
+
+    ci = Changes(status={".github/workflows/ci.yml": "M"})
+    case("ci change without reason", GOOD_BODY, ci, 1)
+    case(
+        "ci change with reason",
+        GOOD_BODY.replace("## 安全与隐私", "测试变更：静态组并入脚本套件自检，覆盖新增门禁。\n\n## 安全与隐私"),
+        ci,
+        0,
+    )
+
+    renamed_test_away = Changes(
+        status={"crates/core/a.rs": "R100"}, origin={"crates/core/a.rs": "crates/core/tests/a.rs"}
+    )
+    case("test renamed out of tests/", GOOD_BODY, renamed_test_away, 1)
+
+    deleted = Changes(status={"crates/core/tests/old.rs": "D"})
+    case("deleted test", GOOD_BODY, deleted, 1)
+
+    loosened = Changes(
+        status={"Cargo.toml": "M"},
+        added={"Cargo.toml": ['unwrap_used = "warn"']},
+        removed={"Cargo.toml": ['unwrap_used = "deny"']},
+    )
+    case("workspace lint loosened", GOOD_BODY, loosened, 1)
+    case(
+        "panic abort is not a lint",
+        GOOD_BODY,
+        Changes(
+            status={"Cargo.toml": "M"},
+            added={"Cargo.toml": ['panic = "abort"']},
+        ),
+        0,
+    )
+
+    clippy_allow = Changes(
+        status={"clippy.toml": "M"},
+        added={"clippy.toml": ["allow-expect-in-tests = true"]},
+    )
+    case("clippy.toml allow added", GOOD_BODY, clippy_allow, 2)
+    case(
+        "clippy.toml change with reason",
+        GOOD_BODY.replace(
+            "## 安全与隐私", "测试变更：clippy.toml 放行测试内 expect，补充断言用例。\n\n## 安全与隐私"
+        ),
+        clippy_allow,
+        0,
+        expect_warnings=1,
+    )
+
+    case(
+        "focused test",
+        GOOD_BODY,
+        Changes(
+            status={"apps/desktop/src/home/Home.test.ts": "M"},
+            added={"apps/desktop/src/home/Home.test.ts": ["it.only('x', () => {})"]},
+        ),
+        1,
+    )
+    case(
+        "rust iterator skip is not a focused test",
+        GOOD_BODY,
+        Changes(
+            status={"crates/core/tests/a.rs": "M"},
+            added={"crates/core/tests/a.rs": ["    rows.iter().skip(1).count();"]},
+        ),
+        0,
+    )
+
+    # Every spelling that silences the same lint must be caught, not just one.
+    crate = {"crates/core/src/lib.rs": "M"}
+    for name, line in {
+        "inner allow attribute": "#![allow(clippy::unwrap_used)]",
+        "multi-lint allow": "#[allow(clippy::unwrap_used, clippy::expect_used)]",
+        "blanket allow all": "#[allow(clippy::all)]",
+        "allow warnings": "#[allow(warnings)]",
+        "ignore with trailing comment": "#[ignore] // flaky",
+        "cfg_attr ignore": "#[cfg_attr(debug_assertions, ignore)]",
+    }.items():
+        case(
+            name,
+            GOOD_BODY,
+            Changes(status=crate, added={"crates/core/src/lib.rs": ["    " + line]}),
+            1,
+        )
+    case(
+        "todo test",
+        GOOD_BODY,
+        Changes(
+            status={"apps/desktop/src/home/Home.test.ts": "M"},
+            added={"apps/desktop/src/home/Home.test.ts": ["it.todo('x')"]},
+        ),
+        1,
+    )
+    case(
+        "one-character test-change line",
+        GOOD_BODY.replace("## 安全与隐私", "测试变更：x\n\n## 安全与隐私"),
+        Changes(status={".github/workflows/ci.yml": "M"}),
+        1,
+    )
+    case(
+        "one-character section",
+        GOOD_BODY.replace("加 `scripts/pr-body-check.py` 与 `PR self-check` workflow。", "x"),
+        clean,
+        1,
+    )
+    case(
+        "one-character no-issue reason",
+        GOOD_BODY.replace("Fixes #42", "无 Issue：x"),
+        clean,
+        1,
+    )
+    case(
+        "a backticked word is not a command",
+        GOOD_BODY.replace(
+            "`python3 -I scripts/pr-body-check.py --selftest` 全绿；`bash scripts/check.sh --full`。",
+            "`本地全部验证通过`",
+        ),
+        clean,
+        1,
+    )
+    case(
+        "evidence without a command",
+        GOOD_BODY.replace(
+            "`python3 -I scripts/pr-body-check.py --selftest` 全绿；`bash scripts/check.sh --full`。",
+            "本地验证过，没问题。",
+        ),
+        clean,
+        1,
+    )
+
+    ui_no_image = UI_BODY.replace(
+        "![设置页](https://github.com/user-attachments/assets/abc-123)", "设置页已改。"
+    )
+    case("visual with empty UI section", ui_no_image, visual, 1)
+
+    # Valid Rust/TS spellings that must still count as a loosened gate.
+    for name, lines in {
+        "allow with space": ["#![allow (clippy::unwrap_used)]"],
+        "multi-line allow": ["#[allow(", "    clippy::unwrap_used,", ")]"],
+        "ignore next to another attribute": ["#[ignore] #[should_panic]"],
+        "ignore with block comment": ["#[ignore] /* flaky */"],
+    }.items():
+        case(
+            name,
+            GOOD_BODY,
+            Changes(
+                status={"crates/core/src/lib.rs": "M"},
+                added={"crates/core/src/lib.rs": lines},
+            ),
+            1,
+        )
+
+    allow_before = "#[allow(\n    clippy::pedantic,\n)]\nfn a() {}\n"
+    allow_after = "#[allow(\n    clippy::pedantic,\n    clippy::unwrap_used,\n)]\nfn a() {}\n"
+    case(
+        "weak lint added inside unchanged allow attribute",
+        GOOD_BODY,
+        Changes(
+            status={"crates/core/src/lib.rs": "M"},
+            added={"crates/core/src/lib.rs": ["    clippy::unwrap_used,"]},
+            before={"crates/core/src/lib.rs": allow_before},
+            after={"crates/core/src/lib.rs": allow_after},
+        ),
+        1,
+    )
+    case(
+        "pre-existing allow attribute is not re-flagged",
+        GOOD_BODY,
+        Changes(
+            status={"crates/core/src/lib.rs": "M"},
+            added={"crates/core/src/lib.rs": ["fn a() {}"]},
+            before={"crates/core/src/lib.rs": allow_after},
+            after={"crates/core/src/lib.rs": allow_after + "fn b() {}\n"},
+        ),
+        0,
+    )
+    test_only_allow = "#[cfg(test)]\n#[allow(clippy::unwrap_used)]\nmod tests {}\n"
+    case(
+        "new allowance for a lint already allowed in another scope",
+        GOOD_BODY,
+        Changes(
+            status={"crates/core/src/lib.rs": "M"},
+            added={"crates/core/src/lib.rs": ["#[allow(clippy::unwrap_used)]"]},
+            before={"crates/core/src/lib.rs": test_only_allow},
+            after={
+                "crates/core/src/lib.rs": "#[allow(clippy::unwrap_used)]\nfn rms() {}\n"
+                + test_only_allow
+            },
+        ),
+        1,
+    )
+    commented_allow = "#[allow(/* unwrap_used is intentional */ clippy::unwrap_used)]\nfn a() {}\n"
+    case(
+        "lint named in a comment is not a new allowance",
+        GOOD_BODY,
+        Changes(
+            status={"crates/core/src/lib.rs": "M"},
+            added={"crates/core/src/lib.rs": ["/* unwrap_used is intentional */"]},
+            before={"crates/core/src/lib.rs": "#[allow(clippy::unwrap_used)]\nfn a() {}\n"},
+            after={"crates/core/src/lib.rs": commented_allow},
+        ),
+        0,
+    )
+    for name, line in {
+        "skipIf": "it.skipIf(cond)('a', () => {})",
+        "xdescribe": "xdescribe('a', () => {})",
+    }.items():
+        case(
+            name,
+            GOOD_BODY,
+            Changes(
+                status={"apps/desktop/src/a.test.ts": "M"},
+                added={"apps/desktop/src/a.test.ts": [line]},
+            ),
+            1,
+        )
+    case(
+        "test attribute removed",
+        GOOD_BODY,
+        Changes(
+            status={"crates/core/src/lib.rs": "M"},
+            added={"crates/core/src/lib.rs": ["fn a() {}"]},
+            removed={"crates/core/src/lib.rs": ["#[test]", "fn a() {}"]},
+        ),
+        1,
+    )
+    case(
+        "test attribute removed with no added lines",
+        GOOD_BODY,
+        Changes(
+            status={"crates/core/src/lib.rs": "M"},
+            removed={"crates/core/src/lib.rs": ["#[test]", "fn a() {}"]},
+        ),
+        1,
+    )
+    case(
+        "renamed gate file",
+        GOOD_BODY,
+        Changes(status={"scripts/checks.sh": "R100"}, origin={"scripts/checks.sh": "scripts/check.sh"}),
+        1,
+    )
+    case(
+        "gate script touched",
+        GOOD_BODY,
+        Changes(status={"scripts/check-contracts.sh": "M"}),
+        1,
+    )
+    for gate in ("scripts/ci-changed-groups.sh", "scripts/pr-body-check.py"):
+        case(f"gate selector touched: {gate}", GOOD_BODY, Changes(status={gate: "M"}), 1)
+        case(
+            f"gate selector touched with reason: {gate}",
+            explained,
+            Changes(status={gate: "M"}),
+            0,
+        )
+    case(
+        "spec deletion is not a test deletion",
+        GOOD_BODY.replace("不涉及。", "`spec/ipc.md` 已移除。"),
+        Changes(status={"spec/ipc.md": "D"}),
+        0,
+    )
+    case(
+        "deleted svelte needs no screenshot",
+        GOOD_BODY,
+        Changes(status={"apps/desktop/src/Old.svelte": "D"}),
+        0,
+    )
+    case(
+        "window entry html is visual",
+        GOOD_BODY,
+        Changes(status={"apps/desktop/src/windows/main/index.html": "M"}),
+        1,
+    )
+    case(
+        "unverified evidence",
+        GOOD_BODY.replace(
+            "`python3 -I scripts/pr-body-check.py --selftest` 全绿；`bash scripts/check.sh --full`。",
+            "未验证：本机没有 macOS 26 SDK，无法启动应用。",
+        ),
+        clean,
+        0,
+    )
+    case(
+        "heading only inside a fence",
+        GOOD_BODY.replace(
+            "## 意图\n\n让 PR 正文可校验。",
+            "```\n## 意图\n让 PR 正文可校验。\n```",
+        ),
+        clean,
+        1,
+    )
+    case(
+        "screenshot only inside a fence",
+        UI_BODY.replace(
+            "![设置页](https://github.com/user-attachments/assets/abc-123)",
+            "```\n![设置页](https://github.com/user-attachments/assets/abc-123)\n```",
+        ),
+        visual,
+        1,
+    )
+
+    case(
+        "subheading stays in its section",
+        GOOD_BODY.replace(
+            "加 `scripts/pr-body-check.py` 与 `PR self-check` workflow。",
+            "### 脚本\n\n加 `scripts/pr-body-check.py` 与 `PR self-check` workflow。",
+        ),
+        clean,
+        0,
+    )
+    case(
+        "heading with a suffix alias",
+        GOOD_BODY.replace("## 改动内容", "## 改动内容 - 脚本"),
+        clean,
+        0,
+    )
+    case(
+        "empty duplicate section does not shadow the real one",
+        GOOD_BODY.replace("## 意图", "## 意图\n\n## 意图"),
+        clean,
+        0,
+    )
+    case(
+        "two-character caption",
+        UI_BODY.replace("![设置页]", "![首页]"),
+        visual,
+        0,
+    )
+
+    # The template itself must never pass, even though every heading is present.
+    template = Path(".github/PULL_REQUEST_TEMPLATE.md")
+    if template.exists() and not analyze(template.read_text(encoding="utf-8"), visual).errors:
+        failures.append("repo template: 未填写的模板被判为通过")
+
+    no_issue = GOOD_BODY.replace("Fixes #42", "无 Issue：内部流程改动，无对应工单。")
+    case("no issue with reason", no_issue, clean, 0)
+    case("no issue without reason", GOOD_BODY.replace("Fixes #42", "无 Issue："), clean, 1)
+
+    # A stale base branch must not turn base-only edits into PR gate loosening:
+    # the before snapshot comes from the merge base, the same revision as the diff.
+    with tempfile.TemporaryDirectory() as tmp:
+        previous = os.getcwd()
+        os.chdir(tmp)
+        try:
+            try:
+                git("init", "-q")
+                git("config", "user.email", "selftest@example.com")
+                git("config", "user.name", "selftest")
+                source = Path("a.rs")
+                allowed = "#[allow(clippy::unwrap_used)]\nfn a() {}\n"
+                source.write_text(allowed, encoding="utf8")
+                git("add", "a.rs")
+                git("commit", "-qm", "base")
+                fork = git("rev-parse", "HEAD").strip()
+                source.write_text("fn a() {}\n", encoding="utf8")
+                git("commit", "-qam", "base drops the allowance")
+                base = git("rev-parse", "HEAD").strip()
+                git("checkout", "-q", "-b", "head", fork)
+                source.write_text(allowed + "fn b() {}\n", encoding="utf8")
+                git("commit", "-qam", "add a function")
+                head = git("rev-parse", "HEAD").strip()
+            except RuntimeError as exc:
+                failures.append(f"merge base: 无法建立临时仓库：{exc}")
+            else:
+                report = analyze(GOOD_BODY, collect_changes(base, head))
+                if report.errors:
+                    failures.append(
+                        f"merge base: 分叉后 base 删除的放行被误判为 PR 新增：{report.errors}"
+                    )
+        finally:
+            os.chdir(previous)
+
+    if failures:
+        for failure in failures:
+            print(f"FAIL {failure}", file=sys.stderr)
+        return 1
+    print("selftest: all cases passed")
+    return 0
+
+
+# --- main --------------------------------------------------------------------
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", help="base SHA (default: the PR's base)")
+    parser.add_argument("--head", help="head ref (default: the PR's head)")
+    parser.add_argument("--body-file", help="read the PR body from this file")
+    parser.add_argument("--selftest", action="store_true")
+    args = parser.parse_args(argv)
+
+    if args.selftest:
+        return selftest()
+
+    # Local mode: no event, no network — explicit body and revision range.
+    if args.body_file and args.base and args.head:
+        body = Path(args.body_file).read_text(encoding="utf-8")
+        try:
+            changes = collect_changes(args.base, args.head)
+        except RuntimeError as exc:
+            print(f"pr-body-check: {exc}", file=sys.stderr)
+            return 2
+        return emitted(analyze(body, changes))
+
+    try:
+        event = load_event()
+    except RuntimeError as exc:
+        print(f"pr-body-check: {exc}", file=sys.stderr)
+        return 2
+
+    pull = event.get("pull_request")
+    if not pull:
+        print("pr-body-check: 不是 pull_request 事件，跳过")
+        return 0
+
+    author = (pull.get("user") or {}).get("login", "")
+    # Identify Dependabot by its verified author, never by branch prefix: any human can name a
+    # branch `dependabot/...` and would then skip every body rule.
+    if author == "dependabot[bot]":
+        print("pr-body-check: Dependabot PR，跳过正文规则")
+        return 0
+
+    body = pull.get("body") or ""
+    if args.body_file:
+        body = Path(args.body_file).read_text(encoding="utf-8")
+
+    base = args.base or (pull.get("base") or {}).get("sha", "")
+    head = args.head or (pull.get("head") or {}).get("sha", "")
+    if not base or not head:
+        print("pr-body-check: 事件缺少 base/head SHA", file=sys.stderr)
+        return 2
+
+    try:
+        changes = collect_changes(base, head)
+    except RuntimeError as exc:
+        print(f"pr-body-check: {exc}", file=sys.stderr)
+        return 2
+
+    return emitted(analyze(body, changes))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -23,6 +23,9 @@
 #       LIC_ASSETS 覆盖 assets/licenses；LIC_DOC 覆盖人读文档路径；NOTICES_OUTPUT 同 --output（--output 优先）；
 #       LIC_FRONTEND_JSON 覆盖前端许可清单（自检用，跳过 pnpm）。
 set -uo pipefail
+# 排序必须与生成机器无关：默认 collation 会把 Inflector 排到小写包之后，换台机器生成的清单就与仓库里的
+# 字节不一致，--check 随机变红。固定 C locale，清单才真的可逐字节复现。
+export LC_ALL=C
 # common.sh 的路径在运行时才确定，shellcheck 不跟随这种动态 source。
 # shellcheck disable=SC1091
 . "$(dirname "$0")/lib/common.sh"

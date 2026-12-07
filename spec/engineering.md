@@ -76,10 +76,10 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 |---|---|---|
 | 单元 | 与代码同文件 `#[cfg(test)] mod tests`；前端 `*.test.ts` 与源文件同目录 | `cargo nextest`、Vitest；状态机、配置迁移、prompt 组装、热词校正必须有。 |
 | 契约 | `scripts/check-contracts.sh`、`scripts/check-contract-drift.sh`、`scripts/check-rejected-codes.sh` | schema、IPC、错误码、状态机与代码一致；`bindings.ts` 无漂移；spec/ipc 里登记的 `rejected:<id>` 在代码中有同名字面量。 |
-| 集成 | `apps/desktop/src-tauri/tests/` | 用平台 mock 驱动完整链路，不依赖真实声卡与权限。 |
+| 集成 | `apps/desktop/src-tauri/tests/` | 用平台 mock 驱动完整链路，不依赖真实声卡与权限；装配断言走真实 `compose`/`platform::services()`，同时断言输入（真实来源的值到达请求）与输出（结果到达用户可见处），不得用 mock 能力或手传布尔冒充接线。 |
 | 音频黄金集 | `tests/audio-golden/` | 中/英/噪声/重叠/长静音；断言 CER/WER 不劣于基线；基线变更须在提交说明写原因。 |
 | e2e | `tests/e2e/` | Python 度量库 + Rust 装配 + 真实设备（L1/L2/L3），本地手动运行，CI 不跑。 |
-| 真机 | 发布前人工清单 | 真实声卡、权限、Intel、BlackHole 等无法自动化的项。 |
+| 真机 | 发布前人工清单 | 先分诊：A 类（系统或三方行为，查文档、上游 issue 能答）不占真机；B 类（真实声卡、权限、Intel、BlackHole、装配后的行为与延迟、签名）必须真机，结果记「已验证」或「未验证」。 |
 
 `scripts/check-platform-isolation.sh` 检查平台隔离与依赖方向，已并入 `scripts/check.sh` 的静态组。选组规则唯一来源是 `.github/ci-paths.yml`（本地 `scripts/check.sh` 与 CI 共用；读不到就全跑）；本地完整门禁是 `bash scripts/check.sh --full`，命令与 `--all`/`--full` 的用法见 [CONTRIBUTING.md](../CONTRIBUTING.md)「测试与检查」。
 
@@ -88,16 +88,18 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 - 根文档与公开文档清单以 `docs/manifest.json` 的 `policy.allowed_root_files` 与 `documents` 为准；文档准入、预算（`policy`）与过程产物禁令由 `scripts/check-docs-manifest.py` 校验，流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)「文档准入与预算」。
 - 契约：`spec/`，改契约先改 spec。
 - 许可：PolyForm Noncommercial 1.0.0（源码公开，仅限非商业使用）；第三方组件、模型、音频与工具登记在 `THIRD_PARTY_LICENSES.md`，许可正文在 `assets/licenses/`。
-- 隐私：会议音频默认不出本机；只有翻译与云端实时同传的文本/音频按用户显式选择外发；密钥只存本地 `0600` 配置文件。
+- 隐私：音频边界以 [docs/constraints.md](../docs/constraints.md) C2、C3 为准；密钥只存本地 `0600` 配置文件。
 
 ## 9. CI job 划分
 
-- `static`（`ubuntu-latest`）：gitleaks 密钥扫描、设计令牌、第三方许可清单与自检。
+- `static`（`ubuntu-latest`）：gitleaks 密钥扫描、设计令牌、命令覆盖（注册表 ↔ e2e 遍历表）、硬编码界面文案、脚本套件（语法 / 孤儿门禁 / 离线自检）、第三方许可清单与自检。
 - `frontend`（`ubuntu-latest`）：`pnpm -C apps/desktop check/test/build`。
 - `e2e-l1`（`ubuntu-latest`）：纯 Python 度量库测试。
 - `rust-lint`（`macos-26`）：`cargo fmt`、`clippy -D warnings`、`cargo deny check licenses`、IPC 绑定漂移、契约检查与漂移对照、平台隔离、配置真值、丢弃返回值、shell 变量编码。
 - `rust-test` / `rust-realtime`（`macos-26`）：Rust 测试；实时界用例单独串行并带重试。
 - `ci-ok`：汇总以上 job，只接受 `success` 或 `skipped`。
+- 另有三个独立 workflow，不属于 `ci-ok`：`Conventional PR title`（标题格式）、`docs-manifest`（文档登记与预算）与 `PR self-check`（`.github/workflows/pr-check.yml`）。`PR self-check` 用 `pull_request_target` 从 base 分支取 workflow、从 **base 提交**运行 `scripts/pr-body-check.py`，PR 不能删除或改写自己的门；head 只作为 diff 数据抓取，从不检出或执行。校验正文必填小节、Issue 关联、测试证据里有没有命令、前端截图，以及门禁放宽是否已由 `测试变更：` 说明；不设 workflow 级 `paths`、不做 job 级 `if`，fork 也可运行。哪些检查当前是必需检查以实现为准，清单见 [CONTRIBUTING.md](../CONTRIBUTING.md)「合并前会跑什么」。
+- `.coderabbit.yaml` 是 advisory 代码评审，**永不设为必需检查**：它的 skipped 与 rate-limited 都算通过；它不能加载 skill、看不到截图，自定义 pre-merge check 要 Team 档。所以仓库规则以 `path_instructions` 文本与 `PR self-check` 为准。
 - PR 的跳过规则唯一来源是 `.github/ci-paths.yml`（本地 `scripts/check.sh` 也读它；任何不确定都跑）：纯文档、agent 规则（`.claude/`、`.cursor/`）与纯前端配置跳过整个 Rust 组；只改脚本、workflow 或 spec Markdown 时保留 `rust-lint`，跳过 `rust-test`/`rust-realtime`；push、手动触发与发布流程始终全跑。
 - CI 不跑需要真实音频设备或真实 Key 的 e2e；Rust 测试通过 `speech-assets` 缓存/拉取语音模型与合成夹具；发布包仍由本机脚本构建。
 - 本地完整门禁是 `bash scripts/check.sh --full`；命令与发布流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)。
@@ -113,12 +115,36 @@ AGENTS.md「硬规则」的机械兜底如下；没有自动检查的条目写�
 | 业务 crate 不出现平台 API 或 `cfg(target_os)`；平台代码只在 `platform-*` 与 `app` 工厂 | `scripts/check-platform-isolation.sh`（`check.sh` 静态组、CI `rust-lint`） |
 | 非测试代码不 `unwrap`；库 crate 用 `thiserror`，`app` 用 `anyhow` | `cargo clippy --workspace --all-targets -- -D warnings`（workspace lints 拒绝 `unwrap`/`panic`）；错误库分工靠评审 |
 | 不升级锁定依赖；新增依赖需说明用途、许可与维护状态 | `cargo deny check licenses`、`scripts/gen-licenses.sh --check-docs`（`check.sh`、CI `rust-lint`/`static`）；升级理由与维护状态靠评审 |
-| 前端不手改 `bindings.ts`；不写裸色值；视觉按 DESIGN/令牌；改界面按 ui-review 逐页留证据 | `scripts/gen-bindings.sh --check`、`python3 scripts/check-tokens.py`（`check.sh`、CI）；ui-review 证据靠评审 |
+| 前端不手改 `bindings.ts`；不写裸色值；视觉按 DESIGN/令牌；改界面按 §10 的审查方向逐页留证据 | `scripts/gen-bindings.sh --check`、`python3 scripts/check-tokens.py`（`check.sh`、CI）；审查证据靠评审 |
 | 改 IPC/config/错误码/状态机：先改 spec，再改代码，同一次提交跑契约检查 | `scripts/check-contracts.sh`、`scripts/check-contract-drift.sh`、`scripts/check-config-truth.sh`（CI `rust-lint`）；`scripts/check-rejected-codes.py`（`check.sh` 静态组） |
 | 新增或移动产品文档先改 `docs/manifest.json`；PR 需 `docs-approved` | `python3 scripts/check-docs-manifest.py --base ... --labels ...`（CI `docs-manifest`） |
 | 仓库只保存已实现且当前有效的状态；过程产物不得入库 | `scripts/check-docs-manifest.py` 的过程路径/文件名与禁止标题门禁 |
 | 改代码影响 `spec/` 或设计文档须同一 PR 同步 | `scripts/check-contract-drift.sh`（契约侧）；设计文档同步靠评审 |
 | 提交前跑完整检查 | `bash scripts/check.sh --full`（Rust + 静态 + 前端 + 契约检查）；CI 全量 job |
+| 提交只按路径 `git add <文件>`；共享 worktree 内不用 `git stash`、`reset`、`checkout --`、`clean` | 靠评审 |
+| 版本、API、许可与性能数字给出来源；未验证标「未验证」 | 许可清单由 `scripts/gen-licenses.sh --check` 校对；其余靠评审 |
+| 修缺陷先补能拦住它的层：机械检查或 `docs/pitfalls.md` | 靠评审（补进的检查自动进入 `check.sh` 与 CI） |
+
+### 界面审查方向
+
+改界面时逐页过下表，每个方向写结论与证据（spec 行号、测试名、截图）；给不出证据的页面算未审，不算通过。证据表放在 PR 描述里。
+
+| 方向 | 判据 |
+|---|---|
+| 归属 | 页面上每张卡、每个按钮都能在 `spec/` 找到允许它出现的场景；指不到 spec 即缺陷。 |
+| 去重 | 同一事实全应用只有一处实现；同一场景内只展示一次、只给一处控制；场景契约要求多处入口时按契约各留一处，但不得同屏重复；派生值不得各算各的。 |
+| 文案 | 按钮、标题、错误、空态各只说一件事；错误要给下一步，不给错误码；同一动作全应用同一措辞；无内部术语与未翻译残留；字符串进 `zh-CN.json`，不写在组件里。 |
+| 副作用时机 | 逐个按钮写清写入的配置键/一次性标记与写入阶段；用户还不能行动时不得写死「已告知/已完成」，否则该出现的提醒永不出现。 |
+| 状态一致 | 页面说「正常/可用」时不得仍要求用户操作；说「需要授权」时状态必须是未授权。 |
+| 空态降级 | 单设备、读不到状态、安装后未加载、只读配置、清单损坏都有就地说明与下一步；不得把「读不到」写成「没装」。 |
+| 状态穷举 | 每个新界面列全空、加载、错误、部分失败、只读、离线六种状态，每种都有出口；缺一种即未审完。 |
+| 键盘朗读 | 焦点进入/返回、Tab 顺序、Esc、`aria-expanded`/`aria-valuetext`、状态播报不逐字刷屏、24×24 目标、相邻目标间距 ≥8px。 |
+| 流程完整性 | 新增窗口、步骤或入口时，走一遍进入 → 操作 → 成功 → 返回/失败的整条路径，每步都有下一步、没有死路；跨窗口的状态变化要重算入口。 |
+| 视觉令牌 | 颜色/间距/字号走令牌，无裸值，对比度过阈值。 |
+
+视觉令牌是最后一层：归属、去重、文案、时机、一致性过了才看颜色。信息架构不单列一步——归属与去重两行就是它的判据；流程完整性只在新增窗口或步骤时才需要走满。
+
+前端视觉面（`apps/desktop/src/**/*.svelte`、`apps/desktop/src/**/*.css`、`apps/desktop/index.html`）有改动时，PR 必须在 `## UI` 内附 GitHub 附件截图并写清页面；`PR self-check` 机械校验截图与标题，语义与视觉质量靠评审。截图只证明像素，不证明接线：改动还要在真实启动里走完入口 → 操作 → 结果 → 失败 → 退出，写进 PR「测试证据」。
 
 ## 11. AI 协作约定
 
@@ -128,7 +154,7 @@ AGENTS.md「硬规则」的机械兜底如下；没有自动检查的条目写�
 
 ## 12. 仓库根目录
 
-根目录保持“可开源仓库”的最小集合：`Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`clippy.toml`、`rustfmt.toml`、`README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`、`THIRD_PARTY_LICENSES.md`、`THIRD_PARTY_LICENSES.generated.json`（`gen-licenses.sh --write` 生成，勿手改）、`PRODUCT.md`、`AGENTS.md`、`CLAUDE.md`、`deny.toml`、`about.toml`、`typos.toml`、`.editorconfig`、`.gitignore`、`.gitattributes`、`.nvmrc`、`.gitleaks.toml`、`.cargo/`、`.github/`；前端清单在 `apps/desktop/package.json`。
+根目录保持“可开源仓库”的最小集合：`Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`clippy.toml`、`rustfmt.toml`、`README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、`CHANGELOG.md`、`LICENSE`、`NOTICE`、`THIRD_PARTY_LICENSES.md`、`THIRD_PARTY_LICENSES.generated.json`（`gen-licenses.sh --write` 生成，勿手改）、`PRODUCT.md`、`AGENTS.md`、`CLAUDE.md`、`deny.toml`、`about.toml`、`typos.toml`、`.editorconfig`、`.gitignore`、`.gitattributes`、`.nvmrc`、`.gitleaks.toml`、`.coderabbit.yaml`、`.cargo/`、`.github/`；前端清单在 `apps/desktop/package.json`。
 
 模型、测试音频、安装包、日志与密钥不入 git；例外见 `.gitignore` 与 `THIRD_PARTY_LICENSES.md`。
 

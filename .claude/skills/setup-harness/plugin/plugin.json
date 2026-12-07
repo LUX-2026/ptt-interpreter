@@ -1,6 +1,0 @@
-{
-  "name": "setup-harness",
-  "description": "把协作规范（红线、主链、场景规则包）装进任意仓库：体检、自动选包、白话方案、一键安装，并能把项目经验收回来。",
-  "version": "0.0.0",
-  "author": {"name": "setup-harness"}
-}

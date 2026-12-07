@@ -23,7 +23,6 @@ done
 enter_root
 # shellcheck disable=SC1091
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
-need_cmd cargo "先运行 bash scripts/bootstrap.sh（安装 Rust），或 source ~/.cargo/env"
 
 TMP="$(mktemp -d)"; trap 'rm -r "$TMP"' EXIT
 FAILED=""
@@ -52,7 +51,7 @@ if [[ $ALL == 0 ]] && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   base="$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD 2>/dev/null || true)"
   changed="${CHECK_CHANGED_FILES-}"
   if [ -z "$changed" ] && [ -n "$base" ]; then
-    changed="$(git diff --name-only --no-renames "$base" 2>/dev/null || true)"
+    changed="$(git -c core.quotePath=false diff --name-only --no-renames "$base" 2>/dev/null || true)"
     changed="$changed$(printf '\n%s' "$(git ls-files --others --exclude-standard 2>/dev/null || true)")"
   fi
   changed="$(printf '%s\n' "$changed" | sed '/^[[:space:]]*$/d')"
@@ -77,13 +76,13 @@ if [[ $NEED_FRONT == 0 ]]; then echo "==> 前端：本次改动不涉及，跳�
   echo "==> 配置真值（键存在 / 重复 writer / 生效时机 / lang.peer=auto）"; bash scripts/check-config-truth.sh
   echo "==> 拒绝码字面量（spec/ipc 的 rejected:<id> ↔ 代码双向一致）"; python3 scripts/check-rejected-codes.py
   echo "==> 命令覆盖（注册表 ↔ e2e 遍历表）"; python3 scripts/check-command-coverage.py
+  echo "==> 硬编码中文（界面文案须走 i18n）"; python3 -I scripts/py/check_hardcoded_cn.py .
+  echo "==> 脚本套件（语法 / 孤儿门禁 / 离线自检）"; python3 -I scripts/check-scripts.py
   echo "==> 丢弃可失败返回值（let _ = 须写理由）"; bash scripts/check-discarded-results.sh
   echo "==> shell 变量编码"; bash scripts/check-shell-var-encoding.sh
-  echo "==> CI 选组自检（ci-changed-groups --selftest）"; bash scripts/ci-changed-groups.sh --selftest
   echo "==> 设计一致性闸（v3 令牌存在 / 旧 v2 归零 / 组件裸 hex 归零 / HUD 皮肤拆分 / 字号基线）"; python3 scripts/check-tokens.py
   echo "==> 文档清单（唯一清单 / 预算 / 过程产物门禁）"; python3 scripts/check-docs-manifest.py
   echo "==> 清单与第三方许可文档一致"; bash scripts/gen-licenses.sh --check-docs
-  echo "==> 第三方许可清单自检（--selftest，离线、假 cargo）"; bash scripts/gen-licenses.sh --selftest
   echo "==> 生成清单漂移（cargo-about --check）"
   if cargo about --version >/dev/null 2>&1; then
     bash scripts/gen-licenses.sh --check
@@ -114,6 +113,8 @@ fi
 # 组 1：Rust 主线（fmt → clippy → 绑定漂移 → 许可；均需 cargo 锁，串行）
 RUST_PID=""
 if [[ $NEED_RUST == 1 ]]; then
+  # 只有真的要跑 Rust 组才要求 cargo：纯文档/纯前端改动在不装 Rust 的机器上也能自查。
+  need_cmd cargo "先运行 bash scripts/bootstrap.sh（安装 Rust），或 source ~/.cargo/env"
   {
     echo "==> cargo fmt";    cargo fmt --all -- --check
     echo "==> cargo clippy"; cargo clippy --workspace --all-targets -- -D warnings
@@ -169,3 +170,7 @@ if [[ $FRONT_SKIPPED == 1 ]]; then
 else
   echo "全部通过"
 fi
+
+# 本脚本看不到 PR 正文：正文小节、界面截图与门禁放宽由 CI 的 PR self-check 校验。
+echo "提示：PR 正文、界面截图与门禁放宽不在本脚本内；开 PR 前自查："
+echo "      python3 scripts/pr-body-check.py --body-file <正文文件> --base origin/main --head HEAD"

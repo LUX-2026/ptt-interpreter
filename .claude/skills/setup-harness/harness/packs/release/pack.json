@@ -1,9 +1,0 @@
-{
-  "title": "发版",
-  "answer": "要对外发版或部署时读：发前查什么、谁签字、记什么、坏了怎么退",
-  "when": "仓库会对外发版或部署（打包分发、上线服务、发布库）",
-  "default": false,
-  "depends": [],
-  "roles": ["changelog", "scratch", "state", "repo-rules", "backlog"],
-  "must": ["发版七步.md", "真实环境验收.md", "出问题怎么退.md"]
-}
