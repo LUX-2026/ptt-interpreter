@@ -119,20 +119,15 @@ bash scripts/make-signing-cert.sh --apply  # 写入登录钥匙串（需你本�
 
 ## 首次启动（Gatekeeper）
 
-应用是本地签名（ad-hoc 或自签证书）、未做 Apple 公证：没有 Apple Developer ID，不购买开发者证书，也不上架分发，原因见 [docs/constraints.md](docs/constraints.md) 的 C7 与 [docs/pitfalls.md](docs/pitfalls.md) 第 10 条。因此从 DMG 安装后第一次打开会被 Gatekeeper 拦下，提示应用「无法打开」或「已损坏」。
+应用是本地签名（ad-hoc 或自签证书）、未做 Apple 公证：没有 Apple Developer ID，不购买开发者证书，也不上架分发，原因见 [docs/constraints.md](docs/constraints.md) 的 C7 与 [docs/pitfalls.md](docs/pitfalls.md) 第 10 条。因此从 DMG 安装后第一次打开会被 Gatekeeper 拦下，提示应用「无法打开」或「已损坏」。按下面步骤放行，不需要终端：
 
-任选一种方式放行：
+1. 在「访达」里双击「同传箱」。弹出「无法打开」或「Apple 无法验证」时点「完成」（不要点「移到废纸篓」）。
+2. 立刻打开「系统设置 → 隐私与安全性」，滚动到底部，找到关于「同传箱」的提示，点「仍要打开」。
+3. 按系统提示用 Touch ID 或登录密码确认；若应用没有自动启动，再双击一次。
 
-1. 双击后前往「系统设置 → 隐私与安全性」，在页面底部点「仍要打开」，再用 Touch ID 或密码确认。
-2. 在「访达」中按住 Control 点按（或右键）应用图标，选「打开」，在弹窗里再点一次「打开」。
-3. 终端用户可清除隔离属性后直接打开：
+第 2 步的「仍要打开」按钮只在尝试打开后的短时间内出现；没看到就回到第 1 步重新双击一次。每次重新下载 DMG 覆盖安装（升级）后，新包都会重新带上隔离属性，需要再做一次放行；系统不会沿用上一次的选择。
 
-   ```bash
-   xattr -d com.apple.quarantine "/Applications/同传箱.app"
-   open "/Applications/同传箱.app"
-   ```
-
-每次重新下载 DMG 覆盖安装（升级）后，新包都会重新带上隔离属性，需要再做一次上面的放行；系统不会沿用上一次的选择。
+如果系统设置里始终不出现按钮，或直接提示「已损坏」，按 [docs/pitfalls.md](docs/pitfalls.md) 第 10 条处理，那里也记录了最后手段的终端命令。
 
 可检查签名状态：
 
