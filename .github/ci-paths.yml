@@ -55,10 +55,16 @@ no_rust:
     reason: review configuration; not read by the build or tests
 
 # Which pull-request changes need the frontend job. A PR whose changed files match none of these skips it.
+# The ui-smoke job (Playwright) shares this list: it starts exactly when the frontend job does, so a
+# docs-only or Rust-only PR queues neither.
 # Same rule as above: when unsure, leave a path out and the job runs.
 frontend_paths:
   - pattern: 'apps/desktop/src/'
     reason: Svelte/TypeScript sources and their tests
+  - pattern: 'apps/desktop/e2e/.*\.spec\.ts$'
+    reason: Playwright smoke specs run by the ui-smoke job
+  - pattern: 'apps/desktop/playwright\.config\.ts$'
+    reason: Playwright smoke configuration
   - pattern: 'apps/desktop/package\.json$'
     reason: frontend dependencies and scripts
   - pattern: 'apps/desktop/pnpm-lock\.yaml$'

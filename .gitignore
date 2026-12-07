@@ -40,6 +40,10 @@ apps/desktop/src-tauri/binaries/
 # vitest 缓存（工具产物，不入库）
 apps/desktop/.vitest/
 
+# Playwright 冒烟产物（HTML 报告与失败 trace，CI 以 artifact 上传）
+apps/desktop/playwright-report/
+apps/desktop/test-results/
+
 # 任何以 . 开头的文件/目录默认不入库：个人工具与配置目录（如 .personal、.local、
 # .vscode）无需逐条声明，换人用不同目录名也不会误提交。仓库自身要跟踪的 dot 条目
 # 在下面逐个放行；放行某目录后，其内部非 dot 文件照常可提交。
