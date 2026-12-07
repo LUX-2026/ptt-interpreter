@@ -6,6 +6,11 @@ async function mockTauri(page: Page) {
     const w = window as unknown as Record<string, unknown>;
     let cb = 1;
     w.__TAURI_INTERNALS__ = {
+      // getCurrentWindow() reads this synchronously; without it every window API call throws.
+      metadata: {
+        currentWindow: { label: 'main' },
+        currentWebview: { windowLabel: 'main', label: 'main' },
+      },
       transformCallback: () => cb++,
       unregisterCallback: () => {},
       invoke: async (cmd: string) => {
@@ -14,8 +19,6 @@ async function mockTauri(page: Page) {
         if (cmd === 'get_platform_caps') return { needs_virtual_mic_driver: true };
         if (cmd === 'plugin:event|listen') return 1;
         if (cmd === 'plugin:event|unlisten') return null;
-        if (cmd === 'session_start')
-          throw { code: 'E_INTERNAL', user_message: 'x', buttons: [], retryable: false, detail: 'not_ready:session_start' };
         return null;
       },
     };
@@ -24,29 +27,30 @@ async function mockTauri(page: Page) {
 }
 
 test.describe('@smoke 四窗口', () => {
-  test('主窗口：导航与未就绪提示', async ({ page }) => {
+  test('主窗口：导航与内容区', async ({ page }) => {
     await mockTauri(page);
     await page.goto('/src/windows/main/index.html');
     await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
-    await page.getByRole('button', { name: '开始会议' }).click();
-    await expect(page.getByRole('alert')).toContainText('还没准备好');
+    await expect(page.getByTestId('main-content')).toBeVisible();
   });
 
-  test('确认窗口：空态', async ({ page }) => {
+  test('快捷面板：固定结构', async ({ page }) => {
     await mockTauri(page);
-    await page.goto('/src/windows/confirm/index.html');
-    await expect(page.getByTestId('confirm-empty')).toBeVisible();
+    await page.goto('/src/windows/panel/index.html');
+    await expect(page.getByTestId('panel-shell')).toBeVisible();
   });
 
-  test('向导窗口：6 步', async ({ page }) => {
+  test('向导窗口：步骤进度', async ({ page }) => {
     await mockTauri(page);
     await page.goto('/src/windows/wizard/index.html');
-    await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuemax', '6');
+    await expect(page.getByTestId('wizard-root')).toHaveAttribute('data-step', '1');
+    await expect(page.getByTestId('wizard-progress')).toContainText('1/4');
   });
 
-  test('字幕窗口：字幕区', async ({ page }) => {
+  test('字幕窗口：读屏播报区', async ({ page }) => {
     await mockTauri(page);
     await page.goto('/src/windows/overlay/index.html');
-    await expect(page.getByTestId('subtitles')).toHaveAttribute('aria-live', 'polite');
+    await expect(page.getByTestId('overlay-shell')).toBeVisible();
+    await expect(page.getByTestId('subtitle-live')).toHaveAttribute('aria-live', 'polite');
   });
 });
