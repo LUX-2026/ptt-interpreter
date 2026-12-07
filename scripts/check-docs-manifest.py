@@ -38,6 +38,13 @@ SENSITIVE_PATHS = {
 }
 AUDIENCES = {"users", "contributors", "maintainers"}
 TOPIC_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+# Release notes must name the DMGs the release workflow actually publishes
+# (dist/<pack>/TongChuanXiang-<version>-<pack>-<arch>.dmg). full/lite are build-script aliases, not assets.
+RELEASE_FOOTER_PATH = ".github/release-footer.md"
+DMG_ASSET_RE = re.compile(r"TongChuanXiang-[^\s`\"'()\[\]]+\.dmg")
+DMG_ASSET_SHAPE_RE = re.compile(
+    r"^TongChuanXiang-[^/]+-(minimal|recommended)-(universal|aarch64|x86_64)\.dmg$"
+)
 HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.*)$")
 LINK_RE = re.compile(
     r"(?<!!)\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'][^)]*[\"'])?\s*\)"
@@ -528,6 +535,7 @@ class Checker:
         self.check_process_paths()
         self.check_adapters()
         self.check_documents()
+        self.check_release_footer()
         self.check_spec()
         if self.args.history:
             self.check_history()
@@ -766,6 +774,19 @@ class Checker:
                     break
 
     # --- spec 预算与索引 ---------------------------------------------------
+    def check_release_footer(self) -> None:
+        if not (self.root / RELEASE_FOOTER_PATH).is_file():
+            return
+        text = read_text(self.root, RELEASE_FOOTER_PATH)
+        for name in sorted(set(DMG_ASSET_RE.findall(text))):
+            if DMG_ASSET_SHAPE_RE.match(name):
+                continue
+            self.problems.add(
+                f"{RELEASE_FOOTER_PATH} 的 DMG 名与实际产物不符：{name}",
+                "包名只用 minimal / recommended（full、lite 只是构建脚本的兼容别名），"
+                "架构只用 universal / aarch64 / x86_64。",
+            )
+
     def check_spec(self) -> None:
         spec_md = [
             p for p in self.files if p.startswith("spec/") and p.lower().endswith(".md")
