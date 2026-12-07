@@ -40,6 +40,10 @@ SYS_PY="$(command -v python3 || true)"
 [ -n "$SYS_PY" ] || need_user "找不到 python3。下一步：brew install python"
 # 层选择只在 ptt_e2e/levels.py 解析一次：`l1,l2` 这类组合合法，未知层与含 L4 的组合在这里就以退出码 2 拒绝。
 RUN_LEVELS="$(PYTHONPATH=tests/e2e "$SYS_PY" -m ptt_e2e.levels --run "$LEVEL")" || exit 2
+# 下游只用规范化后的 RUN_LEVELS（空格、顺序、重复项都已收好），不再把原始 $LEVEL 拼进 argv；
+# 只有 `all` 保留字面量，好让报告的 level 字段仍是 all 的语义。
+SELECTED="$RUN_LEVELS"
+case "$(printf '%s' "$LEVEL" | tr -d '[:space:]')" in all) SELECTED=all ;; esac
 # e2e L4 默认关闭：真正跑 l4 必须显式 PTT_E2E_CLOUD=1；--list/--check-gate 只读，不执行用例，不拦。
 if [ "$RUN_LEVELS" = l4 ] && [ "$LIST" = 0 ] && [ "$GATE" = 0 ] && [ "${PTT_E2E_CLOUD:-}" != 1 ]; then
   need_user "e2e L4 是真实外联层（联网、可能计费、可能出声），默认关闭。要运行请显式设置 PTT_E2E_CLOUD=1；只列场景可加 --list。"
@@ -110,8 +114,10 @@ run_l2() {
   local j1="$tgt/nextest/default/junit.xml" j2="$PTT_ROOT/target/nextest/default/junit.xml" rt
   rm -f "$j1" "$j2"   # 只删上一次的 junit，避免编译失败时误读旧结果
   if cargo nextest --version >/dev/null 2>&1; then
+    # 显式 `--profile default`：环境里若有 NEXTEST_PROFILE=ci/realtime，L2 会跑成过滤过的集合、
+    # junit 也会写到别的目录，这里必须钉死，不能靠“默认值恰好是 default”。
     # shellcheck disable=SC2086
-    cargo nextest run -p ptt-app $args --no-fail-fast 2>&1 | tail -n 40
+    cargo nextest run -p ptt-app --profile default $args --no-fail-fast 2>&1 | tail -n 40
     rt=${PIPESTATUS[0]:-$?}
     JUNIT=""
     [ -f "$j1" ] && JUNIT="$j1"
@@ -194,12 +200,13 @@ for lv in $(printf '%s' "$RUN_LEVELS" | tr ',' ' '); do
   run_level "$lv"
 done
 
-AGG="--level $LEVEL"
-[ -n "$JUNIT" ] && AGG="$AGG --junit $RUN_ABS/l2-junit.xml"
+# 聚合参数用数组逐项传：`--level "l1, l2"` 这类带空格的选择也必须是**一个**参数，
+# 不能被 word-splitting 拆成 `l1,` 与 `l2`。
+AGG=(--level "$SELECTED")
+[ -n "$JUNIT" ] && AGG+=(--junit "$RUN_ABS/l2-junit.xml")
 # E-06：声明跑过的层必须有分报告；哪层悄悄没产出，aggregate 直接报错，不能合并出“少了几层”的绿报告。
 EXPECT="$(printf '%s' "$RAN" | tr ' ' ',' | sed 's/^,//; s/,$//')"
-[ -z "$EXPECT" ] || AGG="$AGG --expect $EXPECT"
-# shellcheck disable=SC2086
-PYTHONPATH=tests/e2e "$VENV_PY" -m ptt_e2e.aggregate "$RUN_ABS" $AGG || RC=1
+[ -z "$EXPECT" ] || AGG+=(--expect "$EXPECT")
+PYTHONPATH=tests/e2e "$VENV_PY" -m ptt_e2e.aggregate "$RUN_ABS" "${AGG[@]}" || RC=1
 [ "$RC" = 0 ] || warn "有失败/出错项：看 $RUN_DIR/report.md（失败留证在同目录下各子目录）"
 exit "$RC"

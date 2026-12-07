@@ -86,13 +86,13 @@ def l12_ok(runs: Path = RUNS, sha: str | None = None) -> tuple[bool, str]:
                  if r and r.get("git_sha") == sha
                  and any(c["level"] in ("l1", "l2") for c in r["cases"])), None)
     if same is None:
-        return False, f"没有同一提交（{sha[:10]}）的 L1+L2 报告：跑 bash scripts/e2e.sh --level all（一次跑完 L1+L2+L3，写进同一份 report.json）"
+        return False, f"没有同一提交（{sha[:10]}）的 L1+L2 报告：跑 bash scripts/e2e.sh --level l1,l2（一次跑完两层，写进同一份 report.json；真实设备层另跑 --level l3）"
     r = same[1]
     l1 = [c for c in r["cases"] if c["level"] == "l1"]
     l2 = [c for c in r["cases"] if c["level"] == "l2"]
     if l1 and l2 and not _bad(l1 + l2):
         return True, f"同提交（{sha[:10]}）L1+L2 报告通过"
-    return False, f"同一提交（{sha[:10]}）的最新 L1+L2 报告缺失、无 L1/L2 用例或有 FAIL/ERROR：跑 bash scripts/e2e.sh --level all"
+    return False, f"同一提交（{sha[:10]}）的最新 L1+L2 报告缺失、无 L1/L2 用例或有 FAIL/ERROR：跑 bash scripts/e2e.sh --level l1,l2"
 
 
 def l3_ok(runs: Path = RUNS, now: float | None = None) -> tuple[bool, str]:

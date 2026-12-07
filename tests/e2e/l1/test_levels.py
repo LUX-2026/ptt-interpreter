@@ -86,3 +86,15 @@ def test_nextest_has_no_duplicate_e2e_profile():
     cfg = tomllib.loads((REPO / ".config" / "nextest.toml").read_text())
     assert "e2e" not in cfg["profile"]
     assert cfg["profile"]["default"]["junit"]["path"] == "junit.xml"
+
+
+def test_e2e_script_pins_the_l2_profile_and_keeps_the_selection_whole():
+    """L2 必须显式 `--profile default`：环境里若有 NEXTEST_PROFILE，L2 会换成别的用例集合、
+    junit 也会写到别的目录。聚合参数必须是数组逐项传，`--level "l1, l2"` 不能被拆成 `l1,` 和 `l2`。"""
+    sh = (REPO / "scripts" / "e2e.sh").read_text()
+    nextest_line = next(l for l in sh.splitlines() if "cargo nextest run -p ptt-app" in l)
+    assert "--profile default" in nextest_line, nextest_line
+    assert 'SELECTED="$RUN_LEVELS"' in sh  # 下游用规范化后的选择，不再回退到原始 $LEVEL
+    assert 'AGG=(--level "$SELECTED")' in sh
+    assert '"${AGG[@]}"' in sh
+    assert "aggregate \"$RUN_ABS\" $AGG" not in sh  # 无引号展开会把带空格的选择拆开
