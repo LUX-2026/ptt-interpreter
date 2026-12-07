@@ -396,3 +396,136 @@ def test_calibration_check_rejects_unreadable_summary(tmp_path: Path):
     r = _check(bad)
     assert r.returncode == 3
     assert "读不出" in r.stderr
+
+
+# ---------------------------------------------------------------- gate --ci（机械证据门禁）
+
+SHA = "a" * 40
+
+
+def _l1_report(path: Path, *, sha: str = SHA, statuses=("PASS", "PASS"), levels=None) -> None:
+    levels = levels or ["l1"] * len(statuses)
+    cases = [{"id": f"l1-case-{i}", "level": levels[i], "status": s} for i, s in enumerate(statuses)]
+    path.write_text(json.dumps({"git_sha": sha, "cases": cases}))
+
+
+def _junit_xml(path: Path, cases: list[tuple[str, str, str]]) -> None:
+    body = []
+    for classname, name, status in cases:
+        inner = {"FAIL": '<failure message="boom"/>', "SKIP": "<skipped/>"}.get(status, "")
+        body.append(f'<testcase classname="{classname}" name="{name}">{inner}</testcase>')
+    path.write_text('<testsuites><testsuite name="ptt-app">' + "".join(body) + "</testsuite></testsuites>")
+
+
+def _ci_manifest(path: Path, *, l1_min: int = 1, l2_min: int = 1,
+                 req_ci=(), req_rt=()) -> None:
+    def arr(items) -> str:  # noqa: ANN001
+        return "[" + ", ".join(json.dumps(x) for x in items) + "]"
+    path.write_text(f"[l1]\nmin_pass = {l1_min}\n\n[l2]\nmin_pass = {l2_min}\n"
+                    f"required_in_ci = {arr(req_ci)}\nrequired_in_realtime = {arr(req_rt)}\n")
+
+
+def _ci_run(tmp_path: Path, l1: Path, junits: list[tuple[str, Path]], manifest: Path,
+            *, sha: str = SHA) -> subprocess.CompletedProcess:
+    env = dict(os.environ, PYTHONPATH=str(E2E_DIR))
+    args = [sys.executable, "-m", "ptt_e2e.gate", "--ci", "--sha", sha,
+            "--run-dir", str(tmp_path / "run"), "--l1-report", str(l1), "--manifest", str(manifest)]
+    for band, p in junits:
+        args += ["--junit", f"{band}={p}"]
+    return subprocess.run(args, capture_output=True, text=True, env=env, timeout=60)
+
+
+def _good_ci(tmp_path: Path) -> tuple[Path, list[tuple[str, Path]], Path]:
+    l1 = tmp_path / "l1.json"
+    _l1_report(l1)
+    ci = tmp_path / "ci.xml"
+    _junit_xml(ci, [("ptt-app::e2e_metrics_parity", "a", "PASS")])
+    rt = tmp_path / "realtime.xml"
+    _junit_xml(rt, [("ptt-app::e2e_closed_loop", "b", "PASS")])
+    manifest = tmp_path / "expectations.toml"
+    _ci_manifest(manifest, req_ci=["e2e_metrics_parity"], req_rt=["e2e_closed_loop"])
+    return l1, [("ci", ci), ("realtime", rt)], manifest
+
+
+def test_ci_gate_accepts_complete_evidence_and_writes_report(tmp_path: Path):
+    l1, junits, manifest = _good_ci(tmp_path)
+    r = _ci_run(tmp_path, l1, junits, manifest)
+    assert r.returncode == 0, r.stderr
+    assert "gate=pass" in r.stdout
+    rep = json.loads((tmp_path / "run" / "report.json").read_text())
+    assert rep["git_sha"] == SHA, "门禁必须把 job 传入的 sha 写进报告，不能现场取 HEAD"
+    assert {c["level"] for c in rep["cases"]} == {"l1", "l2"}
+
+
+def test_ci_gate_rejects_sha_mismatch(tmp_path: Path):
+    l1, junits, manifest = _good_ci(tmp_path)
+    _l1_report(l1, sha="b" * 40)
+    r = _ci_run(tmp_path, l1, junits, manifest)
+    assert r.returncode == 1
+    assert "不一致" in r.stderr
+    assert not (tmp_path / "run" / "report.json").exists(), "失败时不得写出一份看似正常的报告"
+
+
+def test_ci_gate_rejects_failure_or_too_few_l1_cases(tmp_path: Path):
+    l1, junits, manifest = _good_ci(tmp_path)
+    _l1_report(l1, statuses=("PASS", "FAIL"))
+    assert _ci_run(tmp_path, l1, junits, manifest).returncode == 1
+    _l1_report(l1, statuses=("PASS",))            # 好样本：1 条 PASS 正好等于下限
+    _ci_manifest(manifest, l1_min=1, req_ci=["e2e_metrics_parity"], req_rt=["e2e_closed_loop"])
+    assert _ci_run(tmp_path, l1, junits, manifest).returncode == 0
+    _ci_manifest(manifest, l1_min=2, req_ci=["e2e_metrics_parity"], req_rt=["e2e_closed_loop"])
+    r = _ci_run(tmp_path, l1, junits, manifest)
+    assert r.returncode == 1 and "低于清单下限" in r.stderr
+
+
+def test_ci_gate_rejects_missing_required_realtime_case(tmp_path: Path):
+    l1, junits, manifest = _good_ci(tmp_path)
+    _ci_manifest(manifest, req_rt=["e2e_wiring_link"])
+    r = _ci_run(tmp_path, l1, junits, manifest)
+    assert r.returncode == 1
+    assert "缺少清单要求" in r.stderr and "e2e_wiring_link" in r.stderr
+
+
+def test_ci_gate_rejects_overlapping_junit_groups(tmp_path: Path):
+    l1, junits, manifest = _good_ci(tmp_path)
+    rt = tmp_path / "realtime.xml"
+    _junit_xml(rt, [("ptt-app::e2e_metrics_parity", "a", "PASS")])   # 与 ci 组重复
+    r = _ci_run(tmp_path, l1, [("ci", junits[0][1]), ("realtime", rt)], manifest)
+    assert r.returncode == 1
+    assert "不能重叠" in r.stderr
+
+
+def test_ci_gate_rejects_mixed_level_in_l1_report(tmp_path: Path):
+    l1, junits, manifest = _good_ci(tmp_path)
+    _l1_report(l1, levels=("l1", "l2"))
+    r = _ci_run(tmp_path, l1, junits, manifest)
+    assert r.returncode == 1
+    assert "混入了" in r.stderr
+
+
+def test_ci_gate_rejects_corrupt_or_missing_inputs(tmp_path: Path):
+    l1, junits, manifest = _good_ci(tmp_path)
+    l1.write_text("{ 这不是 JSON")
+    r = _ci_run(tmp_path, l1, junits, manifest)
+    assert r.returncode == 1 and "读不出" in r.stderr
+    _l1_report(l1)
+    missing = tmp_path / "nope.xml"
+    r = _ci_run(tmp_path, l1, [("ci", junits[0][1]), ("realtime", missing)], manifest)
+    assert r.returncode == 1
+
+
+def test_l12_only_newest_corrupt_report_is_not_masked_by_older_pass(tmp_path: Path):
+    """E-18：最新报告损坏时，l12_ok 不得退回更旧的通过报告（与 evaluate 同口径）。"""
+    head = subprocess.check_output(["git", "-C", str(E2E_DIR.parents[1]), "rev-parse", "HEAD"], text=True).strip()
+    _put(tmp_path, "old-pass", head, [
+        {"id": "x", "level": "l1", "status": "PASS"},
+        {"id": "y", "level": "l2", "status": "PASS"},
+    ], age_s=60)
+    bad = tmp_path / "zz-broken"
+    bad.mkdir()
+    p = bad / "report.json"
+    p.write_text("{ 这不是 JSON")
+    t = time.time() + 5
+    os.utime(p, (t, t))
+    assert gate.l12_ok(tmp_path, head)[0] is False
+

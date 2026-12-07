@@ -1,7 +1,7 @@
 """汇总：把各层的分报告（pytest 的 report-<层>.json、nextest 的 junit.xml）合并成 `report.json` + `report.md`。
 
 用法（scripts/e2e.sh 内部调用）：
-    python -m ptt_e2e.aggregate <run_dir> [--junit <junit.xml>] [--level all] [--expect l1,l2] [--thresholds <toml>]
+    python -m ptt_e2e.aggregate <run_dir> [--junit <junit.xml>]... [--level all] [--expect l1,l2] [--thresholds <toml>]
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ def parse_junit(path: Path) -> list[report.CaseResult]:
     return out
 
 
-def _case_from_dict(d: dict) -> report.CaseResult:
+def case_from_dict(d: dict) -> report.CaseResult:
     from .thresholds import Verdict
     c = report.CaseResult(id=d["id"], level=d["level"], status=d["status"], duration_s=d.get("duration_s", 0.0),
                           values=d.get("values", {}), notes=d.get("notes", []), skip_reasons=d.get("skip_reasons", []),
@@ -58,10 +58,13 @@ def _case_from_dict(d: dict) -> report.CaseResult:
     return c
 
 
-def aggregate(run_dir: Path, junit: Path | None = None, level: str = "all",
-              expect: list[str] | None = None, thresholds: Thresholds | None = None) -> dict:
+def aggregate(run_dir: Path, junit: Path | list[Path] | None = None, level: str = "all",
+              expect: list[str] | None = None, thresholds: Thresholds | None = None,
+              git_sha: str | None = None) -> dict:
     """合并各层分报告。`expect` 声明本次**应该**跑过的层（如 ["l1","l2","l3"]）；
     缺任何一层就抛 ValueError（E-06：pytest 收集到 0 个用例时退出码 5，不能让整层静默消失还判绿）。
+    `junit` 可以是一份，也可以是多份（CI 的 ci/realtime 两个 profile 各一份）；两份里出现同一用例 ID
+    即报错——重叠意味着同一批用例被算了两遍。
     E-07：`pending` 项占比超过 `policy.pending_max_ratio` 时同样抛 ValueError（不能让改配置把门禁变绿）。"""
     over = pending_over_limit(thresholds if thresholds is not None else Thresholds.load())
     if over:
@@ -88,35 +91,45 @@ def aggregate(run_dir: Path, junit: Path | None = None, level: str = "all",
         found.add(p.stem.removeprefix("report-"))
         started = min(started, time.mktime(time.strptime(d["started_at"][:19], "%Y-%m-%dT%H:%M:%S"))) if d.get("started_at") else started
         env.update(d.get("env", {}))
-        cases += [_case_from_dict(c) for c in d["cases"]]
-    if junit and junit.exists():
+        cases += [case_from_dict(c) for c in d["cases"]]
+    junits = [junit] if isinstance(junit, (str, Path)) else list(junit or [])
+    seen_junit: dict[str, Path] = {}
+    for p in junits:
+        p = Path(p)
         try:
-            l2_cases = parse_junit(junit)
+            l2_cases = parse_junit(p)
         except ET.ParseError as e:
-            raise ValueError(f"{junit.name} 已损坏（读不出 junit XML：{e}）：请重跑 bash scripts/e2e.sh") from e
+            raise ValueError(f"{p.name} 已损坏（读不出 junit XML：{e}）：请重跑 bash scripts/e2e.sh") from e
+        except OSError as e:
+            raise ValueError(f"{p} 读不出（{e}）：请检查 junit 路径后重跑") from e
         if not l2_cases:
-            raise ValueError(f"{junit.name} 里解析出 0 个用例：L2 什么都没验证，不能当作通过；请检查 nextest 的筛选条件")
+            raise ValueError(f"{p.name} 里解析出 0 个用例：L2 什么都没验证，不能当作通过；请检查 nextest 的筛选条件")
+        for c in l2_cases:
+            # 两份 junit 里出现同一用例 = 同一批用例被算了两遍，报告里的数量不再可信。
+            if c.id in seen_junit:
+                raise ValueError(f"用例 {c.id} 同时出现在 {seen_junit[c.id].name} 与 {p.name}：两份 junit 不能重叠")
+            seen_junit[c.id] = p
         cases += l2_cases
         found.add("l2")
     if expect:
         missing = [x for x in expect if x not in found]
         if missing:
             raise ValueError(f"缺少层的分报告：{', '.join(missing)}（声明的层没跑出结果，不能当作通过）")
-    rep = report.build(cases, level=level, started_at=started, env=env)
+    rep = report.build(cases, level=level, started_at=started, env=env, git_sha=git_sha)
     report.write(rep, run_dir)
     return rep
 
 
 def main(argv: list[str]) -> int:
     if not argv:
-        print("用法：python -m ptt_e2e.aggregate <run_dir> [--junit <xml>] [--level all] [--expect l1,l2,l3]"
+        print("用法：python -m ptt_e2e.aggregate <run_dir> [--junit <xml>]... [--level all] [--expect l1,l2,l3]"
               " [--thresholds <thresholds.toml>]", file=sys.stderr)
         return 2
-    run_dir, junit, level, expect, thresholds = Path(argv[0]), None, "all", None, None
+    run_dir, junits, level, expect, thresholds = Path(argv[0]), [], "all", None, None
     i = 1
     while i < len(argv):
         if argv[i] == "--junit":
-            junit = Path(argv[i + 1]); i += 2
+            junits.append(Path(argv[i + 1])); i += 2
         elif argv[i] == "--level":
             level = argv[i + 1]; i += 2
         elif argv[i] == "--expect":
@@ -127,7 +140,7 @@ def main(argv: list[str]) -> int:
             print(f"未知参数 {argv[i]}", file=sys.stderr)
             return 2
     try:
-        rep = aggregate(run_dir, junit, level, expect,
+        rep = aggregate(run_dir, junits or None, level, expect,
                         Thresholds.load(thresholds) if thresholds is not None else None)
     except ValueError as e:
         print(f"[e2e] 汇总失败：{e}", file=sys.stderr)

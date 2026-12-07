@@ -117,3 +117,36 @@ def test_gate_ignores_old_different_sha_failure_for_newest_rule(tmp_path: Path):
                                    {"id": "y", "level": "l2", "status": "PASS"},
                                    {"id": "m", "level": "l3", "status": "PASS"}])
     assert gate.evaluate(tmp_path, "S", now)[0] == "ok"
+
+
+def _junit(path: Path, cases: list[tuple[str, str, str]]) -> None:
+    body = []
+    for classname, name, status in cases:
+        inner = {"FAIL": '<failure message="boom"/>', "SKIP": "<skipped/>"}.get(status, "")
+        body.append(f'<testcase classname="{classname}" name="{name}">{inner}</testcase>')
+    path.write_text('<testsuites><testsuite name="ptt-app">' + "".join(body) + "</testsuite></testsuites>")
+
+
+def test_aggregate_merges_two_junit_groups(tmp_path: Path):
+    """CI 的 ci/realtime 两个 profile 各出一份 junit，汇总时必须两份都算进来。"""
+    report.write(report.build([report.CaseResult("L1-case", "l1")], level="l1", started_at=0),
+                 tmp_path, stem="report-l1")
+    ci = tmp_path / "ci.xml"
+    _junit(ci, [("ptt-app", "a", "PASS")])
+    rt = tmp_path / "realtime.xml"
+    _junit(rt, [("ptt-app::e2e_closed_loop", "b", "PASS")])
+    rep = aggregate.aggregate(tmp_path, [ci, rt], "all", expect=["l1", "l2"])
+    assert rep["summary"]["pass"] == 3
+    assert {c["level"] for c in rep["cases"]} == {"l1", "l2"}
+
+
+def test_aggregate_rejects_overlapping_junit_groups(tmp_path: Path):
+    """同一用例出现在两份 junit 里 = 被算了两遍，汇总必须拒绝而不是相加。"""
+    report.write(report.build([report.CaseResult("L1-case", "l1")], level="l1", started_at=0),
+                 tmp_path, stem="report-l1")
+    a = tmp_path / "ci.xml"
+    _junit(a, [("ptt-app", "same", "PASS")])
+    b = tmp_path / "realtime.xml"
+    _junit(b, [("ptt-app", "same", "PASS")])
+    with pytest.raises(ValueError, match="不能重叠"):
+        aggregate.aggregate(tmp_path, [a, b], "all", expect=["l1", "l2"])

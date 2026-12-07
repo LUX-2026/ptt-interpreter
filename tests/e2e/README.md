@@ -42,6 +42,8 @@ bash scripts/e2e.sh           # L1 + L2 + L3；报告在 .cache/e2e/<时间戳>/
 | 检查发布门禁 | `bash scripts/e2e.sh --check-gate` |
 | 直接用 pytest 调试一个 L1 用例 | `PYTHONPATH=tests/e2e .cache/e2e-venv/bin/python -m pytest tests/e2e/l1 -k metrics -q` |
 
+**机械证据门禁**：`python3 -m ptt_e2e.gate --ci` 不扫描目录、不回退旧报告，只接受显式输入（`--sha`、`--l1-report`、按组给出的 `--junit ci=…` / `--junit realtime=…`、`--manifest`）。PASS 数下限与必须出现的用例写在 `tests/e2e/ci-expectations.toml`；任一输入缺失或损坏、层内出现 FAIL/ERROR、或低于清单下限都判失败。规则见 `spec/packaging.md`「发布编排」。
+
 ## e2e L4（真实外联层，默认关闭）
 
 L4 验证「真实云端腿」：C1 纯云端旁听（Gemini 云端 translate 模式，夹具音频→字幕）、C2 纯云端发言（Gemini 云端 live 模式，H3 wav→云→译音经 BlackHole 2ch 录回）、C3 本地 ASR + 真实文本 LLM（本机 magpie，OpenAI 兼容）。它与 L1/L2/L3 分开：
