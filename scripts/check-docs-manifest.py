@@ -35,6 +35,13 @@ SENSITIVE_PATHS = {
     MANIFEST_PATH,
     "scripts/check-docs-manifest.py",
     ".github/workflows/docs-manifest.yml",
+    # The change selector decides which CI jobs run, so editing it can silence checks.
+    ".github/ci-paths.yml",
+    ".github/workflows/ci.yml",
+    # The nextest profiles hold the test filters, so editing them changes which tests CI runs.
+    ".config/nextest.toml",
+    "scripts/ci-changed-groups.sh",
+    "scripts/check.sh",
 }
 AUDIENCES = {"users", "contributors", "maintainers"}
 TOPIC_RE = re.compile(r"^[a-z][a-z0-9-]*$")

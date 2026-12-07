@@ -3,6 +3,11 @@
 # A PR skips the Rust jobs only when EVERY changed file matches a no_rust pattern; any other path runs them.
 # The frontend job is decided independently by frontend_paths. If unsure whether something belongs here,
 # leave it out: a missing entry costs one extra run, a wrong entry silently skips a check.
+#
+# On pull requests the workflow reads THIS FILE AND THE SELECTOR SCRIPT FROM THE BASE COMMIT, so a PR
+# cannot classify its own diff as "no tests"; a rule change takes effect from the next PR after merge.
+# rust_tests_required is the second line of defence: a path listed there forces the test jobs even if a
+# no_rust/no_rust_tests pattern (or a future edit) would skip them.
 
 # Extended regexes, matched against the repo-relative path from its start.
 # Files here cannot affect compiled Rust behavior or its fixtures: docs, agent rules, frontend-only config.
@@ -27,12 +32,8 @@ no_rust:
     reason: issue templates
   - pattern: '\.github/PULL_REQUEST_TEMPLATE'
     reason: PR template
-  - pattern: '\.github/CODEOWNERS$'
-    reason: review routing
   - pattern: '\.github/dependabot\.yml$'
     reason: Dependabot config
-  - pattern: '\.claude/'
-    reason: agent skills and settings; not read by the build or tests
   - pattern: '\.cursor/'
     reason: agent rules; not read by the build or tests
   - pattern: '\.github/[^/]*\.md$'
@@ -49,8 +50,8 @@ no_rust:
     reason: pnpm registry and engine settings
   - pattern: '\.nvmrc$'
     reason: Node version, used only by the frontend job
-  - pattern: 'pnpm-workspace\.yaml$'
-    reason: frontend workspace layout
+  - pattern: '\.coderabbit\.yaml$'
+    reason: review configuration; not read by the build or tests
 
 # Which pull-request changes need the frontend job. A PR whose changed files match none of these skips it.
 # Same rule as above: when unsure, leave a path out and the job runs.
@@ -65,9 +66,7 @@ frontend_paths:
     reason: frontend build/lint config
   - pattern: 'apps/desktop/tsconfig[^/]*\.json$'
     reason: TypeScript config
-  - pattern: 'apps/desktop/index\.html$'
-    reason: Vite entry document
-  - pattern: 'pnpm-workspace\.yaml$'
+  - pattern: 'apps/desktop/pnpm-workspace\.yaml$'
     reason: workspace layout
   - pattern: '\.nvmrc$'
     reason: Node version used by the frontend job
@@ -85,25 +84,57 @@ no_rust_tests:
     reason: CI pipeline configuration
   - pattern: 'spec/.*\.md$'
     reason: contract text read by the lint job's contract scripts
+  - pattern: 'docs/design/'
+    reason: design notes; scripts/check-config-truth.sh reads them, the tests do not
 
-# Git pathspecs. scripts/ci-changed-groups.sh fails if a no_rust pattern matches any tracked file under these,
-# so an over-broad pattern is caught instead of silently skipping a check.
-never_skip:
-  - path: docs/design/
-    reason: scripts/check-config-truth.sh reads it
-  - path: spec/
-    reason: include_str! and the contract scripts read it
-  - path: apps/desktop/
-    reason: the Tauri crate embeds the frontend; ipc.ts and legend.ts are include_str!'d
-  - path: assets/
-    reason: include_str! (LAN captions page)
-  - path: tests/
-    reason: fixtures are read by Rust tests
-  - path: scripts/
-    reason: run by the Rust jobs
+# Git pathspecs. Any change under these forces BOTH Rust jobs, whatever no_rust/no_rust_tests say.
+# The selector fails when a no_rust pattern matches a tracked file under here, so an over-broad
+# pattern is caught instead of silently skipping a check; rust_tests_required is checked separately
+# and also forces the test jobs when a no_rust_tests pattern (or a future edit) would have skipped them.
+rust_tests_required:
   - path: crates/
     reason: the Rust sources
+  - path: apps/
+    reason: the Tauri crate embeds the frontend; ipc.ts and legend.ts are include_str!'d
+  - path: tests/
+    reason: fixtures are read by Rust tests
+  - path: assets/
+    reason: include_str! (LAN captions page)
   - path: Cargo.toml
     reason: workspace manifest
   - path: Cargo.lock
     reason: dependency lock
+  - path: spec/config.schema.json
+    reason: include_str! by crates/core and crates/translate
+  - path: spec/db.sql
+    reason: include_str! by crates/store
+  - path: spec/languages.json
+    reason: include_str! by crates/core
+  - path: spec/models-manifest.json
+    reason: include_str! by crates/models and apps/desktop
+  - path: spec/audio-pipeline/kokoro-voices.json
+    reason: include_str! by crates/tts
+  - path: spec/errors.md
+    reason: include_str! by crates/core
+  - path: spec/prompts-and-clustering.md
+    reason: include_str! by crates/translate
+  - path: scripts/fetch-models.sh
+    reason: downloads the model assets the tests load
+  - path: scripts/gen-fixtures.sh
+    reason: generates the fixtures the tests read
+  - path: scripts/py/gen_fixtures.py
+    reason: generates the fixtures the tests read
+  - path: scripts/fetch-sherpa-libs.sh
+    reason: downloads the native inference libraries the tests load
+
+# Additional git pathspecs where no_rust must not apply, on top of rust_tests_required.
+# scripts/ci-changed-groups.sh fails if a no_rust pattern matches any tracked file under either list,
+# so an over-broad pattern is caught instead of silently skipping a check. These paths may still skip
+# the Rust tests (the lint job covers them), which is why they are not in rust_tests_required.
+never_skip:
+  - path: docs/design/
+    reason: scripts/check-config-truth.sh reads it
+  - path: spec/
+    reason: the contract scripts read it; the include_str!'d files are listed in rust_tests_required
+  - path: scripts/
+    reason: run by the Rust jobs

@@ -30,6 +30,7 @@ FAILED=""
 # ---- 按改动范围选组（--all 强制全跑）----
 # 规则只有一份：.github/ci-paths.yml（CI 的 ci-changed-groups.sh 也读它），避免本地与 CI 各写一套后走样。
 #   需要 Rust = 存在一个改动文件既不匹配 no_rust 也不匹配 no_rust_tests
+#   命中 rust_tests_required 的改动强制跑 Rust（即使匹配 no_rust_tests，例如拉模型/生成夹具的脚本）
 #   需要前端 = 存在一个改动文件匹配 frontend_paths
 # 任何不确定（git 不可用、取不到 baseline、diff 为空、读不到配置）都按“需要跑”处理。
 # 测试钩子：CHECK_CHANGED_FILES 替换改动列表（换行分隔），便于验证选组逻辑。
@@ -47,6 +48,17 @@ ci_patterns() {
       printf "%s|", p
     }' "$CI_PATHS" 2>/dev/null | tr -d "'"
 }
+# 同上的 path: 变体，给 rust_tests_required 用（条目是 git 路径前缀，不是正则）。
+ci_paths() {
+  awk -v sec="$1" '
+    /^[A-Za-z_]+:/ { cur = $1; sub(/:$/, "", cur); next }
+    cur == sec && /path:/ {
+      p = $0
+      sub(/^[ \t]*-[ \t]*path:[ \t]*/, "", p)
+      sub(/[ \t]*$/, "", p)
+      printf "%s|", p
+    }' "$CI_PATHS" 2>/dev/null | tr -d "'"
+}
 if [[ $ALL == 0 ]] && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   base="$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD 2>/dev/null || true)"
   changed="${CHECK_CHANGED_FILES-}"
@@ -58,10 +70,12 @@ if [[ $ALL == 0 ]] && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   skip_re="$(ci_patterns no_rust || true)";        skip_re="${skip_re%|}"
   extra_re="$(ci_patterns no_rust_tests || true)"; extra_re="${extra_re%|}"
   front_re="$(ci_patterns frontend_paths || true)"; front_re="${front_re%|}"
-  if [ -z "$skip_re" ] || [ -z "$extra_re" ] || [ -z "$front_re" ]; then
+  required_re="$(ci_paths rust_tests_required || true)"; required_re="${required_re%|}"
+  if [ -z "$skip_re" ] || [ -z "$extra_re" ] || [ -z "$front_re" ] || [ -z "$required_re" ]; then
     echo "!! 读不到 $CI_PATHS 的选组规则，按全组检查处理"
   elif [ -n "$changed" ]; then
     grep -qvE "^($skip_re|$extra_re)" <<< "$changed" || NEED_RUST=0
+    if [ -n "$required_re" ] && grep -qE "^($required_re)" <<< "$changed"; then NEED_RUST=1; fi
     grep -qE "^($front_re)" <<< "$changed" || NEED_FRONT=0
   fi
 fi

@@ -13,6 +13,25 @@ default-filter = "kind(lib)"
 [profile.slow]
 default-filter = "kind(test)"
 
+# CI 的两个作业共用这两个 profile：过滤器、重试与并行度都写在这里，workflow 只传 --profile。
+# ci = 并行全量，去掉对调度抖动敏感的时序/速率用例；realtime = 单线程、带重试地跑这些用例。
+# 两处过滤互补且不重叠，合起来就是 `cargo nextest run --workspace` 的全部用例。
+# 时序断言测的是 sink 相对每块推送时间的延迟，生产者抖动会抵消（issue #35）；共享 VM 仍可能把
+# sink 线程调度出去 >150 ms，重试过滤这种瞬时噪声，真实停顿每次都失败。速率覆盖用例统计跨句
+# 写入样本数，对负载敏感，全量并行会把比值推过 0.8 上限（issue #66），断言本身未改。
+# network_poller_emits_only_on_change 用 20 ms 轮询 + 80/120 ms 墙钟睡眠断言「只在变化时发事件」，
+# 并行负载下会漏事件或晚到；它本来就没有确定性时钟，放这里靠单线程与重试稳住。
+[profile.ci]
+retries = 0
+fail-fast = false
+default-filter = "not (test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/drop_grace_runs_on_a_multi_thread_runtime/) | test(/e2e_wiring_confirm_send_rate_override_changes_that_sentence_only/) | test(/power::tests::network_poller_emits_only_on_change/) | binary(e2e_closed_loop) | binary(e2e_wiring_link))"
+
+[profile.realtime]
+retries = 3
+test-threads = 1
+fail-fast = false
+default-filter = "test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link) | test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/e2e_wiring_confirm_send_rate_override_changes_that_sentence_only/) | test(/power::tests::network_poller_emits_only_on_change/)"
+
 # 端到端（N-973/N-975）：scripts/e2e.sh 的 L2 用 --profile e2e 输出 junit（<target>/nextest/e2e/junit.xml），由 tests/e2e/ptt_e2e/aggregate.py 汇总进报告。
 [profile.e2e]
 
