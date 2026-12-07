@@ -105,8 +105,8 @@ reviews:
         One contract has one source; flag the same contract written in two spec files.
     - path: ".github/**"
       instructions: |
-        Least privilege: minimal top-level permissions; no pull_request_target with a head checkout;
-        never interpolate github.event.pull_request.* into run: (script injection).
+        Least privilege: minimal top-level permissions; the PR body gate runs from the base commit and
+        never checks out the PR head; never interpolate github.event.pull_request.* into run: (script injection).
         A required check must not be gated by a workflow-level paths filter or a job-level if.
         Pin actions the way the surrounding file pins them; secrets come from secrets.* and are never
         echoed or inlined.

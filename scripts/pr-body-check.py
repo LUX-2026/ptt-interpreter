@@ -443,7 +443,7 @@ def gate_findings(changes: Changes, body: str) -> tuple[list[str], list[str]]:
 
     def loosen(message: str) -> None:
         # A loosened gate is allowed when the body says what was loosened and why
-        # (pitfalls #27); without that line it blocks.
+        # (pitfalls #26); without that line it blocks.
         (warnings if explained else errors).append(message)
 
     for path in sorted(changes.added.keys() | changes.removed.keys()):

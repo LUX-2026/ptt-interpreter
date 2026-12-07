@@ -332,22 +332,22 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 
 ### 合并前会跑什么
 
-必需检查由仓库规则集定义（不在 git 里），当前是这三条：
+必需检查由仓库规则集定义（不在 git 里），当前是这四条：
 
 | 必需检查 | 拦什么 | 本地复现 |
 |---|---|---|
 | `CI OK` | `changes` / `static` / `frontend` / `e2e-l1` / `rust-lint` / `rust-test` / `rust-realtime` 的汇总，只接受 success 或 skipped（分组见 [spec/engineering.md](spec/engineering.md) §9） | `bash scripts/check.sh --full` |
 | `docs-manifest` | 新/移文档已登记，预算与过程产物门禁 | `python3 scripts/check-docs-manifest.py`；改文档清单或门禁脚本的 PR 需 `docs-approved` |
 | `Rust real-time bounds, run alone (macOS)` | 实时界用例串行执行（见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)） | 同上，`rust-realtime` 作业 |
+| `PR self-check` | 正文必填小节、`Fixes #N` / `Refs #N` 或「无 Issue：理由」、界面截图、spec 路径、门禁放宽是否已由 `测试变更：` 说明 | `gh pr view --json body --jq .body > /tmp/pr.md`，再 `python3 scripts/pr-body-check.py --body-file /tmp/pr.md --base origin/main --head HEAD` |
 
-另有两条已上线、但**尚未设为必需**，观察一段时间后再决定是否加入：
+另有 `Conventional PR title` 已上线、但**尚未设为必需**，观察一段时间后再决定是否加入：
 
 | 检查 | 拦什么 | 本地复现 |
 |---|---|---|
-| `PR self-check` | 正文必填小节、`Fixes #N` / `Refs #N` 或「无 Issue：理由」、界面截图、spec 路径、门禁放宽是否已由 `测试变更：` 说明 | `gh pr view --json body --jq .body > /tmp/pr.md`，再 `python3 scripts/pr-body-check.py --body-file /tmp/pr.md --base origin/main --head HEAD` |
 | `Conventional PR title` | 标题为 `type(scope?): 摘要`，类型表在 [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml) | 按该 workflow 的 `types` 人工核对 |
 
-还没开 PR 时，把打算写的正文存成文件，用同一命令自查。`PR self-check` 的 workflow 与检查器都来自 **base 分支**（`pull_request_target`），PR 改不了自己的门；`bash scripts/check.sh --full` 不覆盖 PR 正文，正文、截图与门禁放宽只能靠上表自查。
+还没开 PR 时，把打算写的正文存成文件，用同一命令自查。`PR self-check` 由 `pull_request` 触发，但从 **base 提交**取检查器，所以同一个 PR 里改检查逻辑不会改变它自己的判定；改 `pr-check.yml` 或 `pr-body-check.py` 需要维护者加 `docs-approved`。`bash scripts/check.sh --full` 不覆盖 PR 正文，正文、截图与门禁放宽只能靠上表自查。
 
 自动评审：CodeRabbit 在 PR 打开时自动评审一次并留下代码级评论；它只是建议，永不阻断合并。之后推送修复不会再自动评审，需要再看一轮时在 PR 里评论 `@coderabbitai review`。
 
