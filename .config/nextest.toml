@@ -26,11 +26,19 @@ retries = 0
 fail-fast = false
 default-filter = "not (test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/drop_grace_runs_on_a_multi_thread_runtime/) | test(/e2e_wiring_confirm_send_rate_override_changes_that_sentence_only/) | test(/power::tests::network_poller_emits_only_on_change/) | binary(e2e_closed_loop) | binary(e2e_wiring_link))"
 
+# CI 的聚合门禁（`ptt_e2e.gate --ci`）读这两个 profile 的 junit 作为 L2 证据：两个作业各上传一份，
+# 缺一份就无法证明整个工作区都跑过。路径相对 target 目录，落在 target/nextest/<profile>/junit.xml。
+[profile.ci.junit]
+path = "junit.xml"
+
 [profile.realtime]
 retries = 3
 test-threads = 1
 fail-fast = false
 default-filter = "test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link) | test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/e2e_wiring_confirm_send_rate_override_changes_that_sentence_only/) | test(/power::tests::network_poller_emits_only_on_change/)"
+
+[profile.realtime.junit]
+path = "junit.xml"
 
 # 端到端（N-973/N-975）：scripts/e2e.sh 的 L2 用 --profile e2e 输出 junit（<target>/nextest/e2e/junit.xml），由 tests/e2e/ptt_e2e/aggregate.py 汇总进报告。
 [profile.e2e]
