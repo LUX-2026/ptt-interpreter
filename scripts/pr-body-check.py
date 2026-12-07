@@ -94,7 +94,8 @@ FOCUSED_TEST = re.compile(
 )
 # A command in the evidence section; prose alone does not count as evidence.
 COMMAND_HINT = re.compile(
-    r"`[^`]+`|^\s*\$ |\b(?:bash|sh|python3?|cargo|pnpm|npm|node|gh|xcodebuild|swift|rustup|make|git)\b",
+    r"```|^\s*\$ |\b(?:bash|sh|python3?|cargo|pnpm|npm|node|gh|xcodebuild|swift|rustup|make|git)\b"
+    r"|`[^`]*(?:/[^`]*|\s[^`]*)`",
     re.M,
 )
 MIN_TEST_CHANGES = 10
@@ -696,6 +697,15 @@ def selftest() -> int:
     case(
         "one-character no-issue reason",
         GOOD_BODY.replace("Fixes #42", "无 Issue：x"),
+        clean,
+        1,
+    )
+    case(
+        "a backticked word is not a command",
+        GOOD_BODY.replace(
+            "`python3 -I scripts/pr-body-check.py --selftest` 全绿；`bash scripts/check.sh --full`。",
+            "`本地全部验证通过`",
+        ),
         clean,
         1,
     )
