@@ -270,7 +270,7 @@ bash scripts/allow-codesign.sh
 bash scripts/release.sh --pack both       # 或 --pack minimal / recommended / --arch aarch64 / --arch x86_64
 ```
 
-`release.sh --pack both` 一次门禁后串行构建两包，并对每个 DMG 跑 `scripts/verify-dmg.sh` 挂载探针；`release-manifest.json` 的 `model_packs[]` 记录两包的 pack/文件名/字节/sha256。`release.sh` 会先跑打包就绪检查与同提交的 e2e L1/L2 报告门禁，再调用 `build-dmg.sh`，最后校验 DMG、生成 `dist/release-manifest.json` 与 SBOM。没有 e2e 报告时发布会失败；只做本地安装包请直接用 `build-dmg.sh`。`--dry-run` 可预览门禁与构建计划。
+`release.sh --pack both` 一次门禁后串行构建两包，并对每个 DMG 跑 `scripts/verify-dmg.sh` 挂载探针；`release-manifest.json` 的 `model_packs[]` 记录两包的 pack/文件名/字节/sha256。`release.sh` 会先跑打包就绪检查与同提交的 e2e 门禁：L1/L2 可读本机 `.cache/e2e/` 的同提交报告，或用 `--e2e-ci-evidence <dir>` 读取同一提交的 CI 产物并机械重算；真机层（L3）始终单独检查，缺失时默认失败，只有 `--allow-real-device-missing` 才放行并醒目警告；确需跳过计算证据只能用具名的 `--allow-e2e-unverified`（旧 `--allow-e2e-stale` 已移除）。随后调用 `build-dmg.sh`，最后校验 DMG、生成 `dist/release-manifest.json` 与 SBOM。没有 e2e 证据时发布会失败；只做本地安装包请直接用 `build-dmg.sh`。`--dry-run` 可预览门禁与构建计划。
 
 ### 6. 发布流程演练（dry run）
 
@@ -289,7 +289,7 @@ gh workflow run release.yml
 
 每周一 05:23 UTC 会自动跑一次定时演练（`schedule`），与不填版本的手动演练一样构建最小包与推荐包，且从不发布。`publish` 任务只在 tag 推送（`github.event_name == 'push'`）时执行，手动与定时运行的产物只作为本次 run 的 artifacts 保留，不会创建 release。
 
-一次成功的演练必须：`verify`（完整 CI）通过，产出两个 DMG artifact：`TongChuanXiang-<version>-minimal-universal.dmg` 与 `TongChuanXiang-<version>-recommended-universal.dmg`，并由 `Attest release artifacts` 任务生成 `SHA256SUMS`、SBOM（`sbom.spdx.json`）与 provenance 证明。这些文件以 `release-artifacts` artifact 随本次 run 保留，provenance 也可在 run 的 attestations 中查看。演练与 tag 发布的唯一区别是 `Draft GitHub release` 任务只在 tag 推送时执行；演练不会创建或发布 release。
+一次成功的演练必须：`verify`（完整 CI）通过，产出两个 DMG artifact：`TongChuanXiang-<version>-minimal-universal.dmg` 与 `TongChuanXiang-<version>-recommended-universal.dmg`，并由 `Attest release artifacts` 任务生成 `SHA256SUMS`、SBOM（`sbom.spdx.json`）与 provenance 证明。这些文件以 `release-artifacts` artifact 随本次 run 保留，provenance 也可在 run 的 attestations 中查看。演练与 tag 发布的唯一区别是 `Draft GitHub release` 任务只在 tag 推送时执行；演练不会创建或发布 release。推荐包在 workflow 里从本次 run 的 `e2e-l1-report`、`e2e-l2-ci-junit`、`e2e-l2-realtime-junit` 三份 artifact 重算 L1/L2 证据；真机层（L3）不在自动演练内，发布时缺失会被报告而不是静默放行。
 
 预计耗时：`prepare` 约 1 分钟，`verify`（完整 CI）约 20–40 分钟；两个 DMG 并行构建，单个 job timeout 180 分钟，通常 40–90 分钟，推荐包更久。在 Actions 的 `release` workflow run 页面查看日志与 artifacts；失败时按 job 名定位：`Resolve version and check notes`（版本一致性）、`Full CI on the release commit`（测试）、`Build <pack> DMG`（打包）。
 
