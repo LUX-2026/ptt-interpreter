@@ -26,8 +26,8 @@
 
 <!-- 改了 .svelte / .css / index.html 时必填：每个改动页面一张 GitHub 附件截图，
      写成 ![页面或组件名](https://github.com/user-attachments/assets/...)，并列出页面清单。
-     同时逐页核对：归属、去重、文案、副作用时机、状态一致、空态降级、状态穷举、键盘朗读、
-     流程完整性、视觉令牌（判据见 spec/engineering.md §10），每页留 spec 行号与截图/测试证据。 -->
+     同时逐页核对 spec/engineering.md §10 的审查方向（十个方向与判据均以 §10 为准），
+     每页留 spec 行号与截图/测试证据。 -->
 
 ## 平台隔离
 
