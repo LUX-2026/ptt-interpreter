@@ -62,6 +62,8 @@ GATE_PATTERNS = (
     r"^\.github/workflows/[^/]+\.ya?ml$",
     r"^\.github/ci-paths\.yml$",
     r"^scripts/(?:check|gen)(?:[-_.][^/]*)?\.(?:sh|py)$",
+    r"^scripts/ci-changed-groups\.sh$",
+    r"^scripts/pr-body-check\.py$",
     r"^scripts/py/check_[^/]+\.py$",
     r"^(?:about|nextest|clippy|deny|rust-toolchain)\.toml$",
     r"^\.config/nextest\.toml$",
@@ -130,6 +132,26 @@ def lint_level(value: str) -> str | None:
 # deleting a test. Only tests/ dirs and *.test.* / *.spec.* files count.
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)[^/]+\.(?:test|spec)\.[a-z0-9]+$")
 PLACEHOLDER = re.compile(r"^[<\[（(].*[>\]）)]$")
+ALLOW_ATTR_START = re.compile(r"#!?\s*\[\s*allow\s*\(")
+
+
+def allowed_weak_lints(text: str) -> set[str]:
+    """Weak lints named by complete `#[allow(…)]` attributes in a file revision.
+
+    Comparing two revisions catches a lint added inside an attribute whose opening
+    line did not change; scanning only added lines misses that case.
+    """
+    allowed: set[str] = set()
+    position = 0
+    while match := ALLOW_ATTR_START.search(text, position):
+        depth = 1
+        index = match.end()
+        while index < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[index], 0)
+            index += 1
+        allowed.update(re.findall(rf"\b{WEAK_LINTS}\b", text[match.end():index]))
+        position = index
+    return allowed
 
 
 # --- findings ----------------------------------------------------------------
@@ -294,6 +316,8 @@ class Changes:
     origin: dict[str, str] = field(default_factory=dict)  # new path -> old path (renames)
     added: dict[str, list[str]] = field(default_factory=dict)
     removed: dict[str, list[str]] = field(default_factory=dict)
+    before: dict[str, str] = field(default_factory=dict)  # path -> base file text (Rust only)
+    after: dict[str, str] = field(default_factory=dict)  # path -> head file text (Rust only)
 
     def paths(self) -> list[str]:
         return sorted(self.status)
@@ -355,7 +379,29 @@ def git(*args: str) -> str:
 def collect_changes(base: str, head: str) -> Changes:
     status, origin = parse_name_status(git("diff", "--name-status", "-M", f"{base}...{head}"))
     added, removed = parse_diff(git("diff", "-U0", "-M", f"{base}...{head}"))
-    return Changes(status=status, origin=origin, added=added, removed=removed)
+    before: dict[str, str] = {}
+    after: dict[str, str] = {}
+    for path, code in status.items():
+        if not path.endswith(".rs"):
+            continue
+        try:
+            after[path] = git("show", f"{head}:{path}")
+        except RuntimeError:
+            pass
+        if code == "A":
+            continue
+        try:
+            before[path] = git("show", f"{base}:{origin.get(path, path)}")
+        except RuntimeError:
+            pass
+    return Changes(
+        status=status,
+        origin=origin,
+        added=added,
+        removed=removed,
+        before=before,
+        after=after,
+    )
 
 
 def is_visual(path: str) -> bool:
@@ -386,22 +432,35 @@ def gate_findings(changes: Changes, body: str) -> tuple[list[str], list[str]]:
         # (pitfalls #27); without that line it blocks.
         (warnings if explained else errors).append(message)
 
-    for path, lines in changes.added.items():
-        added = "\n".join(lines)
+    for path in sorted(changes.added.keys() | changes.removed.keys()):
+        added = "\n".join(changes.added.get(path, []))
+        removed = "\n".join(changes.removed.get(path, []))
         if path.endswith(".rs"):
-            for match in ALLOW_LINT.finditer(added):
-                snippet = " ".join(match.group(0).split())
-                loosen(f"{path}: 新增 `#[allow(…)]` 放行 lint：{snippet}")
+            before_text = changes.before.get(path)
+            after_text = changes.after.get(path)
+            if before_text is not None or after_text is not None:
+                newly_allowed = allowed_weak_lints(after_text or "") - allowed_weak_lints(
+                    before_text or ""
+                )
+                if newly_allowed:
+                    loosen(
+                        f"{path}: 新增 `#[allow(…)]` 放行 lint："
+                        + ", ".join(sorted(newly_allowed))
+                    )
+            else:
+                for match in ALLOW_LINT.finditer(added):
+                    snippet = " ".join(match.group(0).split())
+                    loosen(f"{path}: 新增 `#[allow(…)]` 放行 lint：{snippet}")
             if CFG_ATTR_IGNORE.search(added):
                 loosen(f"{path}: 新增 `#[cfg_attr(…, ignore)]`")
             if BARE_IGNORE.search(added):
                 loosen(
                     f"{path}: 新增裸 `#[ignore]`；写成 `#[ignore = \"理由\"]` 或在正文写 `测试变更：`"
                 )
-            removed = len(TEST_ATTR.findall("\n".join(changes.removed.get(path, []))))
+            removed_tests = len(TEST_ATTR.findall(removed))
             kept = len(TEST_ATTR.findall(added))
-            if removed > kept:
-                loosen(f"{path}: 删除的 `#[test]` 多于新增（-{removed - kept}）")
+            if removed_tests > kept:
+                loosen(f"{path}: 删除的 `#[test]` 多于新增（-{removed_tests - kept}）")
         if path.endswith(JS_TEST_SUFFIXES) and TEST_PATH.search(path) and FOCUSED_TEST.search(added):
             loosen(f"{path}: 新增聚焦/跳过测试（`.only` / `.skip` / `todo` / `skipIf`）")
 
@@ -797,6 +856,31 @@ def selftest() -> int:
             ),
             1,
         )
+
+    allow_before = "#[allow(\n    clippy::pedantic,\n)]\nfn a() {}\n"
+    allow_after = "#[allow(\n    clippy::pedantic,\n    clippy::unwrap_used,\n)]\nfn a() {}\n"
+    case(
+        "weak lint added inside unchanged allow attribute",
+        GOOD_BODY,
+        Changes(
+            status={"crates/core/src/lib.rs": "M"},
+            added={"crates/core/src/lib.rs": ["    clippy::unwrap_used,"]},
+            before={"crates/core/src/lib.rs": allow_before},
+            after={"crates/core/src/lib.rs": allow_after},
+        ),
+        1,
+    )
+    case(
+        "pre-existing allow attribute is not re-flagged",
+        GOOD_BODY,
+        Changes(
+            status={"crates/core/src/lib.rs": "M"},
+            added={"crates/core/src/lib.rs": ["fn a() {}"]},
+            before={"crates/core/src/lib.rs": allow_after},
+            after={"crates/core/src/lib.rs": allow_after + "fn b() {}\n"},
+        ),
+        0,
+    )
     for name, line in {
         "skipIf": "it.skipIf(cond)('a', () => {})",
         "xdescribe": "xdescribe('a', () => {})",
@@ -821,6 +905,15 @@ def selftest() -> int:
         1,
     )
     case(
+        "test attribute removed with no added lines",
+        GOOD_BODY,
+        Changes(
+            status={"crates/core/src/lib.rs": "M"},
+            removed={"crates/core/src/lib.rs": ["#[test]", "fn a() {}"]},
+        ),
+        1,
+    )
+    case(
         "renamed gate file",
         GOOD_BODY,
         Changes(status={"scripts/checks.sh": "R100"}, origin={"scripts/checks.sh": "scripts/check.sh"}),
@@ -832,6 +925,14 @@ def selftest() -> int:
         Changes(status={"scripts/check-contracts.sh": "M"}),
         1,
     )
+    for gate in ("scripts/ci-changed-groups.sh", "scripts/pr-body-check.py"):
+        case(f"gate selector touched: {gate}", GOOD_BODY, Changes(status={gate: "M"}), 1)
+        case(
+            f"gate selector touched with reason: {gate}",
+            explained,
+            Changes(status={gate: "M"}),
+            0,
+        )
     case(
         "spec deletion is not a test deletion",
         GOOD_BODY.replace("不涉及。", "`spec/ipc.md` 已移除。"),

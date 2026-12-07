@@ -3,7 +3,7 @@
 
 扫描 apps/desktop/src 下的 .svelte，排除 windows/_gallery 开发画廊与测试夹具
 （`__tests__/`、`*.test.*`、`*.spec.*`、`fixtures/`），跳过 node_modules；去掉注释
-（`<!-- -->`、`/* */`、`//` 到行尾）后仍含汉字的行报 FAIL。
+（`<!-- -->`、`/* */`，以及 `<script>` 与 Svelte `{…}` 表达式内、字符串之外的 `//`）后仍含汉字的行报 FAIL。
 .ts 里的汉字（热键保留名镜像 Rust 表、热词 CSV 表头、供应商品牌名等）属数据/契约，不在本守卫范围。
 
 用法：python3 -I scripts/py/check_hardcoded_cn.py <仓库根>
@@ -16,6 +16,11 @@ import sys
 import tempfile
 
 CN = re.compile(r"[一-鿿]")
+SCRIPT_BLOCK = re.compile(r"(<script\b[^>]*>)(.*?)(</script>)", re.S | re.I)
+STYLE_BLOCK = re.compile(r"<style\b[^>]*>.*?</style>", re.S | re.I)
+BLOCK_SPLIT = re.compile(
+    r"(<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>)", re.S | re.I
+)
 SKIP_DIR_PARTS = {"node_modules"}
 TEST_DIR_PARTS = {"__tests__", "fixtures", "__fixtures__"}
 TEST_SUFFIXES = (".test.", ".spec.")
@@ -35,10 +40,110 @@ def is_test(rel: str, name: str) -> bool:
     return any(suffix in name for suffix in TEST_SUFFIXES)
 
 
+def strip_js_comments(code: str) -> str:
+    """Remove JS comments outside strings without shifting line numbers."""
+    out: list[str] = []
+    index = 0
+    while index < len(code):
+        char = code[index]
+        if char in ("'", '"', "`"):
+            quote = char
+            out.append(char)
+            index += 1
+            while index < len(code):
+                out.append(code[index])
+                if code[index] == "\\" and index + 1 < len(code):
+                    out.append(code[index + 1])
+                    index += 2
+                    continue
+                index += 1
+                if code[index - 1] == quote:
+                    break
+            continue
+        if code.startswith("//", index):
+            end = code.find("\n", index)
+            if end == -1:
+                break
+            out.append("\n")
+            index = end + 1
+            continue
+        if code.startswith("/*", index):
+            end = code.find("*/", index + 2)
+            block = code[index:] if end == -1 else code[index:end + 2]
+            out.append("\n" * block.count("\n"))
+            index = len(code) if end == -1 else end + 2
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
+def strip_markup_expressions(text: str) -> str:
+    """Strip JS comments inside Svelte `{…}` expressions, leaving URLs in markup alone."""
+    out: list[str] = []
+    index = 0
+    depth = 0
+    quote: str | None = None
+    while index < len(text):
+        char = text[index]
+        if quote is not None:
+            out.append(char)
+            if char == "\\" and index + 1 < len(text):
+                out.append(text[index + 1])
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if depth:
+            if char in ("'", '"', "`"):
+                quote = char
+                out.append(char)
+                index += 1
+                continue
+            if text.startswith("//", index):
+                end = text.find("\n", index)
+                if end == -1:
+                    break
+                out.append("\n")
+                index = end + 1
+                continue
+            if text.startswith("/*", index):
+                end = text.find("*/", index + 2)
+                block = text[index:] if end == -1 else text[index:end + 2]
+                out.append("\n" * block.count("\n"))
+                index = len(text) if end == -1 else end + 2
+                continue
+            depth += {"{": 1, "}": -1}.get(char, 0)
+            out.append(char)
+            index += 1
+            continue
+        if char == "{":
+            depth = 1
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def strip_comments(text: str) -> str:
     text = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
     text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
-    return "\n".join(re.sub(r"//.*$", "", line) for line in text.split("\n"))
+    # `//` is a comment in <script> and inside `{…}` expressions, but not in
+    # markup: stripping it there breaks URLs such as https://... and can hide
+    # the Chinese text that follows them.
+    out: list[str] = []
+    for part in BLOCK_SPLIT.split(text):
+        match = SCRIPT_BLOCK.fullmatch(part)
+        if match:
+            out.append(match.group(1) + strip_js_comments(match.group(2)) + match.group(3))
+        elif STYLE_BLOCK.fullmatch(part):
+            # CSS comments are only `/* */` (already removed); a `//` in a url()
+            # is part of the URL, not a comment.
+            out.append(part)
+        else:
+            out.append(strip_markup_expressions(part))
+    return "".join(out)
 
 
 def scan(root: str) -> list[str]:
@@ -67,8 +172,10 @@ def selftest() -> int:
         files = {
             "windows/Main.svelte": "<h1>你好</h1>",
             "windows/Clean.svelte": "<h1>{t('home.title')}</h1>",
-            "windows/Comment.svelte": "<!-- 中文注释 -->\n// 行内注释\nconst x = 1;// 中文\n",
-            "windows/Url.svelte": '<a href="https://example.com/中文">x</a>',
+            "windows/Comment.svelte": "<!-- 中文注释 -->\n<script>\n// 行内注释\nconst x = 1; // 中文\n</script>\n",
+            "windows/ExprComment.svelte": "<button onclick={() => { // 中文注释\n op(); }}>x</button>",
+            "windows/Url.svelte": '<a href="https://example.com">帮助</a>',
+            "windows/StyleUrl.svelte": "<style>\n.x { background: url(https://cdn.example.com/中文.png); }\n</style>",
             "windows/node_modules/Vendored.svelte": "<p>第三方</p>",
             "windows/__tests__/Fixture.svelte": "<p>夹具</p>",
             "windows/Widget.test.svelte": "<p>测试</p>",
@@ -83,6 +190,8 @@ def selftest() -> int:
         hits = scan(root)
         expected = [
             "apps/desktop/src/windows/Main.svelte:1",
+            "apps/desktop/src/windows/StyleUrl.svelte:2",
+            "apps/desktop/src/windows/Url.svelte:1",
             "apps/desktop/src/windows/_gallery_helpers/Dev.svelte:1",
         ]
         if hits != expected:

@@ -38,7 +38,11 @@ CHECK_GLOBS = (
 
 def text_files(root: Path):
     for path in root.rglob("*"):
-        if not path.is_file() or any(part in SKIP_DIRS for part in path.parts):
+        if not path.is_file():
+            continue
+        # Judge skips on repository-relative parts: a checkout under ~/.cache would
+        # otherwise mark every file as skipped before any reference is found.
+        if any(part in SKIP_DIRS for part in path.relative_to(root).parts):
             continue
         if path.stat().st_size > 512 * 1024:
             continue
@@ -123,10 +127,10 @@ def run(root: Path, with_selftests: bool) -> list[str]:
 
 
 def selftest() -> int:
-    failures = []
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        (root / "scripts").mkdir()
+    failures: list[str] = []
+
+    def write_fixture(root: Path) -> None:
+        (root / "scripts").mkdir(parents=True)
         (root / "README.md").write_text("run scripts/check-used.sh and note\n", encoding="utf-8")
         (root / "scripts/check-used.sh").write_text("#!/usr/bin/env bash\ntrue\n", encoding="utf-8")
         (root / "scripts/check-orphan.sh").write_text("#!/usr/bin/env bash\ntrue\n", encoding="utf-8")
@@ -137,6 +141,8 @@ def selftest() -> int:
         (root / "scripts/broken_bom.py").write_text("\ufeffx = 1\n", encoding="utf-8")
         (root / ".gitignore").write_text("scripts/check-orphan.sh\n", encoding="utf-8")
         (root / "scripts/lib.sh").write_text("true\n", encoding="utf-8")
+
+    def verify_fixture(root: Path, label: str) -> None:
         found = run(root, with_selftests=False)
         wanted = (
             "syntax scripts/broken.sh",
@@ -146,11 +152,22 @@ def selftest() -> int:
         )
         for key in wanted:
             if not any(item.startswith(key) for item in found):
-                failures.append(f"selftest of selftest: 未捕获 {key}（实际 {found}）")
+                failures.append(f"selftest of selftest ({label}): 未捕获 {key}（实际 {found}）")
         if any("broken_bom" in item for item in found):
-            failures.append(f"selftest of selftest: BOM 文件被误判为语法错误（{found}）")
+            failures.append(f"selftest of selftest ({label}): BOM 文件被误判为语法错误（{found}）")
         if any("check-used" in item for item in found):
-            failures.append(f"selftest of selftest: 被引用的脚本误报（{found}）")
+            failures.append(f"selftest of selftest ({label}): 被引用的脚本误报（{found}）")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write_fixture(root)
+        verify_fixture(root, "正常 checkout")
+    # A checkout can live under a directory whose name is also a skip dir; that
+    # ancestor must not turn every file into an orphan.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / ".cache" / "ptt-interpreter"
+        write_fixture(root)
+        verify_fixture(root, "checkout 位于 .cache 下")
     if failures:
         for failure in failures:
             print(f"FAIL: {failure}", file=sys.stderr)
