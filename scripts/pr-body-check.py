@@ -17,7 +17,7 @@ What it enforces:
 Usage:
   python3 -I scripts/pr-body-check.py                       # reads GITHUB_EVENT_PATH and git
   python3 -I scripts/pr-body-check.py --base SHA --head REF
-  python3 -I scripts/pr-body-check.py --selftest            # no git, no network
+  python3 -I scripts/pr-body-check.py --selftest            # no network; a temp repo tests the merge base
 """
 
 from __future__ import annotations
@@ -28,6 +28,8 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -135,13 +137,14 @@ PLACEHOLDER = re.compile(r"^[<\[（(].*[>\]）)]$")
 ALLOW_ATTR_START = re.compile(r"#!?\s*\[\s*allow\s*\(")
 
 
-def allowed_weak_lints(text: str) -> set[str]:
-    """Weak lints named by complete `#[allow(…)]` attributes in a file revision.
+def allowed_weak_lints(text: str) -> Counter[str]:
+    """Occurrences of weak lints in complete `#[allow(…)]` attributes.
 
-    Comparing two revisions catches a lint added inside an attribute whose opening
-    line did not change; scanning only added lines misses that case.
+    Counting occurrences, not per-file membership, catches a new allowance for a
+    lint the file already allows elsewhere; comparing two revisions catches a lint
+    added inside an attribute whose opening line did not change.
     """
-    allowed: set[str] = set()
+    allowed: Counter[str] = Counter()
     position = 0
     while match := ALLOW_ATTR_START.search(text, position):
         depth = 1
@@ -377,6 +380,13 @@ def git(*args: str) -> str:
 
 
 def collect_changes(base: str, head: str) -> Changes:
+    # `git diff base...head` compares from the merge base, so the before snapshots
+    # must come from the same revision. Reading them from `base` would attribute
+    # changes made on the base branch after the fork to this PR.
+    try:
+        snapshot = git("merge-base", base, head).strip() or base
+    except RuntimeError:
+        snapshot = base
     status, origin = parse_name_status(git("diff", "--name-status", "-M", f"{base}...{head}"))
     added, removed = parse_diff(git("diff", "-U0", "-M", f"{base}...{head}"))
     before: dict[str, str] = {}
@@ -391,7 +401,7 @@ def collect_changes(base: str, head: str) -> Changes:
         if code == "A":
             continue
         try:
-            before[path] = git("show", f"{base}:{origin.get(path, path)}")
+            before[path] = git("show", f"{snapshot}:{origin.get(path, path)}")
         except RuntimeError:
             pass
     return Changes(
@@ -881,6 +891,21 @@ def selftest() -> int:
         ),
         0,
     )
+    test_only_allow = "#[cfg(test)]\n#[allow(clippy::unwrap_used)]\nmod tests {}\n"
+    case(
+        "new allowance for a lint already allowed in another scope",
+        GOOD_BODY,
+        Changes(
+            status={"crates/core/src/lib.rs": "M"},
+            added={"crates/core/src/lib.rs": ["#[allow(clippy::unwrap_used)]"]},
+            before={"crates/core/src/lib.rs": test_only_allow},
+            after={
+                "crates/core/src/lib.rs": "#[allow(clippy::unwrap_used)]\nfn rms() {}\n"
+                + test_only_allow
+            },
+        ),
+        1,
+    )
     for name, line in {
         "skipIf": "it.skipIf(cond)('a', () => {})",
         "xdescribe": "xdescribe('a', () => {})",
@@ -1015,6 +1040,40 @@ def selftest() -> int:
     no_issue = GOOD_BODY.replace("Fixes #42", "无 Issue：内部流程改动，无对应工单。")
     case("no issue with reason", no_issue, clean, 0)
     case("no issue without reason", GOOD_BODY.replace("Fixes #42", "无 Issue："), clean, 1)
+
+    # A stale base branch must not turn base-only edits into PR gate loosening:
+    # the before snapshot comes from the merge base, the same revision as the diff.
+    with tempfile.TemporaryDirectory() as tmp:
+        previous = os.getcwd()
+        os.chdir(tmp)
+        try:
+            try:
+                git("init", "-q")
+                git("config", "user.email", "selftest@example.com")
+                git("config", "user.name", "selftest")
+                source = Path("a.rs")
+                allowed = "#[allow(clippy::unwrap_used)]\nfn a() {}\n"
+                source.write_text(allowed, encoding="utf8")
+                git("add", "a.rs")
+                git("commit", "-qm", "base")
+                fork = git("rev-parse", "HEAD").strip()
+                source.write_text("fn a() {}\n", encoding="utf8")
+                git("commit", "-qam", "base drops the allowance")
+                base = git("rev-parse", "HEAD").strip()
+                git("checkout", "-q", "-b", "head", fork)
+                source.write_text(allowed + "fn b() {}\n", encoding="utf8")
+                git("commit", "-qam", "add a function")
+                head = git("rev-parse", "HEAD").strip()
+            except RuntimeError as exc:
+                failures.append(f"merge base: 无法建立临时仓库：{exc}")
+            else:
+                report = analyze(GOOD_BODY, collect_changes(base, head))
+                if report.errors:
+                    failures.append(
+                        f"merge base: 分叉后 base 删除的放行被误判为 PR 新增：{report.errors}"
+                    )
+        finally:
+            os.chdir(previous)
 
     if failures:
         for failure in failures:
