@@ -1,10 +1,14 @@
 name: PR self-check
 
 # Validates the parts of a pull request that CI cannot see: the body contract, the front-end
-# screenshot, and an unloosened gate. The checker is read from the base commit, so a PR cannot
-# edit its own gate. Runs on every PR (no `paths` filter); drafts are checked too.
+# screenshot, and an unloosened gate.
+#
+# `pull_request_target`, not `pull_request`: the workflow definition then comes from the base
+# branch, so a PR cannot delete or neuter the check that judges it. Everything executed is from
+# the base commit; the PR head is fetched as diff data only and is never checked out or run.
+# Keep it that way: no head checkout, no script from the head, no secrets in this job.
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, edited, synchronize, reopened, ready_for_review]
     branches: [main]
 
@@ -27,7 +31,8 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
-      # Until this workflow lands on main, its own PR has no checker at the base commit.
+      # If the workflow lands before the checker (e.g. cherry-picked alone), the base has no
+      # script; skip with a notice instead of failing on a missing file.
       - name: Bootstrap guard
         run: |
           if [ ! -f scripts/pr-body-check.py ]; then

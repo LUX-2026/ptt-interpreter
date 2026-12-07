@@ -81,6 +81,8 @@ ALLOW_LINT = re.compile(
 )
 BARE_IGNORE = re.compile(r"#\[ignore\]\s*$")
 FOCUSED_TEST = re.compile(r"\.(?:only|skip)\(|\b(?:xit|fdescribe|fit)\(")
+# Focused/skipped tests exist only in JS/TS test runners; Rust `.iter().skip(n)` is not one.
+JS_TEST_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 LINT_KEY = re.compile(r"^\s*(unwrap_used|expect_used|panic|dbg_macro)\s*=\s*(.+?)\s*$")
 
 
@@ -311,19 +313,26 @@ def test_changes_stated(body: str) -> bool:
     return False
 
 
-def gate_findings(changes: Changes, body: str) -> list[str]:
+def gate_findings(changes: Changes, body: str) -> tuple[list[str], list[str]]:
     errors: list[str] = []
+    warnings: list[str] = []
+    explained = test_changes_stated(body)
+
+    def loosen(message: str) -> None:
+        # A loosened gate is allowed when the body says what was loosened and why
+        # (pitfalls #27); without that line it blocks.
+        (warnings if explained else errors).append(message)
 
     for path, line in changes.added_lines():
         if path.endswith(".rs"):
             if ALLOW_LINT.search(line):
-                errors.append(f"{path}: 新增 `#[allow(clippy::…)]` 放行 lint：{line.strip()}")
+                loosen(f"{path}: 新增 `#[allow(clippy::…)]` 放行 lint：{line.strip()}")
             if BARE_IGNORE.search(line):
-                errors.append(
-                    f"{path}: 新增裸 `#[ignore]`；写成 `#[ignore = \"理由\"]` 或在正文说明"
+                loosen(
+                    f"{path}: 新增裸 `#[ignore]`；写成 `#[ignore = \"理由\"]` 或在正文写 `测试变更：`"
                 )
-        if TEST_PATH.search(path) and FOCUSED_TEST.search(line):
-            errors.append(f"{path}: 新增聚焦/跳过测试（`.only` / `.skip` / `xit`）：{line.strip()}")
+        if path.endswith(JS_TEST_SUFFIXES) and TEST_PATH.search(path) and FOCUSED_TEST.search(line):
+            loosen(f"{path}: 新增聚焦/跳过测试（`.only` / `.skip` / `xit`）：{line.strip()}")
 
     workspace = Path("Cargo.toml")
     if workspace.exists():
@@ -340,16 +349,14 @@ def gate_findings(changes: Changes, body: str) -> list[str]:
             if level is None:
                 continue
             if level != "deny":
-                errors.append(
-                    f"Cargo.toml: `{match.group(1)}` 不再 deny：{line.strip()}"
-                )
+                loosen(f"Cargo.toml: `{match.group(1)}` 不再 deny：{line.strip()}")
             removed_keys.discard(match.group(1))
         for key in sorted(removed_keys):
-            errors.append(f"Cargo.toml: `{key}` 的 lint 配置被删除")
+            loosen(f"Cargo.toml: `{key}` 的 lint 配置被删除")
 
     for line in changes.added.get("clippy.toml", []):
         if re.match(r"^\s*allow-[a-z-]+\s*=\s*true\s*$", line):
-            errors.append(f"clippy.toml: 新增放行 `{line.strip()}`")
+            loosen(f"clippy.toml: 新增放行 `{line.strip()}`")
 
     needs_reason = sorted(GATE_FILES.intersection(changes.status))
     deleted_tests = sorted(
@@ -362,11 +369,11 @@ def gate_findings(changes: Changes, body: str) -> list[str]:
         for new, old in changes.origin.items()
         if TEST_PATH.search(old) and not TEST_PATH.search(new)
     )
-    if (needs_reason or deleted_tests or renamed_away) and not test_changes_stated(body):
+    if (needs_reason or deleted_tests or renamed_away) and not explained:
         detail = ", ".join([*needs_reason, *deleted_tests, *renamed_away])
         errors.append(f"改动了门禁/测试（{detail}），正文缺少 `测试变更：<说明>` 行")
 
-    return errors
+    return errors, warnings
 
 
 def analyze(body: str, changes: Changes) -> Report:
@@ -395,8 +402,11 @@ def analyze(body: str, changes: Changes) -> Report:
             report.warn(problem)
         report.note("前端视觉面有改动，已要求 GitHub 附件截图")
 
-    for problem in gate_findings(changes, body):
+    gate_errors, gate_warnings = gate_findings(changes, body)
+    for problem in gate_errors:
         report.error(problem)
+    for problem in gate_warnings:
+        report.warn(problem)
 
     if not report.errors:
         report.note("正文与 diff 符合模板契约")
@@ -487,12 +497,24 @@ UI_BODY = GOOD_BODY.replace(
 def selftest() -> int:
     failures: list[str] = []
 
-    def case(name: str, body: str, changes: Changes, expect_errors: int) -> None:
+    def case(
+        name: str,
+        body: str,
+        changes: Changes,
+        expect_errors: int,
+        expect_warnings: int | None = None,
+    ) -> None:
         report = analyze(body, changes)
         if len(report.errors) != expect_errors:
             failures.append(
                 f"{name}: 期望 {expect_errors} 个 blocker，实际 {len(report.errors)}：{report.errors}"
             )
+        if expect_warnings is not None and len(report.warnings) != expect_warnings:
+            failures.append(
+                f"{name}: 期望 {expect_warnings} 个 warning，实际 {len(report.warnings)}：{report.warnings}"
+            )
+
+    explained = GOOD_BODY.replace("## 安全与隐私", "测试变更：放行有说明，并有回归测试。\n\n## 安全与隐私")
 
     clean = Changes(status={"README.md": "M"})
     case("good body", GOOD_BODY, clean, 0)
@@ -521,12 +543,14 @@ def selftest() -> int:
         added={"crates/core/src/lib.rs": ["#[allow(clippy::unwrap_used)]"]},
     )
     case("added allow", GOOD_BODY, allow, 1)
+    case("added allow with stated reason", explained, allow, 0, expect_warnings=1)
 
     ignore = Changes(
         status={"crates/core/tests/a.rs": "M"},
         added={"crates/core/tests/a.rs": ["    #[ignore]"]},
     )
     case("bare ignore", GOOD_BODY, ignore, 1)
+    case("bare ignore with stated reason", explained, ignore, 0, expect_warnings=1)
     case(
         "ignore with reason",
         GOOD_BODY,
@@ -583,6 +607,15 @@ def selftest() -> int:
             added={"apps/desktop/src/home/Home.test.ts": ["it.only('x', () => {})"]},
         ),
         1,
+    )
+    case(
+        "rust iterator skip is not a focused test",
+        GOOD_BODY,
+        Changes(
+            status={"crates/core/tests/a.rs": "M"},
+            added={"crates/core/tests/a.rs": ["    rows.iter().skip(1).count();"]},
+        ),
+        0,
     )
 
     ui_no_image = UI_BODY.replace(
@@ -643,8 +676,9 @@ def main(argv: list[str]) -> int:
         return 0
 
     author = (pull.get("user") or {}).get("login", "")
-    base_ref_name = (pull.get("head") or {}).get("ref", "")
-    if author == "dependabot[bot]" or base_ref_name.startswith("dependabot/"):
+    # Identify Dependabot by its verified author, never by branch prefix: any human can name a
+    # branch `dependabot/...` and would then skip every body rule.
+    if author == "dependabot[bot]":
         print("pr-body-check: Dependabot PR，跳过正文规则")
         return 0
 

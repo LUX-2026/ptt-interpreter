@@ -338,7 +338,7 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 | `Conventional PR title` | 标题为 `type(scope): 摘要`，类型表在 [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml) | 按该 workflow 的 `types` 人工核对 |
 | `docs-manifest` | 新/移文档已登记，预算与过程产物门禁 | `python3 scripts/check-docs-manifest.py`；改文档清单或门禁脚本的 PR 需 `docs-approved` |
 
-还没开 PR 时，把打算写的正文存成文件，用同一命令自查。`PR self-check` 从 **base 提交**运行检查器，改这个脚本不会改变本 PR 的判定；`bash scripts/check.sh --full` 不覆盖 PR 正文，正文、截图与门禁放宽只能靠上表第二行自查。
+还没开 PR 时，把打算写的正文存成文件，用同一命令自查。`PR self-check` 的 workflow 与检查器都来自 **base 分支**（`pull_request_target`），PR 改不了自己的门；`bash scripts/check.sh --full` 不覆盖 PR 正文，正文、截图与门禁放宽只能靠上表第二行自查。
 
 自动评审：CodeRabbit 会留下代码级评论，它只是建议，不阻断合并；阻断合并的是 `CI OK`、`PR self-check`、`docs-manifest` 等必需检查。
 
