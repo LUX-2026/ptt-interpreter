@@ -134,14 +134,20 @@ def _ci_manifest(path: Path) -> tuple[int, int, list[str], list[str]]:
         raise CiEvidenceError(f"期望清单 {path} 读不出：{e}") from e
     l1, l2 = data.get("l1") or {}, data.get("l2") or {}
     try:
-        l1_min, l2_min = int(l1["min_pass"]), int(l2["min_pass"])
-    except (KeyError, TypeError, ValueError) as e:
+        l1_min, l2_min = l1["min_pass"], l2["min_pass"]
+    except (KeyError, TypeError) as e:
         raise CiEvidenceError("期望清单缺少 l1.min_pass 或 l2.min_pass（正整数）") from e
-    if l1_min < 1 or l2_min < 1:
-        raise CiEvidenceError("期望清单的 min_pass 必须是正整数")
-    return (l1_min, l2_min,
-            [str(x) for x in (l2.get("required_in_ci") or [])],
-            [str(x) for x in (l2.get("required_in_realtime") or [])])
+    # bool 是 int 的子类，int("1.9") 也会截断：只接受真正的整数，否则 true / 1.9 都能把下限变成 1。
+    if type(l1_min) is not int or type(l2_min) is not int or l1_min < 1 or l2_min < 1:
+        raise CiEvidenceError("期望清单的 min_pass 必须是正整数（不能是布尔值或小数）")
+    required: dict[str, list[str]] = {}
+    for key in ("required_in_ci", "required_in_realtime"):
+        value = l2.get(key, [])
+        # 字符串会被逐字符迭代，每个字符几乎匹配所有用例 ID，等于没有要求。
+        if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+            raise CiEvidenceError(f"期望清单的 l2.{key} 必须是字符串数组")
+        required[key] = value
+    return l1_min, l2_min, required["required_in_ci"], required["required_in_realtime"]
 
 
 def _ci_l1(path: Path, sha: str) -> list[report.CaseResult]:
@@ -256,7 +262,12 @@ def _ci_main(argv: list[str]) -> int:
             raise CiEvidenceError(f"L2 只有 {l2_pass} 条 PASS，低于清单下限 {l2_min}")
         rep = report.build(l1_cases + l2_cases, level="l1,l2", started_at=time.time(),
                            env={"gate": "ci"}, git_sha=sha)
-        _, md = report.write(rep, Path(opts["--run-dir"]))
+        try:
+            _, md = report.write(rep, Path(opts["--run-dir"]))
+        except (TypeError, ValueError, KeyError) as e:
+            # 证据字段被改坏（例如 duration_s 不是数字）：渲染失败要显式判失败，
+            # 不能留下半份“通过”的 report.json。
+            raise CiEvidenceError(f"证据无法渲染成报告（{e}）：请检查报告与 junit 是否被改动过") from e
     except CiEvidenceError as e:
         print(f"[e2e] 证据门禁失败：{e}", file=sys.stderr)
         print("gate=fail")

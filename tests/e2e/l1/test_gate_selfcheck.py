@@ -19,6 +19,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from ptt_e2e import aggregate, calibration, gate, report
 from ptt_e2e.thresholds import FAIL, PASS, RECORDED, Thresholds
 
@@ -512,6 +514,35 @@ def test_ci_gate_rejects_corrupt_or_missing_inputs(tmp_path: Path):
     missing = tmp_path / "nope.xml"
     r = _ci_run(tmp_path, l1, [("ci", junits[0][1]), ("realtime", missing)], manifest)
     assert r.returncode == 1
+
+
+@pytest.mark.parametrize("body, expected", [
+    # bool 是 int 的子类：true 会被当成 1，让门禁只靠一条 PASS 就通过。
+    ("[l1]\nmin_pass = true\n\n[l2]\nmin_pass = 1\n", "正整数"),
+    # 小数会被 int() 截断成 1。
+    ("[l1]\nmin_pass = 1\n\n[l2]\nmin_pass = 1.9\n", "正整数"),
+    # 字符串会被逐字符迭代，每个字符几乎匹配所有用例 ID。
+    ('[l1]\nmin_pass = 1\n\n[l2]\nmin_pass = 1\nrequired_in_ci = "e2e_metrics_parity"\n', "字符串数组"),
+])
+def test_ci_gate_rejects_malformed_manifest(tmp_path: Path, body: str, expected: str):
+    l1, junits, _ = _good_ci(tmp_path)
+    bad = tmp_path / "bad.toml"
+    bad.write_text(body)
+    r = _ci_run(tmp_path, l1, junits, bad)
+    assert r.returncode == 1 and expected in r.stderr
+    assert not (tmp_path / "run" / "report.json").exists()
+
+
+def test_ci_gate_rejects_case_fields_that_cannot_render(tmp_path: Path):
+    """证据字段坏掉时判失败，且不能留下半份“通过”的 report.json。"""
+    l1, junits, manifest = _good_ci(tmp_path)
+    l1.write_text(json.dumps({"git_sha": SHA, "cases": [
+        {"id": "l1-case-0", "level": "l1", "status": "PASS", "duration_s": "bad"},
+    ]}))
+    r = _ci_run(tmp_path, l1, junits, manifest)
+    assert r.returncode == 1 and "无法渲染" in r.stderr
+    assert not (tmp_path / "run" / "report.json").exists()
+    assert not (tmp_path / "run" / "report.md").exists()
 
 
 def test_l12_only_newest_corrupt_report_is_not_masked_by_older_pass(tmp_path: Path):

@@ -161,8 +161,10 @@ def to_markdown(rep: dict) -> str:
 def write(rep: dict, run_dir: Path, stem: str = "report") -> tuple[Path, Path]:
     run_dir.mkdir(parents=True, exist_ok=True)
     j, m = run_dir / f"{stem}.json", run_dir / f"{stem}.md"
+    # 先渲染 Markdown：字段坏掉时在写任何文件前就失败，不能先落一份 report.json 再崩。
+    md = to_markdown(rep)
     j.write_text(json.dumps(rep, ensure_ascii=False, indent=1))
-    m.write_text(to_markdown(rep))
+    m.write_text(md)
     return j, m
 
 
