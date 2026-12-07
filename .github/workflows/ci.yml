@@ -169,7 +169,16 @@ jobs:
           python3 -m pip install --user uv
           UV_PROJECT_ENVIRONMENT="$PWD/.cache/e2e-venv" python3 -m uv sync --project tests/e2e --frozen
       - name: Metrics, thresholds and report unit tests
-        run: PYTHONPATH=tests/e2e .cache/e2e-venv/bin/python -m pytest tests/e2e/l1 -q --rootdir=tests/e2e -c tests/e2e/pyproject.toml
+        # Through the e2e entry point, not raw pytest: the run must write the layer report that the
+        # evidence gate consumes, bound to this checkout's commit.
+        run: bash scripts/e2e.sh --level l1 --run-dir .cache/e2e-l1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-l1-report
+          path: .cache/e2e-l1/report-l1.json
+          if-no-files-found: error
+          retention-days: 7
 
   # The Rust work runs as three parallel jobs (they used to run one after another in a single ~26 minute job).
   # Public repositories get standard macOS runners for free, so parallelism costs no minutes.
@@ -214,8 +223,16 @@ jobs:
       - uses: ./.github/actions/speech-assets
       - name: Tests
         # Filter, retries and thread count live in .config/nextest.toml (`ci`/`realtime` profiles),
-        # so local runs with the same profile select the same tests.
+        # so local runs with the same profile select the same tests. The junit file is the L2
+        # evidence the gate job consumes; it is uploaded even when tests fail.
         run: cargo nextest run --workspace --profile ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-l2-ci-junit
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: error
+          retention-days: 7
 
   rust-realtime:
     name: Rust real-time bounds, run alone (macOS)
@@ -237,11 +254,65 @@ jobs:
         # See the `realtime` profile in .config/nextest.toml: single-threaded, retried, and the
         # timing/rate-sensitive tests that the `ci` profile excludes.
         run: cargo nextest run -p ptt-app -p ptt-platform-macos --profile realtime
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-l2-realtime-junit
+          path: target/nextest/realtime/junit.xml
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only consumer of the evidence produced above. It runs on Ubuntu, reads the three artifacts,
+  # and recomputes the verdict with `ptt_e2e.gate --ci`; a missing, short or red artifact fails it.
+  # Runs wherever the two Rust jobs run (PRs, tag pushes, dispatch), so a main push — which only
+  # repeats rust-test — skips it rather than failing on absent real-time evidence.
+  e2e-gate:
+    name: E2E evidence gate
+    needs: [changes, e2e-l1, rust-test, rust-realtime]
+    if: >-
+      always() && needs.changes.outputs.rust == 'true'
+      && (github.event_name != 'push' || github.ref != 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-l1-report
+          path: evidence/l1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-l2-ci-junit
+          path: evidence/ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-l2-realtime-junit
+          path: evidence/realtime
+      - name: Recompute the evidence verdict
+        env:
+          SHA: ${{ github.sha }}
+        run: >-
+          PYTHONPATH=tests/e2e python3 -m ptt_e2e.gate --ci
+          --sha "$SHA"
+          --run-dir .cache/e2e-ci
+          --l1-report evidence/l1/report-l1.json
+          --junit ci=evidence/ci/junit.xml
+          --junit realtime=evidence/realtime/junit.xml
+          --manifest tests/e2e/ci-expectations.toml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-gate-report
+          path: |
+            .cache/e2e-ci/report.json
+            .cache/e2e-ci/report.md
+          if-no-files-found: warn
+          retention-days: 7
 
   ci-ok:
     name: CI OK
     if: always()
-    needs: [changes, static, contracts, frontend, e2e-l1, rust-lint, rust-test, rust-realtime]
+    needs: [changes, static, contracts, frontend, e2e-l1, rust-lint, rust-test, rust-realtime, e2e-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:

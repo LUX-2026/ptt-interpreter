@@ -70,10 +70,12 @@ def summarize(cases: list[CaseResult]) -> dict:
     return s
 
 
-def build(cases: list[CaseResult], *, level: str, started_at: float, env: dict | None = None) -> dict:
+def build(cases: list[CaseResult], *, level: str, started_at: float, env: dict | None = None,
+          git_sha: str | None = None) -> dict:
+    """`git_sha` 由调用方显式给出时以它为准（CI 门禁必须绑定 job 传入的提交，不能现场猜 HEAD）。"""
     return {
         "schema": SCHEMA,
-        "git_sha": paths.git_sha(),
+        "git_sha": git_sha if git_sha is not None else paths.git_sha(),
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(started_at)),
         "level": level,
         "host": {"platform": platform.platform(), "python": platform.python_version()},
@@ -159,8 +161,10 @@ def to_markdown(rep: dict) -> str:
 def write(rep: dict, run_dir: Path, stem: str = "report") -> tuple[Path, Path]:
     run_dir.mkdir(parents=True, exist_ok=True)
     j, m = run_dir / f"{stem}.json", run_dir / f"{stem}.md"
+    # 先渲染 Markdown：字段坏掉时在写任何文件前就失败，不能先落一份 report.json 再崩。
+    md = to_markdown(rep)
     j.write_text(json.dumps(rep, ensure_ascii=False, indent=1))
-    m.write_text(to_markdown(rep))
+    m.write_text(md)
     return j, m
 
 

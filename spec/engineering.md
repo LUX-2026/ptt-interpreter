@@ -75,7 +75,7 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 | 层 | 位置 | 工具与要求 |
 |---|---|---|
 | 单元 | 与代码同文件 `#[cfg(test)] mod tests`；前端 `*.test.ts` 与源文件同目录 | `cargo nextest`、Vitest；状态机、配置迁移、prompt 组装、热词校正必须有。 |
-| 契约 | `scripts/check-contracts.sh`、`scripts/check-contract-drift.sh`、`scripts/check-rejected-codes.sh` | schema、IPC、错误码、状态机与代码一致；`bindings.ts` 无漂移；spec/ipc 里登记的 `rejected:<id>` 在代码中有同名字面量。 |
+| 契约 | `scripts/check-contracts.sh`、`scripts/check-contract-drift.sh`、`scripts/check-rejected-codes.py` | schema、IPC、错误码、状态机与代码一致；`bindings.ts` 无漂移；spec/ipc 里登记的 `rejected:<id>` 在代码中有同名字面量。 |
 | 集成 | `apps/desktop/src-tauri/tests/` | 用平台 mock 驱动完整链路，不依赖真实声卡与权限；装配断言走真实 `compose`/`platform::services()`，同时断言输入（真实来源的值到达请求）与输出（结果到达用户可见处），不得用 mock 能力或手传布尔冒充接线。 |
 | 音频黄金集 | `tests/audio-golden/` | 中/英/噪声/重叠/长静音；断言 CER/WER 不劣于基线；基线变更须在提交说明写原因。 |
 | e2e | `tests/e2e/` | Python 度量库 + Rust 装配 + 真实设备（L1/L2/L3），本地手动运行，CI 不跑。 |
@@ -95,6 +95,7 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 - `static`（`ubuntu-latest`）：gitleaks 密钥扫描、设计令牌、命令覆盖（注册表 ↔ e2e 遍历表）、硬编码界面文案、脚本套件（语法 / 孤儿门禁 / 离线自检）、第三方许可清单与自检。
 - `frontend`（`ubuntu-latest`）：`pnpm -C apps/desktop check/test/build`。
 - `e2e-l1`（`ubuntu-latest`）：纯 Python 度量库测试。
+- `e2e-gate`（`ubuntu-latest`）：唯一消费证据的 job。下载 `e2e-l1` 的分层报告与 `rust-test` / `rust-realtime` 的 junit，用本次提交的 sha 跑 `ptt_e2e.gate --ci` 重算判定；输入缺失、损坏、数量不足或出现 FAIL/ERROR 即失败。它随两个 Rust job 运行，`main` push（只跑 `rust-test`）时跳过，不因缺实时证据而误红。
 - `contracts`（`ubuntu-latest`，无条件运行）：`check-contracts.sh`（内含 `check-contract-drift.sh`）、`check-platform-isolation.sh`、`check-config-truth.sh`、`check-discarded-results.sh`、`check-shell-var-encoding.sh`。这些都是纯 python/bash，读 `spec/`、源码与文档，不需要工具链，所以放在 ubuntu 上：只改脚本、workflow、spec 或 docs 的 PR 约一分钟跑完，不必付 macOS 排队与装工具链的代价（实测这些检查本身约 35 秒，原先整个 `rust-lint` 为 8 分 45 秒）。push 到 `main` 时 `rust-lint` 被跳过，这几项只在这里跑。
 - `rust-lint`（`macos-26`，PR、`workflow_dispatch` 与发布流程）：`cargo fmt`、`clippy -D warnings`、`cargo deny check licenses`、IPC 绑定漂移。
 - `rust-test` / `rust-realtime`（`macos-26`；`rust-realtime` 只在 PR、`workflow_dispatch` 与发布流程跑）：Rust 测试；用例选择、重试与并行度都在 `.config/nextest.toml` 的 `ci` / `realtime` profile（`ci` 并行跑全量减去时序/速率敏感用例，`realtime` 单线程带重试只跑这些用例），workflow 只传 `--profile`。
@@ -146,7 +147,7 @@ AGENTS.md「硬规则」的机械兜底如下；没有自动检查的条目写�
 
 视觉令牌是最后一层：归属、去重、文案、时机、一致性过了才看颜色。信息架构不单列一步——归属与去重两行就是它的判据；流程完整性只在新增窗口或步骤时才需要走满。
 
-前端视觉面（`apps/desktop/src/**/*.svelte`、`apps/desktop/src/**/*.css`、`apps/desktop/index.html`）有改动时，PR 必须在 `## UI` 内附 GitHub 附件截图并写清页面；`PR self-check` 机械校验截图与标题，语义与视觉质量靠评审。截图只证明像素，不证明接线：改动还要在真实启动里走完入口 → 操作 → 结果 → 失败 → 退出，写进 PR「测试证据」。
+前端视觉面（`apps/desktop/src/**/*.svelte`、`apps/desktop/src/**/*.css`、`apps/desktop/src/windows/*/index.html`）有改动时，PR 必须在 `## UI` 内附 GitHub 附件截图并写清页面；`PR self-check` 机械校验截图与标题，语义与视觉质量靠评审。截图只证明像素，不证明接线：改动还要在真实启动里走完入口 → 操作 → 结果 → 失败 → 退出，写进 PR「测试证据」。
 
 ## 11. AI 协作约定
 
