@@ -70,10 +70,12 @@ def summarize(cases: list[CaseResult]) -> dict:
     return s
 
 
-def build(cases: list[CaseResult], *, level: str, started_at: float, env: dict | None = None) -> dict:
+def build(cases: list[CaseResult], *, level: str, started_at: float, env: dict | None = None,
+          git_sha: str | None = None) -> dict:
+    """`git_sha` 由调用方显式给出时以它为准（CI 门禁必须绑定 job 传入的提交，不能现场猜 HEAD）。"""
     return {
         "schema": SCHEMA,
-        "git_sha": paths.git_sha(),
+        "git_sha": git_sha if git_sha is not None else paths.git_sha(),
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(started_at)),
         "level": level,
         "host": {"platform": platform.platform(), "python": platform.python_version()},

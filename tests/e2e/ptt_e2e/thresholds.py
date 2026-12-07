@@ -12,7 +12,6 @@ E-07：RECORDED 等同通过，所以它不能被“纯配置”随手造出来�
 from __future__ import annotations
 
 import datetime as _dt
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -105,6 +104,8 @@ class Thresholds:
 
     @classmethod
     def load(cls, path: Path = THRESHOLDS, today: _dt.date | None = None) -> "Thresholds":
+        # 延迟导入：`ptt_e2e.gate --l12-only` 要在系统 python3（可能 3.9，没有 tomllib）上也能跑。
+        import tomllib
         with open(path, "rb") as f:
             return cls(tomllib.load(f), today)
 

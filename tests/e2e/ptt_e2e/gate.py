@@ -6,17 +6,24 @@
 引导期：`.cache/e2e/` 下从未出现过非 SKIP 的 L3 用例（还没人授权跑过）→ 只警告、不阻断（状态 `bootstrap`）；
 一旦有过一次真实 L3 记录，之后自动转为强制。显式跳过：build-dmg.sh --allow-e2e-stale。
 `scripts/release.sh` 的“同提交 L1+L2”门禁走 `--l12-only`（只看 `l12_ok`，不要求 L3），判据与 `evaluate` 同一份实现。
-退出码：0 通过/引导期；1 不通过。纯标准库（可在无 venv 时由 shell 直接调用）。
+`--ci` 是给 CI 用的机械模式：输入全部显式给出（sha、L1 分报告、按组给出的 junit、期望清单），
+不扫描目录、不回退旧报告，任何缺失/损坏/数量不足都判失败（见 `tests/e2e/ci-expectations.toml`）。
+退出码：0 通过/引导期；1 不通过；2 用法错误。纯标准库（可在无 venv 时由 shell 直接调用）。
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
+
+from . import report
+from .aggregate import case_from_dict, parse_junit
 
 # PTT_E2E_RUNS 仅供测试指向临时报告目录；正常运行时是仓库的 .cache/e2e/。
 RUNS = Path(os.environ.get("PTT_E2E_RUNS") or (Path(__file__).resolve().parents[3] / ".cache" / "e2e"))
@@ -57,9 +64,13 @@ def l12_ok(runs: Path = RUNS, sha: str | None = None) -> tuple[bool, str]:
     `scripts/release.sh` 用它做“同提交 L1+L2 报告存在”的门禁；与 `evaluate` 的 L1/L2 判据同一份实现。
     """
     sha = sha or _git_sha()
+    reps = _reports(runs)
+    # E-18：最新一份读不出来时直接失败，不能跳过它、拿更旧的通过报告顶上（与 evaluate 同口径）。
+    if reps and reps[0][1] is None:
+        return False, "最新的 report.json 已损坏（读不出 JSON）：不能退回旧报告判绿，请重跑 bash scripts/e2e.sh"
     # 同一提交只认**最新一份含 L1/L2 的证据报告**：更新的失败报告不能被更旧的通过报告盖住；
     # 其后单跑 L3 产生的报告（只有 l3 用例）不参与 L1/L2 判定。
-    same = next(((mt, r) for mt, r in _reports(runs)
+    same = next(((mt, r) for mt, r in reps
                  if r and r.get("git_sha") == sha
                  and any(c["level"] in ("l1", "l2") for c in r["cases"])), None)
     if same is None:
@@ -103,7 +114,162 @@ def evaluate(runs: Path = RUNS, sha: str | None = None, now: float | None = None
     return "fail", msgs
 
 
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+BANDS = ("ci", "realtime")
+
+
+class CiEvidenceError(ValueError):
+    """`--ci` 的输入或证据不合格；与用法错误（退出 2）不同，它代表门禁失败（退出 1）。"""
+
+
+def _ci_manifest(path: Path) -> tuple[int, int, list[str], list[str]]:
+    # 延迟导入：非 --ci 的门禁仍要能在系统 python3（无 tomllib）上运行。
+    try:
+        import tomllib
+    except ModuleNotFoundError as e:
+        raise CiEvidenceError("--ci 需要 Python 3.11+（tomllib）；请用 CI 的 Python 或 tests/e2e 的 venv") from e
+    try:
+        data = tomllib.loads(path.read_text())
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise CiEvidenceError(f"期望清单 {path} 读不出：{e}") from e
+    l1, l2 = data.get("l1") or {}, data.get("l2") or {}
+    try:
+        l1_min, l2_min = int(l1["min_pass"]), int(l2["min_pass"])
+    except (KeyError, TypeError, ValueError) as e:
+        raise CiEvidenceError("期望清单缺少 l1.min_pass 或 l2.min_pass（正整数）") from e
+    if l1_min < 1 or l2_min < 1:
+        raise CiEvidenceError("期望清单的 min_pass 必须是正整数")
+    return (l1_min, l2_min,
+            [str(x) for x in (l2.get("required_in_ci") or [])],
+            [str(x) for x in (l2.get("required_in_realtime") or [])])
+
+
+def _ci_l1(path: Path, sha: str) -> list[report.CaseResult]:
+    try:
+        d = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        raise CiEvidenceError(f"L1 报告 {path} 读不出：{e}") from e
+    if not isinstance(d, dict) or not isinstance(d.get("cases"), list) or not d["cases"]:
+        raise CiEvidenceError(f"L1 报告 {path} 里没有用例：什么都没验证，不能当作通过")
+    if d.get("git_sha") != sha:
+        raise CiEvidenceError(f"L1 报告的 git_sha={d.get('git_sha')!r} 与 --sha={sha} 不一致")
+    out: list[report.CaseResult] = []
+    for raw in d["cases"]:
+        if not isinstance(raw, dict) or not raw.get("id"):
+            raise CiEvidenceError(f"L1 报告里有无法识别的用例：{raw!r}")
+        if raw.get("level") != "l1":
+            raise CiEvidenceError(f"L1 报告里混入了 level={raw.get('level')!r} 的用例：{raw['id']}")
+        out.append(case_from_dict(raw))
+    return out
+
+
+def _ci_junit(band: str, path: Path) -> list[report.CaseResult]:
+    try:
+        cases = parse_junit(path)
+    except ET.ParseError as e:
+        raise CiEvidenceError(f"{band} 的 junit {path} 已损坏：{e}") from e
+    except OSError as e:
+        raise CiEvidenceError(f"{band} 的 junit {path} 读不出：{e}") from e
+    if not cases:
+        raise CiEvidenceError(f"{band} 的 junit {path} 里解析出 0 个用例：这一组什么都没验证")
+    return cases
+
+
+def _ci_bad(cases: list[report.CaseResult]) -> list[str]:
+    return [c.id for c in cases if c.status in ("FAIL", "ERROR")]
+
+
+def _ci_require(band: str, cases: list[report.CaseResult], patterns: list[str]) -> None:
+    ids = [c.id for c in cases]
+    missing = [p for p in patterns if not any(re.search(p, i) for i in ids)]
+    if missing:
+        raise CiEvidenceError(f"{band} 缺少清单要求的用例（正则匹配）：{', '.join(missing)}")
+
+
+def _ci_main(argv: list[str]) -> int:
+    opts: dict[str, str] = {"--sha": "", "--run-dir": "", "--l1-report": "", "--manifest": ""}
+    junits: list[tuple[str, Path]] = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--junit":
+            if i + 1 >= len(argv):
+                print("[e2e] --junit 需要 <band>=<path>", file=sys.stderr)
+                return 2
+            band, sep, path = argv[i + 1].partition("=")
+            if not sep or not band or not path:
+                print(f"[e2e] --junit 的写法是 <band>=<path>，收到 {argv[i + 1]!r}", file=sys.stderr)
+                return 2
+            junits.append((band, Path(path)))
+            i += 2
+        elif a in opts:
+            if i + 1 >= len(argv):
+                print(f"[e2e] {a} 需要参数", file=sys.stderr)
+                return 2
+            opts[a] = argv[i + 1]
+            i += 2
+        else:
+            print(f"[e2e] 未知参数 {a}", file=sys.stderr)
+            return 2
+    if not all(opts.values()) or not junits:
+        print("用法：python -m ptt_e2e.gate --ci --sha <40 位 sha> --run-dir <目录> --l1-report <report-l1.json>"
+              " --junit <band>=<path> [--junit ...] --manifest <ci-expectations.toml>", file=sys.stderr)
+        return 2
+    sha = opts["--sha"]
+    if not SHA_RE.match(sha):
+        print(f"[e2e] --sha 必须是 40 位十六进制提交 sha，收到 {sha!r}", file=sys.stderr)
+        print("gate=fail")
+        return 1
+    try:
+        l1_min, l2_min, req_ci, req_rt = _ci_manifest(Path(opts["--manifest"]))
+        l1_cases = _ci_l1(Path(opts["--l1-report"]), sha)
+        if bad := _ci_bad(l1_cases):
+            raise CiEvidenceError(f"L1 有 {len(bad)} 条 FAIL/ERROR：{', '.join(bad[:5])}")
+        l1_pass = sum(1 for c in l1_cases if c.status == "PASS")
+        if l1_pass < l1_min:
+            raise CiEvidenceError(f"L1 只有 {l1_pass} 条 PASS，低于清单下限 {l1_min}")
+        bands: dict[str, list[report.CaseResult]] = {}
+        seen: dict[str, str] = {}
+        for band, path in junits:
+            if band not in BANDS:
+                raise CiEvidenceError(f"未知的 junit 组 {band!r}（只接受 {' / '.join(BANDS)}）")
+            if band in bands:
+                raise CiEvidenceError(f"junit 组 {band} 给了不止一份")
+            cases = _ci_junit(band, path)
+            for c in cases:
+                # 两组出现同一用例 = 同一批用例被算了两遍，数量不再可信。
+                if c.id in seen:
+                    raise CiEvidenceError(f"用例 {c.id} 同时出现在 {seen[c.id]} 与 {band}：两组不能重叠")
+                seen[c.id] = band
+            bands[band] = cases
+        if req_ci and "ci" not in bands:
+            raise CiEvidenceError("清单要求 required_in_ci，但没有给 ci 的 junit")
+        if req_rt and "realtime" not in bands:
+            raise CiEvidenceError("清单要求 required_in_realtime，但没有给 realtime 的 junit")
+        _ci_require("ci", bands.get("ci", []), req_ci)
+        _ci_require("realtime", bands.get("realtime", []), req_rt)
+        l2_cases = [c for band in BANDS for c in bands.get(band, [])]
+        if bad := _ci_bad(l2_cases):
+            raise CiEvidenceError(f"L2 有 {len(bad)} 条 FAIL/ERROR：{', '.join(bad[:5])}")
+        l2_pass = sum(1 for c in l2_cases if c.status == "PASS")
+        if l2_pass < l2_min:
+            raise CiEvidenceError(f"L2 只有 {l2_pass} 条 PASS，低于清单下限 {l2_min}")
+        rep = report.build(l1_cases + l2_cases, level="l1,l2", started_at=time.time(),
+                           env={"gate": "ci"}, git_sha=sha)
+        _, md = report.write(rep, Path(opts["--run-dir"]))
+    except CiEvidenceError as e:
+        print(f"[e2e] 证据门禁失败：{e}", file=sys.stderr)
+        print("gate=fail")
+        return 1
+    print(f"[e2e] 证据门禁通过：sha={sha[:12]}，L1 {l1_pass} 条，L2 {l2_pass} 条"
+          f"（{' + '.join(sorted(bands))}）；报告 {md}")
+    print("gate=pass")
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if "--ci" in argv:
+        return _ci_main([a for a in argv if a != "--ci"])
     if "--l12-only" in argv:
         ok, msg = l12_ok()
         print(msg, file=sys.stdout if ok else sys.stderr)

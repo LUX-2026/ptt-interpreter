@@ -1,0 +1,28 @@
+# CI 证据门禁（`python3 -m ptt_e2e.gate --ci`）的期望清单。
+# 只声明下限与必须出现的用例：任何一项不满足都判失败，防止“跑过了但什么都没验证”。
+# `min_pass` 是 PASS 条数的下限（不含 SKIP / RECORDED / FAIL）。
+# 用例匹配用正则，对 junit 的 `classname::name` 组合做 search。
+
+[l1]
+# 当前收集 133 条（`pytest tests/e2e/l1 --collect-only`）；留出增删用例的余量。
+min_pass = 130
+
+[l2]
+# rust-test（--profile ci）与 rust-realtime（--profile realtime）合并后的 PASS 下限。
+min_pass = 50
+
+# 必须出现在 ci 组（rust-test）里的用例：证明并行组真的跑到了装配测试。
+required_in_ci = [
+  "e2e_metrics_parity",
+]
+
+# 必须出现在 realtime 组里的用例：这 6 项是 .config/nextest.toml 从 ci 组排除、
+# 由单线程 job 补跑的时序/速率敏感用例；少了任何一项都说明筛选规则漂移了。
+required_in_realtime = [
+  "system_mt::tests::timeout_kills_and_restarts_helper",
+  "drop_grace_runs_on_a_multi_thread_runtime",
+  "e2e_wiring_confirm_send_rate_override_changes_that_sentence_only",
+  "power::tests::network_poller_emits_only_on_change",
+  "e2e_closed_loop",
+  "e2e_wiring_link",
+]
