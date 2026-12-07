@@ -1,6 +1,8 @@
 # CodeRabbit configuration (v2). Review is advisory: it is never a required check.
-# The blocking gates are `PR self-check` (body, screenshot, unloosened gate), `Conventional PR title`
-# and CI; see spec/engineering.md §9–§10. Docs: https://docs.coderabbit.ai/reference/configuration
+# Blocking gates live in CI and the repo ruleset; their current list is in CONTRIBUTING.md
+# ("合并前会跑什么"). The rules below paraphrase spec/engineering.md §10 and AGENTS.md,
+# which stay authoritative when they disagree.
+# Docs: https://docs.coderabbit.ai/reference/configuration
 language: en-US
 tone_instructions: "Only report findings that could change the merge decision; each with file:line, the rule, and the fix. Do not restate the diff, review prose style, or comment on generated files."
 
@@ -23,7 +25,7 @@ reviews:
     enabled: true
     drafts: false
     auto_incremental_review: true
-    auto_pause_after_reviewed_commits: 3
+    auto_pause_after_reviewed_commits: 10
     base_branches: ["main"]
     ignore_title_keywords: ["WIP", "DO NOT MERGE"]
 
@@ -42,7 +44,8 @@ reviews:
     - path: "crates/**"
       instructions: |
         # Repo contract
-        Non-test code: no unwrap/expect/panic/dbg (workspace lints deny them). Library crates use
+        Non-test code: no unwrap/expect/panic/dbg (clippy -D warnings turns the workspace
+        deny/warn lints into failures). Library crates use
         thiserror; anyhow only in `app`. Business crates must not reference platform APIs or
         #[cfg(target_os)]; platform code lives only in platform-* and the app factories.
         A behavior change must land with the matching file under spec/ in the same PR. When code and

@@ -120,7 +120,7 @@ bash scripts/check.sh --full
 
 `--full` 强制跑 Rust 组、静态组与前端组，并在三组结束后串行运行 `scripts/check-contracts.sh`；前端依赖缺失时直接失败。默认 `bash scripts/check.sh` 按改动路径选组，`--all` 只强制三组、不含契约检查。只跑单项检查时仍可单独执行 `bash scripts/check-contracts.sh`、`bash scripts/check-platform-isolation.sh`、`bash scripts/check-config-truth.sh`、`bash scripts/check-contract-drift.sh`。
 
-`scripts/check.sh` 会并行执行：Rust 格式、clippy、IPC 绑定漂移、许可检查，以及平台隔离、配置真值、硬编码界面文案、脚本套件（语法 / 孤儿门禁 / 离线自检）、丢弃结果、shell 变量编码、设计令牌、前端 check/test/build。默认按本次改动涉及的路径选组，选组规则与 PR 跳过条件见 `spec/engineering.md` §7、§9。`--all` 强制三组全跑；`--full` 在 `--all` 基础上追加契约检查并要求前端依赖存在；首次没有前端依赖、又只想让缺失直接失败时可加 `--require-frontend`。
+`scripts/check.sh` 会并行执行：Rust 格式、clippy、IPC 绑定漂移、许可检查，以及平台隔离、配置真值、模型计划成员、拒绝码字面量、命令覆盖、硬编码界面文案、脚本套件（语法 / 孤儿门禁 / 离线自检）、丢弃结果、shell 变量编码、设计令牌、文档清单、前端 check/test/build。默认按本次改动涉及的路径选组，选组规则与 PR 跳过条件见 `spec/engineering.md` §7、§9。`--all` 强制三组全跑；`--full` 在 `--all` 基础上追加契约检查并要求前端依赖存在；首次没有前端依赖、又只想让缺失直接失败时可加 `--require-frontend`。
 
 ### 多 worktree（并行开发）
 
@@ -330,18 +330,24 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 
 ### 合并前会跑什么
 
-四条检查阻断合并，本地复现方式如下：
+必需检查由仓库规则集定义（不在 git 里），当前是这三条：
+
+| 必需检查 | 拦什么 | 本地复现 |
+|---|---|---|
+| `CI OK` | `changes` / `static` / `frontend` / `e2e-l1` / `rust-lint` / `rust-test` / `rust-realtime` 的汇总，只接受 success 或 skipped（分组见 [spec/engineering.md](spec/engineering.md) §9） | `bash scripts/check.sh --full` |
+| `docs-manifest` | 新/移文档已登记，预算与过程产物门禁 | `python3 scripts/check-docs-manifest.py`；改文档清单或门禁脚本的 PR 需 `docs-approved` |
+| `Rust real-time bounds, run alone (macOS)` | 实时界用例串行执行（见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)） | 同上，`rust-realtime` 作业 |
+
+另有两条已上线、但**尚未设为必需**，观察一段时间后再决定是否加入：
 
 | 检查 | 拦什么 | 本地复现 |
 |---|---|---|
-| `CI OK` | Rust lint/测试、前端、静态组的汇总，只接受 success 或 skipped（分组见 [spec/engineering.md](spec/engineering.md) §9） | `bash scripts/check.sh --full` |
-| `PR self-check` | 正文必填小节、`Fixes #N` / `Refs #N` 或「无 Issue：理由」、界面截图、spec 路径、门禁未被放宽 | `gh pr view --json body --jq .body > /tmp/pr.md`，再 `python3 scripts/pr-body-check.py --body-file /tmp/pr.md --base origin/main --head HEAD` |
-| `Conventional PR title` | 标题为 `type(scope): 摘要`，类型表在 [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml) | 按该 workflow 的 `types` 人工核对 |
-| `docs-manifest` | 新/移文档已登记，预算与过程产物门禁 | `python3 scripts/check-docs-manifest.py`；改文档清单或门禁脚本的 PR 需 `docs-approved` |
+| `PR self-check` | 正文必填小节、`Fixes #N` / `Refs #N` 或「无 Issue：理由」、界面截图、spec 路径、门禁放宽是否已由 `测试变更：` 说明 | `gh pr view --json body --jq .body > /tmp/pr.md`，再 `python3 scripts/pr-body-check.py --body-file /tmp/pr.md --base origin/main --head HEAD` |
+| `Conventional PR title` | 标题为 `type(scope?): 摘要`，类型表在 [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml) | 按该 workflow 的 `types` 人工核对 |
 
-还没开 PR 时，把打算写的正文存成文件，用同一命令自查。`PR self-check` 的 workflow 与检查器都来自 **base 分支**（`pull_request_target`），PR 改不了自己的门；`bash scripts/check.sh --full` 不覆盖 PR 正文，正文、截图与门禁放宽只能靠上表第二行自查。
+还没开 PR 时，把打算写的正文存成文件，用同一命令自查。`PR self-check` 的 workflow 与检查器都来自 **base 分支**（`pull_request_target`），PR 改不了自己的门；`bash scripts/check.sh --full` 不覆盖 PR 正文，正文、截图与门禁放宽只能靠上表自查。
 
-自动评审：CodeRabbit 会留下代码级评论，它只是建议，不阻断合并；阻断合并的是 `CI OK`、`PR self-check`、`docs-manifest` 等必需检查。
+自动评审：CodeRabbit 会留下代码级评论，它只是建议，永不阻断合并。
 
 提交即表示你同意按 [PolyForm Noncommercial 1.0.0](LICENSE) 分发你的贡献（inbound = outbound），并同意版权人可另行授予商业许可。参与本项目即表示同意遵守 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 

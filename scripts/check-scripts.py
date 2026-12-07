@@ -11,6 +11,7 @@
 """
 import ast
 import subprocess
+import time
 import sys
 import tempfile
 from pathlib import Path
@@ -25,6 +26,8 @@ SELFTESTS = [
     ("license list", ["bash", "scripts/gen-licenses.sh", "--selftest"], 180),
     ("PR body", ["python3", "-I", "scripts/pr-body-check.py", "--selftest"], 120),
 ]
+# 单项超时之和大于 static 作业预算；整体再设上限，慢自检不能把作业拖超时。
+TOTAL_BUDGET = 480
 CHECK_GLOBS = ("scripts/**/check-*.sh", "scripts/**/check-*.py")
 
 
@@ -77,10 +80,20 @@ def orphan_failures(root: Path) -> list[str]:
 
 def selftest_failures(root: Path) -> list[str]:
     failures = []
+    deadline = time.monotonic() + TOTAL_BUDGET
     for name, argv, timeout in SELFTESTS:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            failures.append(f"selftest {name}: 跳过，已用满 {TOTAL_BUDGET}s 总预算")
+            continue
         try:
             result = subprocess.run(
-                argv, cwd=root, capture_output=True, text=True, timeout=timeout, check=False
+                argv,
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=min(timeout, remaining),
+                check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             failures.append(f"selftest {name}: {exc}")

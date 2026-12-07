@@ -92,13 +92,13 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 
 ## 9. CI job 划分
 
-- `static`（`ubuntu-latest`）：gitleaks 密钥扫描、设计令牌、硬编码界面文案、脚本套件（语法 / 孤儿门禁 / 离线自检）、第三方许可清单与自检。
+- `static`（`ubuntu-latest`）：gitleaks 密钥扫描、设计令牌、命令覆盖（注册表 ↔ e2e 遍历表）、硬编码界面文案、脚本套件（语法 / 孤儿门禁 / 离线自检）、第三方许可清单与自检。
 - `frontend`（`ubuntu-latest`）：`pnpm -C apps/desktop check/test/build`。
 - `e2e-l1`（`ubuntu-latest`）：纯 Python 度量库测试。
 - `rust-lint`（`macos-26`）：`cargo fmt`、`clippy -D warnings`、`cargo deny check licenses`、IPC 绑定漂移、契约检查与漂移对照、平台隔离、配置真值、丢弃返回值、shell 变量编码。
 - `rust-test` / `rust-realtime`（`macos-26`）：Rust 测试；实时界用例单独串行并带重试。
 - `ci-ok`：汇总以上 job，只接受 `success` 或 `skipped`。
-- 另有两个独立 workflow，不属于 `ci-ok`：`Conventional PR title`（标题格式）与 `PR self-check`（`.github/workflows/pr-check.yml`）。后者用 `pull_request_target` 从 base 分支取 workflow、从 **base 提交**运行 `scripts/pr-body-check.py`，PR 不能删除或改写自己的门；head 只作为 diff 数据抓取，从不检出或执行。校验正文必填小节、Issue 关联、前端截图与「门禁未被放宽」；不设 workflow 级 `paths`、不做 job 级 `if`，fork 也可运行。
+- 另有三个独立 workflow，不属于 `ci-ok`：`Conventional PR title`（标题格式）、`docs-manifest`（文档登记与预算）与 `PR self-check`（`.github/workflows/pr-check.yml`）。`PR self-check` 用 `pull_request_target` 从 base 分支取 workflow、从 **base 提交**运行 `scripts/pr-body-check.py`，PR 不能删除或改写自己的门；head 只作为 diff 数据抓取，从不检出或执行。校验正文必填小节、Issue 关联、测试证据里有没有命令、前端截图，以及门禁放宽是否已由 `测试变更：` 说明；不设 workflow 级 `paths`、不做 job 级 `if`，fork 也可运行。哪些检查当前是必需检查以实现为准，清单见 [CONTRIBUTING.md](../CONTRIBUTING.md)「合并前会跑什么」。
 - `.coderabbit.yaml` 是 advisory 代码评审，**永不设为必需检查**：它的 skipped 与 rate-limited 都算通过；它不能加载 skill、看不到截图，自定义 pre-merge check 要 Team 档。所以仓库规则以 `path_instructions` 文本与 `PR self-check` 为准。
 - PR 的跳过规则唯一来源是 `.github/ci-paths.yml`（本地 `scripts/check.sh` 也读它；任何不确定都跑）：纯文档、agent 规则（`.claude/`、`.cursor/`）与纯前端配置跳过整个 Rust 组；只改脚本、workflow 或 spec Markdown 时保留 `rust-lint`，跳过 `rust-test`/`rust-realtime`；push、手动触发与发布流程始终全跑。
 - CI 不跑需要真实音频设备或真实 Key 的 e2e；Rust 测试通过 `speech-assets` 缓存/拉取语音模型与合成夹具；发布包仍由本机脚本构建。
@@ -121,6 +121,9 @@ AGENTS.md「硬规则」的机械兜底如下；没有自动检查的条目写�
 | 仓库只保存已实现且当前有效的状态；过程产物不得入库 | `scripts/check-docs-manifest.py` 的过程路径/文件名与禁止标题门禁 |
 | 改代码影响 `spec/` 或设计文档须同一 PR 同步 | `scripts/check-contract-drift.sh`（契约侧）；设计文档同步靠评审 |
 | 提交前跑完整检查 | `bash scripts/check.sh --full`（Rust + 静态 + 前端 + 契约检查）；CI 全量 job |
+| 提交只按路径 `git add <文件>`；共享 worktree 内不用 `git stash`、`reset`、`checkout --`、`clean` | 靠评审 |
+| 版本、API、许可与性能数字给出来源；未验证标「未验证」 | 许可清单由 `scripts/gen-licenses.sh --check` 校对；其余靠评审 |
+| 修缺陷先补能拦住它的层：机械检查或 `docs/pitfalls.md` | 靠评审（补进的检查自动进入 `check.sh` 与 CI） |
 
 ### 界面审查方向
 
@@ -135,7 +138,7 @@ AGENTS.md「硬规则」的机械兜底如下；没有自动检查的条目写�
 | 状态一致 | 页面说「正常/可用」时不得仍要求用户操作；说「需要授权」时状态必须是未授权。 |
 | 空态降级 | 单设备、读不到状态、安装后未加载、只读配置、清单损坏都有就地说明与下一步；不得把「读不到」写成「没装」。 |
 | 状态穷举 | 每个新界面列全空、加载、错误、部分失败、只读、离线六种状态，每种都有出口；缺一种即未审完。 |
-| 键盘朗读 | 焦点进入/返回、Tab 顺序、Esc、`aria-expanded`/`aria-valuetext`、状态播报不逐字刷屏、24×24 目标。 |
+| 键盘朗读 | 焦点进入/返回、Tab 顺序、Esc、`aria-expanded`/`aria-valuetext`、状态播报不逐字刷屏、24×24 目标、相邻目标间距 ≥8px。 |
 | 流程完整性 | 新增窗口、步骤或入口时，走一遍进入 → 操作 → 成功 → 返回/失败的整条路径，每步都有下一步、没有死路；跨窗口的状态变化要重算入口。 |
 | 视觉令牌 | 颜色/间距/字号走令牌，无裸值，对比度过阈值。 |
 

@@ -13,7 +13,7 @@
 ## 测试证据
 
 <!-- 贴命令与结果摘要，例如 bash scripts/check.sh --full、cargo nextest run、pnpm -C apps/desktop test。
-     界面或行为改动还要写真实启动走查：进入 → 操作 → 结果 → 失败 → 退出；截图不算走查。
+     界面或行为改动还要写真实启动走查：入口 → 操作 → 结果 → 失败 → 退出；截图不算走查。
      无法验证的项写「未验证：<项与原因>」。 -->
 
 ## 契约变更
@@ -27,7 +27,7 @@
 
 ## UI（仅当改了界面）
 
-<!-- 改了 .svelte / .css / index.html 时必填：每个改动页面一张 GitHub 附件截图，
+<!-- 改了 apps/desktop/src 下的 .svelte / .css 或 apps/desktop/index.html 时必填：每个改动页面一张 GitHub 附件截图，
      写成 ![页面或组件名](https://github.com/user-attachments/assets/...)，并列出页面清单。
      同时逐页核对 spec/engineering.md §10 的审查方向（十个方向与判据均以 §10 为准），
      每页留 spec 行号与截图/测试证据。 -->
@@ -47,10 +47,10 @@
 - [ ] 已阅读 `CONTRIBUTING.md`
 - [ ] PR 正文已按「PR 正文常见错误」核对
 - [ ] 已运行 `bash scripts/check.sh --full`
-- [ ] 界面或行为改动已在真实启动里走查（进入 → 操作 → 结果 → 失败 → 退出）
+- [ ] 界面或行为改动已在真实启动里走查（入口 → 操作 → 结果 → 失败 → 退出）
 - [ ] 文档已随行为变更同步更新
 - [ ] 本 PR 新增/移动文档时已先改 `docs/manifest.json` 并取得 `docs-approved`（不涉及可勾「不涉及」）
 
-<!-- 改动了 .github/workflows/ci.yml、.github/ci-paths.yml、scripts/check.sh、
-     scripts/ci-changed-groups.sh 或删除/重命名测试时，删掉下一行注释并写清原因。
-测试变更：<放开了什么、为什么、由哪条测试补上> -->
+<!-- 改动了门禁文件（完整列表是 scripts/pr-body-check.py 里的 GATE_FILES）或删除/重命名测试时，
+     删掉下一行的注释并写清原因。 -->
+<!-- 测试变更：<放开了什么、为什么、由哪条测试补上> -->

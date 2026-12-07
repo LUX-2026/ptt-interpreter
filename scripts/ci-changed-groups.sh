@@ -42,11 +42,13 @@ selftest() {
     "$(printf 'rust=true\nrust_tests=true\nfrontend=true')" \
     "$(printf 'apps/desktop/src/lib/home/HomePage.svelte')"
   # 旧写法 `grep -v ... | grep -q .` 在 pipefail 下会因 SIGPIPE 误判：后者命中一行就退出，
-  # 前者还在写就被打断。只有非跳过行足够多、撑满管道缓冲时才稳定复现（少量行会因写入先完成而侥幸通过）。
-  pad="$(printf 'x%.0s' {1..180})"
+  # 前者还在写就被打断。只有非跳过行足够多、撑满管道缓冲（Linux 64 KiB）时才稳定复现。
+  # 上限同样存在：这个列表经环境变量传入，Linux 单个环境变量上限 128 KiB，超了整个 exec 失败、
+  # 输出为空（macOS 上限高得多，本地发现不了）。所以总量取 ~75 KiB：大于管道缓冲，小于环境变量上限。
+  pad="$(printf 'x%.0s' {1..30})"
   many="apps/desktop/src-tauri/src/lib.rs"
   i=1
-  while [ "$i" -le 2000 ]; do many="$many$(printf '\napps/desktop/src-tauri/src/%s%d.rs' "$pad" "$i")"; i=$((i + 1)); done
+  while [ "$i" -le 1200 ]; do many="$many$(printf '\napps/desktop/src-tauri/src/%s%d.rs' "$pad" "$i")"; i=$((i + 1)); done
   run_case "rust line first, many rust lines after (pipe buffer)" \
     "$(printf 'rust=true\nrust_tests=true\nfrontend=false')" "$many"
   if [ "$fail" -ne 0 ]; then

@@ -189,11 +189,17 @@
 - **症状**：CI 红了，PR 里多出一行 `#[allow(clippy::unwrap_used)]`、一个裸 `#[ignore]`、一个调窄的选组规则，或一个改松的阈值；测试「通过」了，但没有新行为被验证。
 - **原因**：把红灯当成要消掉的噪声，而不是要解释的信号；审查只看测试结果，不看测试本身改了什么。
 - **正确做法**：放宽必须是有说明的决定——正文写 `测试变更：<放开了什么、为什么、由哪条测试补上>`；能补测试就先补测试，阈值只因口径变化而改并给出前后数据。
-- **自动检查**：`PR self-check` 对新增 allow、`[workspace.lints]`、`clippy.toml`、CI 选组文件、裸 `#[ignore]`、`.only`/`.skip` 与删测试判红，并要求 `测试变更:` 行。
+- **自动检查**：`PR self-check` 对新增 `#[allow]`（含 `#![allow]`、多 lint 与 `all`/`warnings`）、`[workspace.lints]`、`clippy.toml`、CI 选组文件、裸 `#[ignore]`、`#[cfg_attr(…, ignore)]`、`.only`/`.skip`/`.todo` 与删测试判红，并要求足够具体的 `测试变更：` 行。
 
 ## 28. 生成物依赖本机 locale
 
 - **症状**：`gen-licenses.sh --check` 在一台机器上绿，换台机器、`Cargo.lock` 没动就红；diff 里全是同名包换位置。
 - **原因**：生成时 `sort` 没固定 locale。带 locale 的 collation 大小写不敏感，`Inflector` 排到小写包之后；C locale 按字节排，它在最前。清单写着「可逐字节复现」，实际只在生成机上成立。
 - **正确做法**：要逐字节比较的生成物，脚本里固定 `LC_ALL=C` 并在同一提交重新生成；只变顺序的 diff 先按 `name@version@license` 排序确认集合没变，再提交。
-- **自动检查**：本机 `check.sh --full` 跑 `gen-licenses.sh --check` 与 `--selftest`；CI 静态作业只跑不依赖 cargo-about 的 `--check-docs`，这类漂移靠本机门禁兜底。
+- **自动检查**：本机 `check.sh --full` 在装有 cargo-about 时跑 `gen-licenses.sh --check` 与 `--selftest`；CI 静态作业只跑不依赖 cargo-about 的 `--check-docs`，这类漂移靠本机门禁兜底。
+
+## 29. 环境变量传大输入，在 Linux 上整个调用失败
+
+- **症状**：同一个自检本机通过、CI 输出为空且退出 1，被调用的脚本根本没运行。Linux 单个环境变量上限 128 KiB，macOS 高得多。
+- **正确做法**：大输入走临时文件或 stdin；必须用变量时把总量压到 100 KiB 以内。
+- **自动检查**：`scripts/ci-changed-groups.sh --selftest` 的管道用例同时卡住 64 KiB 管道缓冲与这个上限。

@@ -9,8 +9,10 @@ What it enforces:
   * an issue link, or an explicit "no issue" reason;
   * a front-end visual change ships a GitHub-hosted screenshot with a caption;
   * a spec/ change is named in the contract section;
-  * no gate was loosened (allows, workspace lints, clippy.toml, CI selectors,
-    bare #[ignore], focused/skipped tests, deleted tests) without a stated reason.
+  * no gate was loosened (allows in any spelling, workspace lints, clippy.toml,
+    CI selectors, #[ignore]/#[cfg_attr(…, ignore)], focused/skipped/todo tests,
+    deleted tests) without a stated reason;
+  * the evidence section carries a command, not just a verdict.
 
 Usage:
   python3 -I scripts/pr-body-check.py                       # reads GITHUB_EVENT_PATH and git
@@ -64,6 +66,7 @@ GATE_FILES = {
     "scripts/ci-changed-groups.sh",
     "scripts/pr-body-check.py",
     "scripts/py/check_hardcoded_cn.py",
+    "clippy.toml",
     "nextest.toml",
 }
 
@@ -80,11 +83,25 @@ IMAGE_MD = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 IMAGE_HTML = re.compile(r"<img\b[^>]*\bsrc=\"([^\"]+)\"[^>]*>", re.I)
 HTML_ALT = re.compile(r"\balt=\"([^\"]*)\"", re.I)
 
-ALLOW_LINT = re.compile(
-    r"#\[allow\(\s*clippy::(?:unwrap_used|expect_used|panic|dbg_macro)\s*\)\]"
+# Any spelling that silences a lint the workspace denies: inner or outer attribute,
+# one lint or a list, or a blanket `all` / `warnings`.
+WEAK_LINTS = r"(?:unwrap_used|expect_used|dbg_macro|panic|all|warnings)"
+ALLOW_LINT = re.compile(rf"#!?\[allow\((?=[^)]*\b{WEAK_LINTS}\b)[^)]*\)\]")
+BARE_IGNORE = re.compile(r"#\[ignore\][ \t]*(?://.*)?$")
+CFG_ATTR_IGNORE = re.compile(r"#\[cfg_attr\([^)]*\bignore\b")
+FOCUSED_TEST = re.compile(
+    r"\.(?:only|skip)\(|\b(?:it|test|describe)\.todo\(|\b(?:xit|fdescribe|fit)\("
 )
-BARE_IGNORE = re.compile(r"#\[ignore\]\s*$")
-FOCUSED_TEST = re.compile(r"\.(?:only|skip)\(|\b(?:xit|fdescribe|fit)\(")
+# A command in the evidence section; prose alone does not count as evidence.
+COMMAND_HINT = re.compile(
+    r"`[^`]+`|^\s*\$ |\b(?:bash|sh|python3?|cargo|pnpm|npm|node|gh|xcodebuild|swift|rustup|make|git)\b",
+    re.M,
+)
+MIN_TEST_CHANGES = 10
+MIN_SECTION = 8
+# Sections that must say something; contract/security legitimately answer "不涉及".
+SUBSTANTIVE_SECTIONS = ("intent", "changes", "evidence")
+MIN_ISSUE_REASON = 6
 # Focused/skipped tests exist only in JS/TS test runners; Rust `.iter().skip(n)` is not one.
 JS_TEST_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 LINT_KEY = re.compile(r"^\s*(unwrap_used|expect_used|panic|dbg_macro)\s*=\s*(.+?)\s*$")
@@ -183,8 +200,8 @@ def issue_reason(body: str, sections: dict[str, str]) -> str | None:
         r"(?im)^.*?(?:无[ \t]*issue|no[ \t]+issue)[ \t]*[:：][ \t]*([^\n]+)$", body
     )
     if line:
-        reason = line.group(1).strip()
-        if meaningful(reason) and not PLACEHOLDER.match(reason):
+        reason = re.sub(r"\s", "", line.group(1))
+        if len(reason) >= MIN_ISSUE_REASON and not PLACEHOLDER.match(reason):
             return None
     return "缺少关联 Issue：写 `Fixes #N` / `Refs #N`，或 `无 Issue：<至少 6 字的理由>`"
 
@@ -311,8 +328,8 @@ def test_changes_stated(body: str) -> bool:
         r"(?:\*\*)?[ \t]*[:：][ \t]*([^\n]+)$",
         body,
     ):
-        value = match.group(1).strip()
-        if meaningful(value) and not PLACEHOLDER.match(value):
+        value = re.sub(r"\s", "", match.group(1))
+        if len(value) >= MIN_TEST_CHANGES and not PLACEHOLDER.match(value):
             return True
     return False
 
@@ -331,6 +348,8 @@ def gate_findings(changes: Changes, body: str) -> tuple[list[str], list[str]]:
         if path.endswith(".rs"):
             if ALLOW_LINT.search(line):
                 loosen(f"{path}: 新增 `#[allow(clippy::…)]` 放行 lint：{line.strip()}")
+            if CFG_ATTR_IGNORE.search(line):
+                loosen(f"{path}: 新增 `#[cfg_attr(…, ignore)]`：{line.strip()}")
             if BARE_IGNORE.search(line):
                 loosen(
                     f"{path}: 新增裸 `#[ignore]`；写成 `#[ignore = \"理由\"]` 或在正文写 `测试变更：`"
@@ -375,7 +394,10 @@ def gate_findings(changes: Changes, body: str) -> tuple[list[str], list[str]]:
     )
     if (needs_reason or deleted_tests or renamed_away) and not explained:
         detail = ", ".join([*needs_reason, *deleted_tests, *renamed_away])
-        errors.append(f"改动了门禁/测试（{detail}），正文缺少 `测试变更：<说明>` 行")
+        errors.append(
+            f"改动了门禁/测试（{detail}），正文缺少 `测试变更：` 行"
+            "（写清放开什么、为什么、由哪条测试补上）"
+        )
 
     return errors, warnings
 
@@ -387,12 +409,19 @@ def analyze(body: str, changes: Changes) -> Report:
     sections = parse_sections(body)
 
     for key in REQUIRED_SECTIONS:
-        if not meaningful(sections.get(key, "")):
+        text = sections.get(key, "")
+        if not meaningful(text):
             report.error(f"缺少或为空的小节：`## {SECTION_LABELS[key]}`")
+        elif key in SUBSTANTIVE_SECTIONS and len(re.sub(r"\s", "", strip_comments(text))) < MIN_SECTION:
+            report.error(f"`## {SECTION_LABELS[key]}` 只有占位内容；写实际内容")
 
     issue = issue_reason(body, sections)
     if issue:
         report.error(issue)
+
+    evidence = sections.get("evidence", "")
+    if meaningful(evidence) and not COMMAND_HINT.search(evidence):
+        report.error("`## 测试证据` 里没有可复现的命令；贴命令与结果，或写「未验证：<项与原因>」")
 
     spec_touched = any(path.startswith("spec/") for path in changes.paths())
     for problem in contract_findings(sections, spec_touched):
@@ -569,7 +598,7 @@ def selftest() -> int:
     case("ci change without reason", GOOD_BODY, ci, 1)
     case(
         "ci change with reason",
-        GOOD_BODY.replace("## 安全与隐私", "测试变更：静态组加入自检。\n\n## 安全与隐私"),
+        GOOD_BODY.replace("## 安全与隐私", "测试变更：静态组并入脚本套件自检，覆盖新增门禁。\n\n## 安全与隐私"),
         ci,
         0,
     )
@@ -593,14 +622,19 @@ def selftest() -> int:
         0,
     )
 
+    clippy_allow = Changes(
+        status={"clippy.toml": "M"},
+        added={"clippy.toml": ["allow-expect-in-tests = true"]},
+    )
+    case("clippy.toml allow added", GOOD_BODY, clippy_allow, 2)
     case(
-        "clippy.toml allow added",
-        GOOD_BODY,
-        Changes(
-            status={"clippy.toml": "M"},
-            added={"clippy.toml": ["allow-expect-in-tests = true"]},
+        "clippy.toml change with reason",
+        GOOD_BODY.replace(
+            "## 安全与隐私", "测试变更：clippy.toml 放行测试内 expect，补充断言用例。\n\n## 安全与隐私"
         ),
-        1,
+        clippy_allow,
+        0,
+        expect_warnings=1,
     )
 
     case(
@@ -620,6 +654,59 @@ def selftest() -> int:
             added={"crates/core/tests/a.rs": ["    rows.iter().skip(1).count();"]},
         ),
         0,
+    )
+
+    # Every spelling that silences the same lint must be caught, not just one.
+    crate = {"crates/core/src/lib.rs": "M"}
+    for name, line in {
+        "inner allow attribute": "#![allow(clippy::unwrap_used)]",
+        "multi-lint allow": "#[allow(clippy::unwrap_used, clippy::expect_used)]",
+        "blanket allow all": "#[allow(clippy::all)]",
+        "allow warnings": "#[allow(warnings)]",
+        "ignore with trailing comment": "#[ignore] // flaky",
+        "cfg_attr ignore": "#[cfg_attr(debug_assertions, ignore)]",
+    }.items():
+        case(
+            name,
+            GOOD_BODY,
+            Changes(status=crate, added={"crates/core/src/lib.rs": ["    " + line]}),
+            1,
+        )
+    case(
+        "todo test",
+        GOOD_BODY,
+        Changes(
+            status={"apps/desktop/src/home/Home.test.ts": "M"},
+            added={"apps/desktop/src/home/Home.test.ts": ["it.todo('x')"]},
+        ),
+        1,
+    )
+    case(
+        "one-character test-change line",
+        GOOD_BODY.replace("## 安全与隐私", "测试变更：x\n\n## 安全与隐私"),
+        Changes(status={".github/workflows/ci.yml": "M"}),
+        1,
+    )
+    case(
+        "one-character section",
+        GOOD_BODY.replace("加 `scripts/pr-body-check.py` 与 `PR self-check` workflow。", "x"),
+        clean,
+        1,
+    )
+    case(
+        "one-character no-issue reason",
+        GOOD_BODY.replace("Fixes #42", "无 Issue：x"),
+        clean,
+        1,
+    )
+    case(
+        "evidence without a command",
+        GOOD_BODY.replace(
+            "`python3 -I scripts/pr-body-check.py --selftest` 全绿；`bash scripts/check.sh --full`。",
+            "本地验证过，没问题。",
+        ),
+        clean,
+        1,
     )
 
     ui_no_image = UI_BODY.replace(
