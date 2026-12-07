@@ -130,6 +130,10 @@ rust_tests_required:
     reason: generates the fixtures the tests read
   - path: scripts/fetch-sherpa-libs.sh
     reason: downloads the native inference libraries the tests load
+  - path: scripts/e2e.sh
+    reason: produces the L1 report and L2 junit the evidence gate consumes
+  - path: scripts/ci-changed-groups.sh
+    reason: a selector bug could otherwise skip the tests that verify it
 
 # Additional git pathspecs where no_rust must not apply, on top of rust_tests_required.
 # scripts/ci-changed-groups.sh fails if a no_rust pattern matches any tracked file under either list,
