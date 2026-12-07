@@ -4,26 +4,20 @@
 
 ## 先读
 
-- [README.md](README.md)：产品、构建、运行、测试；[CONTRIBUTING.md](CONTRIBUTING.md)：环境、命令、契约与提交规则
-- [docs/constraints.md](docs/constraints.md)：不可违反的约束；[docs/architecture.md](docs/architecture.md)：crate 地图与数据流
+- [README.md](README.md)：产品、构建、运行、测试；[CONTRIBUTING.md](CONTRIBUTING.md)：环境、命令、提交与 PR 规则
+- [docs/constraints.md](docs/constraints.md)：不可违反的产品约束（C1–C16）；[docs/architecture.md](docs/architecture.md)：crate 地图与数据流
 - [spec/](spec/)：IPC、配置、错误码、状态机；改行为先改 spec
-
-## 本机补充
-
-- 个人规则与过程产物由本机 harness 管理，不在仓库内；仓库只保留已实现状态。
-- 如需跨 worktree 共用个人文件和目录，自动生成并安装当前 agent 支持的 worktree setup 机制（agent 无此机制时用 git `post-checkout` 钩子）；新 worktree 创建时用系统符号链接接入，不复制，并把实际链接路径写入 `.git/info/exclude`，确保不被 git 跟踪。
-- 只对本机生效，冲突时以仓库规则为准；需要团队照做的改正式文档。
 
 ## 硬规则
 
-- 会议音频默认不出本机；默认外联是翻译与纪要的文本请求；仅当用户显式选择「云端实时同传」并完成首次告知后，音频才发给所选服务商。
+判据以 [docs/constraints.md](docs/constraints.md) 与 [spec/engineering.md](spec/engineering.md) 为准；这里只列禁止项。
+
+- 会议音频默认不出本机；只有用户显式选择「云端实时同传」并完成首次告知后才外发音频（C2、C3）。
 - 日志不写识别/翻译文本与密钥；密钥只存本地 0600 配置。
 - 业务 crate 不出现平台 API 或 `cfg(target_os)`；平台代码只在 `platform-*` 与 `app` 工厂。
 - 非测试代码不 `unwrap`；库 crate 用 `thiserror`，`app` 用 `anyhow`。
 - 不升级锁定依赖；新增依赖需说明用途、许可与维护状态。
-- 前端不手改 `bindings.ts`；不写裸色值；视觉按 `docs/design/DESIGN.md` 与 `docs/design/令牌.md`；改界面按 `spec/engineering.md` §10 的审查方向逐页过（方向与判据以 §10 为准），每页留 spec 行号与截图/测试证据，缺证据视为未审。
-- 改 IPC / config / 错误码 / 状态机：先改 `spec/`，再改代码，同一次提交跑 `scripts/check-contracts.sh`。
-- 新增或移动任何产品文档先改 `docs/manifest.json`（新文档先登记 `pending`），PR 需维护者 `docs-approved` 标签。
-- 仓库只保存已实现且当前有效的状态：计划、任务卡、过程记录、调研、临时设计、会议记录、未实现功能的文档都是“尚未实现的东西”，不得进入仓库、issue 或 PR（只留本机 `.personal/`）；文档不得描述已不存在或尚未发生的行为。
-- 改代码若影响 `spec/` 或设计文档，必须在同一 PR 内同步更新，未同步不得合入；冲突以 `spec/` 为准并当场修正；合入 `main` 的变更须让文档、契约、代码同版本。
-- 提交前跑 `bash scripts/check.sh --full`（Rust + 静态 + 前端 + 契约检查）；默认 `bash scripts/check.sh` 按改动路径选组，`--all` 强制三组全跑。`check.sh` 不覆盖 PR 正文：小节、Issue、截图与门禁放宽由 `PR self-check` 校验，本地自查见 [CONTRIBUTING.md](CONTRIBUTING.md)「合并前会跑什么」。
+- 前端不手改 `bindings.ts`；不写裸色值；改界面按 `spec/engineering.md` §10 逐页过审查方向，每页留 spec 行号与截图/测试证据。
+- 改 IPC / config / 错误码 / 状态机：先改 `spec/`，同一次提交跑 `scripts/check-contracts.sh`。
+- 文档：新增或移动先改 `docs/manifest.json`；只写已实现的行为，计划、过程记录与未实现内容不得入库（见 CONTRIBUTING「文档准入与预算」）。
+- 提交前跑 `bash scripts/check.sh --full`；PR 正文由 `PR self-check` 校验，自查见 CONTRIBUTING「合并前会跑什么」。

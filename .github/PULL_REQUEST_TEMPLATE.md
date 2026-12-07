@@ -42,6 +42,7 @@
 
 - [ ] 一个 PR 只做一件事
 - [ ] 已阅读 `CONTRIBUTING.md`
+- [ ] PR 正文已按「PR 正文常见错误」核对
 - [ ] 已运行 `bash scripts/check.sh --full`
 - [ ] 文档已随行为变更同步更新
 - [ ] 本 PR 新增/移动文档时已先改 `docs/manifest.json` 并取得 `docs-approved`（不涉及可勾「不涉及」）

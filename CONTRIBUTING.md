@@ -170,7 +170,7 @@ bash scripts/doctor.sh
 
 ## 其他硬规则
 
-不可违反的硬规则见根 [AGENTS.md](AGENTS.md)「硬规则」；工程化契约见 [spec/engineering.md](spec/engineering.md)，隐私、日志与密钥边界见其 §8、§13。可机械检查的部分由 `bash scripts/check.sh --full` 兜底。
+不可违反的产品约束见 [docs/constraints.md](docs/constraints.md)；工程化规则见 [spec/engineering.md](spec/engineering.md)（§10 是规则与检查的对照表），隐私、日志与密钥边界见其 §8、§13。根 [AGENTS.md](AGENTS.md) 是给 AI 代理的入口摘要。可机械检查的部分由 `bash scripts/check.sh --full` 兜底。
 
 ## 代码风格
 
@@ -310,9 +310,20 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 3. 改契约的 PR 必须同时包含 `spec/` 与代码，并在描述里写明契约变更。
 4. 提交前跑完「测试与检查」一节的命令，并在 PR 中附上证据（命令与结果摘要）。
 5. PR 与 `main` 有冲突时，`pull_request` 触发的检查不会启动（没有可用的合并提交），看起来像 CI 没反应；先解决冲突或更新分支再推送，然后等检查。
-6. PR 模板要求填写：意图、关联 Issue（或「无 Issue：理由」）、改动内容、测试证据、契约变更、安全与隐私、AI 声明；改界面时在 `## UI` 附 GitHub 截图（写成 `![页面名](https://github.com/user-attachments/assets/...)`）。`PR self-check` 机械校验这些小节、截图与「门禁未被放宽」；改动 `ci.yml`、`ci-paths.yml`、`check.sh`、`ci-changed-groups.sh`、`nextest.toml` 或删除测试时，正文必须写 `测试变更：<原因>`。
+6. 按 PR 模板填写正文；`PR self-check` 机械校验小节、Issue、截图与门禁放宽，常见错误见下表。
 7. 如使用 AI 工具辅助，请在 PR 描述中声明所用工具、AI 参与的部分以及你如何验证结果。
 8. 维护者可能会 squash 合并；合并后删除主题分支。
+
+### PR 正文常见错误
+
+| 错误 | 正确写法 |
+|---|---|
+| 小节只留模板提示 | 提示是 HTML 注释，不算内容；每节写实际内容 |
+| 「无 Issue」不写理由 | `无 Issue：<至少 6 字的理由>` |
+| 截图用本机路径或外链 | 把图拖进 PR 后粘贴 `https://github.com/user-attachments/assets/…`，写成 `![页面名](…)` |
+| 改了 `.svelte` / `.css` / `index.html` 却没截图 | `## UI` 每页一张，标题写页面名 |
+| 改了 `spec/` 但「契约变更」没点名 | 列出受影响的 `spec/` 路径 |
+| 为过 CI 加 `#[allow(clippy::…)]`、裸 `#[ignore]`、`.only`、收窄选组或删测试 | 先补测试；确需放宽就写 `测试变更：<放开什么、为什么、哪条测试补上>` |
 
 ### 合并前会跑什么
 
