@@ -24,7 +24,7 @@ fn rig(tagger: Arc<dyn crate::listen::ports::SpeakerTagger>) -> Rig {
 #[tokio::test]
 async fn empty_label_emits_no_speaker_patch_and_clears_the_slot() {
     let rig = rig(Arc::new(FixedTagger("")));
-    rig.state.session_start().expect("session_start");
+    rig.start_session().await;
     rig.play(&tone_stream(1, 1000, 1000)).await;
     assert!(
         wait_until(5, || !rig.sink.finals().is_empty()).await,
@@ -54,7 +54,7 @@ async fn timed_out_label_emits_no_speaker_patch_and_clears_the_slot() {
         label: "spk9",
         delay: Duration::from_secs(6),
     }));
-    rig.state.session_start().expect("session_start");
+    rig.start_session().await;
     rig.play(&tone_stream(1, 1000, 1000)).await;
     assert!(
         wait_until(5, || !rig.sink.finals().is_empty()).await,

@@ -96,7 +96,7 @@ fn harness() -> Harness {
 }
 
 async fn start(h: &Harness) {
-    h.rig.state.session_start().expect("session_start");
+    h.rig.start_session().await;
     h.rig.play(&tone_stream(1, 1000, 1000)).await;
     h.started
         .recv_timeout(Duration::from_secs(3))
