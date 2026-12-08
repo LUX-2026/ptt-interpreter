@@ -18,7 +18,10 @@ concurrency:
   # Include the workflow name so a release dry run's reusable CI (caller: release, ref: main) does
   # not share a group with the main-push CI; the two used to wait on each other and cancel each
   # other's long macOS jobs. Pull requests still supersede their own previous run.
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # A merge-queue build groups by its base branch, not by its own ref: every queue entry has a
+  # different `gh-readonly-queue/...` ref, and a per-entry group would let several group builds run
+  # at once and take every macOS runner. One group per base branch serializes them instead.
+  group: ci-${{ github.workflow }}-${{ github.event.merge_group.base_ref || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
