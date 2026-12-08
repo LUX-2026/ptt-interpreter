@@ -427,9 +427,14 @@ impl Session {
         }
 
         // 4) 24k 麦 → 16k 单声道，复用平台共用重采样器。
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop2 = Arc::clone(&stop);
-        let thread = std::thread::Builder::new()
+        let mut session = Self {
+            unit,
+            _ctx: Some(ctx),
+            stop: Arc::new(AtomicBool::new(false)),
+            thread: None,
+        };
+        let stop2 = Arc::clone(&session.stop);
+        let spawned = std::thread::Builder::new()
             .name("ptt-aec-convert".into())
             .spawn(move || {
                 let mut rs = PcmResampler::new(AEC_RATE, MIC_FRAME_RATE, 1);
@@ -454,15 +459,19 @@ impl Session {
                         });
                     }
                 }
-            })
-            .map_err(|_| PlatformError::AecUnavailable)?;
-
-        Ok(Self {
-            unit,
-            _ctx: Some(ctx),
-            stop,
-            thread: Some(thread),
-        })
+            });
+        match spawned {
+            Ok(t) => {
+                session.thread = Some(t);
+                Ok(session)
+            }
+            Err(_) => {
+                // Unit 已经 Start，回调 refCon 还指着 `ctx`：必须先 Stop、清回调、等在途回调归零，
+                // 再让 `ctx` 随 `session` 释放；直接 `?` 会在回调仍在跑时释放 `ctx`（UAF）。
+                session.stop();
+                Err(PlatformError::AecUnavailable)
+            }
+        }
     }
 
     fn stop(&mut self) {
