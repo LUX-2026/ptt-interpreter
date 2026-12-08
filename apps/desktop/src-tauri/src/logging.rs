@@ -48,6 +48,9 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     "err",
     "code",
     "count",
+    // 发言采集的有界麦克风帧队列：`dropped` 是自启动以来丢弃的帧数（u64），`cap` 是队列上限（常量），均不含文本。
+    "dropped",
+    "cap",
     "missing",
     "extra",
     // 启动期只读（配置/库更新）原因里的 `found`：schema 版本号（u32），不装文本。
