@@ -174,6 +174,7 @@ async fn rig(catchup: serde_json::Value) -> Rig {
             resource_dir: None,
             data_dir: None,
             model_roots,
+            threads: 4,
         },
         hardware: ptt_capability::HardwareInfo {
             chip: ptt_capability::Chip::AppleSilicon,

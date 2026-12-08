@@ -698,6 +698,7 @@ pub async fn rig(o: Opts) -> Rig {
             resource_dir: None,
             data_dir: o.data_dir.clone(),
             model_roots: model_roots.clone(),
+            threads: 4,
         },
         hardware: o.hardware,
         emit: Emit {

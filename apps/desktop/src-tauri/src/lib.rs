@@ -626,6 +626,10 @@ fn compose_root(app: &tauri::App, services: Services) -> composition::root::Root
     let headphone_pref = Arc::new(std::sync::RwLock::new(
         composition::platform_events::preferred_tts_out(&services.config.get()),
     ));
+    // 推理线程与 ASR 同源：一次 `tune_snapshot` 决定 TTS 线程数，`TtsLayout.threads` 只是传参通道
+    // （spec/audio-pipeline/01b §2b「推理总预算与让位」）。
+    let hardware = ipc_auto::hardware().0;
+    let tts_threads = composition::root::tune_snapshot(&services, &hardware).tts_threads;
     let root = composition::root::compose(composition::root::RootDeps {
         platform: platform::services(),
         engines: composition::root::Engines {
@@ -646,8 +650,9 @@ fn compose_root(app: &tauri::App, services: Services) -> composition::root::Root
             resource_dir: app.path().resource_dir().ok(),
             model_roots,
             data_dir,
+            threads: tts_threads,
         },
-        hardware: ipc_auto::hardware().0,
+        hardware,
         emit: composition::root::Emit {
             applied: Arc::new(move |a| ipc::emit_applied(&h1, a)),
             out: Arc::new(move |o| ipc::emit_outbound(&h2, o)),

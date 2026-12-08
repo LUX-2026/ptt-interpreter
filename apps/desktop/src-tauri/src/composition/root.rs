@@ -623,9 +623,11 @@ impl SceneKeyHost for AppSceneKeys {
 }
 
 /// 调参快照（spec/audio-pipeline/01 §2a/§2b/§2c/§2d；纯读，开始旁听时与创建识别引擎、预加载时各取一次）：
-/// - 旁听识别线程：当前档位（手动覆盖优先；有可用基准缓存取实测，否则硬件预计）为 A → 4，其余 2；
+/// - 旁听识别线程：当前档位（手动覆盖优先；有可用基准缓存取实测，否则硬件预计）为 A → 初始 4，其余 2；
 /// - 发言识别线程：非 C 档且内存 ≥12GB → `clamp(核数/2,2,4)`，其余（C 档、8GB 机器、档位未知）2（保守）；
-///   `perf.threads` 为整数时两者都取它；
+/// - TTS 线程：`clamp(核数,2,8)`；
+/// - `perf.threads=auto` 且物理核 ≥8 时按「推理总预算与让位」收缩（TTS → 4、ASR → 各 2，`thread_plan`）；
+///   `perf.threads` 为整数时两个 ASR 角色都取它，预算不参与；
 /// - 固定语种：发言取 `lang.mine`、旁听取 `lang.peer`（按句判语种/对方多语言 → auto）；
 /// - 草稿通道：`listen.draft_asr` 为 `on`/`off` 直接取；`auto` 看 `capability_report.perf_defaults.draft_asr`（识别相关实测）
 ///   且 `perf.draft_asr≠false`；
@@ -665,19 +667,9 @@ pub fn tune_of(
         Some("off") => false,
         _ => auto_draft,
     };
-    let forced_threads = cfg
-        .get("perf.threads")
-        .and_then(serde_json::Value::as_i64)
-        .and_then(|n| i32::try_from(n).ok())
-        .map(ptt_asr::cap_threads);
-    let listen_threads = forced_threads.unwrap_or(if tier == Some("A") { 4 } else { 2 });
-    let speak_threads = forced_threads.unwrap_or_else(|| {
-        if tier == Some("C") || tier.is_none() || ram_gb < 12.0 {
-            2
-        } else {
-            i32::try_from(cores / 2).unwrap_or(2).clamp(2, 4)
-        }
-    });
+    let punctuation = cfg.get_bool("listen.punctuation").unwrap_or(true);
+    let (listen_threads, speak_threads, tts_threads) =
+        thread_plan(cfg, tier, cores, ram_gb, draft_enabled, punctuation);
     let share = match cfg.get_str("perf.asr_share") {
         Some("on") => true,
         Some("off") => false,
@@ -702,10 +694,11 @@ pub fn tune_of(
     };
     crate::listen::draft::Tune {
         incremental_asr,
-        punctuation: cfg.get_bool("listen.punctuation").unwrap_or(true),
+        punctuation,
         use_itn: cfg.get_bool("listen.use_itn").unwrap_or(true),
         asr_threads: listen_threads,
         speak_asr_threads: speak_threads,
+        tts_threads,
         listen_lang: fixed("lang.peer").filter(|_| !peer_multi),
         speak_lang: fixed("lang.mine"),
         draft_enabled,
@@ -716,6 +709,59 @@ pub fn tune_of(
             .and_then(|n| u32::try_from(n).ok())
             .unwrap_or(10),
     }
+}
+
+/// 一次算完全部推理线程数（旁听 / 发言 / TTS），是线程预算的唯一实现点
+/// （spec/audio-pipeline/01b §2b「推理总预算与让位」）。
+///
+/// 初始分配同档位规则；`perf.threads=auto` 且物理核 ≥ 8 时按两档让位，总额 ≤ 物理核即停：
+/// 1. TTS → 4（下限，不再更低；RTF 依据见下）；
+/// 2. 旁听/发言 ASR → 各 2。
+///
+/// 草稿与标点可能各占 1 个推理线程，计入总额但从不参与让位、也不被关闭；显式整数完全不参与预算。
+///
+/// TTS 线程依据（Kokoro int8 离线实测 RTF）：2 线程 0.97、4 线程 0.75、8 线程 0.60–0.64、
+/// 12 线程 0.72（>8 回退）；2 线程已实录分块欠载断音，所以 4 是下限。初始按物理核数取
+/// `clamp(核数,2,8)`，避免在超线程上超订，4 核弱机自然落在 4。
+fn thread_plan(
+    cfg: &ptt_core::Config,
+    tier: Option<&str>,
+    cores: u32,
+    ram_gb: f64,
+    draft_enabled: bool,
+    punctuation: bool,
+) -> (i32, i32, i32) {
+    let tts_initial = i32::try_from(cores.clamp(2, 8)).unwrap_or(2);
+    let forced = cfg
+        .get("perf.threads")
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|n| i32::try_from(n).ok())
+        .map(ptt_asr::cap_threads);
+    // 用户显式给整数 = 两个 ASR 角色都取它，TTS 保持硬件初始值，预算不参与。
+    if let Some(n) = forced {
+        return (n, n, tts_initial);
+    }
+    let mut listen = if tier == Some("A") { 4 } else { 2 };
+    let mut speak = if tier == Some("C") || tier.is_none() || ram_gb < 12.0 {
+        2
+    } else {
+        i32::try_from(cores / 2).unwrap_or(2).clamp(2, 4)
+    };
+    let mut tts = tts_initial;
+    // 4 核及以下不触发是恒等变换：TTS 已在下限 4，旁听/发言已是 2，没有可让的额度。
+    if cores >= 8 {
+        let fixed = i32::from(draft_enabled) + i32::from(punctuation);
+        let cores = i32::try_from(cores).unwrap_or(i32::MAX);
+        let total = |tts: i32, listen: i32, speak: i32| tts + listen + speak + fixed;
+        if total(tts, listen, speak) > cores {
+            tts = tts.min(4);
+            if total(tts, listen, speak) > cores {
+                listen = listen.min(2);
+                speak = speak.min(2);
+            }
+        }
+    }
+    (listen, speak, tts)
 }
 
 // ───────────── 装配 ─────────────
@@ -1814,12 +1860,13 @@ mod tune_tests {
         tune_snapshot(&svc, h)
     }
 
-    /// A 档识别 4 线程 + 预加载；B 档 2 线程 + 预加载；C 档 2 线程、不预加载（保持懒加载）。
+    /// TPB-4：8 核 A 档经两档让位后旁听 2、TTS 4；B 档 2 线程 + 预加载；C 档 2 线程、不预加载（保持懒加载）。
     #[test]
     fn threads_and_preload_follow_the_tier() {
         let none = serde_json::json!({});
         let a = snap(none.clone(), &hw(Chip::AppleSilicon, 32));
-        assert_eq!((a.asr_threads, a.preload_speak_asr), (4, true));
+        assert_eq!((a.asr_threads, a.preload_speak_asr), (2, true));
+        assert_eq!(a.tts_threads, 4, "TPB-4：8 核 A 档 TTS 让到 4");
         let b = snap(none.clone(), &hw(Chip::AppleSilicon, 8));
         assert_eq!((b.asr_threads, b.preload_speak_asr), (2, true));
         let c = snap(none.clone(), &hw(Chip::Intel, 32));
@@ -1862,8 +1909,8 @@ mod tune_tests {
     fn speak_threads_follow_cores_tier_and_ram() {
         let c = cfgv(serde_json::json!({}));
         let t = |tier, cores, gb| tune_of(&c, tier, cores, gb, false).speak_asr_threads;
-        assert_eq!(t(Some("A"), 14, 24.0), 4);
-        assert_eq!(t(Some("A"), 8, 16.0), 4);
+        assert_eq!(t(Some("A"), 14, 24.0), 4, "14 核只让第一档即停");
+        assert_eq!(t(Some("A"), 8, 16.0), 2, "8 核 A 档被预算让到 2");
         assert_eq!(t(Some("B"), 4, 16.0), 2, "4 核 → 2");
         assert_eq!(t(Some("B"), 8, 8.0), 2, "8GB 保守");
         assert_eq!(t(Some("C"), 16, 32.0), 2, "C 档保守");
@@ -1906,5 +1953,113 @@ mod tune_tests {
             Some("C"),
         );
         assert_eq!(z.idle_unload_min, 0);
+    }
+
+    /// TPB-1：TTS 线程进入 `Tune`，唯一来源是 `tune_snapshot`（`TtsLayout.threads` 只是通道）。
+    #[test]
+    fn tts_threads_are_exposed_in_the_tune_snapshot() {
+        let t = snap(serde_json::json!({}), &hw(Chip::AppleSilicon, 32));
+        assert_eq!(t.tts_threads, 4);
+    }
+
+    /// TPB-2：4 核及以下不触发预算，各线程数与改动前一致（恒等变换）。
+    #[test]
+    fn thread_budget_is_identity_at_four_cores_or_fewer() {
+        let cfg = cfgv(serde_json::json!({}));
+        let a = tune_of(&cfg, Some("A"), 4, 16.0, true);
+        assert_eq!(
+            (a.asr_threads, a.speak_asr_threads, a.tts_threads),
+            (4, 2, 4),
+            "4 核 A 档：旁听 4 / 发言 2 / TTS 4"
+        );
+        assert!(a.draft_enabled && a.punctuation, "草稿与标点保持原值");
+        let b = tune_of(&cfg, Some("B"), 4, 16.0, true);
+        assert_eq!(
+            (b.asr_threads, b.speak_asr_threads, b.tts_threads),
+            (2, 2, 4)
+        );
+    }
+
+    /// TPB-3：两档让位后即停——TTS 先到 4、ASR 再各到 2；草稿与标点不参与、不被关闭。
+    #[test]
+    fn thread_budget_yields_in_two_steps_then_stops() {
+        let cfg = cfgv(serde_json::json!({}));
+        let a = tune_of(&cfg, Some("A"), 8, 32.0, true);
+        assert_eq!(
+            (a.asr_threads, a.speak_asr_threads, a.tts_threads),
+            (2, 2, 4),
+            "8 核 A 档两档让位后：旁听 2 / 发言 2 / TTS 4"
+        );
+        assert!(a.draft_enabled, "草稿不参与让位");
+        assert!(a.punctuation, "标点不参与让位");
+        // 13 核仍要第二档；14 核只让第一档即停（让位后总额 14 ≤ 核数）。
+        let c13 = tune_of(&cfg, Some("A"), 13, 32.0, true);
+        assert_eq!(
+            (c13.asr_threads, c13.speak_asr_threads, c13.tts_threads),
+            (2, 2, 4)
+        );
+        let c14 = tune_of(&cfg, Some("A"), 14, 32.0, true);
+        assert_eq!(
+            (c14.asr_threads, c14.speak_asr_threads, c14.tts_threads),
+            (4, 4, 4)
+        );
+        // 标点显式关闭时不会被预算重新打开。
+        let no_punct = tune_of(
+            &cfgv(serde_json::json!({"listen": {"punctuation": false}})),
+            Some("A"),
+            8,
+            32.0,
+            true,
+        );
+        assert!(!no_punct.punctuation);
+        assert_eq!((no_punct.asr_threads, no_punct.tts_threads), (2, 4));
+    }
+
+    /// TPB-5：16 核 A 档只让第一档即停：TTS 4，旁听/发言 4。
+    #[test]
+    fn sixteen_core_a_stops_after_the_first_yield() {
+        let a = tune_of(&cfgv(serde_json::json!({})), Some("A"), 16, 32.0, true);
+        assert_eq!(
+            (a.asr_threads, a.speak_asr_threads, a.tts_threads),
+            (4, 4, 4),
+            "16 核 A 档：TTS 让到 4，ASR 保持 4"
+        );
+        assert!(a.draft_enabled && a.punctuation);
+    }
+
+    /// TPB-6：C 档草稿 0 来自档位（不是预算关的）；显式 `perf.threads=3` 不参与预算。
+    #[test]
+    fn c_tier_draft_is_from_the_tier_and_explicit_threads_skip_the_budget() {
+        let c = tune_of(&cfgv(serde_json::json!({})), Some("C"), 8, 32.0, false);
+        assert!(!c.draft_enabled, "C 档 auto 草稿关是档位所致");
+        assert_eq!(
+            (c.asr_threads, c.speak_asr_threads, c.tts_threads),
+            (2, 2, 4)
+        );
+        // 显式 on 在 8 核 C 档仍然生效：预算不关草稿。
+        let c_on = tune_of(
+            &cfgv(serde_json::json!({"listen": {"draft_asr": "on"}})),
+            Some("C"),
+            8,
+            32.0,
+            false,
+        );
+        assert!(c_on.draft_enabled, "预算不关草稿");
+        let forced = tune_of(
+            &cfgv(serde_json::json!({"perf": {"threads": 3}})),
+            Some("C"),
+            4,
+            8.0,
+            false,
+        );
+        assert_eq!(
+            (
+                forced.asr_threads,
+                forced.speak_asr_threads,
+                forced.tts_threads
+            ),
+            (3, 3, 4),
+            "显式整数：两个 ASR 角色 3，TTS 4，预算不参与"
+        );
     }
 }
