@@ -105,6 +105,8 @@ pub(super) enum Msg {
     LiveStarted,
     SessionEnded,
     Panic,
+    /// 房间麦 AEC 起不来（AC-02）：最多上报一次 `aec_degraded`。
+    AecDegraded,
     /// 采集已订阅（阻塞线程刚拿到帧/事件接收端，tap 可能还没开）：actor 立即开始收帧，避免广播缓冲吞掉开头。
     CaptureSubscribed {
         gen: u64,
@@ -118,6 +120,8 @@ pub(super) enum Msg {
         src: CapSrc,
         /// 本次启动因云端接管而延迟本地 ASR/VAD 加载（M7）。
         deferred: bool,
+        /// 本次房间麦是否请求了 AEC（AC-02）：成功打开即表示回声由平台消除，播报不再暂停送帧。
+        aec: bool,
         result: Result<CaptureHandle, AppError>,
     },
     /// 识别/VAD/草稿引擎已装载（冷启动时 tap 已先开，期间的帧在 `startup_buf` 里等它）。
@@ -194,6 +198,8 @@ pub(super) enum Msg {
     /// 同室双路（both）房间腿：设备已打开（或启动失败）。失败只停房间腿，系统声音腿继续。
     RoomStarted {
         gen: u64,
+        /// 本次房间麦是否请求了 AEC（AC-02）。
+        aec: bool,
         result: Result<CaptureHandle, AppError>,
     },
     /// 同室双路（both）房间腿的 VAD 引擎已创建。
@@ -450,6 +456,8 @@ struct Cfg {
     apps: Vec<String>,
     /// `link.listen.trim_output_mic_channels`（AC-01）：tap 输出混进麦克风声道时裁掉。
     trim_output_mic_channels: bool,
+    /// `link.listen.aec`（AC-02）：房间麦回声消除；实际是否启用还要看输出是不是耳机类。
+    aec: bool,
 }
 
 /// 一条对方热词：`term` 用于识别后校正与翻译提示词命中，`target` 为期望译法（可空）。
@@ -697,6 +705,7 @@ impl Cfg {
             trim_output_mic_channels: c
                 .get_bool("link.listen.trim_output_mic_channels")
                 .unwrap_or(false),
+            aec: c.get_bool("link.listen.aec").unwrap_or(false),
         }
     }
 }
@@ -739,6 +748,7 @@ fn platform_err(e: &PlatformError) -> AppError {
         PlatformError::DriverMissing => ErrorCode::DriverAbsent,
         PlatformError::Unsupported
         | PlatformError::DeviceNotReady
+        | PlatformError::AecUnavailable
         | PlatformError::Os(_)
         | PlatformError::SystemMtPack
         | PlatformError::SystemMtUnsupported
@@ -826,6 +836,8 @@ pub(super) struct Actor {
     src_dirty: bool,
     /// 房间麦权限失联已上报（一次运行只报一次，避免同一次撤销刷屏）。
     room_perm_reported: bool,
+    /// AEC 起不来已上报（AC-02：一次运行只报一次，不刷屏）。
+    aec_degraded_sent: bool,
     /// `both` 的影子房间腿（票 A3）；`None` = 未运行（system/room 单路行为不变）。
     room: Option<RoomLeg>,
     /// 房间腿代际：每次起/停自增，过期订阅/启动/VAD 结果丢弃。
@@ -1067,6 +1079,7 @@ impl Actor {
             last_in: BacklogInput::default(),
             hint_gate: LangHintGate::new(),
             vad_banner_sent: false,
+            aec_degraded_sent: false,
             vad_fail_streak: 0,
             vad_ok_pushes: 0,
             vad_retry_at: None,
@@ -1249,7 +1262,13 @@ impl Actor {
                     self.room_events = Some(events);
                 }
             }
-            Msg::RoomStarted { gen, result } => self.on_room_started(gen, result),
+            Msg::RoomStarted { gen, aec, result } => self.on_room_started(gen, aec, result),
+            Msg::AecDegraded => {
+                if !self.aec_degraded_sent {
+                    self.aec_degraded_sent = true;
+                    self.d.sink.aec_degraded();
+                }
+            }
             Msg::RoomVadReady { gen, vad } => self.on_room_vad_ready(gen, vad),
             Msg::RoomHoldDue { utt, gen } => self.on_room_hold_due(utt, gen),
             Msg::Panic => self.stop_voice(true),
@@ -1262,8 +1281,9 @@ impl Actor {
                 gen,
                 src,
                 deferred,
+                aec,
                 result,
-            } => self.on_capture_started(gen, src, deferred, result),
+            } => self.on_capture_started(gen, src, deferred, aec, result),
             Msg::EnginesReady(e) => self.on_engines_ready(*e),
             Msg::DraftText {
                 gen,
@@ -1827,6 +1847,8 @@ impl Actor {
         let (src, room_uid) = self.target_src();
         let system_apps = self.system_apps();
         let trim_mic_channels = self.cfg.trim_output_mic_channels;
+        let aec_cfg = self.cfg.aec;
+        let aec_eligible = Arc::clone(&self.d.aec_eligible);
         self.active_target = Some(target);
         self.active_apps = system_apps.clone();
         self.room = None;
@@ -1879,6 +1901,8 @@ impl Actor {
         self.vad_ok_pushes = 0;
         self.vad_retry_at = None;
         tokio::task::spawn_blocking(move || {
+            // AEC 是否真的启用：配置开着，且实际输出不是耳机类（AC-02）。
+            let aec = aec_cfg && aec_eligible();
             // 订阅先于启动：不丢首帧。接收端立刻交回 actor，设备打开期间就开始收帧。
             let (frames, events) = match src {
                 CapSrc::System => (capture.frames(), capture.events()),
@@ -1909,8 +1933,14 @@ impl Actor {
                     Some(uid) => room_mic
                         .start(MicOpts {
                             device: Some(DeviceId(uid)),
+                            aec,
                         })
-                        .map_err(|e| room_err(&e, source_cfg)),
+                        .map_err(|e| {
+                            if matches!(e, PlatformError::AecUnavailable) {
+                                let _ = tx.send(Msg::AecDegraded);
+                            }
+                            room_err(&e, source_cfg)
+                        }),
                     // 不可达（外层已拦截未选）；保守兜底也绝不把 None 交给平台（那是系统默认输入）。
                     None => Err(AppError::new(ErrorCode::ListenRoomUnset)),
                 },
@@ -1923,6 +1953,7 @@ impl Actor {
                     gen,
                     src,
                     deferred: defer_engines,
+                    aec,
                     result: opened,
                 })
                 .is_err()
@@ -2118,7 +2149,10 @@ impl Actor {
             Arc::clone(&self.d.vad),
             self.tx.clone(),
         );
+        let aec_cfg = self.cfg.aec;
+        let aec_eligible = Arc::clone(&self.d.aec_eligible);
         tokio::task::spawn_blocking(move || {
+            let aec = aec_cfg && aec_eligible();
             // 订阅先于启动：不丢首帧（与主腿同序）。
             let (frames, events) = (room_mic.frames(), room_mic.events());
             if tx
@@ -2134,12 +2168,19 @@ impl Actor {
             let opened = room_mic
                 .start(MicOpts {
                     device: Some(DeviceId(uid)),
+                    aec,
                 })
-                .map_err(|e| room_err(&e, ListenSource::Both));
+                .map_err(|e| {
+                    if matches!(e, PlatformError::AecUnavailable) {
+                        let _ = tx.send(Msg::AecDegraded);
+                    }
+                    room_err(&e, ListenSource::Both)
+                });
             let ok = opened.is_ok();
             if tx
                 .send(Msg::RoomStarted {
                     gen,
+                    aec,
                     result: opened,
                 })
                 .is_err()
@@ -2152,7 +2193,7 @@ impl Actor {
         });
     }
 
-    fn on_room_started(&mut self, gen: u64, result: Result<CaptureHandle, AppError>) {
+    fn on_room_started(&mut self, gen: u64, aec: bool, result: Result<CaptureHandle, AppError>) {
         if gen != self.room_gen || self.room.is_none() || self.cloud_engaged() {
             // 已停/已重建或云端已接管/挂起：迟到的句柄交回房间麦采集实例。
             if let Ok(h) = result {
@@ -2167,12 +2208,15 @@ impl Actor {
         }
         match result {
             Ok(h) => {
+                // AEC 已启用：房间腿播报期间照常送帧（回声由平台消除），见 AC-02。
+                self.room_echo.set_aec_active(aec);
                 if let Some(r) = self.room.as_mut() {
                     r.cap = CapState::Warming(h);
                 }
             }
             Err(e) => {
                 // 打开失败（未选已在外层拦；此处是丢失/被占用/无权限）：只停房间腿，系统腿继续。
+                self.room_echo.set_aec_active(false);
                 self.room = None;
                 self.room_frames = None;
                 self.room_events = None;
@@ -2423,6 +2467,7 @@ impl Actor {
         gen: u64,
         src: CapSrc,
         deferred: bool,
+        aec: bool,
         result: Result<CaptureHandle, AppError>,
     ) {
         if gen != self.cap_gen {
@@ -2445,6 +2490,8 @@ impl Actor {
                 self.engines_loading = false;
                 self.cap = CapState::Idle;
                 self.want_capture = false;
+                // 本次没开起来：不留下“AEC 已启用”的旧结论，重试时按新实例重判。
+                self.echo.set_aec_active(false);
                 self.fb(Event::CaptureFailed(e));
             }
             Ok(handle) => {
@@ -2463,9 +2510,11 @@ impl Actor {
                         .set_listen_self_loop(!handle.effective_exclude_self);
                 }
                 // GA-3：平台做不到进程级排除时，播报期间暂停送帧（spec/audio-pipeline §5.1 退化路径）。
-                // 房间麦天然排除不了本进程输出（listen 朗读会被它听到），同样走这条暂停路径。
+                // 房间麦天然排除不了本进程输出（listen 朗读会被它听到），同样走这条暂停路径；
+                // 但 AEC 已启用时回声由平台消除，**不再整帧暂停**，否则对方的话也被一起丢掉（AC-02）。
                 self.echo
                     .set_exclude_self_effective(handle.effective_exclude_self);
+                self.echo.set_aec_active(src == CapSrc::Room && aec);
                 // 能否排除本进程声音决定是否进入自环保护（耳机模式）。
                 self.fb(Event::SelfCheckDone {
                     excluded: handle.effective_exclude_self,

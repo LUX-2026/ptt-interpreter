@@ -28,7 +28,7 @@
 | `SpeakMuteChanged{muted}` | 不外发 | 只镜像进 `tray_state.speak.muted` |
 | `SubtitleFinal{utt_id}` | `subtitle_final` | 由旁听 actor 发（正文在 actor 手里）；`PipelineHandle::run_ui` 触发 |
 | `TranslationPending{utt_id}` | `subtitle_final`（`translated=null`） | 同上 |
-| `PerfWarning` | 不经此路径 | 载荷（kind/value/hint）来自性能采样，状态机侧没有；由采样任务发 `perf_warning`（已实现载荷 `{kind,value,threshold?,hint?}`，事件类型 `PerfWarningEvent`；目前只有 `kind="diar_degraded"` 有发送方，其余 kind 仍待接） |
+| `PerfWarning` | 不经此路径 | 载荷（kind/value/hint）来自性能采样，状态机侧没有；由采样任务发 `perf_warning`（已实现载荷 `{kind,value,threshold?,hint?}`，事件类型 `PerfWarningEvent`；已实现发送方：`kind="diar_degraded"`（旁听）与 `kind="aec_degraded"`（AC-02：VPIO 起不来，房间麦本次启动失败，一次运行只报一次），其余 kind 仍待接） |
 | `Interrupted{utt_id}` | `playback` `{state:"stopped", utt_id}` | 朗读被打断 |
 | `Discarded{utt_id}` | `pipeline_stage` `{chain, utt_id, stage:"confirm", t_start, t_end}`（`t_end` 有值） | 确认阶段结束且不再往下走；面板据此关闭 |
 | `Replayed{utt_id}` | `playback` `{state:"start", utt_id}` | 重播开始 |

@@ -91,6 +91,7 @@ fn mic_only_delivers_frames_while_started_and_records_device() {
         .mic
         .start(MicOpts {
             device: Some(DeviceId("42".into())),
+            aec: false,
         })
         .unwrap();
     assert!(h.mic.is_active());
@@ -159,4 +160,56 @@ fn mock_mic_routing_is_settable_and_counts_calls() {
         PlatformError::Unsupported
     );
     assert_eq!(h.mic_routing.calls(), 3);
+}
+
+/// AC2-a：假 AEC 的固定行为——参考帧到达、开关值到达平台、参考成分被衰减 `MOCK_AEC_ATTEN_DB`。
+/// 只证明接线与开关传播；真实回声衰减由 AC2-b/AC2-c 与 L3 真机记录证明。
+#[test]
+fn aec_reference_is_attenuated_and_mode_reaches_platform() {
+    use crate::mock::MOCK_AEC_ATTEN_DB;
+    let (_s, h) = build();
+    let mic = &h.room_mic;
+    let handle = mic
+        .start(MicOpts {
+            device: None,
+            aec: true,
+        })
+        .unwrap();
+    assert!(mic.aec_mode(), "开关值必须到达平台（AC2-a 第 2 条）");
+
+    // 24k 参考 0.4（常量；假实现 3:1 取均值后仍是 0.4）；麦克风帧 = 语音 0.1 + 回声 0.4。
+    let reference = vec![0.4_f32; 480];
+    mic.push_reference(&reference);
+    assert!(
+        mic.reference_frames() > 0,
+        "假采集必须收到参考帧（第 1 条）"
+    );
+
+    let mut rx = mic.frames();
+    assert!(mic.push_samples(vec![0.5_f32; 160]));
+    let out = rx.try_recv().unwrap();
+    let speech = 0.1_f32;
+    let residual = out.samples[80] - speech;
+    let gain = 10.0_f32.powf(MOCK_AEC_ATTEN_DB / 20.0);
+    let want = 0.4 * gain;
+    let got_db = 20.0 * (residual / 0.4).log10();
+    assert!(
+        (residual - want).abs() / want < 0.06,
+        "参考成分 {residual} 应≈{want}（{got_db:.2} dB，允许 ±0.5 dB）"
+    );
+    mic.stop(handle).unwrap();
+
+    // 关着时不收参考、不衰减（旧行为不变）。
+    let handle = mic
+        .start(MicOpts {
+            device: None,
+            aec: false,
+        })
+        .unwrap();
+    mic.push_reference(&reference);
+    assert_eq!(mic.reference_frames(), 0, "AEC 关：参考被忽略");
+    let mut rx = mic.frames();
+    assert!(mic.push_samples(vec![0.5_f32; 160]));
+    assert!((rx.try_recv().unwrap().samples[80] - 0.5).abs() < 1e-6);
+    mic.stop(handle).unwrap();
 }

@@ -8,7 +8,7 @@
 - 前端依赖见 `apps/desktop/package.json` 与 `pnpm-lock.yaml`；可用 `pnpm -C apps/desktop licenses list` 生成清单。
 - 如本机安装了 `cargo-about`，可运行 `bash scripts/gen-licenses.sh --write` 生成机器可读的完整清单 [THIRD_PARTY_LICENSES.generated.json](THIRD_PARTY_LICENSES.generated.json)（包数 + 每包的 name / version / SPDX）；`bash scripts/gen-licenses.sh --notices` 生成随包 `third-party-notices.html`（模型署名 + 许可正文 + Rust 依赖正文），两包都带。
 
-<!-- GEN-LICENSES:COUNT -->Rust 第三方包数量：506（生产依赖 normal+build；与 `cargo tree` 同目标的 union 一致）<!-- /GEN-LICENSES:COUNT -->
+<!-- GEN-LICENSES:COUNT -->Rust 第三方包数量：507（生产依赖 normal+build；与 `cargo tree` 同目标的 union 一致）<!-- /GEN-LICENSES:COUNT -->
 
 主要直接依赖（均为宽松许可）：
 

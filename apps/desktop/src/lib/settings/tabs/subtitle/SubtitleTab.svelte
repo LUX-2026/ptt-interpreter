@@ -261,6 +261,20 @@
           />
         {/if}
       </SettingRow>
+      <SettingRow
+        title={t('settings.sub.aec.row')}
+        help={t('settings.sub.aec.help')}
+        testid="set-subtitle-aec"
+        path="link.listen.aec"
+        applies="next"
+      >
+        <Switch
+          label={t('settings.sub.aec.row')}
+          checked={flag('link.listen.aec')}
+          {disabled}
+          onchange={(v) => patch('link.listen.aec', v, 'set-subtitle-aec')}
+        />
+      </SettingRow>
     </SettingGroup>
   </PageSection>
 </section>

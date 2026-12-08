@@ -1995,6 +1995,10 @@ export type PerfDefaultsDto = {
 /**  `perf_warning`：性能/资源提示（只提示，不改用户设置）。`kind="diar_degraded"`：说话人区分运行期降级（`value` 为空，V2-07）。契约见 `spec/ipc/01-rules-commands-events.md`。 */
 export type PerfWarningData = {
 	kind: string,
+	/**
+	 *  指标值；`None` = 这条提示没有数值（如 `diar_degraded` / `aec_degraded`）。
+	 *  NaN 绝不出现在 JSON 里。
+	 */
 	value: number | null,
 	threshold: number | null,
 	/**  白话说明（可直接显示）。 */

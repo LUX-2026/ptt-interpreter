@@ -99,6 +99,7 @@ pub fn map_open_error(e: &PlatformError) -> (ErrorCode, &'static str) {
         PlatformError::DriverMissing
         | PlatformError::DeviceNotReady
         | PlatformError::Unsupported
+        | PlatformError::AecUnavailable
         | PlatformError::Os(_)
         | PlatformError::SystemMtPack
         | PlatformError::SystemMtUnsupported
@@ -222,7 +223,7 @@ impl Worker {
         // 先订阅再开设备：不丢第一帧。
         let frames = self.mic.frames();
         let events = self.mic.events();
-        match self.mic.start(MicOpts { device }) {
+        match self.mic.start(MicOpts { device, aec: false }) {
             Ok(handle) => {
                 tracing::info!(target: "ptt::app", "mic capture started");
                 let fwd = self.rt.spawn(forward_frames(

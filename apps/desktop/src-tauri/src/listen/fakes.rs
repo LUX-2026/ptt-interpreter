@@ -590,6 +590,8 @@ impl Rig {
         let deps = ListenDeps {
             capture: caps.capture.clone(),
             room_mic: caps.room_mic.clone(),
+            // 测试默认按“输出不是耳机”处理；要测耳机分支的用例自行覆盖。
+            aec_eligible: Arc::new(|| true),
             perms: caps.perms.clone(),
             gate: Arc::clone(&svc.echo_gate),
             asr: Arc::from(o.asr),

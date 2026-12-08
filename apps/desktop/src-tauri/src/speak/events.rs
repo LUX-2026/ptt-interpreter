@@ -13,6 +13,9 @@ use ptt_core::ErrorCode;
 
 use super::Notice;
 
+/// `perf_warning` 记录：(kind, value, threshold)。
+pub type PerfWarningRow = (&'static str, Option<f64>, Option<f64>);
+
 /// `phrase_cache.state` 取值（spec/ipc.md）。
 pub const fn phrase_state_str(s: CacheStatus) -> &'static str {
     match s {
@@ -107,7 +110,7 @@ pub trait SpeakEvents: Send + Sync {
     /// 需要弹给用户的错误（热键冲突、虚拟麦失败等）：只带错误码与固定标签，不带文本。
     fn error(&self, _code: ErrorCode, _detail: &'static str) {}
     /// 性能/资源提示（`perf_warning{kind,value,threshold?}`，只提示不改设置）。
-    fn perf_warning(&self, _kind: &'static str, _value: f64, _threshold: Option<f64>) {}
+    fn perf_warning(&self, _kind: &'static str, _value: Option<f64>, _threshold: Option<f64>) {}
     /// 某个热键没注册成功（`key` 为配置键名，如 `phrase_1`/`hold`）。缺省转成 `error(code, "hotkey")`。
     fn hotkey_failed(&self, _key: &str, code: ErrorCode) {
         self.error(code, "hotkey");
@@ -142,7 +145,7 @@ pub struct RecordingEvents {
     pub skipped: Mutex<Vec<(u64, &'static str)>>,
     pub errors: Mutex<Vec<(ErrorCode, &'static str)>>,
     /// `perf_warning`：(kind, value, threshold)。
-    pub perf_warnings: Mutex<Vec<(&'static str, f64, Option<f64>)>>,
+    pub perf_warnings: Mutex<Vec<PerfWarningRow>>,
     pub hotkey_failures: Mutex<Vec<(String, ErrorCode)>>,
     pub notices: Mutex<Vec<Notice>>,
     /// 用户可见的一行反馈（`quick.toast.<key>` 的 key 与热键显示串参数）。
@@ -174,7 +177,7 @@ impl SpeakEvents for RecordingEvents {
     fn error(&self, code: ErrorCode, detail: &'static str) {
         push(&self.errors, (code, detail));
     }
-    fn perf_warning(&self, kind: &'static str, value: f64, threshold: Option<f64>) {
+    fn perf_warning(&self, kind: &'static str, value: Option<f64>, threshold: Option<f64>) {
         push(&self.perf_warnings, (kind, value, threshold));
     }
     fn hotkey_failed(&self, key: &str, code: ErrorCode) {

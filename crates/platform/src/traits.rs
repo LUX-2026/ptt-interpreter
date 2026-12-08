@@ -33,6 +33,9 @@ pub trait MicCapture: Send + Sync {
     fn stop(&self, h: CaptureHandle) -> PResult<()>;
     fn frames(&self) -> broadcast::Receiver<AudioFrame>;
     fn events(&self) -> broadcast::Receiver<CaptureEvent>;
+    /// 提交一段 AEC 参考信号（播放端实际格式：24kHz 单声道 f32，AC-02）。
+    /// 只对 `MicOpts.aec=true` 且正在采集的房间麦有意义；其余实现默认忽略。
+    fn push_reference(&self, _samples: &[f32]) {}
 }
 pub trait AudioOutput: Send + Sync {
     fn list_devices(&self) -> PResult<Vec<AudioDevice>>;

@@ -176,6 +176,26 @@ value = 60000
 op = "<="
 basis = "e2e L4 C3 首跑前无基线（2026-12-01）：从播放夹具到首条英文字幕的墙钟毫秒（本地 ASR + magpie 回环）；用例以 record_only 调用，先积累数据。"
 
+# ───────────── 房间麦 AEC（AC-02，预发布手跑，不进 CI） ─────────────
+# 钩子见 spec/ipc/18-e2e-hooks.md H8（`PTT_E2E_ROOM_AEC=1` + 指定 TTS/麦克风 wav）。
+# 首跑前无真机基线，三项只作预发布记录、不进门禁；value 取方案 §2 的验收线，
+# 首轮记录后按 20 轮基线流程重标（tests/e2e/README.md「阈值与调参流程」）。
+
+[aec.echo_attenuation_db]
+value = 12
+op = ">="
+basis = "AC-02 验收线（2026-12-09）：`link.listen.aec=true` 且外放时，MicCapture 输出中「扬声器回声」分量相对参考信号至少衰减 12 dB。无真机基线，首轮只记录，不判 FAIL；真机记录写入 tests/e2e/l3 报告。"
+
+[aec.speech_preserved]
+value = 0.9
+op = ">="
+basis = "AC-02 验收线（2026-12-09）：同一段录音里「对方讲话」分量经过 AEC 后的保留度（与输入 mic wav 中对方语音的归一化互相关）≥ 0.9——只压回声、不压人声。无真机基线，首轮只记录，不判 FAIL。"
+
+[aec.room_cer]
+value = 0.45
+op = "<="
+basis = "AC-02 AC2-b（2026-12-09）：AEC 开且无 TTS 时，房间麦录回再转写 vs 原句的 CER 不劣于 AEC 关的基线。首跑前无本夹具基线，value 暂取与 `m3a.recorded_text_error` 相同的 0.45（固定短句 ASR 抖动的现有上限），只作预发布记录、不判 FAIL；取得同夹具 AEC-off 基线后改用「基线 + 3σ」。"
+
 # ───────────── 性能（每条 L3 用例都记；只记录不判定，见 perf.py） ─────────────
 # 数据来源优先级：sys_stats（1Hz，spec/ipc/01）→ 缺失时退回 ps 采样被测进程（source=ps）。
 # `Thresholds.judge(..., record_only=True)` 强制只记录，性能数据永远不会让用例 FAIL/退出码非 0；

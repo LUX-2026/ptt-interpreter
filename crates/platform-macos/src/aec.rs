@@ -1,0 +1,440 @@
+//! 房间麦回声消除（AC-02）：VoiceProcessingIO AudioUnit，24kHz 单声道 f32 进出。
+//!
+//! 参考信号来自 app 的播放端抽头（`MicCapture::push_reference`，24kHz 单声道），直接喂给 VPIO 的
+//! 输出元素（不重采样）；VPIO 处理后的麦克风信号仍是 24kHz，交给 [`MicConverter`](crate::mic::MicConverter)
+//! 用平台共用 `PcmResampler` 降到 16kHz。起不来时返回 [`PlatformError::AecUnavailable`]，
+//! **不**在运行期退回普通采集（没有 CER 基线，静默降级无法验收）。
+//!
+//! 只在 macOS 编译；真机未验证（README「已知限制」）。
+
+#![allow(unsafe_code)]
+
+use std::ffi::c_void;
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+
+use ptt_platform::{AudioFrame, FrameSource, PResult, PlatformError, MIC_FRAME_RATE};
+
+use crate::resample::PcmResampler;
+use crate::ring::{ring, RingConsumer, RingProducer};
+
+const AEC_RATE: u32 = 24_000;
+const AEC_CHANNELS: u32 = 1;
+/// 参考环容量：1 秒（24k 样本）。播放端抽头与实时回调之间最多差这么多。
+const REF_CAPACITY: usize = AEC_RATE as usize;
+/// 输入回调的暂存上限（VPIO 默认最大帧 1156；留 4096 足够）。
+const MAX_FRAMES: usize = 4096;
+
+/// 播放端抽头与 VPIO 回调共享的参考信号环。关闭 AEC 时 `active=false`，推送被忽略。
+pub(crate) struct AecShared {
+    active: AtomicBool,
+    reference_frames: AtomicU64,
+    tx: Mutex<Option<RingProducer>>,
+    rx: Mutex<Option<RingConsumer>>,
+}
+
+impl AecShared {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            active: AtomicBool::new(false),
+            reference_frames: AtomicU64::new(0),
+            tx: Mutex::new(None),
+            rx: Mutex::new(None),
+        })
+    }
+
+    /// 开启一次采集：新环、清计数。
+    fn begin(&self) {
+        let (tx, rx) = ring(REF_CAPACITY);
+        *self.tx.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
+        *self.rx.lock().unwrap_or_else(PoisonError::into_inner) = Some(rx);
+        self.reference_frames.store(0, Ordering::Relaxed);
+        self.active.store(true, Ordering::Release);
+    }
+
+    fn end(&self) {
+        self.active.store(false, Ordering::Release);
+        *self.tx.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.rx.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// app 线程调用：24kHz 单声道参考；未启用 AEC 时直接忽略。
+    pub(crate) fn push(&self, samples: &[f32]) {
+        if !self.active.load(Ordering::Acquire) || samples.is_empty() {
+            return;
+        }
+        let mut g = self.tx.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(tx) = g.as_mut() {
+            tx.push_frames(samples, 1);
+            self.reference_frames.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// 回调上下文：地址必须稳定（`Box` 后取裸指针交给 AudioUnit）。
+struct Ctx {
+    unit: std::sync::atomic::AtomicPtr<c_void>,
+    mic_tx: Mutex<RingProducer>,
+    ref_rx: Mutex<RingConsumer>,
+    scratch: Mutex<Vec<f32>>,
+}
+
+unsafe extern "C-unwind" fn render_cb(
+    ref_con: NonNull<c_void>,
+    _flags: NonNull<objc2_audio_toolbox::AudioUnitRenderActionFlags>,
+    _ts: NonNull<objc2_core_audio_types::AudioTimeStamp>,
+    _bus: u32,
+    frames: u32,
+    io_data: *mut objc2_core_audio_types::AudioBufferList,
+) -> i32 {
+    let ctx = unsafe { &*(ref_con.as_ptr() as *const Ctx) };
+    if io_data.is_null() {
+        return 0;
+    }
+    let abl = unsafe { &mut *io_data };
+    if abl.mNumberBuffers == 0 {
+        return 0;
+    }
+    let buf = &mut abl.mBuffers[0];
+    let n = frames as usize;
+    let want = n * AEC_CHANNELS as usize;
+    if buf.mData.is_null() || (buf.mDataByteSize as usize) < want * 4 {
+        return 0;
+    }
+    let out = unsafe { std::slice::from_raw_parts_mut(buf.mData as *mut f32, want) };
+    out.fill(0.0);
+    let mut g = match ctx.ref_rx.try_lock() {
+        Ok(g) => g,
+        Err(_) => return 0,
+    };
+    let _ = g.pop_slice(out);
+    0
+}
+
+unsafe extern "C-unwind" fn input_cb(
+    ref_con: NonNull<c_void>,
+    flags: NonNull<objc2_audio_toolbox::AudioUnitRenderActionFlags>,
+    ts: NonNull<objc2_core_audio_types::AudioTimeStamp>,
+    bus: u32,
+    frames: u32,
+    _data: *mut objc2_core_audio_types::AudioBufferList,
+) -> i32 {
+    let ctx = unsafe { &*(ref_con.as_ptr() as *const Ctx) };
+    let n = (frames as usize).min(MAX_FRAMES);
+    let mut scratch = match ctx.scratch.try_lock() {
+        Ok(s) => s,
+        Err(_) => return 0,
+    };
+    if scratch.len() < n {
+        return 0;
+    }
+    let mut abl = objc2_core_audio_types::AudioBufferList {
+        mNumberBuffers: 1,
+        mBuffers: [objc2_core_audio_types::AudioBuffer {
+            mNumberChannels: AEC_CHANNELS,
+            mDataByteSize: (n * 4) as u32,
+            mData: scratch.as_mut_ptr() as *mut c_void,
+        }],
+    };
+    let unit = ctx.unit.load(Ordering::Acquire);
+    if unit.is_null() {
+        return 0;
+    }
+    let st = unsafe {
+        objc2_audio_toolbox::AudioUnitRender(
+            unit as *mut _,
+            flags.as_ptr(),
+            ts,
+            bus,
+            frames,
+            NonNull::from(&mut abl),
+        )
+    };
+    if st != 0 {
+        return st;
+    }
+    let mut g = match ctx.mic_tx.try_lock() {
+        Ok(g) => g,
+        Err(_) => return 0,
+    };
+    g.push_frames(&scratch[..n], 1);
+    0
+}
+
+struct Session {
+    unit: *mut objc2_audio_toolbox::OpaqueAudioComponentInstance,
+    _ctx: Box<Ctx>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Session {
+    fn open(
+        shared: &Arc<AecShared>,
+        device: Option<u32>,
+        frames: tokio::sync::broadcast::Sender<AudioFrame>,
+    ) -> PResult<Self> {
+        // 参考环已由 `begin` 建立；这里取出消费者交给回调。
+        let rx = shared
+            .rx
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or(PlatformError::AecUnavailable)?;
+        let (mic_tx, mut mic_rx) = ring(AEC_RATE as usize * 2);
+        let ctx = Box::new(Ctx {
+            unit: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+            mic_tx: Mutex::new(mic_tx),
+            ref_rx: Mutex::new(rx),
+            scratch: Mutex::new(vec![0.0; MAX_FRAMES]),
+        });
+
+        // 1) 找 VoiceProcessingIO 组件。
+        let desc = objc2_audio_toolbox::AudioComponentDescription {
+            componentType: objc2_audio_toolbox::kAudioUnitType_Output,
+            componentSubType: objc2_audio_toolbox::kAudioUnitSubType_VoiceProcessingIO,
+            componentManufacturer: objc2_audio_toolbox::kAudioUnitManufacturer_Apple,
+            componentFlags: 0,
+            componentFlagsMask: 0,
+        };
+        let component = unsafe {
+            objc2_audio_toolbox::AudioComponentFindNext(std::ptr::null_mut(), NonNull::from(&desc))
+        };
+        if component.is_null() {
+            return Err(PlatformError::AecUnavailable);
+        }
+        let mut unit: *mut objc2_audio_toolbox::OpaqueAudioComponentInstance = std::ptr::null_mut();
+        let st = unsafe {
+            objc2_audio_toolbox::AudioComponentInstanceNew(component, NonNull::from(&mut unit))
+        };
+        if st != 0 || unit.is_null() {
+            return Err(PlatformError::AecUnavailable);
+        }
+
+        // 2) 24k 单声道 f32，输入/输出两侧同格式；参考直接喂，不重采样。
+        let asbd = objc2_core_audio_types::AudioStreamBasicDescription {
+            mSampleRate: f64::from(AEC_RATE),
+            mFormatID: objc2_core_audio_types::kAudioFormatLinearPCM,
+            mFormatFlags: objc2_core_audio_types::kAudioFormatFlagIsFloat
+                | objc2_core_audio_types::kAudioFormatFlagsNativeEndian
+                | objc2_core_audio_types::kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 4,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 4,
+            mChannelsPerFrame: AEC_CHANNELS,
+            mBitsPerChannel: 32,
+            mReserved: 0,
+        };
+        let set_fmt = |scope: u32, element: u32| unsafe {
+            objc2_audio_toolbox::AudioUnitSetProperty(
+                unit,
+                objc2_audio_toolbox::kAudioUnitProperty_StreamFormat,
+                scope,
+                element,
+                &asbd as *const _ as *const c_void,
+                std::mem::size_of::<objc2_core_audio_types::AudioStreamBasicDescription>() as u32,
+            )
+        };
+        // 输出元素 0 的输入侧 = 我们要喂的参考；输入元素 1 的输出侧 = VPIO 处理后的麦。
+        if set_fmt(objc2_audio_toolbox::kAudioUnitScope_Input, 0) != 0
+            || set_fmt(objc2_audio_toolbox::kAudioUnitScope_Output, 1) != 0
+        {
+            unsafe { objc2_audio_toolbox::AudioComponentInstanceDispose(unit) };
+            return Err(PlatformError::AecUnavailable);
+        }
+
+        // 指定设备（房间麦 UID）：VPIO 以该设备的输入/输出成对工作；未指定用系统默认。
+        if let Some(dev) = device {
+            let st = unsafe {
+                objc2_audio_toolbox::AudioUnitSetProperty(
+                    unit,
+                    objc2_audio_toolbox::kAudioOutputUnitProperty_CurrentDevice,
+                    objc2_audio_toolbox::kAudioUnitScope_Global,
+                    0,
+                    &dev as *const _ as *const c_void,
+                    std::mem::size_of::<u32>() as u32,
+                )
+            };
+            if st != 0 {
+                unsafe { objc2_audio_toolbox::AudioComponentInstanceDispose(unit) };
+                return Err(PlatformError::DeviceNotFound(format!("aec device {dev}")));
+            }
+        }
+
+        // 3) 回调。`ctx` 的地址在 Session 生命周期内稳定。
+        let ref_con = NonNull::from(ctx.as_ref()).cast::<c_void>();
+        let render = objc2_audio_toolbox::AURenderCallbackStruct {
+            inputProc: Some(render_cb),
+            inputProcRefCon: ref_con.as_ptr(),
+        };
+        let st = unsafe {
+            objc2_audio_toolbox::AudioUnitSetProperty(
+                unit,
+                objc2_audio_toolbox::kAudioUnitProperty_SetRenderCallback,
+                objc2_audio_toolbox::kAudioUnitScope_Input,
+                0,
+                &render as *const _ as *const c_void,
+                std::mem::size_of::<objc2_audio_toolbox::AURenderCallbackStruct>() as u32,
+            )
+        };
+        if st != 0 {
+            unsafe { objc2_audio_toolbox::AudioComponentInstanceDispose(unit) };
+            return Err(PlatformError::AecUnavailable);
+        }
+        let input = objc2_audio_toolbox::AURenderCallbackStruct {
+            inputProc: Some(input_cb),
+            inputProcRefCon: ref_con.as_ptr(),
+        };
+        // EnableIO 默认已开；显式开输入/输出元素，避免某些设备默认关。
+        for (scope, element) in [
+            (objc2_audio_toolbox::kAudioUnitScope_Input, 1u32),
+            (objc2_audio_toolbox::kAudioUnitScope_Output, 0u32),
+        ] {
+            let one: u32 = 1;
+            let st = unsafe {
+                objc2_audio_toolbox::AudioUnitSetProperty(
+                    unit,
+                    objc2_audio_toolbox::kAudioOutputUnitProperty_EnableIO,
+                    scope,
+                    element,
+                    &one as *const _ as *const c_void,
+                    4,
+                )
+            };
+            if st != 0 {
+                unsafe { objc2_audio_toolbox::AudioComponentInstanceDispose(unit) };
+                return Err(PlatformError::AecUnavailable);
+            }
+        }
+        let st = unsafe {
+            objc2_audio_toolbox::AudioUnitSetProperty(
+                unit,
+                objc2_audio_toolbox::kAudioOutputUnitProperty_SetInputCallback,
+                objc2_audio_toolbox::kAudioUnitScope_Global,
+                0,
+                &input as *const _ as *const c_void,
+                std::mem::size_of::<objc2_audio_toolbox::AURenderCallbackStruct>() as u32,
+            )
+        };
+        if st != 0 {
+            unsafe { objc2_audio_toolbox::AudioComponentInstanceDispose(unit) };
+            return Err(PlatformError::AecUnavailable);
+        }
+
+        ctx.unit.store(unit as *mut c_void, Ordering::Release);
+        if unsafe { objc2_audio_toolbox::AudioUnitInitialize(unit) } != 0
+            || unsafe { objc2_audio_toolbox::AudioOutputUnitStart(unit) } != 0
+        {
+            unsafe {
+                objc2_audio_toolbox::AudioUnitUninitialize(unit);
+                objc2_audio_toolbox::AudioComponentInstanceDispose(unit);
+            }
+            return Err(PlatformError::AecUnavailable);
+        }
+
+        // 4) 24k 麦 → 16k 单声道，复用平台共用重采样器。
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = Arc::clone(&stop);
+        let thread = std::thread::Builder::new()
+            .name("ptt-aec-convert".into())
+            .spawn(move || {
+                let mut rs = PcmResampler::new(AEC_RATE, MIC_FRAME_RATE, 1);
+                let mut pending: Vec<f32> = Vec::with_capacity(AEC_RATE as usize / 50);
+                let mut block = [0.0f32; 240];
+                while !stop2.load(Ordering::Acquire) {
+                    let n = mic_rx.pop_slice(&mut block);
+                    if n == 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        continue;
+                    }
+                    let Some(rs) = rs.as_mut() else { continue };
+                    pending.clear();
+                    rs.process_f32(&block[..n], &mut pending);
+                    if !pending.is_empty() {
+                        let _ = frames.send(AudioFrame {
+                            samples: Arc::from(pending.as_slice()),
+                            sample_rate: MIC_FRAME_RATE,
+                            channels: 1,
+                            ts_mono_ns: 0,
+                            source: FrameSource::Mic,
+                        });
+                    }
+                }
+            })
+            .map_err(|_| PlatformError::AecUnavailable)?;
+
+        Ok(Self {
+            unit,
+            _ctx: ctx,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        unsafe {
+            objc2_audio_toolbox::AudioOutputUnitStop(self.unit);
+            objc2_audio_toolbox::AudioUnitUninitialize(self.unit);
+            objc2_audio_toolbox::AudioComponentInstanceDispose(self.unit);
+        }
+        self._ctx
+            .unit
+            .store(std::ptr::null_mut(), Ordering::Release);
+    }
+}
+
+/// 打开/关闭一次 VPIO 会话；`Session` 离开作用域时由 [`Session::stop`] 显式关闭。
+// SAFETY: 会话独占一个 VPIO 实例；AudioUnit 的实时回调在 stop 前已停止，跨线程只传递所有权。
+unsafe impl Send for Session {}
+
+pub(crate) struct AecCapture {
+    shared: Arc<AecShared>,
+    session: Option<Session>,
+}
+
+impl AecCapture {
+    pub(crate) fn new(shared: Arc<AecShared>) -> Self {
+        Self {
+            shared,
+            session: None,
+        }
+    }
+
+    pub(crate) fn start(
+        &mut self,
+        device: Option<u32>,
+        frames: tokio::sync::broadcast::Sender<AudioFrame>,
+    ) -> PResult<()> {
+        if self.session.is_some() {
+            return Err(PlatformError::Os("aec already started".into()));
+        }
+        self.shared.begin();
+        match Session::open(&self.shared, device, frames) {
+            Ok(s) => {
+                self.session = Some(s);
+                Ok(())
+            }
+            Err(e) => {
+                self.shared.end();
+                Err(e)
+            }
+        }
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub(crate) fn stop(&mut self) {
+        if let Some(mut s) = self.session.take() {
+            s.stop();
+        }
+        self.shared.end();
+    }
+}

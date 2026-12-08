@@ -66,7 +66,8 @@ fn map_err(e: PlatformError) -> EngineError {
         // 系统翻译专用错误不该出现在 TTS 路径；归为通用失败（不回显内部字符串）。
         PlatformError::SystemMtPack
         | PlatformError::SystemMtUnsupported
-        | PlatformError::SystemMtUnavailable(_) => EngineError::Failed("platform".into()),
+        | PlatformError::SystemMtUnavailable(_)
+        | PlatformError::AecUnavailable => EngineError::Failed("platform".into()),
     }
 }
 

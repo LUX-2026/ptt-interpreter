@@ -24,6 +24,10 @@ pub enum PlatformError {
     DeviceNotReady,
     #[error("os error: {0}")]
     Os(String),
+    /// 房间麦回声消除无法启用（VPIO 初始化/启动失败，AC-02）。**不是**设备故障：
+    /// 调用方据此发一次 `aec_degraded`，由用户关开关或下次启动恢复，不在运行期静默退回普通采集。
+    #[error("room-mic AEC unavailable")]
+    AecUnavailable,
     /// 系统翻译语言包未安装（框架支持但未下载）。
     #[error("system mt language pack not installed")]
     SystemMtPack,
@@ -193,6 +197,9 @@ pub const MIC_FRAME_RATE: u32 = 16_000;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MicOpts {
     pub device: Option<DeviceId>,
+    /// 房间麦回声消除（`link.listen.aec`，AC-02）：只对房间腿生效；调用方已按输出是否耳机类做过判断。
+    /// 平台无法启用（VPIO 起不来）时返回 [`PlatformError::AecUnavailable`]，**不得**静默退回普通采集。
+    pub aec: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureHandle {

@@ -14,6 +14,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod aec_ref;
 pub mod audio;
 /// 暴露给 IPC 的命令函数（无 Tauri 类型；注册点归协调者）。
 pub mod commands;

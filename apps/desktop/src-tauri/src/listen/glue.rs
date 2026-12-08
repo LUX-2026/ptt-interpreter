@@ -98,7 +98,24 @@ impl ListenSink for AppSink {
                 env,
                 ev::PerfWarningData {
                     kind: "diar_degraded".into(),
-                    value: f64::NAN,
+                    value: None,
+                    threshold: None,
+                    hint: Some(hint.into()),
+                },
+            ))
+        });
+        (self.send)(&out);
+    }
+    fn aec_degraded(&self) {
+        // AC-02：VPIO 起不来，房间麦采集本次失败；提示一次，不自动退回不消回声的采集。
+        let hint =
+            "回声消除没能启用，本次房间麦采集已停止；请关掉「房间麦克风回声消除」或下次启动再试";
+        let out = self.state.global_out(|env| {
+            ev::UiOut::PerfWarning(ev::PerfWarningEvent::new(
+                env,
+                ev::PerfWarningData {
+                    kind: "aec_degraded".into(),
+                    value: None,
                     threshold: None,
                     hint: Some(hint.into()),
                 },

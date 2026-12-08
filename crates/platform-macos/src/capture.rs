@@ -215,10 +215,7 @@ impl<B: TapBackend> SystemAudioCapture for Capture<B> {
     }
 
     fn tap_caps(&self) -> TapCaps {
-        self.tap_caps
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.tap_caps.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
     fn start(&self, opts: CaptureOpts) -> PResult<CaptureHandle> {
@@ -1325,14 +1322,16 @@ mod tests {
             data.extend([0.9_f32, 0.1, 0.2, 0.3]);
         }
         feed_raw(&sh, &data);
-        wait_until("trimmed frame", || rx.len() >= 1);
+        wait_until("trimmed frame", || !rx.is_empty());
         let f = rx.try_recv().unwrap();
         assert_eq!(f.channels, 3, "裁掉 1 个麦克风声道后应为 3 声道");
         assert_eq!(f.samples.len() % 3, 0);
         assert!(
             f.samples
-                .chunks_exact(3)
-                .all(|fr| fr == [0.1, 0.2, 0.3]),
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .all(|fr| *fr == [0.1, 0.2, 0.3]),
             "只丢第 0 声道，其余必须逐样本一致"
         );
         assert_eq!(
@@ -1360,10 +1359,15 @@ mod tests {
                 data.extend([0.5_f32, -0.5]);
             }
             feed_raw(&sh, &data);
-            wait_until("untrimmed frame", || rx.len() >= 1);
+            wait_until("untrimmed frame", || !rx.is_empty());
             let f = rx.try_recv().unwrap();
             assert_eq!(f.channels, 2, "probe={probe:?} 不应裁剪");
-            assert!(f.samples.chunks_exact(2).all(|fr| fr == [0.5, -0.5]));
+            assert!(f
+                .samples
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|fr| *fr == [0.5, -0.5]));
             cap.stop(h).unwrap();
         }
     }
@@ -1381,10 +1385,15 @@ mod tests {
             data.extend([0.9_f32, 0.1, 0.2, 0.3]);
         }
         feed_raw(&sh, &data);
-        wait_until("untrimmed frame", || rx.len() >= 1);
+        wait_until("untrimmed frame", || !rx.is_empty());
         let f = rx.try_recv().unwrap();
         assert_eq!(f.channels, 4);
-        assert!(f.samples.chunks_exact(4).all(|fr| fr == [0.9, 0.1, 0.2, 0.3]));
+        assert!(f
+            .samples
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|fr| *fr == [0.9, 0.1, 0.2, 0.3]));
         cap.stop(h).unwrap();
     }
 }

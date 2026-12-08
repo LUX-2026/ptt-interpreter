@@ -388,7 +388,9 @@ pub struct OverlayMinutesModeData {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct PerfWarningData {
     pub kind: String,
-    pub value: f64,
+    /// 指标值；`None` = 这条提示没有数值（如 `diar_degraded` / `aec_degraded`）。
+    /// NaN 绝不出现在 JSON 里。
+    pub value: Option<f64>,
     pub threshold: Option<f64>,
     /// 白话说明（可直接显示）。
     pub hint: Option<String>,
@@ -1642,6 +1644,25 @@ mod tests {
                 other => panic!("期望 speak_mic_state，得到 {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn perf_warning_without_value_serializes_as_null_and_never_nan() {
+        // AC-02：`aec_degraded` 没有数值；NaN 绝不出现在 JSON 里（旧 `diar_degraded` 的 NaN 也改 None）。
+        let e = PerfWarningEvent::new(
+            env(),
+            PerfWarningData {
+                kind: "aec_degraded".into(),
+                value: None,
+                threshold: None,
+                hint: Some("hint".into()),
+            },
+        );
+        let s = serde_json::to_string(&e).unwrap();
+        assert!(!s.contains("NaN"), "{s}");
+        let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+        assert!(v["data"]["value"].is_null(), "{s}");
+        assert_eq!(v["data"]["kind"], "aec_degraded");
     }
 
     #[test]

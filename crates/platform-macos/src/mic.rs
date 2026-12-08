@@ -8,8 +8,9 @@
 //! 只在 `start..stop` 之间持有设备（不按键不开麦）。纯逻辑部分与系统调用无关，可用假后端单测；
 //! 真实后端见 `coreaudio_mic.rs`（真机验收见 README.md「已知限制」）。
 
+use crate::aec::{AecCapture, AecShared};
 use crate::capture::{Capture, SupervisorConfig, TapBackend};
-use crate::vmic_logic::PcmResampler;
+use crate::resample::PcmResampler;
 use ptt_platform::{
     AudioFrame, CaptureEvent, CaptureHandle, CaptureOpts, DeviceId, DropCounter, FrameSource,
     MicCapture, MicOpts, PResult, PermKind, PermState, PlatformError, SystemAudioCapture,
@@ -98,10 +99,15 @@ pub struct MacMic<B: TapBackend> {
     published: Arc<AtomicU64>,
     /// 转换线程从内层广播落后而丢掉的帧数（与 ring 丢样同口径，只记计数不含音频）。
     dropped: Arc<DropCounter>,
+    /// AC-02：播放端参考环（`push_reference` 写入，VPIO 回调读取）。
+    aec_ref: Arc<AecShared>,
+    /// AC-02：VPIO 会话；开着时不用内层 CoreAudio 输入。
+    aec: Mutex<AecCapture>,
 }
 
 impl<B: TapBackend> MacMic<B> {
     pub fn new(backend: B, device: DeviceSlot, perm: MicPermFn, cfg: SupervisorConfig) -> Self {
+        let aec_ref = AecShared::new();
         Self {
             inner: Capture::new(backend, cfg).with_source(FrameSource::Mic),
             device,
@@ -110,6 +116,8 @@ impl<B: TapBackend> MacMic<B> {
             conv: Mutex::new(None),
             published: Arc::new(AtomicU64::new(0)),
             dropped: Arc::new(DropCounter::default()),
+            aec: Mutex::new(AecCapture::new(Arc::clone(&aec_ref))),
+            aec_ref,
         }
     }
 
@@ -204,10 +212,27 @@ impl<B: TapBackend> MicCapture for MacMic<B> {
             return Err(PlatformError::PermissionDenied(PermKind::Microphone));
         }
         let mut conv = self.conv.lock().map_err(lock_err)?;
-        if conv.is_some() {
+        let mut aec = self.aec.lock().map_err(lock_err)?;
+        if conv.is_some() || aec.is_active() {
             return Err(PlatformError::Os("mic already started".into()));
         }
-        *self.device.lock().map_err(lock_err)? = opts.device;
+        *self.device.lock().map_err(lock_err)? = opts.device.clone();
+        // AC-02：AEC 开 = VPIO 一条链路（24k 进、24k 出，再由共用重采样器降到 16k）。
+        // 起不来就返回 `AecUnavailable`，不静默退回普通采集。
+        if opts.aec {
+            let dev = match opts.device.as_ref() {
+                None => None,
+                Some(id) => Some(
+                    id.0.parse::<u32>()
+                        .map_err(|_| PlatformError::DeviceNotFound(id.0.clone()))?,
+                ),
+            };
+            aec.start(dev, self.frames.clone())?;
+            return Ok(CaptureHandle {
+                id: 1,
+                effective_exclude_self: false,
+            });
+        }
         // 先订阅再开设备：不丢第一帧。
         let c = self.spawn_converter()?;
         match self.inner.start(CaptureOpts {
@@ -228,6 +253,13 @@ impl<B: TapBackend> MicCapture for MacMic<B> {
     }
 
     fn stop(&self, h: CaptureHandle) -> PResult<()> {
+        {
+            let mut aec = self.aec.lock().map_err(lock_err)?;
+            if aec.is_active() {
+                aec.stop();
+                return Ok(());
+            }
+        }
         let r = self.inner.stop(h);
         if let Some(c) = self.conv.lock().map_err(lock_err)?.take() {
             c.stop.store(true, Ordering::Release);
@@ -243,6 +275,10 @@ impl<B: TapBackend> MicCapture for MacMic<B> {
     fn events(&self) -> broadcast::Receiver<CaptureEvent> {
         // 直接透传内层事件（设备切换/疑似无权限/静音/退避用尽）。
         self.inner.events()
+    }
+
+    fn push_reference(&self, samples: &[f32]) {
+        self.aec_ref.push(samples);
     }
 }
 
@@ -448,6 +484,7 @@ mod tests {
         let h = mic
             .start(MicOpts {
                 device: Some(DeviceId("77".into())),
+                aec: false,
             })
             .unwrap();
         assert_eq!(

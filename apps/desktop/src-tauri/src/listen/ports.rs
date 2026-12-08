@@ -180,6 +180,8 @@ pub trait ListenSink: Send + Sync {
     /// 说话人区分运行期降级（V2-07；`reason` = `extractor_unavailable` | `extract_failures`，同一原因只调一次）。
     /// 生产 = `perf_warning{kind:"diar_degraded", hint}`。默认忽略。
     fn diar_degraded(&self, _reason: &'static str) {}
+    /// 房间麦 AEC 起不来（AC-02；只调一次）。生产 = `perf_warning{kind:"aec_degraded", hint}`。默认忽略。
+    fn aec_degraded(&self) {}
 }
 
 /// 丢弃所有事件的出口（骨架/测试默认）。

@@ -195,6 +195,32 @@ async fn e2e_wiring_room_listen_opens_configured_device_and_uses_the_same_subtit
 }
 
 #[tokio::test]
+async fn e2e_wiring_room_listen_aec_switch_reaches_platform_capture() {
+    // AC2-a 第 2 条：`link.listen.aec` 必须经 actor 的 MicOpts 真正到达平台采集。
+    for (on, want) in [(true, true), (false, false)] {
+        let mut patch = listen_patch("room", Some("uid-room"));
+        patch["link"]["listen"]["aec"] = json!(on);
+        let r = common::rig(Opts {
+            grant_mic: true,
+            patch,
+            ..Opts::default()
+        })
+        .await;
+        boot(&r);
+        assert!(
+            wait_until(5, || r.mock.room_mic.is_active()).await,
+            "aec={on}：听源 room 应按配置启动房间麦"
+        );
+        assert_eq!(
+            r.mock.room_mic.aec_mode(),
+            want,
+            "aec={on}：开关值必须到达平台采集"
+        );
+        r.shutdown();
+    }
+}
+
+#[tokio::test]
 async fn e2e_wiring_room_listen_without_device_reports_unset_and_never_opens_any_input() {
     let r = common::rig(Opts {
         grant_mic: true,

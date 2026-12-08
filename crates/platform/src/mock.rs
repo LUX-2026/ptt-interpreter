@@ -343,7 +343,16 @@ struct MicState {
     stops: usize,
     devices: Vec<Option<DeviceId>>,
     fail_next: Option<PlatformError>,
+    /// 最近一次 `start` 请求的 AEC 模式（AC-02 验收：开关值确实到达平台）。
+    aec: bool,
+    /// 接收到的参考帧数（24kHz 单声道，按 `push_reference` 调用计）。
+    reference_frames: u64,
+    /// 最近一段参考信号（已按假实现转换到 16k），供 `push_samples` 混入。
+    reference_16k: Vec<f32>,
 }
+
+/// 假 AEC 对注入参考信号的固定衰减（AC-02）：不模拟真实 DSP，只证明接线与衰减量。
+pub const MOCK_AEC_ATTEN_DB: f32 = -12.0;
 impl MockMic {
     fn new(perms: Arc<MockPerms>) -> Self {
         Self {
@@ -355,9 +364,28 @@ impl MockMic {
     }
     /// 模拟设备出帧；采集未开时丢弃（与真实设备一致：没开就没有帧）。返回是否送达。
     pub fn push_frame(&self, f: AudioFrame) -> bool {
-        if lock(&self.state).active.is_none() {
+        let s = lock(&self.state);
+        if s.active.is_none() {
             return false;
         }
+        // 假 AEC：把注入的参考信号当作已混进麦克风帧的回声，按固定衰减留下残差。
+        // 不模拟真实 DSP；只证明参考到达、开关到达与衰减量（AC-02 的 AC2-a）。
+        if s.aec && f.source == FrameSource::Mic && !s.reference_16k.is_empty() {
+            let gain = 10.0_f32.powf(MOCK_AEC_ATTEN_DB / 20.0);
+            let refs = s.reference_16k.clone();
+            let mut out = Vec::with_capacity(f.samples.len());
+            for (i, v) in f.samples.iter().enumerate() {
+                let r = refs.get(i).copied().unwrap_or(0.0);
+                out.push(v - (1.0 - gain) * r);
+            }
+            drop(s);
+            let _ = self.frames.send(AudioFrame {
+                samples: out.into(),
+                ..f
+            });
+            return true;
+        }
+        drop(s);
         let _ = self.frames.send(f);
         true
     }
@@ -391,7 +419,16 @@ impl MockMic {
     pub fn fail_next_start(&self, e: PlatformError) {
         lock(&self.state).fail_next = Some(e);
     }
+    /// 最近一次 `start` 请求的 AEC 模式（AC2-a：开关值到达平台）。
+    pub fn aec_mode(&self) -> bool {
+        lock(&self.state).aec
+    }
+    /// 已接收的参考帧数（AC2-a：假采集确实收到参考信号）。
+    pub fn reference_frames(&self) -> u64 {
+        lock(&self.state).reference_frames
+    }
 }
+
 impl MicCapture for MockMic {
     fn start(&self, opts: MicOpts) -> PResult<CaptureHandle> {
         if self.perms.state(PermKind::Microphone) == PermState::Denied {
@@ -409,11 +446,28 @@ impl MicCapture for MockMic {
         let id = s.next_id;
         s.active = Some(id);
         s.starts += 1;
+        s.aec = opts.aec;
+        s.reference_frames = 0;
+        s.reference_16k.clear();
         s.devices.push(opts.device);
         Ok(CaptureHandle {
             id,
             effective_exclude_self: false,
         })
+    }
+    /// 参考信号是播放端实际格式 24kHz 单声道 f32；假实现按 3:1 取均值降到 16k
+    /// （测试替身，不参与生产重采样；生产 24k→16k 用 platform-macos 的 `PcmResampler`）。
+    fn push_reference(&self, samples: &[f32]) {
+        let mut s = lock(&self.state);
+        if s.active.is_none() || !s.aec {
+            return;
+        }
+        s.reference_frames += 1;
+        s.reference_16k.clear();
+        s.reference_16k.extend(samples.chunks(3).map(|c| {
+            let sum: f32 = c.iter().sum();
+            sum / c.len() as f32
+        }));
     }
     fn stop(&self, h: CaptureHandle) -> PResult<()> {
         let mut s = lock(&self.state);

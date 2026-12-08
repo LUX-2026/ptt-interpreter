@@ -847,10 +847,14 @@ pub fn compose(deps: RootDeps<'_>) -> Root {
         Arc::new(move || u64::try_from(pass_t0.elapsed().as_millis()).unwrap_or(u64::MAX));
     let level_meter = LevelMeter::new(Arc::clone(&pass_now));
     let pcm_sink = Arc::new(PcmSink::new(Arc::clone(&engines.vmic)));
-    let vmic_sink: Arc<dyn VirtualMicSink> = Arc::new(MeteredSink::new(
-        Arc::clone(&pcm_sink) as Arc<dyn VirtualMicSink>,
-        Arc::clone(&level_meter),
-    ));
+    // AC-02：虚拟麦实际写入（含直通原声）就是房间麦的 AEC 参考；抽头在电平计外，覆盖所有写入。
+    let vmic_sink: Arc<dyn VirtualMicSink> = crate::speak::aec_ref::tap(
+        Arc::new(MeteredSink::new(
+            Arc::clone(&pcm_sink) as Arc<dyn VirtualMicSink>,
+            Arc::clone(&level_meter),
+        )),
+        &platform.room_mic,
+    );
     // 云端腿（ADR-0020 卡 04b / 15b / 票 10）：两个方向各一个可热替换的腿槽；都本地时槽为空，
     // 运行中切云端按需建腿。`CloudLifecycle` 在每个配置快照里按 `link.*` 指纹热重建。
     // 试讲状态先取出来：云端发言译音与本地译音必须走同一个门控出口（票 79，P1-4）。
@@ -870,14 +874,16 @@ pub fn compose(deps: RootDeps<'_>) -> Root {
             let hp = Arc::clone(&engines.headphone);
             let vmic = Arc::clone(&vmic_sink);
             let reh = Arc::clone(&rehearsal);
+            let room_mic = Arc::clone(&platform.room_mic);
             move || {
                 Arc::new(
                     GatedOutput::new(
                         Arc::clone(&vmic) as Arc<dyn VirtualMicSink>,
                         Arc::clone(&reh),
                     )
-                    .with_monitor(Arc::new(
-                        PcmSink::new(Arc::clone(&hp)).with_label("cloud-speak"),
+                    .with_monitor(crate::speak::aec_ref::tap(
+                        Arc::new(PcmSink::new(Arc::clone(&hp)).with_label("cloud-speak")),
+                        &room_mic,
                     )),
                 ) as Arc<dyn VirtualMicSink>
             }
@@ -920,7 +926,10 @@ pub fn compose(deps: RootDeps<'_>) -> Root {
         Arc::new(
             EngineListenVoice::new(
                 tts_hub.synth(),
-                Arc::new(PcmSink::new(Arc::clone(&engines.headphone))),
+                crate::speak::aec_ref::tap(
+                    Arc::new(PcmSink::new(Arc::clone(&engines.headphone))),
+                    &platform.room_mic,
+                ),
                 Arc::clone(&rehearsal),
             )
             .with_notice({
@@ -937,11 +946,31 @@ pub fn compose(deps: RootDeps<'_>) -> Root {
     let asr_hub = super::asr_hub::AsrHub::new(Arc::clone(&engines.asr), Arc::clone(&engines.tune));
     // 方案解释器（本地腿；云端腿由卡 04 装配）。先建好：旁听落库的逐句标注要在 actor 启动前注入。
     let link = LinkRuntime::new();
+    // AC-02：房间麦 AEC 只在“实际输出不是耳机类”时启用。解析与播放目标同一口径：
+    // `devices.tts_out_uid → devices.tts_out → 系统默认输出`（`PreferredOutput::find`）。
+    let aec_eligible: Arc<dyn Fn() -> bool + Send + Sync> = {
+        let inventory = Arc::clone(&device_feed.inventory);
+        let pref = Arc::clone(&engines.headphone_pref);
+        Arc::new(move || {
+            let Some(inv) = inventory() else {
+                // 读不到设备清单：无法确认是耳机，按“没有耳机”处理（AEC 开着更安全）。
+                return true;
+            };
+            let p = pref.read().unwrap_or_else(PoisonError::into_inner).clone();
+            let dev = p.find(&inv.devices).or_else(|| {
+                inv.default_output
+                    .as_ref()
+                    .and_then(|id| inv.devices.iter().find(|d| d.id == *id))
+            });
+            dev.is_none_or(|d| !ptt_platform::device_events::is_headphone(d))
+        })
+    };
     // 1) 旁听 actor
     let listen = ListenPipeline::spawn(
         ListenDeps {
             capture: Arc::clone(&platform.capture),
             room_mic: Arc::clone(&platform.room_mic),
+            aec_eligible,
             perms: Arc::clone(&platform.perms),
             gate: Arc::clone(&services.echo_gate),
             asr: asr_hub.listen_factory(),
@@ -990,8 +1019,9 @@ pub fn compose(deps: RootDeps<'_>) -> Root {
             Arc::clone(&vmic_sink) as Arc<dyn VirtualMicSink>,
             Arc::clone(&rehearsal),
         )
-        .with_monitor(Arc::new(
-            PcmSink::new(Arc::clone(&engines.headphone)).with_label("monitor"),
+        .with_monitor(crate::speak::aec_ref::tap(
+            Arc::new(PcmSink::new(Arc::clone(&engines.headphone)).with_label("monitor")),
+            &platform.room_mic,
         ))
         // 自听（`speak.self_monitor`，N-1166）：只在设备守卫放行（实际输出是耳机类）时写监听口。
         .with_self_monitor(
@@ -1032,7 +1062,10 @@ pub fn compose(deps: RootDeps<'_>) -> Root {
             tts: tts_hub.synth(),
             sink: output,
             // 试听只写本机耳机（N-1121），与虚拟麦出口分开。
-            preview: Arc::new(PcmSink::new(Arc::clone(&engines.headphone)).with_label("preview")),
+            preview: crate::speak::aec_ref::tap(
+                Arc::new(PcmSink::new(Arc::clone(&engines.headphone)).with_label("preview")),
+                &platform.room_mic,
+            ),
             clock: clock.clone(),
             gate: Arc::clone(&services.echo_gate),
             cutter: Some(Box::new(LazyCutter::new(
@@ -1355,7 +1388,10 @@ pub fn compose(deps: RootDeps<'_>) -> Root {
         let st = state.clone();
         let slot = Arc::clone(&cue_block);
         let cue = crate::speak::cue::CuePlayer::new(
-            Arc::new(PcmSink::new(Arc::clone(&engines.headphone)).with_label("cue")),
+            crate::speak::aec_ref::tap(
+                Arc::new(PcmSink::new(Arc::clone(&engines.headphone)).with_label("cue")),
+                &platform.room_mic,
+            ),
             Arc::new(move || st.services().config.get()),
         )
         .with_block(Arc::new(move || {

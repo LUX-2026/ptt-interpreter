@@ -16,7 +16,7 @@
 | device_changed | {added[],removed[],default_in,default_out} | 热插拔 |
 | download_progress | {model,file,done_bytes,total_bytes,mirror,state:"queued"/"copying"/"running"/"verifying"/"done"/"failed"/"cancelled"} | global（gen 恒 0）；`model`=清单 id，`file`=落盘文件/目录名，`mirror`=当前镜像白话名（复制/未开始为空串）；同一模型最多每 200ms 一条，状态变化必发；失败原因不在事件里，取 `models_status` 的 `job.failure` |
 | bench_step | {step:"asr"/"embed"/"tts"/"cpu",index:u32,total:u32}（一步开始发一次，≤2Hz，不含数值/内容；`chain=global`） | 向导末步/设置·高级重测的进度 |
-| perf_warning | {kind:"latency"/"cpu"/"mem"/"llm_slow"/"synth_slow"/"diar_degraded"/"self_exclude_unavailable",feature?,avg3?,threshold?,value,hint} | 卡顿只提示，不改用户设置；synth_slow=合成连续 3 次偏慢；llm_slow=LLM 首 token>800ms |
+| perf_warning | {kind:"latency"/"cpu"/"mem"/"llm_slow"/"synth_slow"/"diar_degraded"/"aec_degraded"/"self_exclude_unavailable",feature?,avg3?,threshold?,value?,hint?} | 卡顿只提示，不改用户设置；synth_slow=合成连续 3 次偏慢；llm_slow=LLM 首 token>800ms；`diar_degraded` / `aec_degraded` 没有数值，`value` 省略或为 null，**NaN 绝不出现在 JSON 里**（AC-02） |
 | playback | {state:"start"/"end"/"stopped",utt_id} | ON AIR 指示；`speak_preview`/`tts_replay`/正常朗读共用 |
 | speak_failed | {utt_id, code, retryable:bool, stage:"translate"/"synth"/"write"} | **S4 新增**：发言进入 `failed` 相位（常驻、不丢稿）：`code` 取 errors.md 的既有码（如 `E_TR_TIMEOUT`/`E_TTS_FAIL`/`E_DRIVER_NOT_LOADED`），`stage` 标明断在哪一步（三值：翻译/合成/写入虚拟麦）；界面据此显示红色感叹号与“整句重发”（调 `speak_retry{utt_id,src,dst}`）。`retryable=false` 时界面**只留放弃、不出重发入口**；`retryable=true` 表示后端已保留该句重发上下文。`chain:"speak"` |
 | error | AppError | 通用错误 |

@@ -77,6 +77,9 @@ pub struct ListenDeps {
     pub capture: Arc<dyn SystemAudioCapture>,
     /// 房间麦克风采集（同室收音，ADR-0023 / 票 A2）：听源 room/both 时替掉 `capture`；独立实例，不与发言麦共用。
     pub room_mic: Arc<dyn MicCapture>,
+    /// 现在是否该给房间麦开 AEC（AC-02）：由装配层按实际输出设备判定（耳机类 = false）。
+    /// 只在 `link.listen.aec=true` 时被读取；判定本身可能阻塞（枚举设备），调用点在阻塞任务里。
+    pub aec_eligible: Arc<dyn Fn() -> bool + Send + Sync>,
     /// 权限事实（房间麦运行中疑似失效时回读 `Microphone` 二次确认；T-0035 无声≠未授权）。
     pub perms: Arc<dyn PermissionManager>,
     /// 回声门控（与发言链路共享同一实例，见 `Services::echo_gate`）。

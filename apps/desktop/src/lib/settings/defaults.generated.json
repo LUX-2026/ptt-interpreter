@@ -118,6 +118,7 @@
       "provider": "gemini"
     },
     "listen": {
+      "aec": false,
       "room_mic": null,
       "scheme": "local",
       "source": "system",
