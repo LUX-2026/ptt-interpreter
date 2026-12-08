@@ -325,7 +325,7 @@ PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模
 
 ### 合并前会跑什么
 
-必需检查由仓库规则集定义（不在 git 里），当前是这四条（从 `Rust` 作业合并那次起）；规则集调整必须按顺序收尾：**先在规则集里移除 `Rust real-time bounds, run alone (macOS)`，再开 Require merge queue**。那条检查在合并后的 CI 里不再产生，留着它所有 PR 都会永久停在 `Expected`；靠 skipped 过关也不行，skipped 不等于验过。
+必需检查由仓库规则集定义（不在 git 里），当前是这四条（从 `Rust` 作业合并那次起）；那条 `Rust real-time bounds, run alone (macOS)` 已随作业合并移除并在同一窗口开了合并队列：旧必需检查在合并后的 CI 里不再产生，留着它所有 PR 都会永久停在 `Expected`；靠 skipped 过关也不行，skipped 不等于验过。
 
 | 必需检查 | 拦什么 | 本地复现 |
 |---|---|---|
@@ -336,13 +336,13 @@ PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模
 
 ### 合并队列
 
-必需检查在 PR 上全绿后进入合并队列：队列把同一批的改动合成一个提交，用 `merge_group` 事件再验一次必需检查，然后整组合入。不必手动把分支更新到 main，一批 PR 只跑一轮 CI；队列要等前面的组跑完，等待是正常的。
+必需检查在 PR 上全绿后进入合并队列：队列把排队的改动合成组提交，用 `merge_group` 事件再验一次必需检查，通过才合入。队列不为凑批而等待：一个 PR 入队就开始验证（`min_entries_to_merge: 1`、等待 0 分钟），两个恰好同时就绪时可能并成一组；分组策略 HEADGREEN 下验的是组头那一个合并提交。不必手动把分支更新到 main，同步由队列负责；队列要等前面的条目跑完，等待是正常的。
 
-遇到容量取消（`runner_name` 为空、`cancelled`）或被踢出队列，可以重跑一次；同一根因连续两次红就停下，开 issue 写清现场，别反复重试。`rust` 作业把 `ci` 与 `realtime` 顺序跑在同一个 runner 上，单个 PR 约 24 分钟，换来两个 PR 能同时排队。
+遇到容量取消（`runner_name` 为空、`cancelled`）或被踢出队列，可以重跑一次；同一根因连续两次红就停下，开 issue 写清现场，别反复重试。`rust` 作业把 `ci` 与 `realtime` 顺序跑在同一个 runner 上，单个 PR 约 24 分钟。
 
 还没开 PR 时，把打算写的正文存成文件，用同一命令自查。`PR self-check` 由 `pull_request` 触发，但从 **base 提交**取检查器，所以同一个 PR 里改检查逻辑不会改变它自己的判定；改 `pr-check.yml` 或 `pr-body-check.py` 需要维护者加 `docs-approved`。`bash scripts/check.sh --full` 不覆盖 PR 正文，正文、截图与门禁放宽只能靠上表自查。
 
-自动评审：CodeRabbit 在 PR 打开时自动评审一次并留下代码级评论；它只是建议，永不阻断合并。之后推送修复不会再自动评审，需要再看一轮时在 PR 里评论 `@coderabbitai review`。
+自动评审：CodeRabbit 在 PR 打开时自动评审一次并留下代码级评论。它的意见不是必需检查，但未解决的 thread 会挡住合并（规则集要求解决所有 thread），所以阻塞级意见必须处理，非阻塞的由作者汇总回复后一次性 resolve。之后推送修复不会再自动评审，需要再看一轮时在 PR 里评论 `@coderabbitai review`。
 
 提交即表示你同意按 [PolyForm Noncommercial 1.0.0](LICENSE) 分发你的贡献（inbound = outbound），并同意版权人可另行授予商业许可。参与本项目即表示同意遵守 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 
