@@ -11,7 +11,7 @@
 #   --version   与 .app 的 CFBundleShortVersionString 比对；省略则只要求非空。
 #   --selftest  临时夹具目录 + hdiutil 生成的 fixture DMG 跑红/绿断言，不构建、不联网、不写 dist/。
 #
-# 两包共同校验：卷根恰有一个 .app；卷根有 /Applications 快捷方式与非空《首次打开.txt》（正文与
+# 两包共同校验：卷根恰有一个 .app；卷根有指向 /Applications 的快捷方式与非空《首次打开.txt》（正文与
 #   assets/首次打开.txt 逐字一致）；assets/licenses/ 每份许可正文与 third-party-notices.html 非空；
 #   卷内无任何 *.pkg（BlackHole 官方安装包不得再分发）。
 # 退出码：0 通过；1 校验失败；2 用法错误/缺依赖。
@@ -51,7 +51,19 @@ selftest() {
   st_ok() { printf '[selftest] ok: %s\n' "$*"; }
   st_fail() { printf '[selftest] FAIL: %s\n' "$*" >&2; failures=$((failures + 1)); }
   expect_ok() { local label="$1"; shift; if "$@" >/dev/null 2>&1; then st_ok "$label"; else st_fail "$label"; fi; }
-  expect_fail() { local label="$1"; shift; if "$@" >/dev/null 2>&1; then st_fail "${label}（本应失败）"; else st_ok "$label"; fi; }
+  # 只认校验失败（1）：用法错误/崩溃（2 等）不能算「正确拒绝」。
+  expect_fail() {
+    local label="$1" rc=0
+    shift
+    "$@" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -eq 1 ]; then st_ok "$label"; else st_fail "${label}（期望退出码 1，实际 ${rc}）"; fi
+  }
+  expect_rc() {
+    local want="$1" label="$2" rc=0
+    shift 2
+    "$@" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" = "$want" ]; then st_ok "$label"; else st_fail "${label}（期望退出码 ${want}，实际 ${rc}）"; fi
+  }
 
   # shellcheck disable=SC2329  # 经 expect_ok "$label" probe ... 间接调用
   probe() { bash "$PTT_SELF" "$@"; }
@@ -109,6 +121,9 @@ EOF
   }
   mk_min_vol() { mk_app "$1" 1.2.3; mk_dmg_chrome "$1"; }
 
+  # 0. 用法错误必须是 2，不能混进「校验失败」（expect_fail 只认 1）
+  expect_rc 2 "未知参数退出码 2" probe --bogus
+
   # 1. 推荐包绿路径
   mk_rec_vol "$T/rec"
   expect_ok "推荐包（目录）通过" probe --dir "$T/rec" --pack recommended --version 1.2.3
@@ -125,6 +140,9 @@ EOF
   mk_min_vol "$T/no-apps-link"
   rm -f "$T/no-apps-link/Applications"
   expect_fail "缺 Applications 快捷方式被拒绝" probe --dir "$T/no-apps-link" --pack minimal
+  mk_min_vol "$T/wrong-apps-link"
+  ln -sfn /tmp "$T/wrong-apps-link/Applications"
+  expect_fail "Applications 快捷方式指向别处被拒绝" probe --dir "$T/wrong-apps-link" --pack minimal
   mk_min_vol "$T/wrong-note"
   printf '不是同一份说明\n' > "$T/wrong-note/首次打开.txt"
   expect_fail "首次打开.txt 与源文件不一致被拒绝" probe --dir "$T/wrong-note" --pack minimal
@@ -248,10 +266,11 @@ ok "应用：$(basename "$APP")"
 RES="$APP/Contents/Resources"
 
 # 2. DMG 根目录：/Applications 快捷方式 + 非空《首次打开.txt》（REL-2）
-if [ -L "$ROOT_VOL/Applications" ]; then
-  ok "DMG 含 /Applications 快捷方式"
+APPS_LINK="$(readlink "$ROOT_VOL/Applications" 2>/dev/null || true)"
+if [ "$APPS_LINK" = "/Applications" ]; then
+  ok "DMG 含指向 /Applications 的快捷方式"
 else
-  bad "DMG 根目录缺 /Applications 快捷方式（应指向 /Applications）"
+  bad "DMG 根目录缺指向 /Applications 的快捷方式（实际：${APPS_LINK:-无}）"
 fi
 FIRST_OPEN="$ROOT_VOL/首次打开.txt"
 if [ ! -s "$FIRST_OPEN" ]; then

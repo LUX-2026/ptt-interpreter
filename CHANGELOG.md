@@ -31,4 +31,4 @@ First public release.
 
 ## Pre-release history
 
-- 2026-11: listen and speak chains working end to end; local speech models, speaker diarization, TTS and virtual microphone integrated; main window, subtitle overlay, quick panel and onboarding usable; end-to-end tests and packaging in place. 2026-10: project started on Rust, Tauri v2 and Svelte 5 with a local-first privacy boundary; platform abstraction, contract-first specs and automated checks established.
+- 2026-11: listen and speak chains working end to end; local speech models, speaker diarization, TTS and virtual microphone integrated; main window, subtitle overlay, quick panel and onboarding usable; end-to-end tests and packaging in place; built on Rust, Tauri v2 and Svelte 5 with a local-first privacy boundary, platform abstraction, contract-first specs and automated checks.
