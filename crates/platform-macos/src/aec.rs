@@ -11,9 +11,10 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use ptt_platform::{AudioFrame, FrameSource, PResult, PlatformError, MIC_FRAME_RATE};
 
@@ -83,6 +84,44 @@ fn render_frames(frames: u32, overflow: &AtomicU64) -> Option<u32> {
     }
 }
 
+/// `stop` 等回调退出的上限：超过就保活、不释放 `Ctx`。
+const STOP_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// 有界等待在途回调归零；返回是否已归零。1ms 步进，超时立即返回 false。
+fn wait_inflight(inflight: &AtomicUsize, timeout: Duration) -> bool {
+    let start = Instant::now();
+    loop {
+        if inflight.load(Ordering::Acquire) == 0 {
+            return true;
+        }
+        if start.elapsed() >= timeout {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// 只有计数归零才允许 Dispose 并释放 `Ctx`。
+fn should_dispose(drained: bool) -> bool {
+    drained
+}
+
+/// 回调在途计数守卫：进入加一，任何返回路径（含提前 return）Drop 时减一。
+struct InflightGuard<'a>(&'a AtomicUsize);
+
+impl<'a> InflightGuard<'a> {
+    fn new(inflight: &'a AtomicUsize) -> Self {
+        inflight.fetch_add(1, Ordering::AcqRel);
+        Self(inflight)
+    }
+}
+
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// 回调上下文：地址必须稳定（`Box` 后取裸指针交给 AudioUnit）。
 struct Ctx {
     unit: std::sync::atomic::AtomicPtr<c_void>,
@@ -91,6 +130,8 @@ struct Ctx {
     scratch: Mutex<Vec<f32>>,
     /// 超过 `MAX_FRAMES` 被整块丢掉的输入回调次数（只计数，停止时汇总一条 warn）。
     render_overflow: AtomicU64,
+    /// 在途回调数：`stop` 等它归零后才 Dispose/释放 `Ctx`。
+    inflight: AtomicUsize,
 }
 
 unsafe extern "C-unwind" fn render_cb(
@@ -102,6 +143,7 @@ unsafe extern "C-unwind" fn render_cb(
     io_data: *mut objc2_core_audio_types::AudioBufferList,
 ) -> i32 {
     let ctx = unsafe { &*(ref_con.as_ptr() as *const Ctx) };
+    let _inflight = InflightGuard::new(&ctx.inflight);
     if io_data.is_null() {
         return 0;
     }
@@ -134,6 +176,7 @@ unsafe extern "C-unwind" fn input_cb(
     _data: *mut objc2_core_audio_types::AudioBufferList,
 ) -> i32 {
     let ctx = unsafe { &*(ref_con.as_ptr() as *const Ctx) };
+    let _inflight = InflightGuard::new(&ctx.inflight);
     // 超过 scratch 容量的块整块丢弃：AudioUnit 会按 `frames` 写满，不能只准备半块。
     let Some(frames) = render_frames(frames, &ctx.render_overflow) else {
         return 0;
@@ -179,7 +222,8 @@ unsafe extern "C-unwind" fn input_cb(
 
 struct Session {
     unit: *mut objc2_audio_toolbox::OpaqueAudioComponentInstance,
-    _ctx: Box<Ctx>,
+    /// `None` 只出现在 `stop` 超时保活路径（`Ctx` 已泄漏，不再释放）。
+    _ctx: Option<Box<Ctx>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -204,6 +248,7 @@ impl Session {
             ref_rx: Mutex::new(rx),
             scratch: Mutex::new(vec![0.0; MAX_FRAMES]),
             render_overflow: AtomicU64::new(0),
+            inflight: AtomicUsize::new(0),
         });
 
         // 1) 找 VoiceProcessingIO 组件。
@@ -382,14 +427,17 @@ impl Session {
 
         Ok(Self {
             unit,
-            _ctx: ctx,
+            _ctx: Some(ctx),
             stop,
             thread: Some(thread),
         })
     }
 
     fn stop(&mut self) {
-        let overflow = self._ctx.render_overflow.load(Ordering::Relaxed);
+        let Some(ctx) = self._ctx.as_ref() else {
+            return;
+        };
+        let overflow = ctx.render_overflow.load(Ordering::Relaxed);
         if overflow > 0 {
             tracing::warn!("aec input blocks over scratch capacity dropped: {overflow}");
         }
@@ -397,19 +445,32 @@ impl Session {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        // 先停 Unit，再有界等在途回调退出；只有归零才 Dispose 并释放 `Ctx`。
         unsafe {
             objc2_audio_toolbox::AudioOutputUnitStop(self.unit);
-            objc2_audio_toolbox::AudioUnitUninitialize(self.unit);
-            objc2_audio_toolbox::AudioComponentInstanceDispose(self.unit);
         }
-        self._ctx
-            .unit
-            .store(std::ptr::null_mut(), Ordering::Release);
+        let drained = wait_inflight(&ctx.inflight, STOP_DRAIN_TIMEOUT);
+        if should_dispose(drained) {
+            unsafe {
+                objc2_audio_toolbox::AudioUnitUninitialize(self.unit);
+                objc2_audio_toolbox::AudioComponentInstanceDispose(self.unit);
+            }
+            ctx.unit.store(std::ptr::null_mut(), Ordering::Release);
+        } else {
+            // 超时：AudioUnit 可能还有回调在跑。不 Dispose、不释放 `Ctx`（故意泄漏），绝不 UAF。
+            tracing::warn!(
+                "aec stop timed out waiting for in-flight callbacks; keeping AudioUnit and Ctx alive"
+            );
+            if let Some(ctx) = self._ctx.take() {
+                std::mem::forget(ctx);
+            }
+        }
     }
 }
 
 /// 打开/关闭一次 VPIO 会话；`Session` 离开作用域时由 [`Session::stop`] 显式关闭。
-// SAFETY: 会话独占一个 VPIO 实例；AudioUnit 的实时回调在 stop 前已停止，跨线程只传递所有权。
+// SAFETY: 会话独占一个 VPIO 实例；`stop` 先停 Unit 再等 `inflight` 归零才 Dispose/释放 `Ctx`，
+// 超时则保活（不释放），所以跨线程只传递所有权不会造成回调 UAF。
 unsafe impl Send for Session {}
 
 pub(crate) struct AecCapture {
@@ -472,5 +533,33 @@ mod tests {
         assert_eq!(dropped.load(Ordering::Relaxed), 0);
         assert_eq!(render_frames(MAX_FRAMES as u32 + 1, &dropped), None);
         assert_eq!(dropped.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn wait_inflight_returns_true_when_counter_is_zero() {
+        let inflight = AtomicUsize::new(0);
+        let t0 = Instant::now();
+        assert!(wait_inflight(&inflight, Duration::from_millis(50)));
+        assert!(t0.elapsed() < Duration::from_millis(50));
+    }
+
+    #[test]
+    fn wait_inflight_times_out_with_a_still_running_callback() {
+        let inflight = AtomicUsize::new(1);
+        let t0 = Instant::now();
+        let drained = wait_inflight(&inflight, Duration::from_millis(5));
+        let elapsed = t0.elapsed();
+        assert!(!drained, "计数仍为 1 时不得报告已归零");
+        assert!(elapsed >= Duration::from_millis(5), "elapsed={elapsed:?}");
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "等待必须有界，elapsed={elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn stop_only_disposes_after_inflight_drains() {
+        assert!(!should_dispose(false), "未归零不得 Dispose");
+        assert!(should_dispose(true));
     }
 }

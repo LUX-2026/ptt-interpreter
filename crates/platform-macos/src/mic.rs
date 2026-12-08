@@ -202,6 +202,14 @@ fn lock_err<T>(_: T) -> PlatformError {
     PlatformError::Os("internal lock poisoned".into())
 }
 
+/// AEC 采集返回的句柄 id（`start` 固定返回它）。
+const AEC_HANDLE_ID: u64 = 1;
+
+/// AEC 停止必须收到本次采集发出的句柄；与普通路径一致，未知句柄不动采集。
+fn aec_stop_accepts(handle_id: u64) -> bool {
+    handle_id == AEC_HANDLE_ID
+}
+
 impl<B: TapBackend> MicCapture for MacMic<B> {
     fn start(&self, opts: MicOpts) -> PResult<CaptureHandle> {
         if matches!(
@@ -229,7 +237,7 @@ impl<B: TapBackend> MicCapture for MacMic<B> {
             };
             aec.start(dev, self.frames.clone())?;
             return Ok(CaptureHandle {
-                id: 1,
+                id: AEC_HANDLE_ID,
                 effective_exclude_self: false,
             });
         }
@@ -256,7 +264,13 @@ impl<B: TapBackend> MicCapture for MacMic<B> {
         {
             let mut aec = self.aec.lock().map_err(lock_err)?;
             if aec.is_active() {
+                // 与普通路径一致：句柄必须对得上；对不上就不动采集，报未知句柄。
+                if !aec_stop_accepts(h.id) {
+                    return Err(PlatformError::Os("unknown capture handle".into()));
+                }
                 aec.stop();
+                drop(aec);
+                self.device.lock().map_err(lock_err)?.take();
                 return Ok(());
             }
         }
@@ -264,6 +278,9 @@ impl<B: TapBackend> MicCapture for MacMic<B> {
         if let Some(c) = self.conv.lock().map_err(lock_err)?.take() {
             c.stop.store(true, Ordering::Release);
             let _ = c.thread.join();
+        }
+        if r.is_ok() {
+            self.device.lock().map_err(lock_err)?.take();
         }
         r
     }
@@ -533,5 +550,34 @@ mod tests {
         // stop 后可重开
         let h = mic.start(MicOpts::default()).unwrap();
         mic.stop(h).unwrap();
+    }
+
+    #[test]
+    fn aec_stop_rejects_unknown_handle() {
+        assert!(aec_stop_accepts(AEC_HANDLE_ID));
+        assert!(
+            !aec_stop_accepts(AEC_HANDLE_ID + 1),
+            "未知句柄不得停止 AEC 采集"
+        );
+    }
+
+    #[test]
+    fn stop_clears_selected_device() {
+        let (mic, _sh) = make(48_000, 1, PermState::Granted);
+        let h = mic
+            .start(MicOpts {
+                device: Some(DeviceId("77".into())),
+                aec: false,
+            })
+            .unwrap();
+        assert_eq!(
+            mic.device.lock().unwrap().as_ref(),
+            Some(&DeviceId("77".into()))
+        );
+        mic.stop(h).unwrap();
+        assert!(
+            mic.device.lock().unwrap().is_none(),
+            "停止后不应保留设备选择"
+        );
     }
 }
