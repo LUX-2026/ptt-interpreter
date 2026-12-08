@@ -287,7 +287,7 @@ gh workflow run release.yml -f version=1.0.0 -f full=true
 gh workflow run release.yml
 ```
 
-每周一 05:23 UTC 会自动跑一次定时演练（`schedule`），与不填版本的手动演练一样构建最小包与推荐包，且从不发布。`publish` 任务只在 tag 推送（`github.event_name == 'push'`）时执行，手动与定时运行的产物只作为本次 run 的 artifacts 保留，不会创建 release。
+每周一 02:23（北京时间，UTC 周日 18:23）会自动跑一次定时演练（`schedule`），与不填版本的手动演练一样构建最小包与推荐包，且从不发布；演练把两个 DMG 构建与两次探针串行执行，避免和仍在飞的 PR 抢 macOS runner。`publish` 任务只在 tag 推送（`github.event_name == 'push'`）时执行，手动与定时运行的产物只作为本次 run 的 artifacts 保留，不会创建 release。
 
 一次成功的演练必须：`verify`（完整 CI）通过，产出两个 DMG artifact：`TongChuanXiang-<version>-minimal-universal.dmg` 与 `TongChuanXiang-<version>-recommended-universal.dmg`，并由 `Attest release artifacts` 任务生成 `SHA256SUMS`、SBOM（`sbom.spdx.json`）与 provenance 证明。这些文件以 `release-artifacts` artifact 随本次 run 保留，provenance 也可在 run 的 attestations 中查看。演练与 tag 发布的唯一区别是 `Draft GitHub release` 任务只在 tag 推送时执行；演练不会创建或发布 release。推荐包在 workflow 里从本次 run 的 `e2e-l1-report`、`e2e-l2-ci-junit`、`e2e-l2-realtime-junit` 三份 artifact 重算 L1/L2 证据；真机层（L3）不在自动演练内，发布时缺失会被报告而不是静默放行。
 
@@ -336,7 +336,7 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 
 | 必需检查 | 拦什么 | 本地复现 |
 |---|---|---|
-| `CI OK` | `changes` / `static` / `contracts` / `frontend` / `ui-smoke` / `e2e-l1` / `rust-lint` / `rust-test` / `rust-realtime` / `e2e-gate` 的汇总，只接受 success 或 skipped（分组见 [spec/engineering.md](spec/engineering.md) §9）。其中 `ui-smoke` 用 Playwright 跑 mock 了 Tauri IPC 的 `@smoke`，只证明界面渲染，不是 e2e 证据，也不满足发布门禁 | `bash scripts/check.sh --full` |
+| `CI OK` | `changes` / `static` / `contracts` / `frontend` / `ui-smoke` / `e2e-l1` / `rust-test` / `rust-realtime` / `e2e-gate` 的汇总，只接受 success 或 skipped（分组见 [spec/engineering.md](spec/engineering.md) §9）。其中 `ui-smoke` 用 Playwright 跑 mock 了 Tauri IPC 的 `@smoke`，只证明界面渲染，不是 e2e 证据，也不满足发布门禁 | `bash scripts/check.sh --full` |
 | `docs-manifest` | 新/移文档已登记，预算与过程产物门禁 | `python3 scripts/check-docs-manifest.py`；改文档清单或门禁脚本的 PR 需 `docs-approved` |
 | `Rust real-time bounds, run alone (macOS)` | 实时界用例串行执行（见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)） | 同上，`rust-realtime` 作业 |
 | `PR self-check` | 正文必填小节、`Fixes #N` / `Refs #N` 或「无 Issue：理由」、界面截图、spec 路径、门禁放宽是否已由 `测试变更：` 说明 | `gh pr view --json body --jq .body > /tmp/pr.md`，再 `python3 scripts/pr-body-check.py --body-file /tmp/pr.md --base origin/main --head HEAD` |

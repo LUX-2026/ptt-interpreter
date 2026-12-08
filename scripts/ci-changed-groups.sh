@@ -3,7 +3,7 @@
 # Prints "rust=<bool>" and "frontend=<bool>" on stdout (for $GITHUB_OUTPUT); diagnostics go to stderr.
 # Groups come from .github/ci-paths.yml, with the same meaning scripts/check.sh gives them locally:
 #   rust     — rust=false only when every changed file matches a no_rust or no_rust_tests pattern:
-#              nothing is compiled, so the three macOS jobs are skipped. The ubuntu contract job runs
+#              nothing is compiled, so the two macOS jobs are skipped. The ubuntu contract job runs
 #              unconditionally and exercises scripts/, workflows and spec Markdown instead.
 #   frontend — false only when no changed file matches a frontend_paths pattern.
 # Any change under a rust_tests_required path forces rust=true, whatever the pattern sections say:

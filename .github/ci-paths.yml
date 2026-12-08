@@ -1,4 +1,4 @@
-# Which pull-request changes may skip the macOS Rust CI jobs (rust-lint, rust-test, rust-realtime).
+# Which pull-request changes may skip the macOS Rust CI jobs (rust-test, rust-realtime).
 # Read by scripts/ci-changed-groups.sh and scripts/check.sh (the local pre-commit selection uses the same file).
 # A PR skips the Rust jobs only when EVERY changed file matches a no_rust or no_rust_tests pattern;
 # any other path runs them.
@@ -83,17 +83,17 @@ frontend_paths:
     reason: the workflow itself
 
 # Changes that are never compiled. They are still exercised, by the ubuntu contract job, which runs the
-# scripts and reads the spec Markdown — so all three macOS Rust jobs add nothing and are skipped.
+# scripts and reads the spec Markdown — so both macOS Rust jobs add nothing and are skipped.
 # Kept separate from no_rust because the guard below forbids a no_rust pattern from touching a
 # never_skip or rust_tests_required path, while these entries deliberately cover scripts/ and spec/:
 # not compiled, but read by the contract job.
 no_rust_tests:
   - pattern: 'scripts/'
-    reason: tooling scripts; exercised by the lint job itself
+    reason: tooling scripts; exercised by the contract job itself
   - pattern: '\.github/workflows/'
     reason: CI pipeline configuration
   - pattern: 'spec/.*\.md$'
-    reason: contract text read by the lint job's contract scripts
+    reason: contract text read by the contract scripts
   - pattern: 'docs/design/'
     reason: design notes; scripts/check-config-truth.sh reads them, the tests do not
 
