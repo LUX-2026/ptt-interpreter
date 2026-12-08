@@ -302,6 +302,18 @@ export class SubtitleModel {
     this.settle(now);
   }
 
+  /** 说话人标签晚到（AC-03）：只改称呼与不确定标记，原文/译文/阶段不变；已定稿行标 `late` 短暂高亮。 */
+  speaker(id: string, label: string, uncertain: boolean, now: number): void {
+    const u = this.utts.get(id);
+    if (!u) return;
+    u.speaker = label;
+    u.uncertain = uncertain;
+    if (u.stage === 'final') u.late = true;
+    u.updatedAtMs = now;
+    this.touchActivity(now);
+    this.settle(now);
+  }
+
   markUnspoken(id: string, unspoken = true): void {
     const u = this.utts.get(id);
     if (u) u.unspoken = unspoken;

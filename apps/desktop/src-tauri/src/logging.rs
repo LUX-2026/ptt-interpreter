@@ -41,6 +41,8 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     "message",
     "session_id",
     "gen",
+    // 旁听链路代际（u64，纯数值）：丢弃过期说话人标注时记录，不含文本。
+    "epoch",
     "stage",
     "event",
     "action",

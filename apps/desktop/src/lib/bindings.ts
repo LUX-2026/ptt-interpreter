@@ -3026,11 +3026,14 @@ export type SubtitleFinalEvent = {
 
 export type SubtitlePatchData = {
 	utt_id: number,
-	/**  `raw` | `translated` */
+	/**  `raw` | `translated` | `speaker` */
 	field: string,
+	/**  `field=speaker` 时是稳定标签 `spkN`；其余字段是回填文本。 */
 	text: string,
 	/**  恒 `done` */
 	status: string,
+	/**  `field=speaker` 时：归属不确定（界面标 `?`）；其余字段不序列化。 */
+	speaker_uncertain?: boolean | null,
 	/**  双同传方案字段（ADR-0020；缺省 = 本地腿旧行为，不序列化）。 */
 	origin?: number | null,
 };

@@ -340,9 +340,17 @@
 
   function onPatch(d) {
     if (!d || typeof d.utt_id === 'undefined' || d.utt_id === null) return;
-    if (d.field !== 'translated') return;
     var rec = rows.get(String(d.utt_id));
     if (!rec) return;
+    if (d.field === 'speaker') {
+      var label = typeof d.text === 'string' ? d.text : '';
+      if (label.trim() === '') return;
+      var name = speakerText(rec.chain, label, d.speaker_uncertain === true);
+      rec.speakerEl.textContent = name;
+      rec.metaEl.hidden = name === '';
+      return;
+    }
+    if (d.field !== 'translated') return;
     var text = typeof d.text === 'string' ? d.text : '';
     if (text.trim() === '') return;
     var keep = nearBottom();

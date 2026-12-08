@@ -154,6 +154,11 @@ export function createSubtitleFeed(src: FeedSource, opts: FeedOptions = {}): Sub
         () => src.subtitlePatch(({ payload: e }) => {
           if (!fresh(e)) return;
           // 补译回填：译文晚到（SubtitleModel.translation）。补识别（field=raw）暂无对应的模型输入，忽略。
+          // 说话人晚到（AC-03）：只单独更新称呼与不确定标记，原文/译文不动。
+          if (e.data.field === 'speaker') {
+            h.onSpeaker?.(String(e.data.utt_id), e.data.text, e.data.speaker_uncertain === true);
+            return;
+          }
           if (e.data.field === 'translated') h.onTranslation(String(e.data.utt_id), e.data.text);
         }),
         () => src.backlogLevel(({ payload: e }) => {

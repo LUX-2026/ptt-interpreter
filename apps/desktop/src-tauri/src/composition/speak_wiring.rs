@@ -296,6 +296,7 @@ impl SpeakEvents for AppSpeakEvents {
                 PatchField::Translated => ListenPatchField::Translated,
             },
             text: Secret(e.text.clone()),
+            speaker_uncertain: None,
             ext: crate::listen::ports::SubtitleExtras::default(),
         };
         self.listen_out(|env| ev::patch_event(env, p));

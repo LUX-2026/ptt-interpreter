@@ -96,11 +96,15 @@ pub struct SubtitleFinalData {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct SubtitlePatchData {
     pub utt_id: u64,
-    /// `raw` | `translated`
+    /// `raw` | `translated` | `speaker`
     pub field: String,
+    /// `field=speaker` 时是稳定标签 `spkN`；其余字段是回填文本。
     pub text: String,
     /// 恒 `done`
     pub status: String,
+    /// `field=speaker` 时：归属不确定（界面标 `?`）；其余字段不序列化。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_uncertain: Option<bool>,
     /// 双同传方案字段（ADR-0020；缺省 = 本地腿旧行为，不序列化）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<u32>,
@@ -1098,10 +1102,12 @@ pub fn patch_event(env: Env, p: SubtitlePatch) -> UiOut {
             field: match p.field {
                 PatchField::Raw => "raw",
                 PatchField::Translated => "translated",
+                PatchField::Speaker => "speaker",
             }
             .into(),
             text: p.text.0,
             status: "done".into(),
+            speaker_uncertain: p.speaker_uncertain,
             origin,
         },
     ))

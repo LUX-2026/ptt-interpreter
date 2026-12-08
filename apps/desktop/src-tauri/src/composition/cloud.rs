@@ -736,6 +736,7 @@ fn port_patch(p: &ptt_core::interpreter::SubtitlePatchEvent) -> SubtitlePatch {
             ptt_core::interpreter::PatchField::Translated => PatchField::Translated,
         },
         text: Secret(p.text.as_str().to_owned()),
+        speaker_uncertain: None,
         ext: SubtitleExtras {
             scheme: Some(p.scheme),
             origin: p.origin,

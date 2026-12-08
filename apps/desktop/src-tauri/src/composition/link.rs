@@ -92,18 +92,21 @@ impl LocalListenSink {
         })
     }
 
-    fn patch_event(e: &SubtitlePatch) -> InterpreterEvent {
-        InterpreterEvent::SubtitlePatch(SubtitlePatchEvent {
+    fn patch_event(e: &SubtitlePatch) -> Option<InterpreterEvent> {
+        let field = match e.field {
+            SinkPatch::Raw => PatchField::Raw,
+            SinkPatch::Translated => PatchField::Translated,
+            // 说话人晚到（AC-03）只补本地字幕行，不属于同传协议字段，不发布到端口。
+            SinkPatch::Speaker => return None,
+        };
+        Some(InterpreterEvent::SubtitlePatch(SubtitlePatchEvent {
             direction: Direction::Listen,
             utt_id: e.utt_id,
             scheme: Scheme::Local,
-            field: match e.field {
-                SinkPatch::Raw => PatchField::Raw,
-                SinkPatch::Translated => PatchField::Translated,
-            },
+            field,
             text: Text::new(e.text.0.clone()),
             origin: None,
-        })
+        }))
     }
 }
 
@@ -121,7 +124,9 @@ impl ListenSink for LocalListenSink {
     }
 
     fn subtitle_patch(&self, e: SubtitlePatch) {
-        self.interpreter.publish(Self::patch_event(&e));
+        if let Some(ev) = Self::patch_event(&e) {
+            self.interpreter.publish(ev);
+        }
         self.inner.subtitle_patch(e);
     }
 

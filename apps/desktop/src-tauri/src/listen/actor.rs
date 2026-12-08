@@ -90,10 +90,28 @@ const L5_AFTER_S: u32 = 30;
 /// 补译失败/排队后多久自动重试一次（X-08：熔断/LLM 故障恢复后无“联网边沿”触发，靠定时重试；熔断的半开探测也由这次调用承担）。
 /// `tick` 的倍数（生产 500ms×30 = 15s）。
 const BACKFILL_RETRY_TICKS: u32 = 30;
+/// 说话人标注等待上限（AC-03）：超时按 `Failed` 丢弃结果，字幕定稿不等待；标注迟到也不改写文本。
+const DIAR_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 短段合并兜底定时器在窗口剩余部分之外额外留的时间：正常由音频推进释放，
 /// 只有采集停摆（不再来帧）时才靠它避免暂缓句永远不翻。
 const MERGE_STALL_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// 一次说话人标注的结果（AC-03）。`Stale(epoch)` = 会话/代际已变，结果按过期丢弃。
+pub(super) enum DiarResult {
+    Ok(SpeakerTag),
+    None,
+    Failed,
+    Stale(u64),
+}
+
+/// 一句已识别文本的标注等待槽：`tag` 晚到，`final_seen` = `subtitle_final` 已发出（之后的标注只能发 patch）。
+#[derive(Default)]
+struct DiarSlot {
+    tag: Option<SpeakerTag>,
+    finished: bool,
+    final_seen: bool,
+}
 
 /// 发给 actor 的消息。
 pub(super) enum Msg {
@@ -136,9 +154,15 @@ pub(super) enum Msg {
     AsrDone {
         epoch: u64,
         utt: u64,
-        res: Result<(AsrOut, Option<SpeakerTag>), AppError>,
+        res: Result<AsrOut, AppError>,
         /// 识别失败时带回这一句的音频（落盘保留，供“重新识别”，N-286）；成功恒 `None`。
         pcm: Option<Vec<f32>>,
+    },
+    /// 说话人标注晚到（AC-03）：字幕定稿已先行，`Ok` 只补 `subtitle_patch{field:"speaker"}`。
+    DiarDone {
+        epoch: u64,
+        utt: u64,
+        res: DiarResult,
     },
     /// 用户要求重新识别某句（G18 `asr_retry`，N-286）。
     RetryAsr(u64),
@@ -625,8 +649,6 @@ struct HeldRoom {
     gen: u64,
     heard: echo_match::Heard,
     lang: Lang,
-    spk: String,
-    uncertain: bool,
 }
 
 /// 已放行（不再等系统句）的房间句：晚到的系统句据此判断是否同句重复（N-1291）。
@@ -852,6 +874,8 @@ pub(super) struct Actor {
     recent_system: VecDeque<echo_match::Heard>,
     /// 等系统句的房间句（`HOLD` 内到期放行）。
     held_room: Vec<HeldRoom>,
+    /// 进行中的说话人标注（AC-03）：`subtitle_final` 不等它；晚到的标签只发 patch。
+    diar: HashMap<u64, DiarSlot>,
     /// 最近放行的房间句（`KEEP_MS` 内；晚到的系统句据此判重，N-1291）。
     released_room: VecDeque<ReleasedRoom>,
     room_hold_gen: u64,
@@ -1080,6 +1104,7 @@ impl Actor {
             hint_gate: LangHintGate::new(),
             vad_banner_sent: false,
             aec_degraded_sent: false,
+            diar: HashMap::new(),
             vad_fail_streak: 0,
             vad_ok_pushes: 0,
             vad_retry_at: None,
@@ -1302,6 +1327,14 @@ impl Actor {
                 res,
                 pcm,
             } if epoch == self.epoch => self.on_asr_done(utt, res, pcm),
+            Msg::DiarDone { epoch, utt, res } => {
+                let res = if epoch == self.epoch {
+                    res
+                } else {
+                    DiarResult::Stale(epoch)
+                };
+                self.on_diar_done(utt, res);
+            }
             Msg::RetryAsr(utt) => self.on_retry_asr(utt),
             Msg::RetrySystemMt { utt, reply } => {
                 let _ = reply.send(self.on_retry_system_mt(utt));
@@ -3570,43 +3603,56 @@ impl Actor {
         }
     }
 
-    /// 起一次识别任务（说话人嵌入与识别并行）。失败时把音频带回，供落盘保留。
+    /// 起一次识别任务。识别与说话人标注**并行且互不等待**（AC-03）：识别完成即定稿，
+    /// 标注晚到只发 `subtitle_patch{field:"speaker"}`。失败时把音频带回，供落盘保留。
     fn run_asr(&mut self, utt: u64, pcm: Vec<f32>, asr: Arc<Mutex<Box<dyn ListenAsr>>>) {
         let tagger = self.d.tagger.clone();
+        if tagger.is_some() {
+            self.diar.insert(utt, DiarSlot::default());
+        }
         let (tx, epoch) = (self.tx.clone(), self.epoch);
         // 切句完成 → 识别任务发起：状态机处理 + 调度的间隔（`ms` 距“说完”）。
         let since_end = self.utts.get(&utt).map_or(0, |u| {
             u32::try_from(u.ended.elapsed().as_millis()).unwrap_or(u32::MAX)
         });
         tracing::info!(target: "ptt::listen", stage = "latency_asr_start", utt, ms = since_end, "latency");
+        let pcm = Arc::new(pcm);
+        // 标注独立成任务：最多等 `DIAR_TIMEOUT`，超时按失败丢弃；结果按 epoch 过期丢弃。
+        if let Some(tagger) = tagger {
+            let (dtx, depoch, dpcm) = (tx.clone(), epoch, Arc::clone(&pcm));
+            tokio::spawn(async move {
+                let r = tokio::time::timeout(
+                    DIAR_TIMEOUT,
+                    tokio::task::spawn_blocking(move || tagger.tag_ex(utt, &dpcm)),
+                )
+                .await;
+                let res = match r {
+                    Ok(Ok(Some(tag))) => DiarResult::Ok(tag),
+                    Ok(Ok(None)) => DiarResult::None,
+                    Ok(Err(_)) | Err(_) => DiarResult::Failed,
+                };
+                let _ = dtx.send(Msg::DiarDone {
+                    epoch: depoch,
+                    utt,
+                    res,
+                });
+            });
+        }
         tokio::spawn(async move {
+            let asr_pcm = Arc::clone(&pcm);
             let res = tokio::task::spawn_blocking(move || {
                 let queued = Instant::now();
-                // 说话人嵌入与识别**并行**（原先识别完才开始嵌入，出字要多等一个嵌入耗时）。结果与顺序执行等价：
-                // 同一句同一份 PCM；识别失败时丢弃标注结果（与原行为一致：失败句不带标注）。
-                let (out, spk) = std::thread::scope(|s| {
-                    let tag = tagger.as_ref().map(|t| {
-                        s.spawn(|| {
-                            let t0 = Instant::now();
-                            let r = t.tag_ex(utt, &pcm);
-                            tracing::info!(target: "ptt::listen", stage = "latency_diar_tag", utt, ms = ms_since(t0), "latency");
-                            r
-                        })
-                    });
-                    let out = {
-                        let mut g = asr
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        tracing::info!(target: "ptt::listen", stage = "latency_asr_lock_wait", utt, ms = ms_since(queued), "latency");
-                        let t0 = Instant::now();
-                        let r = g.transcribe(&pcm, ASR_RATE);
-                        tracing::info!(target: "ptt::listen", stage = "latency_asr_infer", utt, ms = ms_since(t0), "latency");
-                        r
-                    };
-                    let spk = tag.and_then(|h| h.join().ok()).flatten();
-                    (out, spk)
-                });
-                (out.map(|o| (o, spk)), pcm)
+                let out = {
+                    let mut g = asr
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    tracing::info!(target: "ptt::listen", stage = "latency_asr_lock_wait", utt, ms = ms_since(queued), "latency");
+                    let t0 = Instant::now();
+                    let r = g.transcribe(&asr_pcm, ASR_RATE);
+                    tracing::info!(target: "ptt::listen", stage = "latency_asr_infer", utt, ms = ms_since(t0), "latency");
+                    r
+                };
+                (out, asr_pcm)
             })
             .await;
             let (res, pcm) = match res {
@@ -3614,7 +3660,7 @@ impl Actor {
                 // 错误只带固定标签，不带引擎文本。
                 Ok((Err(_), pcm)) => (
                     Err(AppError::with_detail(ErrorCode::AsrFail, "asr")),
-                    Some(pcm),
+                    Some(Arc::try_unwrap(pcm).unwrap_or_else(|a| a.to_vec())),
                 ),
                 Err(_) => (Err(AppError::with_detail(ErrorCode::AsrFail, "asr")), None),
             };
@@ -3760,12 +3806,7 @@ impl Actor {
             .clear();
     }
 
-    fn on_asr_done(
-        &mut self,
-        utt: u64,
-        res: Result<(AsrOut, Option<SpeakerTag>), AppError>,
-        pcm: Option<Vec<f32>>,
-    ) {
+    fn on_asr_done(&mut self, utt: u64, res: Result<AsrOut, AppError>, pcm: Option<Vec<f32>>) {
         let was_catchup = self.catching == Some(utt);
         if was_catchup {
             self.catching = None;
@@ -3797,12 +3838,13 @@ impl Actor {
         self.pump_catchup();
     }
 
-    fn finish_asr(&mut self, utt: u64, res: Result<(AsrOut, Option<SpeakerTag>), AppError>) {
+    fn finish_asr(&mut self, utt: u64, res: Result<AsrOut, AppError>) {
         let shadow = self.is_shadow(utt);
-        let (out, speaker) = match res {
+        let out = match res {
             Ok(v) => v,
             Err(e) => {
                 self.utts.remove(&utt);
+                self.diar.remove(&utt);
                 if shadow {
                     // 房间辅路识别失败：静默摘除。主腿若也失败会由主腿报错，不重复打扰用户。
                     tracing::warn!(target: "ptt::listen", utt, "shadow asr failed; line dropped");
@@ -3830,6 +3872,7 @@ impl Actor {
         let text = out.text.trim().to_string();
         if text.is_empty() {
             self.utts.remove(&utt);
+            self.diar.remove(&utt);
             if shadow {
                 // 环境声/回声被识别成空：静默摘除，不弹「没听清」。
                 self.fb(Event::AsrSuppressed {
@@ -3875,17 +3918,10 @@ impl Actor {
                 &self.cfg.mine,
                 self.cfg.uncertain,
             );
-        // 说话人区分运行期降级：只提示一次（标注器自己去重），字幕/翻译照常（V2-07）。
-        if let Some(reason) = speaker.as_ref().and_then(|t| t.degraded) {
-            self.d.sink.diar_degraded(reason);
-        }
-        let (spk, uncertain) = speaker.map_or((String::new(), false), |t| (t.label, t.uncertain));
         if let Some(u) = self.utts.get_mut(&utt) {
             u.phase = UttPhase::Translating;
             u.raw.clone_from(&text);
             u.same_lang = same_lang;
-            u.speaker.clone_from(&spk);
-            u.speaker_uncertain = uncertain;
         }
         // 同室双路去重（票 A3）：影子句先与系统腿比对；判定回声 → 静默摘除（不落库、不翻译、无字幕）；
         // 系统腿刚刚/正在说话 → 最多等 `HOLD` 让系统句先到；否则作为房间原声放行。
@@ -3901,23 +3937,27 @@ impl Actor {
                 return;
             }
             if self.system_heard_near(&heard) {
-                self.hold_shadow(utt, heard, lang, spk, uncertain);
+                self.hold_shadow(utt, heard, lang);
                 return;
             }
         } else if self.dedupe_late_system_line(utt) {
             // both（N-1291）：晚到的系统句与已放行的房间句同句 → 该句已被去重抑制。
             return;
         }
-        self.accept_asr(utt, lang, spk, uncertain);
+        self.accept_asr(utt, lang);
     }
 
     /// 一句识别文本进入翻译链：提示语种、喂串音比对、主腿短段合并/字幕草稿、系统句登记（both）。
-    fn accept_asr(&mut self, utt: u64, lang: Lang, spk: String, uncertain: bool) {
-        let Some((text, chars, shadow)) = self
-            .utts
-            .get(&utt)
-            .map(|u| (u.raw.clone(), u.raw.chars().count(), u.leg == Leg::Shadow))
-        else {
+    fn accept_asr(&mut self, utt: u64, lang: Lang) {
+        let Some((text, chars, shadow, spk, uncertain)) = self.utts.get(&utt).map(|u| {
+            (
+                u.raw.clone(),
+                u.raw.chars().count(),
+                u.leg == Leg::Shadow,
+                u.speaker.clone(),
+                u.speaker_uncertain,
+            )
+        }) else {
             return;
         };
         // 对方说的语种与 `lang.peer` 不符：只提示（30s 冷却），绝不自动切换。
@@ -3949,11 +3989,13 @@ impl Actor {
             return;
         }
         // 短段合并：段尾无句末标点先不翻译，等下一段（窗口内、同说话人）合起来只翻一次。
+        // 说话人区分开启时**不合并**（AC-03）：每段独立成行，标注晚到也不会改写已定稿文本。
         // 必须在 `fb(Event::AsrOk)` 之前设置 `held`，否则状态机的 `StartTranslate` 会先到。
-        let merged = self.try_merge_with_pending(utt);
+        let diar_on = self.d.tagger.is_some();
+        let merged = !diar_on && self.try_merge_with_pending(utt);
         if !merged {
             // 提前切句切出的 forced 段已经是用户要的一行：不再等下一段合并（切出来就应立刻定稿）。
-            if !self.utts.get(&utt).is_some_and(|u| u.forced) {
+            if !diar_on && !self.utts.get(&utt).is_some_and(|u| u.forced) {
                 self.hold_if_unpunctuated(utt);
             }
             self.d.sink.subtitle_draft(SubtitleDraft {
@@ -4032,14 +4074,7 @@ impl Actor {
     }
 
     /// 房间句挂起等系统句（最长 `HOLD`）；到期仍未被抑制 → 作为房间原声放行。
-    fn hold_shadow(
-        &mut self,
-        utt: u64,
-        heard: echo_match::Heard,
-        lang: Lang,
-        spk: String,
-        uncertain: bool,
-    ) {
+    fn hold_shadow(&mut self, utt: u64, heard: echo_match::Heard, lang: Lang) {
         self.room_hold_gen = self.room_hold_gen.wrapping_add(1);
         let gen = self.room_hold_gen;
         self.held_room.push(HeldRoom {
@@ -4047,8 +4082,6 @@ impl Actor {
             gen,
             heard,
             lang,
-            spk,
-            uncertain,
         });
         tracing::info!(target: "ptt::listen", stage = "both_dedup_hold", utt, "shadow line waits for system line");
         let tx = self.tx.clone();
@@ -4075,12 +4108,13 @@ impl Actor {
             return;
         }
         // 到期仍未被系统句覆盖：房间腿放行（房间里有、系统没听到的话不能丢）。
-        self.accept_asr(utt, h.lang, h.spk, h.uncertain);
+        self.accept_asr(utt, h.lang);
     }
 
     /// 静默摘除一条房间句：无横幅、无字幕、不落库、不翻译（state 机的 `AsrSuppressed` 只摘在途）。
     fn suppress_shadow(&mut self, utt: u64, reason: &'static str) {
         self.held_room.retain(|h| h.utt != utt);
+        self.diar.remove(&utt);
         if self.utts.remove(&utt).is_some() {
             self.shadow_suppressed = self.shadow_suppressed.saturating_add(1);
             tracing::info!(
@@ -4718,6 +4752,15 @@ impl Actor {
     // ───────────── 字幕定稿 / 落库 / 补译 ─────────────
 
     fn emit_final(&mut self, utt: u64) {
+        // 标注若已先到，定稿直接带上；未到就不等，之后由 `DiarDone` 补 `subtitle_patch{field:"speaker"}`。
+        if let Some(tag) = self.diar.get(&utt).and_then(|d| d.tag.clone()) {
+            if let Some(u) = self.utts.get_mut(&utt) {
+                if u.speaker.is_empty() {
+                    u.speaker = tag.label;
+                    u.speaker_uncertain = tag.uncertain;
+                }
+            }
+        }
         let Some(u) = self.utts.get(&utt) else {
             return;
         };
@@ -4735,6 +4778,78 @@ impl Actor {
             interrupted: u.interrupted,
             ext: SubtitleExtras::default(),
         });
+        // 定稿后槽只等晚到的标签（用来发 patch）；标签已到或标注已结束即可清掉。
+        if let Some(slot) = self.diar.get_mut(&utt) {
+            slot.final_seen = true;
+            if slot.finished || slot.tag.is_some() {
+                self.diar.remove(&utt);
+            }
+        }
+    }
+
+    /// 说话人标注晚到（AC-03）：`subtitle_final` 已经发出，只补一条 `subtitle_patch{field:"speaker"}`；
+    /// 不改写原文/译文、不重新翻译、不碰已生成的纪要。空标签不发 patch。
+    fn on_diar_done(&mut self, utt: u64, res: DiarResult) {
+        match res {
+            DiarResult::Stale(epoch) => {
+                // 会话/代际已变：迟到的标注不落到新会话的任何一行上。
+                tracing::debug!(target: "ptt::listen", utt, epoch, "stale speaker label dropped");
+                self.diar.remove(&utt);
+            }
+            DiarResult::None | DiarResult::Failed => {
+                if let Some(slot) = self.diar.get_mut(&utt) {
+                    slot.finished = true;
+                    if slot.final_seen {
+                        self.diar.remove(&utt);
+                    }
+                }
+            }
+            DiarResult::Ok(tag) => {
+                // 定稿前这一句已被回声/去重摘除：没有行可补，槽一并清掉（否则迟到标签会留到会话结束）。
+                // 已定稿的句子不再依赖 `utts`（定稿后会移出），仍要按 `final_seen` 补 patch。
+                let final_seen = self.diar.get(&utt).is_some_and(|d| d.final_seen);
+                if !final_seen && !self.utts.contains_key(&utt) {
+                    self.diar.remove(&utt);
+                    return;
+                }
+                let Some(slot) = self.diar.get_mut(&utt) else {
+                    return;
+                };
+                if let Some(reason) = tag.degraded {
+                    self.d.sink.diar_degraded(reason);
+                }
+                let label = tag.label.trim().to_string();
+                if label.is_empty() {
+                    slot.finished = true;
+                    if slot.final_seen {
+                        self.diar.remove(&utt);
+                    }
+                    return;
+                }
+                slot.tag = Some(SpeakerTag {
+                    label: label.clone(),
+                    uncertain: tag.uncertain,
+                    degraded: None,
+                });
+                let patch = slot.final_seen;
+                if patch {
+                    self.diar.remove(&utt);
+                } else if let Some(u) = self.utts.get_mut(&utt) {
+                    // 定稿还没发出：直接写进这一句，定稿事件自带标签，不必再发 patch。
+                    u.speaker = label.clone();
+                    u.speaker_uncertain = tag.uncertain;
+                }
+                if patch {
+                    self.d.sink.subtitle_patch(SubtitlePatch {
+                        utt_id: utt,
+                        field: PatchField::Speaker,
+                        text: Secret(label),
+                        speaker_uncertain: Some(tag.uncertain),
+                        ext: SubtitleExtras::default(),
+                    });
+                }
+            }
+        }
     }
 
     /// 写库结果入账：状态迁移时上报“保存暂停/恢复”（横幅由出口负责）；暂停后只有探测写才会走到这里。
@@ -4940,6 +5055,7 @@ impl Actor {
                         utt_id: utt,
                         field: PatchField::Translated,
                         text: Secret(r.text),
+                        speaker_uncertain: None,
                         ext: SubtitleExtras::default(),
                     });
                 }
@@ -5310,6 +5426,7 @@ impl Actor {
         self.job.cancel();
         self.job = CancellationToken::new();
         self.utts.clear();
+        self.diar.clear();
         self.pcm_for.clear();
         self.tr_inflight.clear();
         self.tr_deferred.clear();

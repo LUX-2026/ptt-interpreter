@@ -78,6 +78,8 @@ pub struct SubtitleFinal {
 pub enum PatchField {
     Raw,
     Translated,
+    /// 说话人标签晚到（AC-03）：`text` = 稳定 `spkN`，`speaker_uncertain` 带归属是否不确定。
+    Speaker,
 }
 
 /// `subtitle_patch`：补识别/补译回填（status 恒 done）。
@@ -86,6 +88,8 @@ pub struct SubtitlePatch {
     pub utt_id: u64,
     pub field: PatchField,
     pub text: Secret,
+    /// `field=speaker` 时：归属不确定（界面在称呼后标 `?`）；其余字段恒 `None`。
+    pub speaker_uncertain: Option<bool>,
     /// 双同传方案字段（ADR-0020，见 [`SubtitleExtras`]）。
     pub ext: SubtitleExtras,
 }

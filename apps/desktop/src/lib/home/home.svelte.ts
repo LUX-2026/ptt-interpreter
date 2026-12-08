@@ -435,6 +435,13 @@ export class HomeStore {
   }
 
   private onPatch(d: SubtitlePatchData): void {
+    // 说话人晚到（AC-03）：只更新称呼与不确定标记，原文/译文不动。
+    if (d.field === 'speaker') {
+      this.preview = this.preview.map((r) =>
+        r.id === d.utt_id ? { ...r, speaker: d.text, uncertain: d.speaker_uncertain === true } : r,
+      );
+      return;
+    }
     this.preview = this.preview.map((r) => (r.id === d.utt_id ? { ...r, [d.field === 'raw' ? 'raw' : 'translated']: d.text } : r));
   }
 

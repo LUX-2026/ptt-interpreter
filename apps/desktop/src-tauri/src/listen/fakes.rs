@@ -316,6 +316,19 @@ impl SpeakerTagger for FixedTagger {
 }
 
 /// 说话人标注：固定返回“不确定”标签，并在第一次带一个降级原因（测试 V2-04/V2-07 的整条链）。
+/// 说话人标注故意慢返回（AC3-a）：阻塞 `delay` 后给固定标签，用来证明定稿不等标注。
+pub struct DelayedTagger {
+    pub label: &'static str,
+    pub delay: Duration,
+}
+
+impl SpeakerTagger for DelayedTagger {
+    fn tag(&self, _: u64, _: &[f32]) -> Option<String> {
+        std::thread::sleep(self.delay);
+        Some(self.label.to_string())
+    }
+}
+
 pub struct UncertainTagger(pub &'static str, pub std::sync::atomic::AtomicBool);
 
 impl SpeakerTagger for UncertainTagger {

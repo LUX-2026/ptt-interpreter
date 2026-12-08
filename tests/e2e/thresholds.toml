@@ -196,6 +196,11 @@ value = 0.45
 op = "<="
 basis = "AC-02 AC2-b（2026-12-09）：AEC 开且无 TTS 时，房间麦录回再转写 vs 原句的 CER 不劣于 AEC 关的基线。首跑前无本夹具基线，value 暂取与 `m3a.recorded_text_error` 相同的 0.45（固定短句 ASR 抖动的现有上限），只作预发布记录、不判 FAIL；取得同夹具 AEC-off 基线后改用「基线 + 3σ」。"
 
+[ac3a.final_extra_ms]
+value = 500
+op = "<="
+basis = "AC-03 AC3-a（2026-12-09）：标注与定稿解耦后，开启说话人区分（`perf.diarization=high`）的「句尾→定稿」延迟不得比关闭（`off`）多 500 ms。L2 假 diar 延迟 3 s 用例（`e2e_wiring_speaker_labels.rs`，`DIAR_FINAL_MARGIN_MS=500`）用同一余量；L3 真机首次基线尚未采集（本批未执行 L3），先按假层同一判据登记，取得 off/high 成对样本后改用「基线 + 3σ」。"
+
 # ───────────── 性能（每条 L3 用例都记；只记录不判定，见 perf.py） ─────────────
 # 数据来源优先级：sys_stats（1Hz，spec/ipc/01）→ 缺失时退回 ps 采样被测进程（source=ps）。
 # `Thresholds.judge(..., record_only=True)` 强制只记录，性能数据永远不会让用例 FAIL/退出码非 0；

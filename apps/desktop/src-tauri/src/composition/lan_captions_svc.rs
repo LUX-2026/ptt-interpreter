@@ -729,6 +729,7 @@ mod tests {
             field: "translated".into(),
             text: text.into(),
             status: "done".into(),
+            speaker_uncertain: None,
             origin: None,
         }
     }
