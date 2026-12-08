@@ -175,6 +175,7 @@ async fn e2e_wiring_listen_fixes_json_reply_reaches_subtitle_cleanly() {
                 }],
                 round: 1,
                 now: 1,
+                delete_item_ids: Vec::new(),
             })
             .unwrap();
     }
@@ -211,6 +212,7 @@ async fn e2e_wiring_listen_fixes_json_reply_reaches_subtitle_cleanly() {
                 }],
                 round: 2,
                 now: 2,
+                delete_item_ids: Vec::new(),
             })
             .unwrap();
     }

@@ -616,8 +616,11 @@ pub fn pin_item(store: &mut dyn Store, item_id: i64, pinned: bool) -> Res<()> {
 
 pub fn delete_item(store: &mut dyn Store, item_id: i64) -> Res<()> {
     let session_id = item_session(store, item_id)?;
-    store.delete_item(item_id)?;
-    // SPEC-MT-02 数据规则：条目删除后同时从每个话题的 `item_ids` 摘掉，不留悬空 id。
+    // SPEC-MT-02 数据规则：条目删除与从每个话题的 `item_ids` 摘掉必须是同一次提交
+    // （否则第二步失败会留下“条目已删、话题仍引用它”的悬空 id）。
+    let Some(m) = store.minutes_for_session(session_id) else {
+        return Err(HistoryError::NotFound("minutes"));
+    };
     let target = u64::try_from(item_id).ok();
     let mut topics = session_topics(store, session_id);
     let mut changed = false;
@@ -626,9 +629,20 @@ pub fn delete_item(store: &mut dyn Store, item_id: i64) -> Res<()> {
         t.item_ids.retain(|id| Some(*id) != target);
         changed |= t.item_ids.len() != before;
     }
-    if changed {
-        store_topics(store, session_id, &topics)?;
-    }
+    let raw = if changed {
+        Some(topics_to_json(&topics)?)
+    } else {
+        None
+    };
+    store.commit_minutes_round(ptt_store::store::MinutesCommit {
+        minutes_id: m.id,
+        new_cursor: m.cursor_utt_id,
+        topics: raw,
+        items: Vec::new(),
+        round: 0,
+        now: crate::composition::minutes_svc::now_ms(),
+        delete_item_ids: vec![item_id],
+    })?;
     Ok(())
 }
 
@@ -649,13 +663,7 @@ fn store_topics(store: &mut dyn Store, session_id: i64, topics: &[ptt_minutes::T
     let Some(m) = store.minutes_for_session(session_id) else {
         return Err(HistoryError::NotFound("minutes"));
     };
-    let raw = serde_json::to_string(
-        &topics
-            .iter()
-            .map(ptt_minutes::Topic::to_json)
-            .collect::<Vec<_>>(),
-    )
-    .map_err(|_| HistoryError::Invalid("topics"))?;
+    let raw = topics_to_json(topics)?;
     store.commit_minutes_round(ptt_store::store::MinutesCommit {
         minutes_id: m.id,
         new_cursor: m.cursor_utt_id,
@@ -663,8 +671,20 @@ fn store_topics(store: &mut dyn Store, session_id: i64, topics: &[ptt_minutes::T
         items: Vec::new(),
         round: 0,
         now: crate::composition::minutes_svc::now_ms(),
+        delete_item_ids: Vec::new(),
     })?;
     Ok(())
+}
+
+/// 话题表 → `minutes.topics` 的 JSON 文本。
+fn topics_to_json(topics: &[ptt_minutes::Topic]) -> Res<String> {
+    serde_json::to_string(
+        &topics
+            .iter()
+            .map(ptt_minutes::Topic::to_json)
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|_| HistoryError::Invalid("topics"))
 }
 
 /// 话题改名（MT-8）：trim 后按 20 字截断，空标题拒绝；存在才写，找不到返回 `NotFound("topic")`。
@@ -2391,6 +2411,7 @@ mod tests {
             }],
             round: 1,
             now: 1,
+            delete_item_ids: Vec::new(),
         })
         .unwrap();
 

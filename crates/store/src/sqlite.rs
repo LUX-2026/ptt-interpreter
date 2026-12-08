@@ -1778,6 +1778,18 @@ impl Store for SqliteStore {
         if c.new_cursor < cur {
             return Err(StoreError::Constraint("cursor must not go backwards"));
         }
+        // 用户删条目与话题摘除在同一事务：任一步失败都整体回滚，不会留下“条目没了、话题还引用它”。
+        for item_id in &c.delete_item_ids {
+            let n = tx
+                .execute(
+                    "DELETE FROM minutes_items WHERE id=?1 AND minutes_id=?2",
+                    params![item_id, c.minutes_id],
+                )
+                .map_err(map_err)?;
+            if n == 0 {
+                return Err(StoreError::NotFound("minutes_item"));
+            }
+        }
         let mut ids = Vec::with_capacity(c.items.len());
         for it in &c.items {
             let src = serde_json::to_string(&it.src_utt_ids)

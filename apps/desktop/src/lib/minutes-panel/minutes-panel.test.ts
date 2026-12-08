@@ -369,4 +369,47 @@ describe('minutes-panel 组件：话题结构（SPEC-MT-02）', () => {
     expect(screen.getByTestId('minutes-export-md')).toBeInTheDocument();
     expect(screen.getAllByTestId('minutes-item')).toHaveLength(1);
   });
+
+  it('纪要关闭（enabled=false）：维护入口隐藏，旧条目与导出照常可看', () => {
+    const topics = [topic(1, '发布计划', 'current', [1])];
+    render(MinutesPanel, {
+      props: {
+        items: [it1(1)],
+        round: 1,
+        topics,
+        title: '客户周会',
+        titleDisplay: '客户周会',
+        enabled: false,
+        onRenameTitle: vi.fn(),
+        onTopicRename: vi.fn(),
+        onTopicDelete: vi.fn(),
+        onEdit: vi.fn(),
+        onPin: vi.fn(),
+        onDelete: vi.fn(),
+      },
+    });
+    expect(screen.getByTestId('minutes-off-note')).toBeInTheDocument();
+    expect(screen.queryByTestId('minutes-title-edit')).toBeNull();
+    expect(screen.queryByTestId('minutes-topic-edit')).toBeNull();
+    expect(screen.queryByTestId('minutes-topic-delete')).toBeNull();
+    expect(screen.queryByTestId('minutes-edit')).toBeNull();
+    expect(screen.queryByTestId('minutes-pin')).toBeNull();
+    expect(screen.queryByTestId('minutes-delete')).toBeNull();
+    expect(screen.getByTestId('minutes-item')).toHaveTextContent('条目1');
+    expect(screen.getByTestId('minutes-export-md')).toBeInTheDocument();
+  });
+
+  it('话题卡：状态点与状态文字成对出现，卡头标题可读全名', () => {
+    const topics = [topic(1, '发布计划', 'current', [1]), topic(2, '预算评审', 'closed', [])];
+    render(MinutesPanel, { props: { items: [it1(1)], round: 1, topics } });
+    const cards = screen.getAllByTestId('minutes-topic');
+    expect(cards).toHaveLength(2);
+    for (const card of cards) expect(card).toHaveClass('topic-card');
+    const dot = cards[0]!.querySelector('.topic-dot');
+    expect(dot).toHaveAttribute('data-state', 'current');
+    expect(cards[0]!.querySelector('.topic-dot')).not.toBeNull();
+    expect(screen.getAllByTestId('minutes-topic-status')[0]).toHaveTextContent('当前');
+    expect(screen.getAllByTestId('minutes-topic-status')[1]).toHaveTextContent('已结束');
+    expect(screen.getAllByTestId('minutes-topic-title')[0]).toHaveAttribute('title', '发布计划');
+  });
 });

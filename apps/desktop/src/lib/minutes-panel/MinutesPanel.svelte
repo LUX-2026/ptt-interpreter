@@ -111,6 +111,8 @@
   let notice = $state<string | null>(null);
 
   const sections = $derived(groupByTopic(view.items, topicList));
+  /** 维护动作（改名 / 删除 / 置顶 / 改文字）只在纪要开着且非只读时出现（DESIGN 纪要话题卡）。 */
+  const canMaintain = $derived(enabled && !readOnly);
   const shownTitle = $derived(title?.trim() ? title : titleDisplay || t('export.title.minutes'));
   const badge = $derived(badgeCount(view));
   const focused = $derived(view.items.find((i) => i.id === focusedId) ?? null);
@@ -330,7 +332,7 @@
         <Button size="sm" data-testid="minutes-title-cancel" onclick={() => (titleEditing = false)}>{t('common.cancel')}</Button>
       {:else}
         <h3 class="m-0 min-w-0 flex-1 truncate text-body font-semibold" data-testid="minutes-title-text">{shownTitle}</h3>
-        {#if !readOnly && onRenameTitle}
+        {#if canMaintain && onRenameTitle}
           <button type="button" class="mini" data-testid="minutes-title-edit" onclick={startTitleEdit}>{t('minutes.title.edit')}</button>
         {/if}
       {/if}
@@ -338,6 +340,7 @@
 
     {#each sections as sec (sec.id ?? 'untagged')}
       <section
+        class:topic-card={topicList.length > 0}
         aria-labelledby={sec.id === null ? 'min-untagged' : `min-topic-${sec.id}`}
         data-testid={sec.id === null ? 'minutes-topic-untagged' : 'minutes-topic'}
         data-topic-id={sec.id ?? ''}
@@ -361,18 +364,19 @@
               <Button size="sm" variant="primary" data-testid="minutes-topic-save" onclick={() => void saveTopic(sec.id as number)}>{t('minutes.edit.save')}</Button>
               <Button size="sm" data-testid="minutes-topic-cancel" onclick={() => (topicEditingId = null)}>{t('common.cancel')}</Button>
             {:else}
-              <h3 id={`min-topic-${sec.id}`} class="m-0 min-w-0 text-body font-semibold" title={sec.title} data-testid="minutes-topic-title">{sec.title}</h3>
+              <span class="topic-dot" data-state={sec.status} aria-hidden="true"></span>
+              <h3 id={`min-topic-${sec.id}`} class="m-0 min-w-0 flex-1 truncate text-body font-semibold" title={sec.title} data-testid="minutes-topic-title">{sec.title}</h3>
               <span class="text-small text-[var(--ink-2)]" data-testid="minutes-topic-status">{sec.status === 'current' ? t('minutes.topic.current') : t('minutes.topic.closed')}</span>
-              {#if !readOnly && onTopicRename}
-                <button type="button" class="mini" data-testid="minutes-topic-edit" onclick={() => startTopicEdit(sec.id as number, sec.title)}>{t('minutes.edit')}</button>
+              {#if canMaintain && onTopicRename}
+                <Button variant="ghost" size="sm" data-testid="minutes-topic-edit" onclick={() => startTopicEdit(sec.id as number, sec.title)}>{t('minutes.topic.rename')}</Button>
               {/if}
-              {#if !readOnly && onTopicDelete}
+              {#if canMaintain && onTopicDelete}
                 {#if deletingTopicId === sec.id}
                   <span role="alert" class="text-small" style="color: var(--bad)" data-testid="minutes-topic-delete-text">{t('minutes.topic.delete.prompt')}</span>
-                  <button type="button" class="mini danger" data-testid="minutes-topic-delete-yes" onclick={() => confirmDeleteTopic(sec.id as number)}>{t('minutes.delete.yes')}</button>
-                  <button type="button" class="mini" data-testid="minutes-topic-delete-no" onclick={() => (deletingTopicId = null)}>{t('common.cancel')}</button>
+                  <Button variant="ghost" size="sm" data-testid="minutes-topic-delete-yes" onclick={() => confirmDeleteTopic(sec.id as number)}>{t('minutes.delete.yes')}</Button>
+                  <Button variant="ghost" size="sm" data-testid="minutes-topic-delete-no" onclick={() => (deletingTopicId = null)}>{t('common.cancel')}</Button>
                 {:else}
-                  <button type="button" class="mini" data-testid="minutes-topic-delete" onclick={() => (deletingTopicId = sec.id)}>{t('minutes.delete')}</button>
+                  <Button variant="ghost" size="sm" data-testid="minutes-topic-delete" onclick={() => (deletingTopicId = sec.id)}>{t('minutes.delete')}</Button>
                 {/if}
               {/if}
             {/if}
@@ -388,8 +392,8 @@
               {#each g.items as it (it.id)}
                 {@const mark = view.marks[it.id]}
                 <li
-                  class="min-row rounded-[var(--radius)] border bg-[var(--surface)] px-3 py-2"
-                  style:border-color={mark ? 'var(--accent)' : 'var(--line)'}
+                  class="min-row px-3 py-2"
+                  class:min-row-marked={!!mark}
                   data-testid="minutes-item"
                   data-id={it.id}
                   data-mark={mark ?? ''}
@@ -427,13 +431,13 @@
                   <!-- 操作：hover / 聚焦时显示（键盘可达） -->
                   <div class="min-actions mt-1 flex flex-wrap items-center gap-1.5">
                     <button type="button" class="mini" data-testid="minutes-source" aria-pressed={focusedId === it.id} onclick={() => openSource(it)}>{tf('minutes.source', { n: String(it.src_seg_ids.length) })}</button>
-                    {#if !readOnly && onPin}
+                    {#if canMaintain && onPin}
                       <button type="button" class="mini" aria-pressed={!!it.pinned} data-testid="minutes-pin" onclick={() => togglePin(it)}>{it.pinned ? t('minutes.unpin') : t('minutes.pin')}</button>
                     {/if}
-                    {#if !readOnly && onEdit && editingId !== it.id}
+                    {#if canMaintain && onEdit && editingId !== it.id}
                       <button type="button" class="mini" data-testid="minutes-edit" onclick={() => startEdit(it)}>{t('minutes.edit')}</button>
                     {/if}
-                    {#if !readOnly && onDelete}
+                    {#if canMaintain && onDelete}
                       {#if deletingId === it.id}
                         <span role="alert" class="text-small" style="color: var(--bad)" data-testid="minutes-delete-text">{t('minutes.delete.prompt')}</span>
                         <button type="button" class="mini danger" data-testid="minutes-delete-yes" onclick={() => confirmDelete(it.id)}>{t('minutes.delete.yes')}</button>
@@ -488,6 +492,30 @@
 </section>
 
 <style>
+  /* 纪要话题卡（DESIGN §组件）：仅描边卡片托住一个话题；卡内条目用细线分隔，不各自成卡片。 */
+  .topic-card {
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--raised);
+  }
+  /* 状态点与状态文字成对出现（当前 = state-ok，已结束 = state-unknown），不单靠颜色。 */
+  .topic-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 2px;
+    background: var(--state-unknown);
+  }
+  .topic-dot[data-state='current'] {
+    background: var(--state-ok);
+  }
+  .min-row + .min-row {
+    border-top: 1px solid var(--line);
+  }
+  .min-row-marked {
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
   .mini {
     min-height: 24px;
     padding: 0 8px;

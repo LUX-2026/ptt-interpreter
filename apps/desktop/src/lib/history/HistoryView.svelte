@@ -15,6 +15,7 @@
     api,
     now,
     focus: focusProp = null,
+    readOnly = false,
   }: {
     /** 旧「纪要」标签的路由值（兼容旧深链）；v3 历史页不再分标签。 */
     tab?: 'talk' | 'minutes';
@@ -29,11 +30,13 @@
     now?: () => number;
     /** 路由带来的定位（`hist?session=<id>`，FT-106）：重启后从菜单直达上一场。 */
     focus?: { session: number; utt: number } | null;
+    /** 只读（tray_state 迟到也要生效）：透传给纪要面板，隐藏维护入口。 */
+    readOnly?: boolean;
   } = $props();
 
   const focus = $derived(focusProp);
 </script>
 
 <div data-testid="history-view">
-  <HistoryPage {recording} {recBusy} {onToggleRecord} {notify} onGoSettings={() => onGoSettings?.('settings')} {api} {now} {focus} />
+  <HistoryPage {recording} {recBusy} {onToggleRecord} {notify} onGoSettings={() => onGoSettings?.('settings')} {api} {now} {focus} {readOnly} />
 </div>

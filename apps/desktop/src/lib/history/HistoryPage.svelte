@@ -65,6 +65,7 @@
     now = () => Date.now(),
     focus = null,
     speakersApi,
+    readOnly: readOnlyProp,
   }: {
     recording: boolean;
     recBusy?: boolean;
@@ -77,6 +78,8 @@
     focus?: { session: number; utt: number } | null;
     /** 说话人回填命令（§3.6a）；缺省走真实 bindings，测试可注入。 */
     speakersApi?: SpeakersApi;
+    /** 只读（tray_state 到达后由主窗传入；迟到的 tray_state 也要能更新，spec/testing.md §177）。 */
+    readOnly?: boolean;
   } = $props();
 
   const svc = $derived(createHistoryServices(api));
@@ -100,8 +103,9 @@
   let minutesSnap = $state<MinutesSnapshot | null>(null);
   let minutesOpen = $state(false);
   let minutesFailed = $state(false);
-  /** 启动期只读：纪要页的改名 / 话题维护入口一并隐藏（SPEC-MT-02）。 */
-  let readOnly = $state(false);
+  /** 启动期只读：纪要页的改名 / 话题维护入口一并隐藏（SPEC-MT-02）。主窗传入的 prop 优先，
+   * 迟到的 tray_state 靠它刷新；直接挂载本组件（测试）时退回挂载时的快照。 */
+  const readOnly = $derived(readOnlyProp ?? getReadOnlyInfo() !== null);
   // 票 15 / C5：复制及时总结（整份条目 → 富文本 + Markdown 一次进剪贴板）。
   let copyBusy = $state(false);
   let copyNotice = $state<string | null>(null);
@@ -580,7 +584,6 @@
   }
 
   onMount(() => {
-    readOnly = getReadOnlyInfo() !== null;
     void refresh(false);
     void loadSpeakerColors();
     const timer = setInterval(() => (clockTick += 1), 30_000);

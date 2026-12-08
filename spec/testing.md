@@ -172,9 +172,9 @@ H-CAL-1 聚类阈值（prompts §4）；H-CAL-2 回声阈值 0.6/0.4 与漏判�
    - **MT-8** 用户改名：后续 3 轮模型不覆盖；重启后仍在；`user_edited=true`；`summary` 仍可更新；`update.target="recent_closed"` 能改到刚关闭的话题；
    - **MT-9** 删除话题：确认后条目变未归类、不丢条目；删除条目后所有话题的 `item_ids` 无悬空 id；
    - **MT-10** 会议标题：16 字符接受、17 字符被 UI 拒绝、空标题恢复默认；历史行与导出使用它；`rename_session` 100 字上限不变；
-   - **MT-11** 导出 md/txt：Rust 与 TS 从共享 fixture `crates/minutes/tests/fixtures/minutes_export_topics.json` 输出逐字一致；未归属组排最后；
+   - **MT-11** 导出 md/txt：Rust 与 TS 从共享 fixture `crates/minutes/tests/fixtures/minutes_export_topics.json` 输出逐字一致；未归属组排最后；L2 同时跑 Rust 用例与映射的 TS Vitest 规格（`catalog.py` 的 `L2_VITEST`），只跑一端不算验证；
    - **MT-12** 13 个话题：最旧两个已关闭话题合并，条目数不变；合并后的 id 不再被模型改动；
-   - **MT-13** 只读/纪要关闭：动作禁用、总结带不出现；`minutes_get.enabled=false` 且不写库；
+   - **MT-13** 只读/纪要关闭：纪要开着且非只读才出现改名/删除等维护动作；`enabled=false` 时旧条目与导出照常可看但动作隐藏；迟到的 `tray_state` 到达后已挂载的历史页也要立刻隐藏动作（不是只在首屏取一次快照）；`minutes_get.enabled=false` 且不写库；
    - **附加**：`mt_p0b_open_invalid_title_keeps_current`（非法 `open` 标题保留当前话题）；重启用例（current + ≥1 closed 全量一致，current 仍第一）；模型同时返回 `topic` 与 `topics` 的解析测试（`topics` 优先，`topic` 静默忽略）。
 
 ## 红线验收承载（V-F，7 项；每项必须可判红绿）

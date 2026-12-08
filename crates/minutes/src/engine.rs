@@ -37,6 +37,18 @@ pub struct RoundStats {
     pub rejected: usize,
     /// 本轮新冻结的条目数。
     pub frozen: usize,
+    /// `update` 指向的话题不存在（当前/最近结束都没有）：按 SPEC-MT-02 整条忽略，
+    /// 这里显式记下，供测试与诊断区分“模型没给”与“给了但目标不在”。
+    pub topic_update_ignored: bool,
+}
+
+/// 话题结构操作的显式结果（SPEC-MT-02：目标不存在时整条忽略，不回退、不报错）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TopicOpOutcome {
+    /// 没有话题操作，或操作已生效。
+    Applied,
+    /// `update` 的目标（当前或最近结束）不存在。
+    UpdateTargetMissing,
 }
 
 impl RoundStats {
@@ -514,7 +526,7 @@ impl MinutesEngine {
     /// 应用本轮至多一个话题操作（SPEC-MT-02），在条目提交后、挂载本轮新条目前执行。
     /// `topics[0]` 恒为当前话题；关闭后仍留在原位（最近关闭的排最前）。`user_edited` 的话题只收
     /// `summary`，模型给的标题被忽略；目标不存在时整条忽略。
-    fn apply_topic_op(&mut self, op: Option<TopicOp>, now_ms: u64) {
+    fn apply_topic_op(&mut self, op: Option<TopicOp>, now_ms: u64) -> TopicOpOutcome {
         match op {
             None => {}
             Some(TopicOp::Open { title }) => {
@@ -560,8 +572,9 @@ impl MinutesEngine {
                         .iter()
                         .position(|t| t.status == TopicStatus::Closed),
                 };
+                // #108：目标不存在时整条忽略（不回退到另一个目标）。显式返回，不再静默 return。
                 let Some(t) = idx.and_then(|i| self.topics.get_mut(i)) else {
-                    return;
+                    return TopicOpOutcome::UpdateTargetMissing;
                 };
                 if let Some(s) = summary {
                     t.summary = s;
@@ -573,6 +586,7 @@ impl MinutesEngine {
                 }
             }
         }
+        TopicOpOutcome::Applied
     }
 
     /// 上一轮新分配的条目 id 区间 `[first, next_id)` 归属本轮结束时的当前话题；
@@ -590,7 +604,11 @@ impl MinutesEngine {
 
     /// 超出 [`TOPIC_CAP`] 时把 `topics[1..]` 里最旧的两个合并成一条（当前话题永不参与）：
     /// 复用较旧一条的 id 与 `started_at`，条目并集去重，`summary` 取先出现的非空，标题固定。
-    fn enforce_topic_cap(&mut self) {
+    ///
+    /// 由驱动在**库 → 引擎对齐之后**调用（SPEC-MT-02）：用户可能刚在库里删掉一条已结束话题，
+    /// 若先合并再对齐，被删话题的 id 会连同并进来的话题一起被丢掉。引擎自身不在 `run_round`
+    /// 末尾合并，正是为了把这一步排在对齐之后。
+    pub fn enforce_topic_cap(&mut self) {
         while self.topics.len() > TOPIC_CAP {
             let len = self.topics.len();
             if len < 3 {
@@ -641,7 +659,7 @@ impl MinutesEngine {
                 .iter()
                 .filter(|i| i.state != ItemState::Frozen)
                 .collect();
-            let (system, user) = minutes_prompt(&input, &batch, &lang);
+            let (system, user) = minutes_prompt(&input, &batch, &lang, &self.topics);
             LlmRequest {
                 task: LlmTask::Minutes,
                 system,
@@ -710,10 +728,11 @@ impl MinutesEngine {
         self.next_id = next_id;
         // 术语与话题只在整轮成功提交后并入（票 18 / SPEC-MT-02）：失败保留上一版。
         self.merge_terms(terms);
-        self.apply_topic_op(topic_op, now_ms);
+        if self.apply_topic_op(topic_op, now_ms) == TopicOpOutcome::UpdateTargetMissing {
+            stats.topic_update_ignored = true;
+        }
         let created: Vec<u64> = (first_new_id..self.next_id).collect();
         self.attach_created(&created);
-        self.enforce_topic_cap();
         if title.is_some() {
             self.title_draft = title;
         }
@@ -1078,6 +1097,45 @@ mod tests {
             70_000,
             "started_at 保持首次出现的时刻，不按重启后的 now 重置"
         );
+    }
+
+    #[test]
+    fn update_without_matching_target_is_explicitly_ignored() {
+        // #108：`update` 目标不存在 → 整条忽略（不回退、不报错），但不静默：RoundStats 记下。
+        let mut e = eng();
+        let m = Mock::with(vec![Ok(
+            r#"{"ops":[],"terms":[],"topics":[{"op":"update","target":"recent_closed","summary":"没有目标"}]}"#,
+        )]);
+        e.push_segment(seg(1, "没有话题的一轮"));
+        match block_on(e.run_round(&m, 1_000)) {
+            RoundOutcome::Applied { stats, .. } => {
+                assert!(stats.topic_update_ignored, "目标不存在要显式记录");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(e.topics().is_empty(), "没有话题可改，不凭空建");
+
+        // 只有最近结束话题（没有当前）时，`recent_closed` 仍能改到它。
+        e.restore_topics(vec![Topic {
+            id: 1,
+            title: "已结束".into(),
+            status: TopicStatus::Closed,
+            summary: "旧".into(),
+            item_ids: Vec::new(),
+            started_at: 10,
+            user_edited: false,
+        }]);
+        let m = Mock::with(vec![Ok(
+            r#"{"ops":[],"terms":[],"topics":[{"op":"update","target":"recent_closed","summary":"新摘要"}]}"#,
+        )]);
+        e.push_segment(seg(2, "第二轮"));
+        match block_on(e.run_round(&m, 2_000)) {
+            RoundOutcome::Applied { stats, .. } => {
+                assert!(!stats.topic_update_ignored);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(e.topics()[0].summary, "新摘要");
     }
 
     #[test]

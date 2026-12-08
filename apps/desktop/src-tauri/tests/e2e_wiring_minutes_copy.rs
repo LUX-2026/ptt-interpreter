@@ -50,6 +50,7 @@ fn seed_minutes(s: &mut SqliteStore, sid: i64) -> (i64, i64) {
             ],
             round: 1,
             now: 1,
+            delete_item_ids: Vec::new(),
         })
         .unwrap();
     (ids[0], ids[1])

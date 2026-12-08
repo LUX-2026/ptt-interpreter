@@ -128,6 +128,7 @@ fn seed_topics(s: &mut SqliteStore, sid: i64, topics: Value, now: i64) {
         items: Vec::new(),
         round: 1,
         now,
+        delete_item_ids: Vec::new(),
     })
     .unwrap();
 }
@@ -388,6 +389,72 @@ fn mt12_thirteen_topics_merge_oldest_two() {
     );
 }
 
+/// 竞争场景（review）：12 条话题时用户删掉最旧的 A，同时模型 `open` 新话题。
+/// 对齐必须在「上限合并」之前：否则 A 与 B 会先合并成 A 的 id，再按库删 A 时连 B 的条目一起丢。
+#[test]
+fn mt12_delete_oldest_while_model_opens_new_topic_keeps_next_oldest() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.db");
+    let mut s = SqliteStore::open(&path).unwrap();
+    let sid = open_session(&mut s);
+    let a_item = seed_item(&mut s, sid, ItemKind::Point, "A 的条目", 100);
+    let b_item = seed_item(&mut s, sid, ItemKind::Point, "B 的条目", 100);
+    // current(id 12) + 11 个 closed（11..1，newest-closed first），A=1、B=2 各带一个条目。
+    let mut topics = vec![
+        json!({"id":12,"title":"当前","status":"current","summary":"","item_ids":[],"started_at":1200,"user_edited":false}),
+    ];
+    for id in (1..=11).rev() {
+        let item_ids = if id == 1 {
+            json!([a_item])
+        } else if id == 2 {
+            json!([b_item])
+        } else {
+            json!([])
+        };
+        topics.push(json!({"id":id,"title":format!("话题{id}"),"status":"closed","summary":"","item_ids":item_ids,"started_at":id*100,"user_edited":false}));
+    }
+    seed_topics(&mut s, sid, Value::Array(topics), 100);
+    let mut d = MinutesDriver::new(&s, sid, cfg(true), 0);
+
+    // 用户在库里删掉最旧的 A：命令层已写库，但引擎还没看到（正是竞争窗口）。
+    h::delete_topic(&mut s, sid, 1).unwrap();
+    assert_eq!(stored_topics(&s, sid).as_array().unwrap().len(), 11);
+
+    // 同一窗口里模型开了新话题：引擎内 13 条（当前 + 12 closed）。
+    let llm = Scripted::new(vec![round(
+        json!([]),
+        Some(json!([{"op":"open","title":"新话题"}])),
+        None,
+    )]);
+    feed(&mut s, sid, 10_000, "内容");
+    d.ingest(&s, 10_000);
+    assert!(matches!(
+        rt().block_on(d.run(&llm, 10_000, true)),
+        Some(RoundOutcome::Applied { .. })
+    ));
+    d.persist(&mut s, 10_000).unwrap();
+
+    let v = view_topics(&s, sid);
+    let arr = v.as_array().unwrap();
+    assert_eq!(arr.len(), 12, "先删 A 再合并预算 → 12 条，不需要合并");
+    assert_eq!(arr[0]["title"], json!("新话题"), "新话题是当前");
+    assert!(
+        arr.iter().all(|t| t["id"] != json!(1)),
+        "用户删掉的 A 不得被合并逻辑重新写回"
+    );
+    let b = arr
+        .iter()
+        .find(|t| t["id"] == json!(2))
+        .expect("B（下一个最旧）必须还在");
+    assert_eq!(b["title"], json!("话题2"), "B 没有被合并/删除");
+    assert_eq!(b["item_ids"], json!([b_item]), "B 的条目归属保住了");
+    // 条目行一个不少：A 的条目变未归类，B 的仍在 B 下。
+    let view = h::minutes_view(&s, sid, true, true, 0).unwrap();
+    assert_eq!(view.items.len(), 2);
+    assert!(view.items.iter().any(|i| i.id == a_item));
+    assert!(view.items.iter().any(|i| i.id == b_item));
+}
+
 /// trap：current + 至少一条 closed，重启重开库、重建驱动后 `minutes_get.topics[]` 完全一致
 /// （数量、顺序、id、started_at、user_edited、item_ids），current 仍在最前。
 #[test]
@@ -408,11 +475,56 @@ fn restart_keeps_current_and_closed_identical() {
 
     // 重启：重开库 + 重建驱动（构造即恢复），不再跑任何一轮。
     let s2 = SqliteStore::open(&path).unwrap();
-    let _d = MinutesDriver::new(&s2, sid, cfg(true), 999_000);
+    let d = MinutesDriver::new(&s2, sid, cfg(true), 999_000);
     let after = view_topics(&s2, sid);
     assert_eq!(after, before, "重启后 closed 话题不得消失，字段逐字一致");
     assert_eq!(after[0]["status"], json!("current"), "current 仍在最前");
     assert_eq!(after.as_array().unwrap().len(), 2);
+
+    // 直接断言恢复后的驱动本身（不是只看库或 DTO）：`restore_topics` 一旦不恢复整表，这里立刻红。
+    let restored_topics = d.topics();
+    assert_eq!(restored_topics.len(), 2, "驱动也恢复了两条");
+    assert_eq!(
+        (
+            restored_topics[0].id,
+            restored_topics[0].title.as_str(),
+            restored_topics[0].status,
+            restored_topics[0].summary.as_str(),
+            restored_topics[0].started_at,
+            restored_topics[0].user_edited,
+        ),
+        (
+            2,
+            "当前",
+            ptt_minutes::TopicStatus::Current,
+            "现摘要",
+            70,
+            false
+        )
+    );
+    assert_eq!(
+        (
+            restored_topics[1].id,
+            restored_topics[1].title.as_str(),
+            restored_topics[1].status,
+            restored_topics[1].summary.as_str(),
+            restored_topics[1].started_at,
+            restored_topics[1].user_edited,
+        ),
+        (
+            1,
+            "已结束",
+            ptt_minutes::TopicStatus::Closed,
+            "旧摘要",
+            10,
+            true
+        )
+    );
+    assert_eq!(
+        restored_topics[0].item_ids, restored_topics[1].item_ids,
+        "两条话题都引用同一个库条目（在驱动里映射成同一个引擎 id）"
+    );
+    assert_eq!(restored_topics[0].item_ids.len(), 1);
 
     // 再用引擎本身验证 restore_topics 保留了整张表（不只是一条 current）。
     let restored = Topic::list_from_json(&stored_topics(&s2, sid).to_string());
@@ -585,6 +697,64 @@ fn mt9_delete_topic_untags_items_and_delete_item_clears_refs() {
     ));
 }
 
+/// MT-10（边界 + 用户清空）：16 字符接受、17 字符拒绝；用户清空后恢复默认名，
+/// 且下一轮模型草稿不得把它写回来（用户改过 = user_edited）。
+#[test]
+fn mt10_title_boundary_and_user_cleared_stays_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.db");
+    let mut s = SqliteStore::open(&path).unwrap();
+    let sid = open_session(&mut s);
+    s.rename_session(sid, None).unwrap();
+    let mut d = MinutesDriver::new(&s, sid, cfg(true), 0);
+    let exactly16 = "字".repeat(16);
+    let llm = Scripted::new(vec![
+        round(json!([]), None, Some(&exactly16)),
+        round(json!([]), None, Some(&"长".repeat(17))),
+        round(json!([]), None, Some("清空后写回")),
+    ]);
+    let rt = rt();
+    let title = |s: &SqliteStore| s.get_session(sid).unwrap().title;
+
+    // 16 字符：接受并落库。
+    feed(&mut s, sid, 10_000, "一");
+    d.ingest(&s, 10_000);
+    assert!(matches!(
+        rt.block_on(d.run(&llm, 10_000, true)),
+        Some(RoundOutcome::Applied { .. })
+    ));
+    d.persist(&mut s, 10_000).unwrap();
+    assert_eq!(title(&s).as_deref(), Some(exactly16.as_str()), "16 字接受");
+
+    // 17 字符：整条忽略，标题保持 16 字那条。
+    feed(&mut s, sid, 20_000, "二");
+    d.ingest(&s, 20_000);
+    assert!(matches!(
+        rt.block_on(d.run(&llm, 20_000, true)),
+        Some(RoundOutcome::Applied { .. })
+    ));
+    d.persist(&mut s, 20_000).unwrap();
+    assert_eq!(title(&s).as_deref(), Some(exactly16.as_str()), "17 字拒绝");
+
+    // 用户清空标题（命令层 rename_session(None) + 通知驱动）；空标题恢复默认名。
+    s.rename_session(sid, None).unwrap();
+    d.mark_title_user_edited();
+    assert!(title(&s).is_none(), "清空后回到默认名");
+
+    // 下一轮模型再给标题：不得写回（用户亲手清空过）。
+    feed(&mut s, sid, 30_000, "三");
+    d.ingest(&s, 30_000);
+    assert!(matches!(
+        rt.block_on(d.run(&llm, 30_000, true)),
+        Some(RoundOutcome::Applied { .. })
+    ));
+    d.persist(&mut s, 30_000).unwrap();
+    assert!(
+        title(&s).is_none(),
+        "用户清空的标题保持清空，不被模型草稿写回"
+    );
+}
+
 /// MT-10：会议标题草稿只在场次标题为空时写入，写一次后不再覆盖；用户命名优先；超 16 字忽略。
 #[test]
 fn mt10_meeting_title_written_once_and_never_over_user() {
@@ -676,6 +846,7 @@ fn persist_keeps_library_authoritative_when_engine_sync_was_skipped() {
         items: Vec::new(),
         round: 0,
         now: 30_000,
+        delete_item_ids: Vec::new(),
     })
     .unwrap();
 

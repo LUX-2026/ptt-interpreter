@@ -1706,6 +1706,10 @@ pub fn rename_session(
     store
         .rename_session(id, title.as_deref())
         .map_err(|e| AppError::with_detail(ErrorCode::Db, format!("{e}")))?;
+    // 用户亲手改名（含清空）后，进行中的纪要驱动不再让模型草稿写回标题（SPEC-MT-02）。
+    if let Some(hub) = state.services().minutes.get() {
+        hub.note_title_user_edited(id);
+    }
     let session = store
         .get_session(id)
         .map_err(|e| AppError::with_detail(ErrorCode::Db, format!("{e}")))?;

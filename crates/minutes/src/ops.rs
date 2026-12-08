@@ -166,8 +166,8 @@ fn parse_meeting_title(v: Option<&Value>) -> Option<String> {
     Some(s.to_string())
 }
 
-/// 单条话题操作。`topics` 不是数组、元素不是对象、`op` 未知或 `open` 标题非法 → `None`
-/// （整条忽略，不报错、不影响 ops 提交）。数组里至多取第一条合法操作。
+/// 单条话题操作。`topics` 不是数组、元素不是对象、`op` 未知或 `open` 标题非法 → 跳过该条
+/// （整条忽略，不报错、不影响 ops 提交），继续看后面的元素；取第一个**合法**操作。
 fn parse_topic_op(v: Option<&Value>) -> Option<TopicOp> {
     let Value::Array(items) = v? else {
         return None;
@@ -177,25 +177,30 @@ fn parse_topic_op(v: Option<&Value>) -> Option<TopicOp> {
         let Some(name) = o.get("op").and_then(Value::as_str) else {
             continue;
         };
-        return match name {
-            "open" => parse_topic_title(o.get("title")).map(|title| TopicOp::Open { title }),
-            "close" => Some(TopicOp::Close),
+        match name {
+            "open" => {
+                // 非法标题的 `open` 整条忽略，继续看后面的元素（不能就此认定本轮没有话题操作）。
+                if let Some(title) = parse_topic_title(o.get("title")) {
+                    return Some(TopicOp::Open { title });
+                }
+            }
+            "close" => return Some(TopicOp::Close),
             "update" => {
                 let target = match o.get("target").and_then(Value::as_str) {
                     Some("recent_closed") => TopicTarget::RecentClosed,
                     _ => TopicTarget::Current,
                 };
-                Some(TopicOp::Update {
+                return Some(TopicOp::Update {
                     target,
                     title: parse_topic_title(o.get("title")),
                     summary: o
                         .get("summary")
                         .and_then(Value::as_str)
                         .map(|s| s.trim().to_string()),
-                })
+                });
             }
-            _ => continue,
-        };
+            _ => {}
+        }
     }
     None
 }
@@ -430,6 +435,27 @@ mod tests {
             parse_round(r#"{"ops":[],"topics":[{"op":"close"},{"op":"open","title":"第二条"}]}"#)
                 .unwrap();
         assert_eq!(r.topic_op, Some(TopicOp::Close));
+        // 非法操作被跳过，后面的合法操作仍生效（不要因为第一条非法就整轮当作没有话题操作）。
+        let r = parse_round(
+            r#"{"ops":[],"topics":[{"op":"open","title":""},{"op":"fly"},{"op":"open","title":"预算评审"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            r.topic_op,
+            Some(TopicOp::Open {
+                title: "预算评审".into()
+            }),
+            "跳过非法 open / 未知 op，取第一条合法操作"
+        );
+        let r = parse_round(
+            r#"{"ops":[],"topics":[{"op":"open","title":"字字字字字字字字字字字字字字字"},{"op":"close"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            r.topic_op,
+            Some(TopicOp::Close),
+            "非法 open 标题后仍能看到合法的 close"
+        );
     }
 
     #[test]

@@ -662,6 +662,7 @@ pub(crate) fn minutes_rounds_cursor_and_items(s: &mut dyn Store) {
             ],
             round: 1,
             now: 100,
+            delete_item_ids: Vec::new(),
         })
         .unwrap();
     assert_eq!(ids.len(), 2);
@@ -689,6 +690,7 @@ pub(crate) fn minutes_rounds_cursor_and_items(s: &mut dyn Store) {
         }],
         round: 2,
         now: 200,
+        delete_item_ids: Vec::new(),
     });
     assert!(matches!(bad, Err(StoreError::Constraint(_))));
     assert_eq!(s.list_items(m).len(), 2);
@@ -700,6 +702,7 @@ pub(crate) fn minutes_rounds_cursor_and_items(s: &mut dyn Store) {
         items: vec![],
         round: 2,
         now: 300,
+        delete_item_ids: Vec::new(),
     })
     .unwrap();
     assert_eq!(s.get_minutes(m).unwrap().topics, "[\"预算\"]");
@@ -715,6 +718,94 @@ pub(crate) fn minutes_rounds_cursor_and_items(s: &mut dyn Store) {
         s.ensure_minutes(404, 1),
         Err(StoreError::NotFound("session"))
     );
+}
+
+/// 用户删条目与话题摘除是同一个提交：一起成功；删除目标不存在时话题也不写（整体回滚）。
+pub(crate) fn minutes_delete_item_with_topics_is_atomic(s: &mut dyn Store) {
+    let a = s.create_session(sess(false)).unwrap();
+    let m = s.ensure_minutes(a, 7).unwrap();
+    let ids = s
+        .commit_minutes_round(MinutesCommit {
+            minutes_id: m,
+            new_cursor: 0,
+            topics: Some("[]".into()),
+            items: vec![
+                NewItem {
+                    kind: ItemKind::Todo,
+                    text: "一".into(),
+                    src_utt_ids: vec![],
+                },
+                NewItem {
+                    kind: ItemKind::Point,
+                    text: "二".into(),
+                    src_utt_ids: vec![],
+                },
+            ],
+            round: 1,
+            now: 100,
+            delete_item_ids: Vec::new(),
+        })
+        .unwrap();
+    let two = format!(
+        r#"[{{"id":1,"title":"t","status":"current","summary":"","item_ids":[{},{}],"started_at":1,"user_edited":false}}]"#,
+        ids[0], ids[1]
+    );
+    s.commit_minutes_round(MinutesCommit {
+        minutes_id: m,
+        new_cursor: 0,
+        topics: Some(two),
+        items: vec![],
+        round: 2,
+        now: 200,
+        delete_item_ids: Vec::new(),
+    })
+    .unwrap();
+    // 删除 + 话题摘除一起提交。
+    let one = format!(
+        r#"[{{"id":1,"title":"t","status":"current","summary":"","item_ids":[{}],"started_at":1,"user_edited":false}}]"#,
+        ids[1]
+    );
+    s.commit_minutes_round(MinutesCommit {
+        minutes_id: m,
+        new_cursor: 0,
+        topics: Some(one),
+        items: vec![],
+        round: 3,
+        now: 300,
+        delete_item_ids: vec![ids[0]],
+    })
+    .unwrap();
+    assert_eq!(
+        s.list_items(m).iter().map(|i| i.id).collect::<Vec<_>>(),
+        vec![ids[1]]
+    );
+    let topics = s.get_minutes(m).unwrap().topics;
+    assert!(
+        topics.contains(&format!("\"item_ids\":[{}]", ids[1])),
+        "幸存条目应留在话题里：{topics}"
+    );
+    assert!(
+        !topics.contains(&format!("\"item_ids\":[{},", ids[0])),
+        "删掉的条目应从话题 item_ids 摘除：{topics}"
+    );
+    // 删除不存在的条目 → 整次提交失败，话题保持原样。
+    let before = s.get_minutes(m).unwrap().topics;
+    let bad = s.commit_minutes_round(MinutesCommit {
+        minutes_id: m,
+        new_cursor: 0,
+        topics: Some("[]".into()),
+        items: vec![],
+        round: 4,
+        now: 400,
+        delete_item_ids: vec![9999],
+    });
+    assert!(matches!(bad, Err(StoreError::NotFound("minutes_item"))));
+    assert_eq!(
+        s.get_minutes(m).unwrap().topics,
+        before,
+        "失败的提交不写话题"
+    );
+    assert_eq!(s.list_items(m).len(), 1);
 }
 
 pub(crate) fn draft_roundtrip(s: &mut dyn Store) {
@@ -1539,6 +1630,7 @@ macro_rules! contract_suite {    ($mk:expr) => {
             clear_audio_boundary_inclusive,
             clear_audio_paths_drops_only_named_references,
             minutes_rounds_cursor_and_items,
+            minutes_delete_item_with_topics_is_atomic,
             draft_roundtrip,
             minutes_item_user_ops,
             speaker_backfill_ops,

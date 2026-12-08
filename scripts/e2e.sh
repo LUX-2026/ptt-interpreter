@@ -132,6 +132,17 @@ run_l2() {
     cargo test -p ptt-app $args || RC=1
     RAN="$RAN l2"
   fi
+
+  # MT-11 这类「Rust 与 TS 读同一份 fixture」的场景：L2 同时跑映射的 Vitest 规格。
+  # 只跑 Rust 端会让 TS 侧漂移不被发现（映射见 tests/e2e/ptt_e2e/catalog.py 的 L2_VITEST）。
+  local specs
+  specs="$(PYTHONPATH=tests/e2e "$SYS_PY" -m ptt_e2e.catalog --l2-vitest "${SCEN:-all}")"
+  if [ -n "$specs" ]; then
+    say "== L2 TS 对拍（Vitest，与 Rust 共用同一份 fixture）"
+    need_cmd pnpm "安装 Node 与 pnpm（见 CONTRIBUTING.md「环境要求」）"
+    # shellcheck disable=SC2086
+    pnpm -C apps/desktop exec vitest run $specs || RC=1
+  fi
 }
 
 # E-02：跑 L3 前先核对被测 app 的构建戳，避免“改了源码却测旧 bundle、报告却写当前 sha”。
