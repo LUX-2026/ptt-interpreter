@@ -85,6 +85,54 @@ SCREENSHOT_HOSTS = (
     "https://private-user-images.githubusercontent.com/",
 )
 
+# Release assets are the only GitHub-hosted screenshot a command line can produce:
+# `gh release upload` needs no browser session, so the evidence still lives on GitHub.
+# Restricted to this repository and to image suffixes, so a link cannot point at another
+# repo's asset or at a non-image payload. `?` and `#` are excluded from the tag and file
+# names: with either, the URL's path ends at the delimiter and `…/download/#evidence/ui.png`
+# is a fragment, not an asset.
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+
+# Set by --selftest so the slug does not depend on the checkout the tests run in.
+REPO_OVERRIDE: str | None = None
+
+
+def github_repo_slug() -> str | None:
+    """`owner/repo` of this checkout, lower-cased, or None when it cannot be known."""
+    if REPO_OVERRIDE:
+        return REPO_OVERRIDE.lower()
+    slug = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if slug:
+        return slug.lower()
+    try:
+        url = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    match = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", url)
+    return match.group(1).lower() if match else None
+
+
+RELEASE_ASSET = re.compile(
+    r"^https://github\.com/([^/\s?#]+)/([^/\s?#]+)/releases/download/([^/\s?#]+)/([^/\s?#]+)$"
+)
+
+
+def release_asset_ok(url: str) -> bool:
+    """A release asset in *this* repository whose file name carries an image suffix."""
+    match = RELEASE_ASSET.match(url)
+    if not match:
+        return False
+    owner, repo, _tag, name = match.groups()
+    slug = github_repo_slug()
+    if slug is None or f"{owner}/{repo}".lower() != slug:
+        return False
+    return name.lower().endswith(IMAGE_EXTENSIONS)
+
 IMAGE_MD = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 IMAGE_HTML = re.compile(r"<img\b[^>]*\bsrc=\"([^\"]+)\"[^>]*>", re.I)
 HTML_ALT = re.compile(r"\balt=\"([^\"]*)\"", re.I)
@@ -292,11 +340,16 @@ def screenshot_findings(sections: dict[str, str]) -> tuple[list[str], list[str]]
         if src:
             shots.append((alt.group(1).strip() if alt else "", src.group(1).strip()))
 
-    hosted = [s for s in shots if any(s[1].startswith(h) for h in SCREENSHOT_HOSTS)]
+    hosted = [
+        s
+        for s in shots
+        if any(s[1].startswith(h) for h in SCREENSHOT_HOSTS) or release_asset_ok(s[1])
+    ]
     if not hosted:
         errors.append(
             "前端视觉面有改动，但 `## UI` 里没有 GitHub 附件截图"
-            "（需 `https://github.com/user-attachments/assets/...` 这类链接）"
+            "（需 `https://github.com/user-attachments/assets/…`"
+            " 或本仓 `…/releases/download/<tag>/<image>` 这类链接）"
         )
     uncaptioned = [alt for alt, _ in hosted if len(alt.strip()) < 2]
     if uncaptioned:
@@ -677,6 +730,9 @@ def selftest() -> int:
 
     explained = GOOD_BODY.replace("## 安全与隐私", "测试变更：放行有说明，并有回归测试。\n\n## 安全与隐私")
 
+    global REPO_OVERRIDE
+    REPO_OVERRIDE = "LUX-2026/ptt-interpreter"
+
     clean = Changes(status={"README.md": "M"})
     case("good body", GOOD_BODY, clean, 0)
     case("untouched template", "## 意图\n\n<!-- hint -->\n\n## 改动内容\n", clean, 8)
@@ -694,6 +750,39 @@ def selftest() -> int:
     not_github = UI_BODY.replace("https://github.com/user-attachments/assets/abc-123",
                                  "https://example.com/a.png")
     case("screenshot not on GitHub", not_github, visual, 1)
+
+    release_asset = UI_BODY.replace(
+        "https://github.com/user-attachments/assets/abc-123",
+        "https://github.com/LUX-2026/ptt-interpreter/releases/download/evidence/ui.png",
+    )
+    case("screenshot as release asset", release_asset, visual, 0)
+    release_asset_uncaptioned = release_asset.replace("![设置页]", "![]")
+    case("release asset without caption", release_asset_uncaptioned, visual, 1)
+    release_page = UI_BODY.replace(
+        "https://github.com/user-attachments/assets/abc-123",
+        "https://github.com/LUX-2026/ptt-interpreter/releases/tag/evidence",
+    )
+    case("release page is not an asset link", release_page, visual, 1)
+    release_fragment = UI_BODY.replace(
+        "https://github.com/user-attachments/assets/abc-123",
+        "https://github.com/LUX-2026/ptt-interpreter/releases/download/#evidence/ui.png",
+    )
+    case("fragment is not a tag and file", release_fragment, visual, 1)
+    release_query = UI_BODY.replace(
+        "https://github.com/user-attachments/assets/abc-123",
+        "https://github.com/LUX-2026/ptt-interpreter/releases/download/?evidence/ui.png",
+    )
+    case("query is not a tag and file", release_query, visual, 1)
+    other_repo = UI_BODY.replace(
+        "https://github.com/user-attachments/assets/abc-123",
+        "https://github.com/someone-else/anything/releases/download/evidence/ui.png",
+    )
+    case("release asset from another repo", other_repo, visual, 1)
+    non_image = UI_BODY.replace(
+        "https://github.com/user-attachments/assets/abc-123",
+        "https://github.com/LUX-2026/ptt-interpreter/releases/download/evidence/payload.zip",
+    )
+    case("release asset is not an image", non_image, visual, 1)
 
     spec = Changes(status={"spec/ipc.md": "M"})
     case("spec without path", GOOD_BODY, spec, 1)
