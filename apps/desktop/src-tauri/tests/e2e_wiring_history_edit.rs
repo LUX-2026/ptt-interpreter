@@ -210,6 +210,7 @@ fn edit_flows_into_history_search_summary_and_minutes_and_survives_reopen() {
 
     // 纪要 ingest 同源：真实 MinutesDriver 从同一个库读，提示词里是编辑后译文。
     let mut driver = MinutesDriver::new(
+        &s,
         sid,
         MinutesConfig {
             enabled: true,
@@ -381,6 +382,7 @@ fn replace_all_preview_matches_write_and_flows_into_summary_and_minutes() {
 
     // 纪要 ingest 同源：真实 MinutesDriver 从同一个库读，提示词里是新译文。
     let mut driver = MinutesDriver::new(
+        &s,
         sid,
         MinutesConfig {
             enabled: true,

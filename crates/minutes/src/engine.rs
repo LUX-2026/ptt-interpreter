@@ -14,8 +14,8 @@ use crate::config::{
 };
 use crate::export::to_markdown;
 use crate::lang::{LangGuard, LangTally};
-use crate::model::{Item, ItemKind, ItemState, Segment};
-use crate::ops::{parse_round, Op};
+use crate::model::{Item, ItemKind, ItemState, Segment, Topic, TopicStatus};
+use crate::ops::{parse_round, Op, RoundParse};
 use crate::prompt::{background_prompt, minutes_prompt};
 use crate::similarity::jaccard3;
 use crate::trigger::{backoff_ms, decide, throttled, TickCtx, TriggerDecision, TriggerState};
@@ -77,6 +77,8 @@ pub struct MinutesEngine {
     /// 会话术语（票 18）：纪要轮次产出的专名原词，按首见顺序、大小写不敏感去重、≤[`TERMS_MAX`]。
     /// 仅内存、仅本场；解析失败时保持上一版。
     terms: Vec<String>,
+    /// 会中话题（SPEC-MT-01）：P0a 只有一条当前话题；解析失败/非法标题保留上一轮。
+    topics: Vec<Topic>,
     next_id: u64,
     /// 已处理到的转写 id（游标，仅成功解析后前进）。
     cursor: u64,
@@ -99,6 +101,7 @@ impl std::fmt::Debug for MinutesEngine {
         f.debug_struct("MinutesEngine")
             .field("items", &self.items.len())
             .field("terms", &self.terms.len())
+            .field("topics", &self.topics.len())
             .field("cursor", &self.cursor)
             .field("round", &self.round)
             .field("pending", &self.pending.len())
@@ -232,6 +235,7 @@ impl MinutesEngine {
             cfg,
             items: Vec::new(),
             terms: Vec::new(),
+            topics: Vec::new(),
             next_id: 1,
             cursor: 0,
             round: 0,
@@ -282,6 +286,19 @@ impl MinutesEngine {
     /// 会话术语（票 18）：原词写法、首见序、已去重；只进当场的翻译上下文，不落库。
     pub fn terms(&self) -> &[String] {
         &self.terms
+    }
+    /// 会中话题（SPEC-MT-01）：P0a 至多一条；由 `persist` 写进 `minutes.topics`。
+    pub fn topics(&self) -> &[Topic] {
+        &self.topics
+    }
+    /// 重启恢复（M1）：把库里已有的当前话题装回引擎。之后 `apply_topic` 只改标题，
+    /// `started_at` 保持首次出现的时刻，不按重启后的 `now` 重置。
+    pub fn restore_topics(&mut self, topics: Vec<Topic>) {
+        self.topics = topics
+            .into_iter()
+            .filter(|t| t.status == TopicStatus::Current)
+            .take(1)
+            .collect();
     }
     pub fn cursor(&self) -> u64 {
         self.cursor
@@ -451,6 +468,28 @@ impl MinutesEngine {
         }
     }
 
+    /// 应用本轮话题（SPEC-MT-01）：有合法标题就更新当前话题标题；没有（缺省/非法已在解析层滤掉）
+    /// 保留上一轮。P0a 只有一条当前话题，`id` 由代码分配为 1、`started_at` 取首次出现的时刻；
+    /// 用户改过名的（P0b）不再被模型覆盖。
+    fn apply_topic(&mut self, title: Option<String>, now_ms: u64) {
+        let Some(title) = title else { return };
+        if let Some(t) = self.topics.first_mut() {
+            if !t.user_edited {
+                t.title = title;
+            }
+            return;
+        }
+        self.topics.push(Topic {
+            id: 1,
+            title,
+            status: TopicStatus::Current,
+            summary: String::new(),
+            item_ids: Vec::new(),
+            started_at: now_ms,
+            user_edited: false,
+        });
+    }
+
     /// 跑一轮增量纪要。任何失败只体现在返回值与退避状态，不 panic、不动条目/游标。
     pub async fn run_round(&mut self, llm: &dyn MinutesLlm, now_ms: u64) -> RoundOutcome {
         let batch = self.take_batch();
@@ -513,7 +552,7 @@ impl MinutesEngine {
                 cursor: self.cursor,
             };
         };
-        let ops = parsed.ops;
+        let RoundParse { ops, terms, topic } = parsed;
 
         // 提交：副本上应用 → 冻结 → 一次性替换。
         let mut src: Vec<u64> = batch.iter().map(|s| s.id).collect();
@@ -538,8 +577,9 @@ impl MinutesEngine {
         }
         self.items = items;
         self.next_id = next_id;
-        // 术语只在整轮成功提交后并入（票 18）：首见序、大小写不敏感去重、满了丢弃新词。
-        self.merge_terms(parsed.terms);
+        // 术语与话题只在整轮成功提交后并入（票 18 / SPEC-MT-01）：失败保留上一版。
+        self.merge_terms(terms);
+        self.apply_topic(topic, now_ms);
         self.cursor = new_cursor;
         self.round = round;
         for _ in 0..batch.len() {
@@ -819,6 +859,103 @@ mod tests {
         let before = format!("Names: {}", e.terms()[..3].join("; "));
         let after = format!("Names: {}", e.terms().join("; "));
         assert!(after.starts_with(before.trim_end()));
+    }
+
+    #[test]
+    fn topic_created_updated_kept_on_invalid_and_not_in_debug() {
+        let mut e = eng();
+        let m = Mock::with(vec![
+            // 没有 topic → 不建话题。
+            Ok(r#"{"ops":[],"terms":[]}"#),
+            // 合法 topic → 建一条当前话题，started_at 取本轮时刻。
+            Ok(r#"{"ops":[],"terms":[],"topic":"预算评审"}"#),
+            // 非法 topic（超 14 字素）→ 保留上一轮标题，整轮仍成功。
+            Ok(r#"{"ops":[],"terms":[],"topic":"字字字字字字字字字字字字字字字"}"#),
+            // 合法 topic → 更新同一条话题的标题，不重复建。
+            Ok(r#"{"ops":[],"terms":[],"topic":"下周发布计划"}"#),
+        ]);
+        e.push_segment(seg(1, "第一轮"));
+        block_on(e.run_round(&m, 1_000));
+        assert!(e.topics().is_empty(), "没有 topic 不建话题");
+
+        e.push_segment(seg(2, "第二轮"));
+        block_on(e.run_round(&m, 70_000));
+        assert_eq!(e.topics().len(), 1);
+        assert_eq!(e.topics()[0].id, 1, "P0a 代码分配固定 id=1");
+        assert_eq!(e.topics()[0].title, "预算评审");
+        assert_eq!(e.topics()[0].status, TopicStatus::Current);
+        assert_eq!(
+            e.topics()[0].started_at,
+            70_000,
+            "started_at 取首次出现的时刻"
+        );
+        assert_eq!(
+            (e.topics()[0].summary.as_str(), e.topics()[0].item_ids.len()),
+            ("", 0)
+        );
+        assert!(!e.topics()[0].user_edited);
+
+        e.push_segment(seg(3, "第三轮"));
+        block_on(e.run_round(&m, 130_000));
+        assert_eq!(e.topics().len(), 1, "非法标题保留上一轮，不重复建");
+        assert_eq!(e.topics()[0].title, "预算评审");
+        assert_eq!(e.topics()[0].started_at, 70_000, "沿用首次出现时刻");
+
+        e.push_segment(seg(4, "第四轮"));
+        block_on(e.run_round(&m, 190_000));
+        assert_eq!(e.topics().len(), 1);
+        assert_eq!(e.topics()[0].title, "下周发布计划");
+
+        assert!(!format!("{e:?}").contains("发布计划"), "Debug 不输出标题");
+        assert_eq!(
+            e.topics()[0].to_json()["status"],
+            json!("current"),
+            "落库形态与 DTO 一致"
+        );
+    }
+
+    #[test]
+    fn restored_topic_keeps_started_at_and_only_title_changes() {
+        let mut e = eng();
+        // 重启恢复：库里已有当前话题（首次出现于 70_000）。
+        e.restore_topics(vec![Topic {
+            id: 1,
+            title: "预算评审".into(),
+            status: TopicStatus::Current,
+            summary: String::new(),
+            item_ids: Vec::new(),
+            started_at: 70_000,
+            user_edited: false,
+        }]);
+        let m = Mock::with(vec![Ok(r#"{"ops":[],"terms":[],"topic":"下周发布计划"}"#)]);
+        e.push_segment(seg(1, "重启后的第一轮"));
+        block_on(e.run_round(&m, 190_000));
+        assert_eq!(e.topics().len(), 1, "不重复建话题");
+        assert_eq!(e.topics()[0].title, "下周发布计划");
+        assert_eq!(
+            e.topics()[0].started_at,
+            70_000,
+            "started_at 保持首次出现的时刻，不按重启后的 now 重置"
+        );
+    }
+
+    #[test]
+    fn failed_round_keeps_previous_topic() {
+        let mut e = eng();
+        let m = Mock::with(vec![
+            Ok(r#"{"ops":[],"terms":[],"topic":"预算评审"}"#),
+            Ok("not json"),
+            Ok("still not json"),
+        ]);
+        e.push_segment(seg(1, "第一轮"));
+        block_on(e.run_round(&m, 1_000));
+        assert_eq!(e.topics()[0].title, "预算评审");
+        e.push_segment(seg(2, "第二轮"));
+        assert!(matches!(
+            block_on(e.run_round(&m, 2_000)),
+            RoundOutcome::ParseFailed { .. }
+        ));
+        assert_eq!(e.topics()[0].title, "预算评审", "整轮失败不动话题");
     }
 
     #[test]

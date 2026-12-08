@@ -18,7 +18,7 @@ use std::time::Duration;
 use ptt_core::{Action, Chain, Config};
 use ptt_minutes::{
     Item, ItemKind as EKind, ItemState as EState, MinutesConfig, MinutesEngine, MinutesLlm,
-    RoundOutcome, Segment, TickCtx,
+    RoundOutcome, Segment, TickCtx, Topic,
 };
 use ptt_store::store::MinutesCommit;
 use ptt_store::{ChainKind, ItemKind, ItemState, ItemWrite, Stage, Store, StoreError};
@@ -157,10 +157,19 @@ pub struct MinutesDriver {
 }
 
 impl MinutesDriver {
-    pub fn new(session_id: i64, cfg: MinutesConfig, now: i64) -> Self {
+    /// 构造即恢复（M1）：建驱动时把库里本场已有话题装回引擎，任何构造路径都绕不过
+    /// （此前靠调用方在装配处补一步，删掉那一步测试照样全绿）。
+    /// `started_at` 沿用首次出现的时刻，下一轮合法标题只改标题。
+    pub fn new(store: &dyn Store, session_id: i64, cfg: MinutesConfig, now: i64) -> Self {
+        let mut engine = MinutesEngine::new(cfg, u64::try_from(now).unwrap_or(0));
+        engine.restore_topics(
+            store
+                .minutes_for_session(session_id)
+                .map_or_else(Vec::new, |m| Topic::list_from_json(&m.topics)),
+        );
         Self {
             session_id,
-            engine: MinutesEngine::new(cfg, u64::try_from(now).unwrap_or(0)),
+            engine,
             minutes_id: None,
             ids: HashMap::new(),
             gone: HashSet::new(),
@@ -368,10 +377,25 @@ impl MinutesDriver {
         // 游标只前进；空提交只更新游标与时间（`round` 以 updated_at 体现给界面）。
         let cursor = i64::try_from(self.engine.cursor()).unwrap_or(0);
         let cur = store.get_minutes(mid)?.cursor_utt_id;
+        // 话题（SPEC-MT-01）写进既有 `minutes.topics`：引擎还没有话题时写 `None`，
+        // 让 `COALESCE` 保留库里上一版（重启后新引擎先空跑时不至于把已有话题清掉）。
+        let topics = (!self.engine.topics().is_empty())
+            .then(|| {
+                serde_json::to_string(
+                    &self
+                        .engine
+                        .topics()
+                        .iter()
+                        .map(|t| t.to_json())
+                        .collect::<Vec<_>>(),
+                )
+                .ok()
+            })
+            .flatten();
         store.commit_minutes_round(MinutesCommit {
             minutes_id: mid,
             new_cursor: cursor.max(cur),
-            topics: None,
+            topics,
             items: Vec::new(),
             round: i64::from(self.engine.round()),
             now,
@@ -618,7 +642,10 @@ impl MinutesHub {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let mut driver = MinutesDriver::new(session_id, engine_config(&cfg0, my_lang), now_ms());
+        let mut driver = {
+            let g = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            MinutesDriver::new(&**g, session_id, engine_config(&cfg0, my_lang), now_ms())
+        };
         driver.set_terms_board(Arc::clone(&self.terms));
         let mut since_tick = Duration::ZERO;
         let mut last_count = 0_u32;
@@ -805,7 +832,7 @@ mod tests {
     #[test]
     fn round_is_persisted_and_readable_after_the_meeting() {
         let (mut s, a) = setup(&["a", "b", "c"]);
-        let mut d = MinutesDriver::new(a, cfg(), 0);
+        let mut d = MinutesDriver::new(&s, a, cfg(), 0);
         assert_eq!(d.ingest(&s, 100), 3);
         let llm = Fake::new(vec![Ok(ADD_TODO.to_string())]);
         let out = rt().block_on(d.run(&llm, 100, true)).unwrap();
@@ -824,7 +851,7 @@ mod tests {
     #[test]
     fn llm_failure_persists_nothing_and_counts_failure() {
         let (mut s, a) = setup(&["a", "b"]);
-        let mut d = MinutesDriver::new(a, cfg(), 0);
+        let mut d = MinutesDriver::new(&s, a, cfg(), 0);
         d.ingest(&s, 100);
         let llm = Fake::new(vec![Err(LlmErrorKind::Auth)]);
         let out = rt().block_on(d.run(&llm, 100, true)).unwrap();
@@ -843,7 +870,7 @@ mod tests {
     #[test]
     fn user_edit_pin_and_delete_survive_later_rounds() {
         let (mut s, a) = setup(&["a", "b"]);
-        let mut d = MinutesDriver::new(a, cfg(), 0);
+        let mut d = MinutesDriver::new(&s, a, cfg(), 0);
         d.ingest(&s, 100);
         let two_items = r#"[{"op":"add","kind":"todo","text":"发周报"},{"op":"add","kind":"decision","text":"下周上线"}]"#;
         rt().block_on(d.run(&Fake::new(vec![Ok(two_items.into())]), 100, true));
@@ -876,7 +903,7 @@ mod tests {
         let mut u = NewUtterance::new(a, ChainKind::Listen, "raw text", 1_000);
         u.tr_status = Stage::Pending;
         let pending = s.add_utterance(u).unwrap();
-        let mut d = MinutesDriver::new(a, cfg(), 0);
+        let mut d = MinutesDriver::new(&s, a, cfg(), 0);
         assert_eq!(d.ingest(&s, 5_000), 0, "译文还在补，先不喂");
         assert_eq!(d.ingest(&s, 40_000), 1, "超时就用原文");
         // 译文回来之前已喂入的不会重复喂
@@ -891,7 +918,7 @@ mod tests {
             .add_utterance(NewUtterance::new(a, ChainKind::Speak, "取消的", 3))
             .unwrap();
         s.set_cancelled(c).unwrap();
-        let mut d = MinutesDriver::new(a, cfg(), 0);
+        let mut d = MinutesDriver::new(&s, a, cfg(), 0);
         assert_eq!(d.ingest(&s, 100), 2);
         assert_eq!(d.ingest(&s, 100), 0);
         s.add_utterance(NewUtterance::new(a, ChainKind::Speak, "我说的", 4))
@@ -904,7 +931,7 @@ mod tests {
         let (s, a) = setup(&["a"]);
         let mut c = cfg();
         c.enabled = false;
-        let mut d = MinutesDriver::new(a, c, 0);
+        let mut d = MinutesDriver::new(&s, a, c, 0);
         d.ingest(&s, 100);
         let llm = Fake::new(vec![]);
         assert!(rt().block_on(d.run(&llm, 10 * 60_000, false)).is_none());
@@ -952,7 +979,7 @@ mod tests {
     fn minutes_terms_reach_the_real_translate_prompt() {
         let (s, a) = setup(&["我们接入 Nova", "李雷负责联调"]);
         let board = Arc::new(TermsBoard::default());
-        let mut d = MinutesDriver::new(a, cfg(), 0);
+        let mut d = MinutesDriver::new(&s, a, cfg(), 0);
         d.set_terms_board(Arc::clone(&board));
         assert_eq!(d.ingest(&s, 100), 2);
         let llm = Fake::new(vec![Ok(
@@ -1057,7 +1084,7 @@ mod tests {
     #[test]
     fn a_hanging_model_call_times_out_and_counts_as_a_failure() {
         let (s, a) = setup(&["a", "b"]);
-        let mut d = MinutesDriver::new(a, cfg(), 0);
+        let mut d = MinutesDriver::new(&s, a, cfg(), 0);
         d.ingest(&s, 100);
         let out = rt().block_on(d.run_bounded(&Hang, 100, true, Duration::from_millis(50)));
         assert!(out.is_none());
@@ -1072,7 +1099,7 @@ mod tests {
     #[test]
     fn flush_round_retries_then_reports_failure_only_when_all_attempts_fail() {
         let (s, a) = setup(&["a", "b", "c"]);
-        let mut d = MinutesDriver::new(a, cfg(), 0);
+        let mut d = MinutesDriver::new(&s, a, cfg(), 0);
         assert_eq!(d.ingest(&s, 100), 3);
         let llm = Fake::new(vec![Err(LlmErrorKind::Timeout), Ok(ADD_TODO.to_string())]);
         let (out, ok) = rt().block_on(d.run_flush(&llm, Duration::from_secs(5), 2, Duration::ZERO));
@@ -1084,7 +1111,7 @@ mod tests {
         );
 
         let (s2, a2) = setup(&["x", "y", "z"]);
-        let mut d2 = MinutesDriver::new(a2, cfg(), 0);
+        let mut d2 = MinutesDriver::new(&s2, a2, cfg(), 0);
         d2.ingest(&s2, 100);
         let bad = Fake::new(vec![
             Err(LlmErrorKind::Timeout),
@@ -1176,7 +1203,8 @@ mod tests {
         // 设置页写盘 → `config://changed` → `PipelineHandle::configure`：纪要线程每 200ms 读同一份配置。
         PipelineHandle::configure(&life, &pinned);
         assert!(hub.background_pinned());
-        let mut d = MinutesDriver::new(1, engine_config(&pinned, "zh"), 0);
+        let empty = MemoryStore::new();
+        let mut d = MinutesDriver::new(&empty, 1, engine_config(&pinned, "zh"), 0);
         assert!(d.background_pinned(), "新会话按配置注入");
         d.set_background_pinned(false);
         assert!(!d.background_pinned(), "切换即时生效");

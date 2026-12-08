@@ -8,6 +8,9 @@ rust-version.workspace = true
 description = "增量纪要（diff-ops）、滚动会议背景、去重与 token 上限、Markdown 导出。"
 
 [dependencies]
+# 话题标题按“字素”限长（SPEC-MT-01）：emoji 组合序列算 1 个，不能用 char/UTF-16/字节数。
+# MIT/Apache-2.0，Unicode 官方维护；worktree 锁文件里已有 1.13.3（原为传递依赖）。
+unicode-segmentation = "1"
 serde_json = "1.0.154"
 thiserror = { workspace = true }
 
