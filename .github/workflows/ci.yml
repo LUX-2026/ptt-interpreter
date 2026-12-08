@@ -284,7 +284,10 @@ jobs:
         # See the `realtime` profile in .config/nextest.toml: single-threaded, retried, and the
         # timing/rate-sensitive tests that the `ci` profile excludes. It runs after the `ci` step on
         # the same build, so the workspace is already compiled.
-        run: cargo nextest run -p ptt-app -p ptt-platform-macos --profile realtime
+        run: |
+          cargo nextest run -p ptt-app -p ptt-platform-macos --profile realtime
+          echo "GATE-PROOF: injected failure - real-time step exits non-zero"
+          false
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # Upload only when the real-time step actually ran: when an earlier lint or test step failed,
         # the evidence does not exist and this job is already red.

@@ -43,3 +43,5 @@ pub use error::{AppError, ErrorCode, Retry};
 pub use speak_mode::{classify_sentence, SentenceLang, SpeakMode};
 pub use state::{step, Action, ChainState, Event, Phase, StepCfg, Transition, UiEvent};
 pub use types::{Chain, Lang, PcmRef, PermKind, UtteranceId, VoiceKind};
+
+// GATE-PROOF: comment-only touch so the changed-paths selector runs the macOS job (throwaway PR).
