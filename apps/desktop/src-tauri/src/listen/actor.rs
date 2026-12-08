@@ -265,6 +265,12 @@ pub(super) enum Msg {
         raw: String,
         text: String,
     },
+    /// 测试专用：查询某句的标注槽是否还在（`#[cfg(test)]`，不进发布构建）。
+    #[cfg(test)]
+    QueryDiar {
+        utt: u64,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
 }
 
 /// 引擎装载结果（在阻塞线程里加载模型；采集已在此之前打开，见 [`Actor::start_capture`]）。
@@ -1277,6 +1283,10 @@ impl Actor {
                 }
             }
             Msg::VadRebuilt(r) => self.on_vad_rebuilt(r),
+            #[cfg(test)]
+            Msg::QueryDiar { utt, reply } => {
+                let _ = reply.send(self.diar.contains_key(&utt));
+            }
             Msg::RoomSubscribed {
                 gen,
                 frames,
@@ -4177,6 +4187,8 @@ impl Actor {
         // 系统句登记供后续房间句去重，再静默摘除（不翻译、不落库、无第二行）。
         self.remember_system_line(utt);
         self.cancel_draft(utt);
+        // 标注槽与句一起摘：这句不会定稿，晚到的标签没有行可补；漏摘会一直留到会话结束（同 `suppress_shadow`）。
+        self.diar.remove(&utt);
         self.utts.remove(&utt);
         tracing::info!(
             target: "ptt::listen",

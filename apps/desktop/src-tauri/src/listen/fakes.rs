@@ -315,6 +315,26 @@ impl SpeakerTagger for FixedTagger {
     }
 }
 
+/// 说话人标注：恒返回「无标签」，并记录被标注过的句（AC-03 去重清槽用例据此查槽）。
+#[derive(Default)]
+pub struct NoneTagger {
+    seen: Mutex<Vec<u64>>,
+}
+
+impl NoneTagger {
+    /// 收到过的句 id（按标注调用顺序）。
+    pub fn seen(&self) -> Vec<u64> {
+        self.seen.lock().map(|v| v.clone()).unwrap_or_default()
+    }
+}
+
+impl SpeakerTagger for NoneTagger {
+    fn tag(&self, utt_id: u64, _: &[f32]) -> Option<String> {
+        push(&self.seen, utt_id);
+        None
+    }
+}
+
 /// 说话人标注：固定返回“不确定”标签，并在第一次带一个降级原因（测试 V2-04/V2-07 的整条链）。
 /// 说话人标注故意慢返回（AC3-a）：阻塞 `delay` 后给固定标签，用来证明定稿不等标注。
 pub struct DelayedTagger {

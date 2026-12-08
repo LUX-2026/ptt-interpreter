@@ -225,6 +225,16 @@ impl ListenPipeline {
         // 链路已退出（运行时关闭）时静默丢弃。
         let _ = self.tx.send(m);
     }
+
+    /// 测试专用：某句的标注槽是否还在（AC-03 去重清槽用例）。
+    #[cfg(test)]
+    pub(crate) async fn diar_has(&self, utt: u64) -> bool {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if self.tx.send(Msg::QueryDiar { utt, reply: tx }).is_err() {
+            return false;
+        }
+        rx.await.unwrap_or(false)
+    }
 }
 
 impl ports::ListenReplay for ListenPipeline {
