@@ -448,6 +448,8 @@ struct Cfg {
     room_mic: Option<String>,
     /// `link.listen.apps`（票 A6）：只采这些应用（bundle id）；空 = 全部应用（自身始终排除）。
     apps: Vec<String>,
+    /// `link.listen.trim_output_mic_channels`（AC-01）：tap 输出混进麦克风声道时裁掉。
+    trim_output_mic_channels: bool,
 }
 
 /// 一条对方热词：`term` 用于识别后校正与翻译提示词命中，`target` 为期望译法（可空）。
@@ -692,6 +694,9 @@ impl Cfg {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned),
             apps: parse_listen_apps(c),
+            trim_output_mic_channels: c
+                .get_bool("link.listen.trim_output_mic_channels")
+                .unwrap_or(false),
         }
     }
 }
@@ -1821,6 +1826,7 @@ impl Actor {
         }
         let (src, room_uid) = self.target_src();
         let system_apps = self.system_apps();
+        let trim_mic_channels = self.cfg.trim_output_mic_channels;
         self.active_target = Some(target);
         self.active_apps = system_apps.clone();
         self.room = None;
@@ -1896,6 +1902,7 @@ impl Actor {
                     .start(CaptureOpts {
                         exclude_self: true,
                         apps: system_apps,
+                        trim_output_mic_channels: trim_mic_channels,
                     })
                     .map_err(|e| platform_err(&e)),
                 CapSrc::Room => match room_uid.clone() {

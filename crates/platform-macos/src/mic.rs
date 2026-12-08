@@ -213,6 +213,7 @@ impl<B: TapBackend> MicCapture for MacMic<B> {
         match self.inner.start(CaptureOpts {
             exclude_self: false,
             apps: Vec::new(),
+            trim_output_mic_channels: false,
         }) {
             Ok(h) => {
                 *conv = Some(c);
@@ -342,6 +343,9 @@ mod tests {
                 session: (),
                 sample_rate: rate,
                 channels: ch,
+                tap_channels: ch,
+                mic_channels: 0,
+                probe_ok: false,
                 ring: c,
                 callbacks: cbs,
             })

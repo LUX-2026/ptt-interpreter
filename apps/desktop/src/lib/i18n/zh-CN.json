@@ -3771,5 +3771,8 @@
   "settings.adv.local.memory.row": "内存够不够用",
   "settings.adv.local.memory.desc": "按总内存和模型大小判断。",
   "settings.adv.local.memory.wait": "探测到本机模型后判断。",
-  "settings.adv.onboard.no_ctl": "当前窗口打不开引导，请在主窗口重试。"
+  "settings.adv.onboard.no_ctl": "当前窗口打不开引导，请在主窗口重试。",
+  "settings.sub.trim_mic.row": "去掉自己的麦克风声道",
+  "settings.sub.trim_mic.help": "从系统声音里去掉自己的麦克风声道（仅当设备把麦克风混进输出时）",
+  "settings.sub.trim_mic.unsupported": "当前设备不支持检测"
 }

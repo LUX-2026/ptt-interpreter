@@ -244,6 +244,7 @@ export const commands = {
 	audioDevicesList: () => typedError<AudioDevicesDto, AppErrorDto>(__TAURI_INVOKE("audio_devices_list")),
 	micRoutingFacts: () => typedError<MicRoutingFactsDto, AppErrorDto>(__TAURI_INVOKE("mic_routing_facts")),
 	systemAudioApps: () => typedError<SystemAudioAppsDto, AppErrorDto>(__TAURI_INVOKE("system_audio_apps")),
+	getTapCaps: () => typedError<TapCapsDto, AppErrorDto>(__TAURI_INVOKE("get_tap_caps")),
 	translateRouteStatus: () => typedError<TranslateRouteDto, AppErrorDto>(__TAURI_INVOKE("translate_route_status")),
 	translateRouteReset: () => typedError<RouteResetDto, AppErrorDto>(__TAURI_INVOKE("translate_route_reset")),
 	systemMtStatus: () => typedError<SystemMtStatusDto, AppErrorDto>(__TAURI_INVOKE("system_mt_status")),
@@ -3114,6 +3115,16 @@ export type SystemMtStatusDto = {
 	/**  旁听方向（`lang.peer` → `lang.mine`）的独立状态：语言包按方向判定，只查一个方向会让旁听逐句报缺包。 */
 	reverse_state: string,
 	reverse_pair: SystemMtPairDto,
+};
+
+/**  系统声音 tap 的声道探测结果（只读事实）。 */
+export type TapCapsDto = {
+	/**  tap 自报的声道数（C）。 */
+	tap_channels: number,
+	/**  默认输出设备输入域的声道数（N）。 */
+	mic_channels: number,
+	/**  两项都读到了；false = 未探测/读取失败，设置页隐藏裁剪开关。 */
+	probe_ok: boolean,
 };
 
 export type TaskFlow = {

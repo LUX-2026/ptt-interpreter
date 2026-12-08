@@ -91,6 +91,43 @@ pub(crate) fn system_object() -> AudioObjectID {
     kAudioObjectSystemObject as AudioObjectID
 }
 
+/// 读设备输入域的声道总数（AC-01 的 N）。设备没有输入流/读取失败返回 `None`。
+fn input_scope_channels(dev: AudioObjectID) -> Option<u16> {
+    let mut a = addr(kAudioDevicePropertyStreamConfiguration);
+    a.mScope = kAudioObjectPropertyScopeInput;
+    let mut size: u32 = 0;
+    let st = unsafe {
+        AudioObjectGetPropertyDataSize(dev, NonNull::from(&a), 0, null(), NonNull::from(&mut size))
+    };
+    if st != 0 || size < std::mem::size_of::<AudioBufferList>() as u32 {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let st = unsafe {
+        AudioObjectGetPropertyData(
+            dev,
+            NonNull::from(&a),
+            0,
+            null(),
+            NonNull::from(&mut size),
+            NonNull::new(buf.as_mut_ptr().cast())?,
+        )
+    };
+    if st != 0 || size < 4 {
+        return None;
+    }
+    // AudioBufferList 是变长结构：前 4 字节是 mNumberBuffers，随后是 n 个 AudioBuffer。
+    let list = buf.as_ptr().cast::<AudioBufferList>();
+    let n = unsafe { (*list).mNumberBuffers } as usize;
+    let base = unsafe { (*list).mBuffers.as_ptr() };
+    let mut channels: u32 = 0;
+    for i in 0..n {
+        let b = unsafe { &*base.add(i) };
+        channels = channels.saturating_add(b.mNumberChannels);
+    }
+    u16::try_from(channels).ok()
+}
+
 fn default_output_device() -> PResult<AudioObjectID> {
     let mut dev: AudioObjectID = kAudioObjectUnknown;
     let st = unsafe {
@@ -602,13 +639,23 @@ impl TapBackend for MacTapBackend {
         }
 
         // 4. 聚合设备
-        let out_uid = match default_output_device().and_then(device_uid) {
+        let out_dev = match default_output_device() {
+            Ok(d) => d,
+            Err(e) => {
+                destroy_tap(tap_id);
+                return Err(e);
+            }
+        };
+        let out_uid = match device_uid(out_dev) {
             Ok(u) => u,
             Err(e) => {
                 destroy_tap(tap_id);
                 return Err(e);
             }
         };
+        // AC-01：探测 tap 自报声道 C 与默认输出设备输入域声道 N。N 读不到时 probe_ok=false（设置页隐藏开关）。
+        let mic_channels = input_scope_channels(out_dev);
+        let probe_ok = mic_channels.is_some();
         let dict = build_aggregate_dict(&out_uid, &tap_uuid);
         let cf: &CFDictionary = unsafe { &*(Retained::as_ptr(&dict) as *const CFDictionary) };
         let mut agg_id: AudioObjectID = kAudioObjectUnknown;
@@ -671,6 +718,9 @@ impl TapBackend for MacTapBackend {
             },
             sample_rate,
             channels,
+            tap_channels: channels,
+            mic_channels: mic_channels.unwrap_or(0),
+            probe_ok,
             ring: consumer,
             callbacks,
         })

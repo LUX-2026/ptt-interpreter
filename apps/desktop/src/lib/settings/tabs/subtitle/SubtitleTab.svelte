@@ -13,6 +13,8 @@
   import SettingGroup from '../../SettingGroup.svelte';
   import { provideDefaultsScope } from '../../defaultsScope.svelte';
   import { t, type MessageKey } from '$lib/i18n';
+  import { onMount } from 'svelte';
+  import { commands, events, type TapCapsDto } from '$lib/bindings';
   import type { QuickController } from '$lib/quick/controller.svelte';
   import SettingRow from '../../SettingRow.svelte';
   import NumberField from '../../NumberField.svelte';
@@ -61,6 +63,38 @@
   const opacity = $derived(Math.min(1, Math.max(0.7, Number(getPath(view, 'subtitle.opacity') ?? 0.82))));
   let opacityDraft = $state<number | null>(null);
   const opacityShown = $derived(opacityDraft ?? opacity);
+
+  /** AC-01：tap 声道探测。null = 还没读到；`probe_ok=false` 时隐藏开关并说明不支持检测。 */
+  let tapCaps = $state<TapCapsDto | null>(null);
+  const trimAvailable = $derived(tapCaps?.probe_ok === true);
+
+  async function refreshTapCaps(): Promise<void> {
+    try {
+      const r = await commands.getTapCaps();
+      tapCaps = r.status === 'ok' ? r.data : null;
+    } catch {
+      tapCaps = null;
+    }
+  }
+
+  onMount(() => {
+    void refreshTapCaps();
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    void events.deviceChanged
+      .listen(() => void refreshTapCaps())
+      .then((un) => {
+        if (disposed) un();
+        else unlisten = un;
+      })
+      .catch(() => {
+        // 事件通道不可用（例如浏览器测试）：保留首读结果。
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  });
 
   function flag(path: string, fallback = false): boolean {
     const v = getPath(view, path);
@@ -206,6 +240,26 @@
           onchange={(e) => patch('speak.incremental_asr', e.currentTarget.value, 'set-adv-subtitle-incremental')}
           data-testid="set-adv-subtitle-incremental-select"
         />
+      </SettingRow>
+      <SettingRow
+        title={t('settings.sub.trim_mic.row')}
+        help={t('settings.sub.trim_mic.help')}
+        testid="set-subtitle-trim-mic"
+        path="link.listen.trim_output_mic_channels"
+        applies="next"
+      >
+        {#if tapCaps !== null && !trimAvailable}
+          <span class="text-small" style="color: var(--ink-2)" data-testid="set-subtitle-trim-mic-unsupported-note">
+            {t('settings.sub.trim_mic.unsupported')}
+          </span>
+        {:else if trimAvailable}
+          <Switch
+            label={t('settings.sub.trim_mic.row')}
+            checked={flag('link.listen.trim_output_mic_channels')}
+            {disabled}
+            onchange={(v) => patch('link.listen.trim_output_mic_channels', v, 'set-subtitle-trim-mic')}
+          />
+        {/if}
       </SettingRow>
     </SettingGroup>
   </PageSection>

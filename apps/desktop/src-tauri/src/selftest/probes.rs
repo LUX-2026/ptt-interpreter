@@ -182,6 +182,7 @@ pub fn run_capture_probe(
     let handle = match capture.start(CaptureOpts {
         exclude_self: false,
         apps: Vec::new(),
+        trim_output_mic_channels: false,
     }) {
         Ok(h) => h,
         Err(e) => {

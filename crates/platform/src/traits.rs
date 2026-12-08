@@ -8,6 +8,10 @@ use tokio::sync::broadcast;
 
 pub trait SystemAudioCapture: Send + Sync {
     fn capabilities(&self) -> CaptureCaps;
+    /// 最近一次探测到的 tap 声道事实（AC-01）；未探测/读取失败时 `probe_ok=false`。默认未探测。
+    fn tap_caps(&self) -> TapCaps {
+        TapCaps::default()
+    }
     /// blocking
     fn start(&self, opts: CaptureOpts) -> PResult<CaptureHandle>;
     /// blocking

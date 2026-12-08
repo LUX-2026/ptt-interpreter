@@ -213,6 +213,8 @@ struct CaptureState {
     last_opts: Option<CaptureOpts>,
     /// `start` 次数（e2e 断言“同一选择不重建”）。
     starts: usize,
+    /// AC-01 声道探测（默认 C=N=2、探测成功）。
+    tap_caps: TapCaps,
 }
 impl MockCapture {
     fn new(perms: Arc<MockPerms>) -> Self {
@@ -222,6 +224,11 @@ impl MockCapture {
             events: chan(EVENT_CHANNEL_CAP),
             state: Mutex::new(CaptureState {
                 exclude_supported: true,
+                tap_caps: TapCaps {
+                    tap_channels: 2,
+                    mic_channels: 2,
+                    probe_ok: true,
+                },
                 ..Default::default()
             }),
         }
@@ -245,6 +252,10 @@ impl MockCapture {
     }
     pub fn set_exclude_supported(&self, on: bool) {
         lock(&self.state).exclude_supported = on;
+    }
+    /// 预置 AC-01 的声道探测结果（`probe_ok=false` = 读不到）。
+    pub fn set_tap_caps(&self, caps: TapCaps) {
+        lock(&self.state).tap_caps = caps;
     }
     pub fn revoke_permission(&self) {
         let mut s = lock(&self.state);
@@ -274,6 +285,9 @@ impl SystemAudioCapture for MockCapture {
             per_app: true,
             sample_rates: vec![48_000],
         }
+    }
+    fn tap_caps(&self) -> TapCaps {
+        lock(&self.state).tap_caps.clone()
     }
     fn start(&self, opts: CaptureOpts) -> PResult<CaptureHandle> {
         let mut s = lock(&self.state);
