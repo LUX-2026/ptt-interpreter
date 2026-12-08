@@ -42,7 +42,7 @@ jobs:
       - id: diff
         env:
           EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           # The macOS Rust jobs and the frontend job are expensive: always run them outside PRs. On PRs,
           # skip the whole Rust group only when nothing changed that is compiled (docs, spec Markdown,
@@ -54,14 +54,25 @@ jobs:
           # copy of the config and script would let a PR label its own changes "no tests". Read both from the base
           # commit instead: a rule change takes effect from the next PR after it merges. The diff stays relative to
           # the merge base, so only the PR's own commits are classified.
-          if [ "$EVENT" != "pull_request" ]; then
+          #
+          # A merge_group run is classified the same way, against `merge_group.base_sha..HEAD`: without this,
+          # every queued group — a docs-only batch included — started the full Rust job. The base commit also
+          # supplies the config and the script, so a queued PR cannot classify away its own checks.
+          # Tag pushes and dispatch still run everything.
+          if [ "$EVENT" != "pull_request" ] && [ "$EVENT" != "merge_group" ]; then
             {
               echo "rust=true"
               echo "frontend=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          mb="$(git merge-base "$BASE_SHA" HEAD)"
+          # `merge_group.base_sha` is the commit the group builds on, so the diff against it is exactly the
+          # queued PRs' changes; a pull request is classified from its merge base instead, so that commits
+          # already on the base branch are not attributed to the PR.
+          mb="$BASE_SHA"
+          if [ "$EVENT" = "pull_request" ]; then
+            mb="$(git merge-base "$BASE_SHA" HEAD)"
+          fi
           if git cat-file -e "$BASE_SHA:.github/ci-paths.yml" 2>/dev/null \
              && git cat-file -e "$BASE_SHA:scripts/ci-changed-groups.sh" 2>/dev/null; then
             # Extract outside the PR checkout: a PR can commit a path under .ci-base/ as a symlink,
@@ -176,7 +187,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Above the 10-minute install and the 4-minute smoke, so the step caps fail first and the job
+    # reports which step ran out of time instead of being killed whole.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -190,10 +203,16 @@ jobs:
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
       - run: pnpm -C apps/desktop install --frozen-lockfile
       # Chromium only: the smoke suite has no WebKit/Firefox coverage, and --with-deps installs the
-      # shared OS libraries the browser needs.
+      # shared OS libraries the browser needs. `--with-deps` is also the slow part: the apt phase was
+      # measured at 8m40s in a passing run (16:09:04Z→16:17:44Z, job 147604405430) and once ran until
+      # the job's 15-minute limit and cancelled the whole job (job 147582147658, 15:38:52Z→15:53:31Z,
+      # "exceeded the maximum execution time"). The step gets its own budget so that case fails this
+      # step, by name, instead of killing the job and leaving only "cancelled" behind.
       - name: Install Chromium
+        timeout-minutes: 10
         run: pnpm -C apps/desktop exec playwright install --with-deps chromium
       - name: Smoke
+        timeout-minutes: 4
         run: pnpm -C apps/desktop exec playwright test --grep @smoke
       # Trace and the HTML report land in these directories; tests already retried per the config.
       - name: Upload report and trace
@@ -384,4 +403,24 @@ jobs:
             | while IFS= read -r job; do
                 [ -n "$job" ] || continue
                 echo "::error title=Runner capacity::$job never got a runner and was cancelled while queued. This is infrastructure, not a test failure. Recover with: gh run rerun $RUN_ID --failed"
+              done
+      - name: Explain a cancellation that did get a runner
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          # A job that was cancelled after a runner started is not capacity, and it is not a test
+          # failure either: either a step exceeded its own timeout, the job exceeded its timeout, or a
+          # newer run replaced this one (pull requests only). Reporting it under its own title keeps it
+          # out of both buckets; the step list of that job says which case it was.
+          gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[]
+                  | select(.conclusion == "cancelled" or .conclusion == "abandoned")
+                  | select(.runner_name != "" and .runner_name != null)
+                  | "\(.name) (started \(.started_at), ended \(.completed_at))"' \
+            | while IFS= read -r job; do
+                [ -n "$job" ] || continue
+                echo "::error title=Job cancelled mid-run::$job was cancelled after it started. Check the steps of that job: a step or the job exceeded its time budget, or a newer run replaced this one. This is not a test failure. Recover with: gh run rerun $RUN_ID --failed"
               done
