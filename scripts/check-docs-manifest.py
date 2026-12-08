@@ -39,6 +39,9 @@ SENSITIVE_PATHS = {
     # The change selector decides which CI jobs run, so editing it can silence checks.
     ".github/ci-paths.yml",
     ".github/workflows/ci.yml",
+    # The release workflow decides what users download (assets, notes, signing), so an edit there
+    # needs the same maintainer approval as the other CI workflows.
+    ".github/workflows/release.yml",
     # The PR body gate: the check runs the base commit's copy, so an edit here is what a PR could
     # use to weaken its own review. Editing it needs the maintainer's docs-approved label.
     ".github/workflows/pr-check.yml",

@@ -264,6 +264,14 @@ jobs:
             /^\{\{CHANGES\}\}$/ { while ((getline line < changes) > 0) print line; close(changes); next }
             { gsub(/<version>/, ver); print }
           ' .github/release-footer.md > notes.md
+          if grep -qF '{{CHANGES}}' notes.md || grep -qF '<version>' notes.md; then
+            echo "release notes template was not fully rendered" >&2
+            exit 1
+          fi
+          if ! grep -q '[^[:space:]]' changes.md; then
+            echo "release notes have no change summary" >&2
+            exit 1
+          fi
           cat notes.md
       - name: Create draft release
         env:
