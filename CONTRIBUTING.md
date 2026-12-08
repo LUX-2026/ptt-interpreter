@@ -12,9 +12,7 @@
 | 跑前端测试 / 冒烟 | `pnpm -C apps/desktop test`；冒烟先 `pnpm -C apps/desktop exec playwright install chromium`，再 `pnpm -C apps/desktop exec playwright test --grep @smoke` |
 | 提交前检查 | `bash scripts/check.sh --full` |
 | 本地自查 PR 正文 / 截图 / 门禁放宽 | `python3 scripts/pr-body-check.py --body-file <正文文件> --base origin/main --head HEAD` |
-| 检查契约 | `bash scripts/check-contracts.sh` |
-| 检查平台隔离 | `bash scripts/check-platform-isolation.sh` |
-| 检查配置真值 | `bash scripts/check-config-truth.sh` |
+| 检查契约 / 平台隔离 / 配置真值 | `bash scripts/check-contracts.sh`、`bash scripts/check-platform-isolation.sh`、`bash scripts/check-config-truth.sh` |
 | 拉取 / 校验模型 | `bash scripts/fetch-models.sh`、`bash scripts/verify-models.sh` |
 | 打包 DMG | `bash scripts/build-dmg.sh --pack minimal\|recommended`（默认两包） |
 | 创建本地签名证书 | `bash scripts/make-signing-cert.sh`（先预览，再 `--apply`） |
@@ -36,11 +34,9 @@
 - Xcode 命令行工具：`xcode-select --install`。
 - Rust：版本由 `rust-toolchain.toml` 固定（当前 1.99.1），通过 [rustup](https://rustup.rs) 安装。
 - Node.js 24 与 pnpm：仓库提供 `.nvmrc`，`packageManager` 固定 pnpm 版本；推荐 `corepack enable`。
-- 基础工具：`jq`（契约检查）、`sqlite3`（macOS 自带）。
+- 基础工具：`jq`（契约检查）、`sqlite3`（macOS 自带）；一键安装 `brew install jq node pnpm uv`。
 - 可选：`cargo-nextest`（更快的测试）、`cargo-deny`（许可检查）、`cargo-about`（生成随包 `third-party-notices.html`）、`uv`（e2e Python 环境）、BlackHole 2ch（发言写入会议）。
 - 可选：Playwright 浏览器（前端冒烟）。`@playwright/test` 已作为 devDependency 固定在 `apps/desktop/package.json`，`pnpm install` 会装包但不会装浏览器；首次运行前执行 `pnpm -C apps/desktop exec playwright install chromium`。冒烟用例的组织与运行方式见 [前端 Playwright 冒烟测试](apps/desktop/e2e/README.md)，CI 的 `ui-smoke` 作业会在前端路径变化时运行同一套用例。
-
-Homebrew 安装基础工具：`brew install jq node pnpm uv`；Rust 按 `rust-toolchain.toml` 用 `rustup` 安装。
 
 ## 初始化
 
@@ -73,7 +69,7 @@ pnpm -C apps/desktop tauri dev
 
 若要在会议软件里接收译音，请安装 BlackHole 2ch，并把会议软件的麦克风输入选为「BlackHole 2ch」。不安装也能旁听与使用原声直通。
 
-系统翻译 helper（`system-mt-helper`）不需要在开发前手动构建：首次构建时 `apps/desktop/src-tauri/build.rs` 会用 `swiftc`（Xcode 命令行工具）自动编到 `src-tauri/binaries/`，Tauri 再复制到可执行文件旁；`scripts/build-system-mt-helper.sh` 主要用于打包（`build-dmg.sh` 会调用）或手动补开发副本。若运行期 helper 缺失或崩溃，系统翻译降级为 `E_TR_SYSMT_UNAVAILABLE`（字幕保留原文），不影响应用启动与其他翻译方式。
+系统翻译 helper（`system-mt-helper`）不用手动构建：首次构建时 `apps/desktop/src-tauri/build.rs` 用 `swiftc` 自动编到 `src-tauri/binaries/`，Tauri 再复制到可执行文件旁；`scripts/build-system-mt-helper.sh` 只用于打包（`build-dmg.sh` 调用）或补开发副本。helper 运行期缺失或崩溃只让系统翻译降级为 `E_TR_SYSMT_UNAVAILABLE`（字幕保留原文），不影响启动与其他翻译方式。
 
 ## 测试与检查
 
@@ -97,7 +93,13 @@ pnpm -C apps/desktop check
 ```
 同一工作区不要同时跑两个 `cargo nextest` / `cargo test`：后启动的 cargo 会重建测试二进制，正在执行的进程再 spawn 时失败，报 `double-spawn ... No such file or directory`，看起来像某条用例失败。串行跑，或给第二个进程单独的 `CARGO_TARGET_DIR`。
 
-全量本地测试的准备与 CI 相同，只是 CI 在 runner 上做：先 `bash scripts/fetch-models.sh` 拉必需模型，再 `bash scripts/fetch-models.sh --only tts_fixed` 拉 Kokoro（fixtures 合成用），然后 `bash scripts/gen-fixtures.sh` 用 Kokoro 生成 `tests/fixtures/synthetic/`（脚本会自动准备 eval 环境，需要 `uv`）。`tests/audio-golden/` 与 `tests/fixtures/` 的用途、来源与生成约定分别见 [测试音频说明](tests/audio-golden/README.md) 与 [测试夹具说明](tests/fixtures/README.md)。缺前置时不是统一 SKIP：`e2e_replay_*` 会直接失败并提示先生成 fixtures；自测装配用例在缺必需模型时判 `models_broken` 而失败；标 `#[ignore]` 的模型集成测试默认不跑，显式 `--ignored` 运行时缺模型会打印 SKIP 并返回。CI 的 `rust-test` / `rust-realtime` 由 `.github/actions/speech-assets` 拉模型：必需模型每次都拉（脚本校验 sha256），`tests/fixtures/synthetic/` 与模型目录按 `spec/models-manifest.json` 和 `scripts/py/gen_fixtures.py` 的哈希缓存，未命中时现场生成（PR 只恢复不保存缓存）。默认测试不依赖 Apple Translation helper（该用例注入假 shell helper）；helper 缺失只影响运行期降级（`E_TR_SYSMT_UNAVAILABLE`）。CI 真正排除的只有 `.config/nextest.toml` 里 `ci` profile 过滤的时序/速率敏感用例，它们由 `realtime` profile 单线程重试运行；`ci` 的排除集与 `realtime` 的包含集逐条相同（`tests/e2e/l1/test_levels.py` 机械比对，任一侧漏改即失败）。`scripts/e2e.sh` 的 L2 用 default profile（不过滤）跑 `ptt-app`，junit 来自 `[profile.default.junit]`，没有单独的 e2e profile。
+全量本地测试的前置与 CI 相同，只是 CI 在 runner 上做：先 `bash scripts/fetch-models.sh` 拉必需模型，再 `--only tts_fixed` 拉 Kokoro，然后 `bash scripts/gen-fixtures.sh` 用 Kokoro 生成 `tests/fixtures/synthetic/`（需要 `uv`）。`tests/audio-golden/` 与 `tests/fixtures/` 的用途与来源见 [测试音频说明](tests/audio-golden/README.md)、[测试夹具说明](tests/fixtures/README.md)。
+
+缺前置不是统一 SKIP：`e2e_replay_*` 直接失败并提示先生成 fixtures；自测装配用例缺必需模型判 `models_broken`；标 `#[ignore]` 的模型集成测试默认不跑，`--ignored` 时缺模型打印 SKIP 后返回。
+
+CI 的 `rust-test` / `rust-realtime` 由 `.github/actions/speech-assets` 拉模型：必需模型每次拉并校验 sha256；`tests/fixtures/synthetic/` 与模型目录按 `spec/models-manifest.json`、`scripts/py/gen_fixtures.py` 的哈希缓存，未命中现场生成（PR 只恢复不保存）。默认测试不依赖 Apple Translation helper（用例注入假 shell helper），helper 缺失只影响运行期降级（`E_TR_SYSMT_UNAVAILABLE`）。
+
+CI 只排除 `.config/nextest.toml` 中 `ci` profile 过滤的时序/速率敏感用例，由 `realtime` profile 单线程重试运行；两侧集合逐条相同，`tests/e2e/l1/test_levels.py` 机械比对，漏改一侧即失败。`scripts/e2e.sh` 的 L2 用 default profile（不过滤）跑 `ptt-app`，junit 来自 `[profile.default.junit]`。
 
 提交前跑一键门禁：
 
@@ -105,9 +107,7 @@ pnpm -C apps/desktop check
 bash scripts/check.sh --full
 ```
 
-`--full` 强制跑 Rust 组、静态组与前端组，并在三组结束后串行运行 `scripts/check-contracts.sh`；前端依赖缺失时直接失败。默认 `bash scripts/check.sh` 按改动路径选组，`--all` 只强制三组、不含契约检查。只跑单项检查时仍可单独执行 `bash scripts/check-contracts.sh`、`bash scripts/check-platform-isolation.sh`、`bash scripts/check-config-truth.sh`、`bash scripts/check-contract-drift.sh`。
-
-`scripts/check.sh` 会并行执行：Rust 格式、clippy、IPC 绑定漂移、许可检查，以及平台隔离、配置真值、模型计划成员、拒绝码字面量、命令覆盖、硬编码界面文案、脚本套件（语法 / 孤儿门禁 / 离线自检）、丢弃结果、shell 变量编码、设计令牌、文档清单、前端 check/test/build。默认按本次改动涉及的路径选组，选组规则与 PR 跳过条件见 `spec/engineering.md` §7、§9。`--all` 强制三组全跑；`--full` 在 `--all` 基础上追加契约检查并要求前端依赖存在；首次没有前端依赖、又只想让缺失直接失败时可加 `--require-frontend`。
+`scripts/check.sh` 并行执行 Rust 组（fmt、clippy、IPC 绑定漂移、许可）、静态组（平台隔离、配置真值、模型计划、拒绝码、命令覆盖、界面文案、脚本套件、丢弃结果、shell 变量编码、设计令牌、文档清单）与前端组（check/test/build）。默认按改动路径选组，规则与 PR 跳过条件见 `spec/engineering.md` §7、§9。`--all` 强制三组全跑；`--full` 在 `--all` 上追加契约检查并要求前端依赖存在，前端依赖缺失直接失败（只想让缺失失败时加 `--require-frontend`）。单项检查仍可单独跑 `check-contracts.sh`、`check-platform-isolation.sh`、`check-config-truth.sh`、`check-contract-drift.sh`。
 
 ### 多 worktree（并行开发）
 
@@ -256,7 +256,9 @@ bash scripts/allow-codesign.sh
 bash scripts/release.sh --pack both       # 或 --pack minimal / recommended / --arch aarch64 / --arch x86_64
 ```
 
-`release.sh --pack both` 一次门禁后串行构建两包，并对每个 DMG 跑 `scripts/verify-dmg.sh` 挂载探针；`release-manifest.json` 的 `model_packs[]` 记录两包的 pack/文件名/字节/sha256。`release.sh` 会先跑打包就绪检查与同提交的 e2e 门禁：L1/L2 可读本机 `.cache/e2e/` 的同提交报告，或用 `--e2e-ci-evidence <dir>` 读取同一提交的 CI 产物并机械重算；真机层（L3）只在推荐包（`--pack recommended` 或 `both`）的 `build-dmg.sh` 预检中单独检查，`--pack minimal` 不检查，缺失时默认失败，只有 `--allow-real-device-missing` 才放行并醒目警告；确需跳过计算证据只能用具名的 `--allow-e2e-unverified`（旧 `--allow-e2e-stale` 已移除）。随后调用 `build-dmg.sh`，最后校验 DMG、生成 `dist/release-manifest.json` 与 SBOM。没有 e2e 证据时发布会失败；只做本地安装包请直接用 `build-dmg.sh`。`--dry-run` 可预览门禁与构建计划。
+`release.sh --pack both` 先跑打包就绪检查与同提交 e2e 门禁，再串行构建两包，对每个 DMG 跑 `scripts/verify-dmg.sh` 挂载探针，最后生成 `dist/release-manifest.json`（`model_packs[]` 记录 pack/文件名/字节/sha256）与 SBOM。
+
+e2e 证据：L1/L2 读本机 `.cache/e2e/` 的同提交报告，或用 `--e2e-ci-evidence <dir>` 读同一提交的 CI 产物并机械重算；L3 只在推荐包（`recommended`/`both`）的 `build-dmg.sh` 预检中检查，缺失默认失败，`--allow-real-device-missing` 才放行并警告；确需跳过计算证据只能用具名的 `--allow-e2e-unverified`。没有 e2e 证据发布直接失败，只做本地安装包请用 `build-dmg.sh`；`--dry-run` 预览门禁与构建计划。
 
 ### 6. 发布流程演练（dry run）
 
@@ -275,7 +277,9 @@ gh workflow run release.yml
 
 每周一 02:23（北京时间，UTC 周日 18:23）会自动跑一次定时演练（`schedule`），与不填版本的手动演练一样构建最小包与推荐包，且从不发布；演练把两个 DMG 构建与两次探针串行执行，避免和仍在飞的 PR 抢 macOS runner。`publish` 任务只在 tag 推送（`github.event_name == 'push'`）时执行，手动与定时运行的产物只作为本次 run 的 artifacts 保留，不会创建 release。
 
-一次成功的演练必须：`verify`（完整 CI）通过，产出两个 DMG artifact：`TongChuanXiang-<version>-minimal-universal.dmg` 与 `TongChuanXiang-<version>-recommended-universal.dmg`，并由 `Attest release artifacts` 任务生成 `SHA256SUMS`、SBOM（`sbom.spdx.json`）与 provenance 证明。这些文件以 `release-artifacts` artifact 随本次 run 保留，provenance 也可在 run 的 attestations 中查看。演练与 tag 发布的唯一区别是 `Draft GitHub release` 任务只在 tag 推送时执行；演练不会创建或发布 release。tag 发布页标题为 `同传箱 <tag>`，正文由 `.github/release-footer.md` 模板生成：首段、本版变更（CHANGELOG 前 3 条）、两个 DMG 各自同名的 `.sha256`、首次打开三步、升级三步与已知限制；`publish` 会把每个 DMG 的 `.sha256` 与 DMG 一起上传。推荐包在 workflow 里从本次 run 的 `e2e-l1-report`、`e2e-l2-ci-junit`、`e2e-l2-realtime-junit` 三份 artifact 重算 L1/L2 证据；真机层（L3）不在自动演练内，发布时缺失会被报告而不是静默放行。
+一次成功的演练必须：`verify`（完整 CI）通过，产出 `TongChuanXiang-<version>-minimal-universal.dmg` 与 `-recommended-universal.dmg` 两个 artifact，并由 `Attest release artifacts` 生成 `SHA256SUMS`、SBOM 与 provenance 证明，全部随 run 的 `release-artifacts` 保留。
+
+演练与 tag 发布只差一步：`Draft GitHub release` 只在 tag 推送时执行。发布页标题 `同传箱 <tag>`，正文由 `.github/release-footer.md` 生成（首段、CHANGELOG 前 3 条、两个 DMG 的同名 `.sha256`、首次打开与升级步骤、已知限制），`.sha256` 与 DMG 一起上传。推荐包的 L1/L2 证据从本次 run 的 `e2e-l1-report`、`e2e-l2-ci-junit`、`e2e-l2-realtime-junit` 重算；L3 不在自动演练内，发布时缺失会被报告而不是静默放行。
 
 预计耗时：`prepare` 约 1 分钟，`verify`（完整 CI）约 20–40 分钟；演练时两个 DMG 串行构建（tag 发布并行），单个 job timeout 180 分钟，通常 40–90 分钟，推荐包更久。在 Actions 的 `release` workflow run 页面查看日志与 artifacts；失败时按 job 名定位：`Resolve version and check notes`（版本一致性）、`Full CI on the release commit`（测试）、`Build <pack> DMG`（打包）。
 
@@ -349,16 +353,21 @@ PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模
 
 文档只保留最新态：禁止更新记录、修订历史、工作日志等流水账；任务卡、调研、临时设计、会议记录，以及 `docs/agents/`、`docs/product/`、`.personal/` 等过程目录不得入库。过时内容直接删除或并入现有文档，不追加历史章节。
 
+文档要写得短，不是把知道的都写下来：
+
+- 一句话能说完就不写两句；同一事实只在一处写，别处给链接。
+- 先给命令、判据与例外，理由压到一句；删掉「需要注意的是」「简单来说」这类填充。
+- 能用列表或表格就不用长段落；一段不超过 5 行、单行不超过约 300 字，超了就拆。
+- 修剪只删字，不删事实、命令、例外与报错原文；不为变短改写示例。
+- 预算逼近上限时先删重复内容，不申请加预算。
+
 提交前运行 `python3 scripts/check-docs-manifest.py`；它同时校验文档里的相对链接与图片目标真实存在（行内代码与围栏代码块里的示例不算链接）。PR 改动文档清单、门禁脚本或 CI（含 `.github/workflows/release.yml`）时必须带 `docs-approved`；具体文件见 `SENSITIVE_PATHS`。维护者需在 GitHub 手工创建 `docs-approved` 标签并配置分支保护。
 
 个人本机规则只能用仓根的 `AGENTS.local.md` 或 `CLAUDE.local.md` 定义（二选一或都用，已被 git 忽略、不入库），并由它们指向根目录 `.personal/`：个人规则、`.personal/scratch/`、`.personal/harness/` 本地安装件都放那里，整个目录同样被忽略、不入库。不要用其他本地规则文件；这些内容只在本机生效，需要团队照做的改正式文档。
 
 ## 文档
 
-- 产品约束：[docs/constraints.md](docs/constraints.md)
-- 架构与 crate 地图：[docs/architecture.md](docs/architecture.md)
-- 已知坑：[docs/pitfalls.md](docs/pitfalls.md)
-- 视觉真值：[docs/design/DESIGN.md](docs/design/DESIGN.md)、[docs/design/令牌.md](docs/design/令牌.md)
-- 契约：[spec/](spec/)
+- 产品约束 [docs/constraints.md](docs/constraints.md)、架构 [docs/architecture.md](docs/architecture.md)、已知坑 [docs/pitfalls.md](docs/pitfalls.md)
+- 视觉真值 [docs/design/DESIGN.md](docs/design/DESIGN.md) 与 [docs/design/令牌.md](docs/design/令牌.md)；契约 [spec/](spec/)
 
 安全问题不要开公开 Issue，请按 [SECURITY.md](SECURITY.md) 私密报告。
