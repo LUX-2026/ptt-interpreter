@@ -142,8 +142,6 @@ pub struct Tune {
     pub asr_threads: i32,
     /// 发言整段识别推理线程：A/B 档 `clamp(核数/2,2,4)`，C 档 2（`perf.threads` 为整数时取它）。
     pub speak_asr_threads: i32,
-    /// 本地 TTS 合成线程：全局线程预算剩下的部分（下限 2、上限 8，见 `composition::root::thread_budget`）。
-    pub tts_threads: i32,
     /// 旁听识别固定语种（对方语言；`None` = auto：按句判语种/多语言/不支持的语言）。
     pub listen_lang: Option<&'static str>,
     /// 发言识别固定语种（我的语言；`None` = auto）。
@@ -169,7 +167,6 @@ impl Default for Tune {
         Self {
             asr_threads: 2,
             speak_asr_threads: 2,
-            tts_threads: 2,
             listen_lang: None,
             speak_lang: None,
             draft_enabled: false,

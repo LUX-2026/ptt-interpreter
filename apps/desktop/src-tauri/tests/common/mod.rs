@@ -698,8 +698,6 @@ pub async fn rig(o: Opts) -> Rig {
             resource_dir: None,
             data_dir: o.data_dir.clone(),
             model_roots: model_roots.clone(),
-            // 集成夹具不合成真实声音；给引擎一个合法线程值即可。
-            threads: 2,
         },
         hardware: o.hardware,
         emit: Emit {

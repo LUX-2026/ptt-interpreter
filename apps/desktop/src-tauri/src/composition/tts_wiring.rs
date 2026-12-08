@@ -53,8 +53,6 @@ pub struct TtsLayout {
     pub data_dir: Option<PathBuf>,
     /// 模型根（组合根构造一次并注入；见 [`ModelRoots::resolve`]）。
     pub model_roots: ModelRoots,
-    /// 本地合成引擎的推理线程数：由组合根的全局线程预算给出（`composition::root::thread_budget`）。
-    pub threads: i32,
 }
 
 /// 本地（sherpa-onnx）引擎：中文槽 Melo、英文槽 VCTK、可选 Kokoro。
@@ -78,17 +76,23 @@ impl Locals {
     }
 }
 
-/// sherpa 引擎的推理线程数：由组合根的全局线程预算分配（见 `composition::root::thread_budget`）。
+/// sherpa 引擎的推理线程数（N-1062）：按物理核数取 `clamp(核数, 2, 8)`。
 ///
-/// 旧实现按 `clamp(核数, 2, 8)` 单独取值，会让 TTS 与旁听/发言/草稿/标点线程相加后超过物理核；
-/// 现在 TTS 只拿预算剩余值（下限 2、上限 8），依据仍是 N-1062 的 Kokoro int8 RTF 实测：
-/// 2 线程 0.97、4 线程 0.75、8 线程 0.60–0.64、12 线程 0.72（>8 回退）。
+/// 依据（Kokoro int8 离线实测 RTF）：2 线程 0.97、4 线程 0.75、8 线程 0.60–0.64、12 线程 0.72（>8 回退）。
+/// 固定 2 线程时合成只比播放快约 3%，分块流水线一有块长差就欠载（R2 每轮 2 次可听断音）；
+/// 取物理核数避免在超线程上超订，弱机（C 档/4 核）自然落在 4。
+#[cfg_attr(not(feature = "sherpa"), allow(dead_code))]
+fn local_tts_threads() -> i32 {
+    let cores = sysinfo::System::physical_core_count().unwrap_or(2);
+    i32::try_from(cores.clamp(2, 8)).unwrap_or(2)
+}
+
 #[cfg(feature = "sherpa")]
 fn build_locals(layout: &TtsLayout) -> Locals {
     use ptt_tts::engine::{
         KokoroEngine, KokoroPaths, MeloEngine, MeloPaths, VctkEngine, VctkPaths,
     };
-    let threads = layout.threads;
+    let threads = local_tts_threads();
 
     // 三个来源都只做文件校验，真正加载在首次合成/预热。
     let mut engines: Vec<Arc<dyn TtsEngine>> = Vec::new();
@@ -705,7 +709,6 @@ mod tests {
             resource_dir: res,
             data_dir: data,
             model_roots: ModelRoots::new(model),
-            threads: 2,
         }
     }
 

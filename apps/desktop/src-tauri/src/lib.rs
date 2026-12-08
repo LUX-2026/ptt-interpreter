@@ -646,9 +646,6 @@ fn compose_root(app: &tauri::App, services: Services) -> composition::root::Root
             resource_dir: app.path().resource_dir().ok(),
             model_roots,
             data_dir,
-            // 与旁听/发言/草稿/标点共用同一份全局线程预算（`composition::root::thread_budget`）。
-            threads: composition::root::tune_snapshot(&services, &ipc_auto::hardware().0)
-                .tts_threads,
         },
         hardware: ipc_auto::hardware().0,
         emit: composition::root::Emit {

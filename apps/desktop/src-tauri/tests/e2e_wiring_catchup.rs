@@ -174,8 +174,6 @@ async fn rig(catchup: serde_json::Value) -> Rig {
             resource_dir: None,
             data_dir: None,
             model_roots,
-            // 集成夹具不合成真实声音；给引擎一个合法线程值即可。
-            threads: 2,
         },
         hardware: ptt_capability::HardwareInfo {
             chip: ptt_capability::Chip::AppleSilicon,
