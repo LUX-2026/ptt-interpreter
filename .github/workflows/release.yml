@@ -17,8 +17,11 @@ on:
         type: boolean
         default: false
   schedule:
-    # Weekly dry run: Monday 05:23 UTC. Builds minimal + recommended and never publishes.
-    - cron: "23 5 * * 1"
+    # Weekly dry run: Sunday 18:23 UTC (Monday 02:23 in Beijing). Builds minimal + recommended and
+    # never publishes. It used to sit at Monday 05:23 UTC, in the middle of the working day here,
+    # where its macOS jobs competed with PR runs against the same small runner quota and pushed
+    # queued PR jobs into the ~15 minute cancellation.
+    - cron: "23 18 * * 0"
 
 permissions:
   contents: read
@@ -87,6 +90,9 @@ jobs:
     needs: [prepare, verify]
     strategy:
       fail-fast: false
+      # A tag release builds both packs at once; a dry run (schedule/dispatch) serializes them so its
+      # two DMG builds do not occupy two macOS runners that in-flight PR runs are waiting for.
+      max-parallel: ${{ github.event_name == 'push' && 2 || 1 }}
       matrix:
         pack: ${{ fromJSON(needs.prepare.outputs.packs) }}
     # The system-mt Swift helper needs the macOS 26 SDK.
@@ -169,6 +175,9 @@ jobs:
     needs: [prepare, build]
     strategy:
       fail-fast: false
+      # Probes are short; serializing them on a dry run keeps the rehearsal at one macOS runner at a
+      # time after the builds have finished. Tag releases still probe both packs in parallel.
+      max-parallel: ${{ github.event_name == 'push' && 2 || 1 }}
       matrix:
         pack: ${{ fromJSON(needs.prepare.outputs.packs) }}
     runs-on: macos-26

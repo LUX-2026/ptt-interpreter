@@ -117,9 +117,9 @@ jobs:
   # The contract and guard scripts are plain python/bash: they read spec/, the sources and the docs
   # and need no toolchain. Running them here instead of inside the macOS job means a PR that only
   # touches spec, docs, scripts or workflows finishes in about a minute instead of paying the macOS
-  # queue plus toolchain setup (measured: 8m45s, of which these checks were ~35s). This job has no
-  # `needs.changes` condition: it is the only place these checks run on a `main` push, where the
-  # macOS lint job is skipped.
+  # queue plus toolchain setup (measured: 8m45s before the split, of which these checks were ~35s).
+  # This job has no `needs.changes` condition: it is the only place these checks run on a `main` push,
+  # where the Rust side runs only `rust-test`.
   contracts:
     name: Contracts
     runs-on: ubuntu-latest
@@ -219,46 +219,39 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The Rust work runs as three parallel jobs (they used to run one after another in a single ~26 minute job).
-  # Public repositories get standard macOS runners for free, so parallelism costs no minutes.
-  # On `main` only `rust-test` runs: the merged tree is the tree the PR already gated with all three
-  # jobs, and repeating lint/realtime there doubles the macOS demand of a merge that lands while a PR
-  # run is still in flight (3 + 3 against an account limit observed as low as 2 concurrent runners).
-  # Tag pushes (the release workflow calls this file) and `workflow_dispatch` still run everything.
-  rust-lint:
-    name: Rust lint (macOS)
+  # The Rust work runs as two macOS jobs: `rust-test` carries lint and tests, `rust-realtime` the
+  # timing-sensitive tests. They were three parallel jobs; at three, one Rust PR already exceeded the
+  # account's macOS concurrency (observed as low as 2), so queued jobs were cancelled after ~15 minutes
+  # and the run had to be re-run from scratch. Folding lint into the test job asks for two runners,
+  # not three, and reuses one checkout and one cache.
+  # On `main` only `rust-test` runs: the merged tree is the tree the PR already gated, and repeating
+  # lint/realtime there doubles the macOS demand of a merge that lands while a PR run is still in
+  # flight. Tag pushes (the release workflow calls this file) and `workflow_dispatch` still run
+  # everything.
+  rust-test:
+    name: Rust checks and tests (macOS)
     needs: changes
     # `rust`, not a lint-specific key: since the contract scripts moved to the ubuntu `contracts` job,
-    # the lint job compiles like the test jobs, so a change either needs the toolchain or needs none.
-    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main')
+    # the lint steps compile like the tests, so a change either needs the toolchain or needs none.
+    if: needs.changes.outputs.rust == 'true'
     # macOS 26 SDK: the system-mt Swift helper uses its Translation APIs.
     runs-on: macos-26
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/rust-env
-        with:
-          cache-key: rust-lint
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo deny check licenses
-      - name: IPC bindings drift
-        env:
-          GEN_BINDINGS_TIMEOUT: 580
-        run: bash scripts/gen-bindings.sh --check
-
-  rust-test:
-    name: Rust tests (macOS)
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/rust-env
         with:
           cache-key: rust-test
-          tools: cargo-nextest
+          # cargo-deny backs the license check below; nextest runs the tests.
+          tools: cargo-nextest,cargo-deny
+      # Cheap, asset-free checks first so a lint defect fails before the model download.
+      - run: cargo fmt --all -- --check
+      - run: cargo deny check licenses
+      - name: IPC bindings drift
+        env:
+          GEN_BINDINGS_TIMEOUT: 580
+        run: bash scripts/gen-bindings.sh --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
       - uses: ./.github/actions/speech-assets
       - name: Tests
         # Filter, retries and thread count live in .config/nextest.toml (`ci`/`realtime` profiles),
@@ -276,7 +269,7 @@ jobs:
   rust-realtime:
     name: Rust real-time bounds, run alone (macOS)
     needs: changes
-    # Same rule as rust-lint: a PR gate, not repeated on main.
+    # Same rule as rust-test: a PR gate, not repeated on main.
     if: needs.changes.outputs.rust == 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main')
     runs-on: macos-26
     timeout-minutes: 60
@@ -351,7 +344,7 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [changes, static, contracts, frontend, ui-smoke, e2e-l1, rust-lint, rust-test, rust-realtime, e2e-gate]
+    needs: [changes, static, contracts, frontend, ui-smoke, e2e-l1, rust-test, rust-realtime, e2e-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
