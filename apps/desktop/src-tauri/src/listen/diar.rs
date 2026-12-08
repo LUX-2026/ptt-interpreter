@@ -16,6 +16,9 @@ use super::ports::{KnownSpeaker, SpeakerTag, SpeakerTagger};
 
 pub struct DiarTagger {
     inner: Mutex<Diarizer>,
+    /// 构造时的档位是否真的开着标注（`enabled()` 的返回，无锁读）。
+    /// 运行期 `Diarizer::mode` 只在 Full↔MeVsPeer 之间变（降级/恢复），不会回到 Off，所以缓存安全。
+    enabled: bool,
     /// 已经提示过的降级原因（同一原因只提示一次）。
     notified: Mutex<Option<DegradeReason>>,
 }
@@ -23,6 +26,7 @@ pub struct DiarTagger {
 impl DiarTagger {
     pub fn new(d: Diarizer) -> Self {
         Self {
+            enabled: d.labels_enabled(),
             inner: Mutex::new(d),
             notified: Mutex::new(None),
         }
@@ -42,6 +46,10 @@ impl DiarTagger {
 impl SpeakerTagger for DiarTagger {
     fn tag(&self, utt_id: u64, pcm_16k: &[f32]) -> Option<String> {
         self.tag_ex(utt_id, pcm_16k).map(|t| t.label)
+    }
+
+    fn enabled(&self) -> bool {
+        self.enabled
     }
 
     fn tag_ex(&self, utt_id: u64, pcm_16k: &[f32]) -> Option<SpeakerTag> {

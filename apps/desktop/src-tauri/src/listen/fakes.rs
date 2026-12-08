@@ -335,6 +335,21 @@ impl SpeakerTagger for NoneTagger {
     }
 }
 
+/// 说话人标注：`Some(..)` 存在但档位是 `off`（`enabled() == false`）——生产 `perf.diarization="off"` 的真实形态
+/// （`Diarizer::new` 成功，所以 tagger 恒 `Some(DiarTagger)`）。用于证明关标注时合并窗口与零等待照旧。
+#[derive(Default)]
+pub struct OffTagger;
+
+impl SpeakerTagger for OffTagger {
+    fn tag(&self, _: u64, _: &[f32]) -> Option<String> {
+        None
+    }
+
+    fn enabled(&self) -> bool {
+        false
+    }
+}
+
 /// 说话人标注：固定返回“不确定”标签，并在第一次带一个降级原因（测试 V2-04/V2-07 的整条链）。
 /// 说话人标注故意慢返回（AC3-a）：阻塞 `delay` 后给固定标签，用来证明定稿不等标注。
 pub struct DelayedTagger {

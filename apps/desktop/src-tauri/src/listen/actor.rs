@@ -3640,10 +3640,17 @@ impl Actor {
         }
     }
 
+    /// 标注是否**真的**开着（`perf.diarization != off`）。生产总会构造 `Some(DiarTagger)`（off 档也构造成功），
+    /// 只判 `is_some()` 会让关标注的用户丢掉短段合并、并在每句翻译前白等 200ms。
+    fn diar_on(&self) -> bool {
+        self.d.tagger.as_ref().is_some_and(|t| t.enabled())
+    }
+
     /// 起一次识别任务。识别与说话人标注**并行且互不等待**（AC-03）：识别完成即定稿，
     /// 标注晚到只发 `subtitle_patch{field:"speaker"}`。失败时把音频带回，供落盘保留。
     fn run_asr(&mut self, utt: u64, pcm: Vec<f32>, asr: Arc<Mutex<Box<dyn ListenAsr>>>) {
-        let tagger = self.d.tagger.clone();
+        // 关标注时既不建槽也不起标注任务（`tag_ex` 本来就直接返回 None）。
+        let tagger = self.d.tagger.clone().filter(|_| self.diar_on());
         if tagger.is_some() {
             self.diar.insert(utt, DiarSlot::default());
         }
@@ -4028,7 +4035,7 @@ impl Actor {
         // 短段合并：段尾无句末标点先不翻译，等下一段（窗口内、同说话人）合起来只翻一次。
         // 说话人区分开启时**不合并**（AC-03）：每段独立成行，标注晚到也不会改写已定稿文本。
         // 必须在 `fb(Event::AsrOk)` 之前设置 `held`，否则状态机的 `StartTranslate` 会先到。
-        let diar_on = self.d.tagger.is_some();
+        let diar_on = self.diar_on();
         let merged = !diar_on && self.try_merge_with_pending(utt);
         if !merged {
             // 提前切句切出的 forced 段已经是用户要的一行：不再等下一段合并（切出来就应立刻定稿）。
@@ -4601,8 +4608,8 @@ impl Actor {
             return;
         }
         // AC-03 major b：标注未到时最多等 `DIAR_PROMPT_WAIT`，让提示词带上说话人；超时按无标签继续。
-        // 只有真正开启标注（tagger 在）才进这个分支；未开启时零等待。
-        if should_wait_for_diar(self.d.tagger.is_some(), self.diar.get(&utt)) {
+        // 只有真正开启标注才进这个分支；未开启时零等待。
+        if should_wait_for_diar(self.diar_on(), self.diar.get(&utt)) {
             if let Some(slot) = self.diar.get_mut(&utt) {
                 slot.prompt_waited = true;
             }

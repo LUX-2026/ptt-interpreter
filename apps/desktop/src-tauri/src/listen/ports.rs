@@ -585,6 +585,13 @@ pub trait SpeakerTagger: Send + Sync {
     /// 标签恒为账本里的稳定 `label`（`spkN`）；显示名/“对方 A”由前端解析（X-20：不能把显示名当 label 写库）。
     fn tag(&self, utt_id: u64, pcm_16k: &[f32]) -> Option<String>;
 
+    /// 标注是否**真的开着**（配置档位非 `off`）。生产恒构造 `Some(DiarTagger)`（off 档也构造成功），
+    /// actor 只判 `is_some()` 会让关标注的用户也失去短段合并、并每句白等 200ms（AC-03）。
+    /// 默认 `true`；必须无锁（actor 主循环每句都问）。
+    fn enabled(&self) -> bool {
+        true
+    }
+
     /// 带“不确定”标志的标注（V2-04）。默认实现按“确定”处理；`DiarTagger` 覆盖它带出聚类器的 `uncertain`。
     fn tag_ex(&self, utt_id: u64, pcm_16k: &[f32]) -> Option<SpeakerTag> {
         self.tag(utt_id, pcm_16k).map(|label| SpeakerTag {
