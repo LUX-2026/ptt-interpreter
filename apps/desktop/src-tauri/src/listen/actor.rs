@@ -5544,6 +5544,10 @@ impl Actor {
             .cancel();
         if lock {
             self.gate_closed = true;
+            // 一键全停：状态机已把在途句作废（gen+1），但它拦不住 actor 侧的标注结果与等标注定时器。
+            // 这里一并作废标注槽与等待表，否则停后仍会给已作废的句子补 speaker patch / 补发翻译。
+            self.diar.clear();
+            self.diar_wait.clear();
         }
         // 队列已清空/全略过：积压不再存在，倍速回到 1.0 并通知前端撤下“朗读正在加速追赶”
         // （暂停/会话结束/全停时在途句的完成回调会被 epoch 作废，不能指望它来复位，否则提示会一直挂着）。

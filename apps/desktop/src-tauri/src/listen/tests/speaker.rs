@@ -168,3 +168,28 @@ async fn superseded_diarization_result_does_not_overwrite_the_retry() {
     );
     rig.state.session_end();
 }
+
+/// AC-03 回归：一键全停后，已在途的标注不得再给已作废的句子补 speaker patch。
+#[tokio::test]
+async fn panic_stop_invalidates_pending_diarization() {
+    let rig = rig(Arc::new(DelayedTagger {
+        label: "spk9",
+        delay: Duration::from_secs(2),
+    }));
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || !rig.sink.finals().is_empty()).await,
+        "定稿不等标注；实际 {:?}",
+        rig.sink.finals()
+    );
+    // 一句话已定稿、标注还在跑：一键全停把在途句作废。
+    rig.state.panic_stop();
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert!(
+        rig.sink.patches().is_empty(),
+        "全停后不得再补 speaker patch；实际 {:?}",
+        rig.sink.patches()
+    );
+    rig.state.session_end();
+}
