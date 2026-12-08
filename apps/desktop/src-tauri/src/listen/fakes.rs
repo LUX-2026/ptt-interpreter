@@ -208,6 +208,8 @@ pub struct CollectSink {
     pub rates: Mutex<Vec<f32>>,
     /// `diar_degraded` 的每次调用（V2-07）。
     pub diar_degrades: Mutex<Vec<&'static str>>,
+    /// `asr_backlog` 每次调用带的队列深度（ORD-4）。
+    pub asr_backlogs: Mutex<Vec<u32>>,
 }
 
 /// 手动推进的毫秒时钟（健康检测的 3 秒/10 秒阈值测试用，不真等）。
@@ -261,6 +263,9 @@ impl CollectSink {
     pub fn playback(&self) -> Vec<(usize, Vec<u64>)> {
         snap(&self.playback)
     }
+    pub fn asr_backlogs(&self) -> Vec<u32> {
+        snap(&self.asr_backlogs)
+    }
 }
 
 fn push<T>(m: &Mutex<Vec<T>>, v: T) {
@@ -303,6 +308,9 @@ impl ListenSink for CollectSink {
     }
     fn diar_degraded(&self, reason: &'static str) {
         push(&self.diar_degrades, reason);
+    }
+    fn asr_backlog(&self, depth: u32) {
+        push(&self.asr_backlogs, depth);
     }
 }
 
@@ -411,6 +419,11 @@ pub fn tone_stream(tones: usize, tone_ms: usize, gap_ms: usize) -> Vec<f32> {
     }
     out
 }
+
+/// `Rig::play` 允许的「已推入但 actor 还没消费」的帧数上限。mock 采集的 broadcast 容量是
+/// 64 帧（6.4s）：短流（≤ 这么多帧）一次推完，与旧行为一致；只有会撑爆容量的长流才等 actor
+/// 消费——这样既有用例（合并窗口按音频时间线判）的时序不被改变，长流也不再靠 `yield_now` 的运气。
+const FEED_AHEAD: u64 = 56;
 
 /// 装配好的旁听测试台：真实 actor + `AppState`（状态机）+ mock 平台采集 + fake 后端。
 pub struct Rig {
@@ -685,6 +698,10 @@ impl Rig {
                 self.collect.diar_degraded(reason);
                 self.inner.diar_degraded(reason);
             }
+            fn asr_backlog(&self, depth: u32) {
+                self.collect.asr_backlog(depth);
+                self.inner.asr_backlog(depth);
+            }
         }
         let e = Arc::clone(&emitted);
         sink_slot.bind(Arc::new(Both {
@@ -751,6 +768,11 @@ impl Rig {
 
     /// 经 mock 平台把 16kHz 单声道音频当成“会议系统声音”送入（100ms 一帧，边送边让出 CPU 给 actor）。
     pub async fn play(&self, samples: &[f32]) {
+        // 按容量喂帧：长素材（如 `meeting_stream` 约 11s）不再赌 `yield_now` 能及时让 actor
+        // 消费，避免覆盖 mock broadcast 里未消费的帧、把段落截短（ORD §Test infrastructure）。
+        let base = self.pipeline.frames_received();
+        let mut pushed = 0_u64;
+        let mut paced = true;
         for chunk in samples.chunks(1_600) {
             self.caps.capture.push_frame(AudioFrame {
                 samples: Arc::from(chunk.to_vec()),
@@ -759,11 +781,39 @@ impl Rig {
                 ts_mono_ns: 0,
                 source: FrameSource::SystemMix,
             });
-            tokio::task::yield_now().await;
+            pushed += 1;
+            if paced {
+                paced = self.pace_feed(pushed, base).await;
+            } else {
+                tokio::task::yield_now().await;
+            }
         }
         // 让 actor 消化完队列里的帧。
         for _ in 0..20 {
             tokio::task::yield_now().await;
+        }
+    }
+
+    /// 等 actor 消费，直到「已推入 − 已消费」低于 [`FEED_AHEAD`]。
+    /// 返回 `false` = 消费者 500ms 没有动静（采集未开/已停/尚未订阅），剩余帧退回 `yield_now`，不卡死用例。
+    async fn pace_feed(&self, pushed: u64, base: u64) -> bool {
+        if !self.caps.capture.is_active() {
+            tokio::task::yield_now().await;
+            return false;
+        }
+        let start = std::time::Instant::now();
+        loop {
+            let consumed = self.pipeline.frames_received().saturating_sub(base);
+            if pushed.saturating_sub(consumed) < FEED_AHEAD {
+                // 每推一帧让出一次（与旧的 `yield_now` 节奏一致）：短流不改变既有用例的调度，
+                // 长流只是把「无限推」换成「等消费到 FEED_AHEAD 以内」。
+                tokio::task::yield_now().await;
+                return true;
+            }
+            if start.elapsed() >= Duration::from_millis(500) {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
         }
     }
 

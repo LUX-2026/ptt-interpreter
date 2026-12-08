@@ -135,6 +135,11 @@ impl AsrSpill {
         self.live.len()
     }
 
+    /// 识别队列里最小的 seq（顺序闸门的唯一取值来源，ORD-3）；队列空时为 `None`。
+    pub fn live_min(&self) -> Option<u64> {
+        self.live.first().copied()
+    }
+
     pub fn pending_count(&self) -> usize {
         self.spilled
             .values()
@@ -167,7 +172,7 @@ impl AsrSpill {
         Some(seq)
     }
 
-    /// 补识别成功：回填 `subtitle_patch`，条目移除。
+    /// 补识别成功：以 `subtitle_final{late:true}` 回填（不走 `subtitle_patch`），条目移除。
     pub fn catchup_done(&mut self, seq: u64) {
         self.spilled.remove(&seq);
     }

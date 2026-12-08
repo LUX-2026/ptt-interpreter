@@ -106,6 +106,21 @@ impl ListenSink for AppSink {
         });
         (self.send)(&out);
     }
+    fn asr_backlog(&self, depth: u32) {
+        // 只报不挡（ORD-4）：识别积压自动落盘补识别，字幕和翻译不丢；本票不做界面。
+        let out = self.state.global_out(|env| {
+            ev::UiOut::PerfWarning(ev::PerfWarningEvent::new(
+                env,
+                ev::PerfWarningData {
+                    kind: "asr_backlog".into(),
+                    value: f64::from(depth),
+                    threshold: None,
+                    hint: Some("识别积压，自动落盘补识别".into()),
+                },
+            ))
+        });
+        (self.send)(&out);
+    }
     fn save_paused(&self, paused: bool) {
         // 经 `tray_state.banner` 对外（变化时服务会触发发布）；恢复时撤下。
         let banner = paused.then(|| {

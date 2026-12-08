@@ -5,6 +5,7 @@
 //! 的迟到结果）即丢弃——状态机侧同时因在途集合清空而不受理，两道保险（见 docs/pitfalls.md 第 6 条）。
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -300,6 +301,8 @@ struct Utt {
     forced: bool,
     /// 这一句在被打断时收尾（卡 20）：新语音起点已到来、本句尚在识别；已识别部分照常定稿，不丢弃。
     interrupted: bool,
+    /// 落盘补识别后回填的句子（ORD-4）：以 `subtitle_final{late:true}` 发出，不参与“严格递增”规则。
+    late: bool,
 }
 
 /// 草稿通道状态（只在草稿启用且流式模型加载成功时存在）。
@@ -877,6 +880,8 @@ pub(super) struct Actor {
     spill_store: SpillStore,
     /// 正在补识别的句（串行，一次一句）。
     catching: Option<u64>,
+    /// 本轮积压已发过 `perf_warning{asr_backlog}`；`live` 空且无待补后复位（ORD-4）。
+    backlog_warned: bool,
     // 句子
     utts: HashMap<u64, Utt>,
     /// 正在等待下一段合并的句（段尾无句末标点）。
@@ -1027,6 +1032,7 @@ impl Actor {
             draft: None,
             asr: None,
             catching: None,
+            backlog_warned: false,
             utts: HashMap::new(),
             pending_merge: None,
             merge_candidate: None,
@@ -1088,7 +1094,10 @@ impl Actor {
                     None => break,
                 },
                 f = recv_opt(&mut self.frames), if self.frames.is_some() => match f {
-                    Ok(f) => self.on_frame(&f),
+                    Ok(f) => {
+                        self.shared.frames_in.fetch_add(1, Ordering::Relaxed);
+                        self.on_frame(&f);
+                    }
                     Err(broadcast::error::RecvError::Lagged(n)) => self.on_lagged(n),
                     Err(broadcast::error::RecvError::Closed) => self.frames = None,
                 },
@@ -1098,7 +1107,10 @@ impl Actor {
                     Err(broadcast::error::RecvError::Closed) => self.cap_events = None,
                 },
                 f = recv_opt(&mut self.room_frames), if self.room_frames.is_some() => match f {
-                    Ok(f) => self.on_room_frame(&f),
+                    Ok(f) => {
+                        self.shared.frames_in.fetch_add(1, Ordering::Relaxed);
+                        self.on_room_frame(&f);
+                    }
                     Err(broadcast::error::RecvError::Lagged(n)) => self.on_room_lagged(n),
                     Err(broadcast::error::RecvError::Closed) => self.room_frames = None,
                 },
@@ -1136,6 +1148,7 @@ impl Actor {
             Msg::SessionStarted(id) if self.live => {
                 // 记录开始：只开始落库，字幕/上下文/在途句保持。术语额度留给第一句定稿翻译再读。
                 self.session = Some(id);
+                self.reset_listen_stats();
                 self.refresh_title_summary();
                 if self.save.reset() == SaveChange::Resumed {
                     self.d.sink.save_paused(false);
@@ -1150,6 +1163,7 @@ impl Actor {
             }
             Msg::SessionStarted(id) => {
                 self.session = Some(id);
+                self.reset_listen_stats();
                 // 会话开始只刷新标题/摘要；术语留到第一句定稿翻译（纪要轮次产出后再按 45s 节流读）。
                 self.refresh_title_summary();
                 self.history.clear();
@@ -3054,6 +3068,7 @@ impl Actor {
                 merge_count: 1,
                 forced: s.forced,
                 interrupted: false,
+                late: false,
             },
         );
         // 延迟分段计时（只有时间戳/时长，不含文本）：`ms` = 这一句的语音时长；“说完”= VAD 判句尾（已含句尾静音阈值）。
@@ -3104,7 +3119,12 @@ impl Actor {
             });
         });
         self.draft = Some(DraftState {
-            worker: DraftWorker::spawn(engine, sink, DRAFT_THROTTLE),
+            worker: DraftWorker::spawn(
+                engine,
+                sink,
+                DRAFT_THROTTLE,
+                Arc::clone(&self.shared.draft_drop_total),
+            ),
             pre: Vec::new(),
             audio: Vec::new(),
             stream_start_abs: 0,
@@ -3505,25 +3525,61 @@ impl Actor {
         };
         // 识别队列背压（N-286）：队列没满直接识别；满了不丢音频——落盘，空闲时按序补识别（字幕行保持“识别中”占位）。
         match self.spill.submit(utt, self.d.clock.now_ms()) {
-            Submit::Queued | Submit::Duplicate => self.run_asr(utt, pcm, asr),
+            Submit::Queued => {
+                // 顺序闸门（ORD-3）：值只取 `live` 的最小 seq，不许有第二份计数。
+                self.shared.gate.set_head(self.spill.live_min());
+                self.refresh_asr_depth();
+                self.run_asr(utt, pcm, asr, true);
+            }
+            Submit::Duplicate => {
+                // 同一句重复提交（重试/恢复路径）：这个 seq 不在 `live` 里，闸门永远不会轮到它，
+                // 等下去就是永久挂起——闸门只约束「一次受理」，不约束重复提交，因此不设闸门。
+                self.run_asr(utt, pcm, asr, false);
+            }
             Submit::Spill | Submit::Full => {
                 tracing::info!(target: "ptt::listen", utt, "asr queue full, audio spilled for catch-up");
                 self.spill_store.put(utt, pcm);
                 self.mark_retryable(utt, true);
+                // 进入落盘补识别：同一积压期只提示一次（ORD-4）。`value` = 当时的队列深度。
+                if !self.backlog_warned {
+                    self.backlog_warned = true;
+                    self.d
+                        .sink
+                        .asr_backlog(u32::try_from(self.spill.live_len()).unwrap_or(u32::MAX));
+                }
+                self.refresh_asr_depth();
             }
         }
     }
 
     /// 起一次识别任务（说话人嵌入与识别并行）。失败时把音频带回，供落盘保留。
-    fn run_asr(&mut self, utt: u64, pcm: Vec<f32>, asr: Arc<Mutex<Box<dyn ListenAsr>>>) {
+    ///
+    /// `gated` = 这句在 `AsrSpill.live` 里，进入识别前必须等顺序闸门轮到它；落盘补识别
+    /// （`next_catchup` 已要求 `live` 为空）不走闸门。
+    fn run_asr(
+        &mut self,
+        utt: u64,
+        pcm: Vec<f32>,
+        asr: Arc<Mutex<Box<dyn ListenAsr>>>,
+        gated: bool,
+    ) {
         let tagger = self.d.tagger.clone();
         let (tx, epoch) = (self.tx.clone(), self.epoch);
+        let gate = Arc::clone(&self.shared.gate);
         // 切句完成 → 识别任务发起：状态机处理 + 调度的间隔（`ms` 距“说完”）。
         let since_end = self.utts.get(&utt).map_or(0, |u| {
             u32::try_from(u.ended.elapsed().as_millis()).unwrap_or(u32::MAX)
         });
         tracing::info!(target: "ptt::listen", stage = "latency_asr_start", utt, ms = since_end, "latency");
         tokio::spawn(async move {
+            // 测试钩子：模拟「识别任务已起跑但还没开始识别」（ORD-3）。
+            #[cfg(test)]
+            admission::pass(utt).await;
+            if gated && !gate.wait_turn(utt, epoch).await {
+                // epoch 失效（暂停/会话结束/一键全停）：`clear_spill` 已重建队列表，
+                // 直接退出即可；PCM 随任务结束释放，闸门也已回到空。
+                return;
+            }
             let res = tokio::task::spawn_blocking(move || {
                 let queued = Instant::now();
                 // 说话人嵌入与识别**并行**（原先识别完才开始嵌入，出字要多等一个嵌入耗时）。结果与顺序执行等价：
@@ -3598,7 +3654,8 @@ impl Actor {
         };
         if let Some(pcm) = self.spill_store.get(utt) {
             self.catching = Some(utt);
-            self.run_asr(utt, pcm, asr);
+            // 补识别要求 `live` 为空，所以不走顺序闸门（也不会插到直播句前面）。
+            self.run_asr(utt, pcm, asr, false);
         } else {
             // 音频文件没了（被外部清掉）：这一句按识别失败收尾，不静默。
             self.spill.catchup_done(utt);
@@ -3677,6 +3734,7 @@ impl Actor {
                     merge_count: 1,
                     forced: false,
                     interrupted: false,
+                    late: false,
                 },
             );
             self.d.sink.subtitle_draft(SubtitleDraft {
@@ -3697,11 +3755,33 @@ impl Actor {
         self.spill = AsrSpill::new(self.cfg.asr_queue_max, self.cfg.audio_retention_hours);
         self.spill_store.clear();
         self.catching = None;
+        // 顺序闸门回到空并换代：等闸门的任务看到 epoch 变化后退出（不 notify 就永远醒不来）。
+        self.shared.gate.reset(self.epoch);
+        self.backlog_warned = false;
+        self.refresh_asr_depth();
         self.shared
             .retryable
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
+    }
+
+    /// `live`/落盘集合变化后同步：识别队列深度；积压清空（`live` 空且无待补）时允许再次提示。
+    fn refresh_asr_depth(&mut self) {
+        self.shared.asr_live_depth.store(
+            u32::try_from(self.spill.live_len()).unwrap_or(u32::MAX),
+            Ordering::Relaxed,
+        );
+        if self.spill.live_len() == 0 && self.spill.pending_count() == 0 {
+            self.backlog_warned = false;
+        }
+    }
+
+    /// 会话开始重置 `sys_stats` 的三个旁听计数（只在 `PTT_E2E=1` 下外发）。
+    fn reset_listen_stats(&mut self) {
+        self.shared.asr_drop_total.store(0, Ordering::Relaxed);
+        self.shared.draft_drop_total.store(0, Ordering::Relaxed);
+        self.refresh_asr_depth();
     }
 
     fn on_asr_done(
@@ -3715,6 +3795,14 @@ impl Actor {
             self.catching = None;
         }
         self.spill.live_done(utt);
+        // 顺序闸门前进到新的最小 `live` seq（唯一取值来源）。
+        self.shared.gate.set_head(self.spill.live_min());
+        if was_catchup && res.is_ok() {
+            // 补识别成功：这一句以 `late:true` 定稿（原位插入，不参与严格递增规则）。
+            if let Some(u) = self.utts.get_mut(&utt) {
+                u.late = true;
+            }
+        }
         let mut again = false;
         match &res {
             Ok(_) if was_catchup => {
@@ -3738,6 +3826,7 @@ impl Actor {
         if !again {
             self.finish_asr(utt, res);
         }
+        self.refresh_asr_depth();
         self.pump_catchup();
     }
 
@@ -4677,6 +4766,7 @@ impl Actor {
             engine: u.engine.clone(),
             ended_ago_ms: ago,
             interrupted: u.interrupted,
+            late: u.late,
             ext: SubtitleExtras::default(),
         });
     }
@@ -5426,6 +5516,92 @@ async fn recv_opt<T: Clone>(
     }
 }
 
+/// 测试专用：把某句的识别任务闸在入口，模拟「已受理、但还没开始识别」。
+///
+/// 只存在于 `cfg(test)` 构建；生产路径不引用（`run_asr` 里的调用点也在 `cfg(test)` 下）。
+/// 用途见 ORD-3：构造「大 utt 先起跑」的调度，验证定稿顺序不依赖它。
+#[cfg(test)]
+pub(crate) mod admission {
+    use std::collections::BTreeSet;
+    use std::sync::{Mutex, OnceLock};
+    use tokio::sync::Notify;
+
+    #[derive(Default)]
+    struct State {
+        held: BTreeSet<u64>,
+        started: BTreeSet<u64>,
+    }
+
+    fn state() -> &'static Mutex<State> {
+        static S: OnceLock<Mutex<State>> = OnceLock::new();
+        S.get_or_init(|| Mutex::new(State::default()))
+    }
+
+    fn notify() -> &'static Notify {
+        static N: OnceLock<Notify> = OnceLock::new();
+        N.get_or_init(Notify::new)
+    }
+
+    /// 让 `utt` 的识别任务停在入口，直到 [`release`]。
+    pub(crate) fn hold(utt: u64) {
+        state()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .held
+            .insert(utt);
+    }
+
+    /// 该句的识别任务是否已跑到入口（被闸住也算）。
+    pub(crate) fn started(utt: u64) -> bool {
+        state()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .started
+            .contains(&utt)
+    }
+
+    /// 放行被闸住的 `utt`。
+    pub(crate) fn release(utt: u64) {
+        state()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .held
+            .remove(&utt);
+        notify().notify_waiters();
+    }
+
+    /// 清空闸门与已起跑记录（用例开始时调用，避免上一条用例的残留）。
+    pub(crate) fn reset() {
+        {
+            let mut g = state()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            g.held.clear();
+            g.started.clear();
+        }
+        notify().notify_waiters();
+    }
+
+    /// 识别任务入口：登记「已起跑」，被 hold 则等放行。
+    pub(crate) async fn pass(utt: u64) {
+        loop {
+            let n = notify().notified();
+            tokio::pin!(n);
+            n.as_mut().enable();
+            {
+                let mut g = state()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                g.started.insert(utt);
+                if !g.held.contains(&utt) {
+                    return;
+                }
+            }
+            n.await;
+        }
+    }
+}
+
 #[cfg(test)]
 mod helper_tests {
     use super::*;
@@ -5526,6 +5702,7 @@ mod helper_tests {
             merge_count: 1,
             forced: false,
             interrupted: false,
+            late: false,
         }
     }
 

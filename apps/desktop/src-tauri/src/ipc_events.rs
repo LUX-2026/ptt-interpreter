@@ -80,6 +80,10 @@ pub struct SubtitleFinalData {
     /// 这一句在被打断时收尾（卡 20）；缺省 `false` = 正常句尾。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
+    /// 落盘补识别后回填的句子（ORD-4）：前端按 `utt_id` 原位插入并标「补录」。
+    /// 缺省 `false` = 普通定稿；`late` 定稿不参与「`utt_id` 严格递增」规则。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
     /// 双同传方案字段（ADR-0020；缺省 = 本地腿旧行为，不序列化）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheme: Option<String>,
@@ -557,6 +561,12 @@ pub struct SysStatsData {
     pub cpu_pct: f64,
     /// 本进程 RSS（MB）。
     pub mem_mb: f64,
+    /// 识别队列实时深度（`AsrSpill.live` 的大小）。
+    pub asr_live_depth: u32,
+    /// 识别丢句累计：当前实现从不丢音频（队列满即落盘补识别），恒为 0；e2e 用来证明没丢。
+    pub asr_drop_total: u64,
+    /// 草稿帧因有界队列满被丢的累计（草稿可丢、定稿不丢）。
+    pub draft_drop_total: u64,
 }
 
 /// `mic_voiced`（V2 G49）：`voiced_recent` 的边沿事件（上沿立即发，下沿 = 静默满 2 秒），不依赖 `levels_watch` 订阅，不含电平/内容。
@@ -1039,6 +1049,7 @@ pub fn speak_final_event(
             ts,
             ended_ago_ms: 0,
             interrupted: false,
+            late: false,
             scheme: None,
             origin: None,
             stable_len: None,
@@ -1070,6 +1081,7 @@ pub fn final_event_for(env: Env, chain: ChainTag, f: SubtitleFinal) -> UiOut {
             ts,
             ended_ago_ms: f.ended_ago_ms,
             interrupted: f.interrupted,
+            late: f.late,
             scheme: ext.scheme.map(|s| s.as_str().to_owned()),
             origin: ext.origin,
             stable_len: ext.stable_len,
@@ -1800,6 +1812,7 @@ mod tests {
                 engine: None,
                 ended_ago_ms: 420,
                 interrupted: false,
+                late: false,
                 ext: Default::default(),
             },
         ) else {

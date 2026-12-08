@@ -69,6 +69,9 @@ pub struct SubtitleFinal {
     pub ended_ago_ms: u32,
     /// 这一句在被打断时收尾（已识别部分照常定稿，不是整句丢弃；卡 20）。
     pub interrupted: bool,
+    /// 落盘补识别后回填的句子（ORD-4）：`true` = 前端按 `utt_id` 原位插入并标「补录」，
+    /// 不参与普通定稿「严格递增」的顺序规则。
+    pub late: bool,
     /// 双同传方案字段（ADR-0020，见 [`SubtitleExtras`]）。
     pub ext: SubtitleExtras,
 }
@@ -180,6 +183,9 @@ pub trait ListenSink: Send + Sync {
     /// 说话人区分运行期降级（V2-07；`reason` = `extractor_unavailable` | `extract_failures`，同一原因只调一次）。
     /// 生产 = `perf_warning{kind:"diar_degraded", hint}`。默认忽略。
     fn diar_degraded(&self, _reason: &'static str) {}
+    /// 识别进入落盘补识别（ORD-4）：`depth` = 当时的识别队列深度。同一积压期只调一次
+    /// （`live` 空且无待补后复位）。生产 = `perf_warning{kind:"asr_backlog", hint}`；本票不做界面。默认忽略。
+    fn asr_backlog(&self, _depth: u32) {}
 }
 
 /// 丢弃所有事件的出口（骨架/测试默认）。
@@ -247,6 +253,9 @@ impl ListenSink for SinkSlot {
     }
     fn diar_degraded(&self, reason: &'static str) {
         self.with(|s| s.diar_degraded(reason));
+    }
+    fn asr_backlog(&self, depth: u32) {
+        self.with(|s| s.asr_backlog(depth));
     }
 }
 

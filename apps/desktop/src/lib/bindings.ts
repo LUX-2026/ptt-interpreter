@@ -2998,6 +2998,11 @@ export type SubtitleFinalData = {
 	ended_ago_ms: number,
 	/**  这一句在被打断时收尾（卡 20）；缺省 `false` = 正常句尾。 */
 	interrupted?: boolean,
+	/**
+	 *  落盘补识别后回填的句子（ORD-4）：前端按 `utt_id` 原位插入并标「补录」。
+	 *  缺省 `false` = 普通定稿；`late` 定稿不参与「`utt_id` 严格递增」规则。
+	 */
+	late?: boolean,
 	/**  双同传方案字段（ADR-0020；缺省 = 本地腿旧行为，不序列化）。 */
 	scheme?: string | null,
 	origin?: number | null,
@@ -3072,6 +3077,12 @@ export type SysStatsData = {
 	cpu_pct: number | null,
 	/**  本进程 RSS（MB）。 */
 	mem_mb: number | null,
+	/**  识别队列实时深度（`AsrSpill.live` 的大小）。 */
+	asr_live_depth: number,
+	/**  识别丢句累计：当前实现从不丢音频（队列满即落盘补识别），恒为 0；e2e 用来证明没丢。 */
+	asr_drop_total: number,
+	/**  草稿帧因有界队列满被丢的累计（草稿可丢、定稿不丢）。 */
+	draft_drop_total: number,
 };
 
 export type SysStatsEvent = {

@@ -84,6 +84,8 @@ type SnapshotExtras = {
   stable_len?: number;
   scheme?: 'local' | 'cloud';
   interrupted?: boolean;
+  /** 落盘补识别后回填的定稿：原位插入并标「补录」（后端 `late:true`）。 */
+  late?: boolean;
 };
 
 const snapshotExtras = (d: unknown): SnapshotExtras => d as SnapshotExtras;
@@ -149,6 +151,7 @@ export function createSubtitleFeed(src: FeedSource, opts: FeedOptions = {}): Sub
             // spec/ipc/19：方案与「被打断收尾」是逐句字段，原样透传（缺省 = 本地旧行为）。
             scheme: ext.scheme,
             interrupted: ext.interrupted,
+            late: ext.late,
           });
         }),
         () => src.subtitlePatch(({ payload: e }) => {

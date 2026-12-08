@@ -7,6 +7,7 @@
 //! - 重置 = `gen + 1`（无需往队列里塞命令，队列满也不会丢重置）：线程发现 `gen` 变了先 `reset` 引擎再喂。
 //! - 本模块只含时间戳/文本流转，不记日志文本。
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -40,13 +41,17 @@ pub struct DraftWorker {
     tx: SyncSender<Chunk>,
     gen: u64,
     dropped: u64,
+    /// 跨线程累计的丢帧数（`sys_stats.draft_drop_total`；与 `dropped` 同源增量）。
+    drops: Arc<AtomicU64>,
 }
 
 impl DraftWorker {
+    /// `drops` 与 actor 的共享计数同源：队列满丢一块就 +1（ORD-5）。
     pub fn spawn(
         mut engine: Box<dyn StreamingAsr + Send>,
         out: DraftSink,
         throttle: Duration,
+        drops: Arc<AtomicU64>,
     ) -> Self {
         let (tx, rx) = sync_channel::<Chunk>(DRAFT_QUEUE);
         let spawned = std::thread::Builder::new()
@@ -98,6 +103,7 @@ impl DraftWorker {
             tx,
             gen: 0,
             dropped: 0,
+            drops,
         }
     }
 
@@ -113,6 +119,7 @@ impl DraftWorker {
             Ok(()) => true,
             Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
                 self.dropped += 1;
+                self.drops.fetch_add(1, Ordering::Relaxed);
                 false
             }
         }
@@ -311,6 +318,7 @@ mod tests {
             }),
             sink,
             Duration::from_millis(20),
+            Arc::new(AtomicU64::new(0)),
         );
         assert!(w.feed(&[0.0; 100]));
         assert!(wait(&got, 1));
@@ -344,6 +352,7 @@ mod tests {
             }),
             sink,
             Duration::from_millis(20),
+            Arc::new(AtomicU64::new(0)),
         );
         let t = Instant::now();
         let sent = (0..DRAFT_QUEUE * 3).filter(|_| w.feed(&[0.0; 320])).count();

@@ -54,6 +54,191 @@ async fn chain_recognizes_translates_and_emits_final_in_order() {
     assert!(wait_until(5, || !rig.caps.capture.is_active()).await);
 }
 
+/// ORD-3：识别任务「谁先抢到锁」不得决定定稿顺序。
+/// 钩子把 utt 1 的识别任务闸在入口，让 utt 2 的识别先起跑并先出结果；
+/// 定稿仍必须按 `utt_id` 严格递增（顺序闸门在识别前放行）。
+#[tokio::test]
+async fn asr_admission_delay_does_not_reorder_finals() {
+    use crate::listen::actor::admission;
+    admission::reset();
+    let rig = Rig::new(RigOpts::new(
+        Box::new(script(&["first sentence here", "second sentence here"])),
+        ok_steps(2),
+    ));
+    rig.start_session().await;
+    admission::hold(1);
+    rig.play(&tone_stream(2, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || admission::started(2)).await,
+        "第二句的识别任务应先起跑：{:?}",
+        rig.sink.finals()
+    );
+    // 留足时间让第二句在无闸时先定稿（这正是要消除的行为）。
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    admission::release(1);
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 2).await,
+        "两句都应定稿：{:?}",
+        rig.sink.finals()
+    );
+    let ids: Vec<u64> = rig.sink.finals().iter().map(|f| f.utt_id).collect();
+    assert!(
+        ids.windows(2).all(|w| w[0] < w[1]),
+        "定稿顺序必须按 utt_id 严格递增（识别起跑顺序不得决定顺序）：{ids:?}"
+    );
+    assert_eq!(rig.pipeline.stats().asr_drop_total, 0, "识别不丢句");
+    admission::reset();
+    rig.state.session_end();
+}
+
+/// ORD-4（积压）：慢识别占满深度 1 的队列 → 后续句子落盘补识别；
+/// 每句都有定稿（补识别的带 `late:true`）、`asr_drop_total` 恒 0、同一积压期只发一次
+/// `perf_warning{kind:"asr_backlog"}`。
+#[tokio::test]
+async fn slow_asr_spills_then_backfills_every_sentence_with_one_warning() {
+    use crate::listen::actor::admission;
+    admission::reset();
+    let mut o = RigOpts::new(
+        Box::new(script(&[
+            "first sentence here",
+            "second sentence here",
+            "third sentence here",
+        ])),
+        ok_steps(3),
+    );
+    o.tick = Duration::from_millis(100);
+    let rig = Rig::new(o);
+    rig.state
+        .services()
+        .config
+        .set_patch(&serde_json::json!({"pipeline": {"asr_queue_max": 1}}))
+        .unwrap();
+    rig.state
+        .config_changed(vec!["pipeline.asr_queue_max".into()]);
+    rig.start_session().await;
+    admission::hold(1);
+    rig.play(&tone_stream(3, 700, 900)).await;
+    assert!(
+        wait_until(5, || rig.sink.asr_backlogs().len() == 1).await,
+        "进入落盘补识别应提示一次：{:?}",
+        rig.sink.asr_backlogs()
+    );
+    assert_eq!(rig.sink.asr_backlogs(), vec![1], "value = 当时队列深度");
+    admission::release(1);
+    assert!(
+        wait_until(10, || rig.sink.finals().len() == 3).await,
+        "三句都必须有定稿（补识别不丢句）：{:?}",
+        rig.sink.finals()
+    );
+    let finals = rig.sink.finals();
+    let ids: Vec<u64> = finals.iter().map(|f| f.utt_id).collect();
+    assert_eq!(ids, vec![1, 2, 3], "补识别按序回填");
+    assert!(!finals[0].late, "正常定稿不是补录");
+    assert!(finals[1].late && finals[2].late, "落盘补识别的句子带 late");
+    assert_eq!(rig.pipeline.stats().asr_drop_total, 0, "识别不丢句");
+    assert_eq!(rig.pipeline.stats().asr_live_depth, 0, "补完队列清空");
+    let warns: Vec<_> = rig
+        .emitted()
+        .into_iter()
+        .filter_map(|o| match o {
+            Outbound::Ui(UiOut::PerfWarning(e)) if e.data.kind == "asr_backlog" => Some(e),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warns.len(), 1, "同一积压期只提示一次");
+    assert_eq!(warns[0].data.value, 1.0);
+    assert!(warns[0]
+        .data
+        .hint
+        .as_deref()
+        .is_some_and(|h| h.contains("识别积压")));
+    admission::reset();
+    rig.state.session_end();
+}
+
+/// ORD-4（取消一半）：epoch 失效后等闸门的任务退出、闸门回到**空**（不是前进一格），
+/// 之后的新句子仍能正常定稿。
+#[tokio::test]
+async fn cancel_epoch_empties_the_gate_and_later_speech_still_finalizes() {
+    use crate::listen::actor::admission;
+    admission::reset();
+    let rig = Rig::new(RigOpts::new(
+        Box::new(script(&["after resume line"])),
+        ok_steps(1),
+    ));
+    rig.start_session().await;
+    admission::hold(1);
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || rig.pipeline.gate_head() == Some(1)).await,
+        "第一句应已受理并占住闸门"
+    );
+    rig.state.listen_pause().unwrap();
+    assert!(
+        wait_until(5, || rig.pipeline.gate_head().is_none()).await,
+        "取消后闸门必须回到空，而不是前进一格"
+    );
+    // 放掉还卡在入口的旧任务；它看到 epoch 变化后自行退出，不发 AsrDone。
+    admission::reset();
+    rig.state.listen_resume().unwrap();
+    assert!(wait_until(5, || rig.caps.capture.is_active()).await);
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 1).await,
+        "恢复后新句子仍要定稿：{:?}",
+        rig.sink.finals()
+    );
+    assert_eq!(rig.sink.finals()[0].utt_id, 2, "被取消的句子不得出定稿");
+    assert!(!rig.sink.finals()[0].late);
+    assert_eq!(rig.pipeline.stats().asr_drop_total, 0);
+    admission::reset();
+    rig.state.session_end();
+}
+
+/// ORD-5：草稿帧被有界队列丢弃时 `draft_drop_total` 增长，识别丢句计数仍是 0。
+#[tokio::test]
+async fn draft_frame_drops_are_counted_without_asr_drops() {
+    struct SlowDraft;
+    impl crate::listen::ports::DraftFactory for SlowDraft {
+        fn enabled(&self) -> bool {
+            true
+        }
+        fn create(&self) -> Result<Box<dyn ptt_asr::StreamingAsr + Send>, ptt_asr::AsrError> {
+            Ok(Box::new(SlowStreaming))
+        }
+    }
+    struct SlowStreaming;
+    impl ptt_asr::StreamingAsr for SlowStreaming {
+        fn accept(&mut self, _: &[f32], _: u32) -> Result<(), ptt_asr::AsrError> {
+            // 远慢于实时（100ms/块 > 2s/块）：草稿队列 64 块很快被填满，后续块按设计丢弃。
+            std::thread::sleep(Duration::from_secs(2));
+            Ok(())
+        }
+        fn partial(&mut self) -> Result<String, ptt_asr::AsrError> {
+            Ok("慢草稿".into())
+        }
+        fn reset(&mut self) {}
+    }
+    let mut o = RigOpts::new(Box::new(script(&["one long sentence here"])), ok_steps(1));
+    o.draft = Some(Arc::new(SlowDraft));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    // 8s 连续语音：远超草稿队列 64 块（6.4s）的容量。
+    rig.play(&tone_stream(1, 8000, 1000)).await;
+    assert!(
+        wait_until(5, || rig.pipeline.stats().draft_drop_total > 0).await,
+        "草稿队列满应丢帧并计数：{:?}",
+        rig.pipeline.stats()
+    );
+    assert_eq!(rig.pipeline.stats().asr_drop_total, 0, "识别不得丢句");
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 1).await,
+        "草稿丢帧不影响定稿：{:?}",
+        rig.sink.finals()
+    );
+    rig.state.session_end();
+}
+
 fn ptt_app_phase_capturing() -> crate::ipc::PhaseDto {
     Phase::Capturing.into()
 }

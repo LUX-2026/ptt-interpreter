@@ -718,6 +718,8 @@ fn port_final(f: &ptt_core::interpreter::SubtitleFinalEvent) -> SubtitleFinal {
         engine: f.engine.clone(),
         ended_ago_ms: f.ended_ago_ms,
         interrupted: f.interrupted,
+        // 云端腿没有落盘补识别，不存在 late 定稿。
+        late: false,
         ext: SubtitleExtras {
             scheme: Some(f.scheme),
             origin: f.origin,

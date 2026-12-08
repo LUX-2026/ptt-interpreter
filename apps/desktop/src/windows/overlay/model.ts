@@ -40,6 +40,8 @@ export interface Utt {
   unspoken: boolean;
   /** 译文晚于定稿到达。 */
   late: boolean;
+  /** 落盘补识别后回填的句子（后端 `late:true`）：按 `utt_id` 原位插入并标「补录」。 */
+  backfill: boolean;
   /** 预留的译文行数（单调不减）：译文晚到时不改行高。 */
   reserved: number;
   endedAtMs: number | null;
@@ -106,6 +108,11 @@ export interface FinalEvent {
   scheme?: 'local' | 'cloud';
   /** 这一句是在被打断时收尾的（已识别部分照常定稿，不是整句丢弃）。 */
   interrupted?: boolean;
+  /**
+   * 落盘补识别后回填的句子（后端 `late:true`）：按 `utt_id` 原位插入、标「补录」，
+   * 不参与普通定稿「`utt_id` 严格递增」的顺序规则。
+   */
+  late?: boolean;
 }
 
 /** `pending` = 译文还在路上（不设超时，永远等到到达）；`failed` = 管道明确判定这一句没翻成。 */
@@ -140,6 +147,8 @@ export interface RowView {
   edited: boolean;
   unspoken: boolean;
   late: boolean;
+  /** 落盘补识别后回填的句子：行上标「补录」。 */
+  backfill: boolean;
   asr: AsrState;
   /** WB-3：这一句没听清（一行只读事实）。 */
   unrecognized: boolean;
@@ -268,6 +277,11 @@ export class SubtitleModel {
     u.updatedAtMs = now;
     // 整句模式：草稿从没上过屏，定稿到达时才入队整行出现（同一 `id`）。
     this.ensureQueued(u);
+    if (e.late === true) {
+      // 补录：按 utt_id 原位插入，后面的行下移（不参与普通定稿的严格递增规则）。
+      u.backfill = true;
+      this.repositionLate(u);
+    }
     if (this.reviewing && !this.counted.has(u.id)) this.reviewNew += 1;
     this.counted.add(u.id);
     this.touchActivity(now);
@@ -540,6 +554,42 @@ export class SubtitleModel {
     if (!this.screen.includes(u.id) && !this.waiting.includes(u.id)) this.waiting.push(u.id);
   }
 
+  private seqOf(id: string): number {
+    const n = Number(id);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  /**
+   * 补录（后端 `late:true`）：按 `utt_id` 放到同一 chain 的正确位置。
+   * `order` 决定历史/回看，`waiting` 决定上屏顺序，`screen` 是当前屏；后面的行自然下移。
+   */
+  private repositionLate(u: Utt): void {
+    const seq = this.seqOf(u.id);
+    const isLater = (id: string): boolean => {
+      const o = this.utts.get(id);
+      return o !== undefined && o.chain === u.chain && this.seqOf(o.id) > seq;
+    };
+    for (const list of [this.order, this.waiting, this.screen]) {
+      const i = list.indexOf(u.id);
+      if (i < 0) continue;
+      list.splice(i, 1);
+      const at = list.findIndex(isLater);
+      if (at < 0) list.push(u.id);
+      else list.splice(at, 0, u.id);
+    }
+  }
+
+  /** 补录行首次上屏：按 `utt_id` 插入（普通定稿仍追加到末尾）。 */
+  private insertScreenInOrder(u: Utt): void {
+    const seq = this.seqOf(u.id);
+    const at = this.screen.findIndex((id) => {
+      const o = this.utts.get(id);
+      return o !== undefined && o.chain === u.chain && this.seqOf(o.id) > seq;
+    });
+    if (at < 0) this.screen.push(u.id);
+    else this.screen.splice(at, 0, u.id);
+  }
+
   private upsert(id: string, chain: Chain, speaker: string, now: number, reserve: boolean): Utt {
     let u = this.utts.get(id);
     if (!u) {
@@ -554,6 +604,7 @@ export class SubtitleModel {
         edited: false,
         unspoken: false,
         late: false,
+        backfill: false,
         // 译文尚未到：先预留 1 行，之后按原文长度估算（见 slotLines）；译文到达时行高尽量不变
         reserved: reserve ? 1 : 0,
         endedAtMs: null,
@@ -687,7 +738,8 @@ export class SubtitleModel {
         }
       }
       this.waiting.shift();
-      this.screen.push(id);
+      if (u.backfill) this.insertScreenInOrder(u);
+      else this.screen.push(id);
       this.shownAt.set(id, now);
       // 首次上屏记时刻（新条目一次性淡入的起点；回看不重现）。
       if (u.admittedAtMs === null) u.admittedAtMs = now;
@@ -777,6 +829,7 @@ export class SubtitleModel {
       edited: u.edited,
       unspoken: u.unspoken,
       late: u.late,
+      backfill: u.backfill,
       asr: u.unrecognized ? 'none' : this.asrState(u, now),
       unrecognized: u.unrecognized,
       sameLang: u.sameLang,
