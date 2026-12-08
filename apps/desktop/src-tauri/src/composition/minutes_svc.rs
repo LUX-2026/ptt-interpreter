@@ -368,10 +368,25 @@ impl MinutesDriver {
         // 游标只前进；空提交只更新游标与时间（`round` 以 updated_at 体现给界面）。
         let cursor = i64::try_from(self.engine.cursor()).unwrap_or(0);
         let cur = store.get_minutes(mid)?.cursor_utt_id;
+        // 话题（SPEC-MT-01）写进既有 `minutes.topics`：引擎还没有话题时写 `None`，
+        // 让 `COALESCE` 保留库里上一版（重启后新引擎先空跑时不至于把已有话题清掉）。
+        let topics = (!self.engine.topics().is_empty())
+            .then(|| {
+                serde_json::to_string(
+                    &self
+                        .engine
+                        .topics()
+                        .iter()
+                        .map(|t| t.to_json())
+                        .collect::<Vec<_>>(),
+                )
+                .ok()
+            })
+            .flatten();
         store.commit_minutes_round(MinutesCommit {
             minutes_id: mid,
             new_cursor: cursor.max(cur),
-            topics: None,
+            topics,
             items: Vec::new(),
             round: i64::from(self.engine.round()),
             now,

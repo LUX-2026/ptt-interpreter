@@ -113,7 +113,7 @@ CREATE TABLE minutes (
   id          INTEGER PRIMARY KEY,
   session_id  INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   cursor_utt_id INTEGER NOT NULL DEFAULT 0,  -- 已处理到的 utterance（游标，失败不前进）
-  topics      TEXT NOT NULL DEFAULT '[]',    -- JSON
+  topics      TEXT NOT NULL DEFAULT '[]',    -- JSON 数组：会中话题（SPEC-MT-01）[{id,title,status,summary,item_ids,started_at,user_edited}]
   updated_at  INTEGER NOT NULL
 );
 CREATE TABLE minutes_items (

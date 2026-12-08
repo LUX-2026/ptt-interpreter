@@ -1,4 +1,6 @@
-//! 纪要条目与转写片段。含文本的类型手写 `Debug`，不输出文本。
+//! 纪要条目、话题与转写片段。含文本的类型手写 `Debug`，不输出文本。
+
+use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemKind {
@@ -73,6 +75,66 @@ impl std::fmt::Debug for Item {
             .field("kind", &self.kind)
             .field("state", &self.state)
             .field("text_chars", &self.text.chars().count())
+            .finish()
+    }
+}
+
+/// 话题状态：P0a 只有“当前话题”；已结束话题由 P0b 引入。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopicStatus {
+    Current,
+}
+
+impl TopicStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "current" => Some(Self::Current),
+            _ => None,
+        }
+    }
+}
+
+/// 会中当前话题（SPEC-MT-01）。标题由模型给出，`id` 与 `started_at` 由代码分配；
+/// P0a 不挂条目、不生成摘要、不改名（`summary`/`item_ids`/`user_edited` 是 P0b 的字段位）。
+#[derive(Clone, PartialEq, Eq)]
+pub struct Topic {
+    pub id: u64,
+    pub title: String,
+    pub status: TopicStatus,
+    pub summary: String,
+    pub item_ids: Vec<u64>,
+    /// 当前话题首次出现的时刻（会话时间轴，毫秒）。
+    pub started_at: u64,
+    pub user_edited: bool,
+}
+
+impl Topic {
+    /// 落库形态，对应 `db.sql` `minutes.topics` JSON 数组的元素。
+    pub fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "title": self.title,
+            "status": self.status.as_str(),
+            "summary": self.summary,
+            "item_ids": self.item_ids,
+            "started_at": self.started_at,
+            "user_edited": self.user_edited,
+        })
+    }
+}
+
+impl std::fmt::Debug for Topic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Topic")
+            .field("id", &self.id)
+            .field("status", &self.status)
+            .field("title_chars", &self.title.chars().count())
+            .field("started_at", &self.started_at)
             .finish()
     }
 }

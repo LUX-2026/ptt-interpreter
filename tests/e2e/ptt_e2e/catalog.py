@@ -23,6 +23,11 @@ L2 = {
     "metrics-parity": ("e2e_metrics_parity", "Rust/Python 度量口径对拍"),
     "speak-chain": ("e2e_speak", "发言链路整句 wav 内容/时长（已有）"),
     "closed-loop": ("e2e_closed_loop", "无设备闭环自测（已有）"),
+    "MT-1": ("e2e_wiring_minutes_topic", "MT-1 合法 topic 落库，minutes_get.topics[0].title 非空且逐字一致"),
+    "MT-2": ("e2e_wiring_minutes_topic", "MT-2 重启后同场话题仍在且只有一个"),
+    "MT-3": ("e2e_wiring_minutes_topic", "MT-3 非法 topic 保留上一轮，不报错、不加 fail_streak"),
+    "MT-4": ("e2e_wiring_minutes_topic", "MT-4 纪要关闭时不写话题，打开后从下一轮开始"),
+    "MT-5": ("e2e_wiring_minutes_topic", "MT-5 P0a 不挂条目，条目与导出不变"),
 }
 # 默认 L2 跑仓库里**全部** `e2e_*.rs`（E-01：不再维护白名单，新增测试文件自动纳入）。
 L2_GLOB = "apps/desktop/src-tauri/tests/e2e_*.rs"

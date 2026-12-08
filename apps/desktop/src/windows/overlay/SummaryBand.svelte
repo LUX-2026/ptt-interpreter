@@ -3,11 +3,12 @@
   // 条目 = 一句总结 + 一行出处；行尾动作只在悬停/聚焦出现；删除单行就地确认。
   // 默认显示三行，第 4 条起滚动（底部淡出遮罩提示还可滚）；可整体收起；在底部时跟随新条目，上翻时不打断。
   // 刷新：每 30 秒或每积累 3 条新字幕（定稿字幕由 OverlayWindow 计数传入）；失败只动带内一行，不清已有条目。
+  // 顶行是「当前话题」（SPEC-MT-01）：状态点 + 单行省略号标题，完整标题进可访问名。
   import { onDestroy, onMount, tick } from 'svelte';
-  import { t } from '$lib/i18n';
+  import { t, tf } from '$lib/i18n';
   import { isNotReady } from '$lib/ipc';
   import { resolveSources } from '$lib/minutes-panel/logic';
-  import type { MinutesItem, SourceLine } from '$lib/minutes-panel/types';
+  import type { MinutesItem, MinuteTopic, SourceLine } from '$lib/minutes-panel/types';
   import type { OverlayMinutesApi } from './minutes';
   import { atBottom, bandScrollable, BAND_ROWS, orderedItems, shouldRefresh, sourceLineOf } from './minutes-logic';
 
@@ -28,6 +29,9 @@
   } = $props();
 
   let items = $state<MinutesItem[]>([]);
+  let topics = $state<MinuteTopic[]>([]);
+  let live = $state(false);
+  let enabled = $state(false);
   let lines = $state<SourceLine[]>([]);
   let sessionId = $state<number | null>(null);
   let failStreak = $state(0);
@@ -42,6 +46,10 @@
 
   const view = $derived(orderedItems(items));
   const stale = $derived(failStreak > 0 || refreshFailed);
+  /** 当前话题（P0a 至多一条，`status:"current"`）。 */
+  const topic = $derived(topics[0] ?? null);
+  /** 标题出现前先给一行「正在整理话题…」：只看“总结在跑且还没有话题”，失败态仍由顶栏那行说明。 */
+  const topicPending = $derived(topic === null && live && enabled);
 
   // 总结带：默认三行、超出滚动、可整体收起；收起只是让出空间，条目仍在内存里。
   let collapsed = $state(false);
@@ -72,6 +80,9 @@
       // 更新失败：本轮什么都不动（已有条目保持），只在顶栏给一行可重试事实。
       sessionId = snap.sessionId;
       items = snap.items;
+      topics = snap.topics;
+      live = snap.live;
+      enabled = snap.enabled;
       failStreak = snap.failStreak;
       // 轮询读成功不代表总结任务成功：只有一次显式刷新成功才撤掉顶栏那行（§6.2）。
       if (sessionId !== null) {
@@ -193,6 +204,23 @@
   data-follow={follow}
   aria-label={t('minutes.live.title')}
 >
+  {#if topic !== null || topicPending}
+    <div class="topic-row" data-testid="summary-topic" data-status={topic?.status ?? 'pending'}>
+      <span class="topic-dot" data-testid="summary-topic-dot" aria-hidden="true"></span>
+      {#if topic !== null}
+        {#key topic.title}
+          <span
+            class="topic-text"
+            data-testid="summary-topic-text"
+            aria-label={tf('overlay.summary.topic', { title: topic.title })}
+          >{tf('overlay.summary.topic', { title: topic.title })}</span>
+        {/key}
+      {:else}
+        <span class="topic-text pending" data-testid="summary-topic-pending">{t('overlay.summary.topic_pending')}</span>
+      {/if}
+    </div>
+  {/if}
+
   <div class="band-head">
     <span class="band-label" data-testid="summary-band-label">{t('overlay.summary.title')}</span>
     {#if stale}
@@ -310,6 +338,53 @@
     align-items: center;
     gap: var(--space-2);
     min-height: 0;
+  }
+  /* 当前话题（SPEC-MT-01）：顶行、单行省略号，标题更新时 160ms 淡入；减少动效时直接换字。 */
+  .topic-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 28px;
+    min-width: 0;
+  }
+  /* 状态点：6px 圆角方点，永远与文字成对出现（DESIGN「状态点」/ R15：HUD 内“在”用中性 ink，
+     teal 只属于译文与焦点环；未知/待定用非文本档 ink-3）。 */
+  .topic-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--hud-r-2xs);
+    background: var(--hud-ink);
+  }
+  .topic-row[data-status='pending'] .topic-dot {
+    background: var(--hud-ink-3);
+  }
+  .topic-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--hud-ink);
+    font-size: var(--hud-fs);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    animation: topic-in var(--dur) var(--ease);
+  }
+  .topic-text.pending {
+    color: var(--hud-ink-2);
+    animation: none;
+  }
+  @keyframes topic-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .topic-text {
+      animation: none;
+    }
   }
   .band-label {
     color: var(--hud-ink-2);

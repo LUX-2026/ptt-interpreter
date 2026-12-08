@@ -82,7 +82,14 @@
 - 旧译文可搜不靠额外索引列：搜索时对每个检索词并查 `edits` 中 `field='translated'` 的 `old_value`（字面子串；≥3 字与 1–2 字同口径）。`edits` 只存用户编辑行，量级远小于句子表，无需回填。
 - 编辑后 `utt_fts` 由既有触发器 + 重建保证只含当前文本；旧词命中属**别名**（返回当前译文），不是幽灵命中。
 
+### 3d. 会中话题写进既有 `minutes.topics`（不升库版本）
+
+- SPEC-MT-01 复用 `minutes.topics TEXT NOT NULL DEFAULT '[]'`：**无新表、新列、新索引**，`PRAGMA user_version` 保持 12，不需要迁移步骤与 fixture。
+- 值是该场话题的 JSON 数组（`[{id,title,status,summary,item_ids,started_at,user_edited}]`，P0a 至多一条 `status:"current"`）。旧行 `[]` 与解析失败都按“没有话题”读，不报错、不回填。
+- 提交与游标同一原子操作：`MinutesCommit.topics` 为 `None` 时保留库内旧值（引擎还没有话题时不把已有话题清掉）。
+
 ## 4. 版本记录
+
 | 版本 | 变更 | 迁移 |
 |---|---|---|
 | db v14 | 说话人回填撤销日志落库。新增 `backfill_ops(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id, payload)`：`payload` 由 app 层序列化反操作（不透明），`id` 即回执里的 `op_id`；`AUTOINCREMENT` 让 id 只增不复用（重启/清空后旧 op_id 不会误命中新行）。**上限 100 条**（`ptt_store::BACKFILL_MAX_OPS`，每次写入按 id 从旧到新裁掉多余）；会话删除/清除/正文清理（no_save、崩溃恢复）随 `session_id` 一并删除（外键级联 + 显式清理）。旧库无此表，**新表为空、无需回填**；不改任何已存数据 | db：`ptt_store::migrations::STEP_13_TO_14`（1 个 CREATE TABLE + 1 个索引；迁移前备份 `session.db.bak.13`） |

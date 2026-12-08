@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::dto::{
     AbnormalIntervalDto, BackfillMovedUtt, BackfillReceipt, BackfillRecentOp, HistoryLineDto,
-    InterruptionDto, MinutesCopyReceipt, MinutesDto, MinutesFormat, MinutesItemDto, ReassignScope,
-    ReplaceReceipt, SearchHitDto, SessionDetail, SessionSummary, SessionSummaryDto, SpeakerDto,
-    SpeakerUtt, SpeakersView, SummaryEntryDto, TranslationEditReceipt,
+    InterruptionDto, MinuteTopicDto, MinutesCopyReceipt, MinutesDto, MinutesFormat, MinutesItemDto,
+    ReassignScope, ReplaceReceipt, SearchHitDto, SessionDetail, SessionSummary, SessionSummaryDto,
+    SpeakerDto, SpeakerUtt, SpeakersView, SummaryEntryDto, TranslationEditReceipt,
 };
 
 /// 说话人名字最长字数（与前端 `MAX_NAME_CHARS` 一致）。
@@ -461,6 +461,46 @@ fn ordered_items(store: &dyn Store, session_id: i64) -> (i64, Vec<MinutesItem>) 
     (m.updated_at, items)
 }
 
+/// 库里的 `minutes.topics` JSON → 话题 DTO（SPEC-MT-01）。整体不是数组、或单个元素不合法
+/// 就当作没有该话题（旧数据 `[]` 同样为空），绝不让 `minutes_get` 因此失败。
+fn topic_dtos(raw: &str) -> Vec<MinuteTopicDto> {
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str(raw) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|v| {
+            let o = v.as_object()?;
+            let id = o.get("id")?.as_i64()?;
+            let title = o.get("title")?.as_str()?.trim();
+            if title.is_empty() {
+                return None;
+            }
+            let status = o.get("status")?.as_str()?;
+            Some(MinuteTopicDto {
+                id,
+                title: title.to_string(),
+                status: status.to_string(),
+                summary: o
+                    .get("summary")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                item_ids: o
+                    .get("item_ids")
+                    .and_then(|x| x.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                    .unwrap_or_default(),
+                started_at: o.get("started_at").and_then(|x| x.as_i64()).unwrap_or(0),
+                user_edited: o
+                    .get("user_edited")
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
 /// 纪要页数据。`enabled/live/fail_streak` 由调用方（纪要运行时）补。
 pub fn minutes_view(
     store: &dyn Store,
@@ -471,6 +511,9 @@ pub fn minutes_view(
 ) -> Res<MinutesDto> {
     store.get_session(session_id)?;
     let (round, items) = ordered_items(store, session_id);
+    let topics = store
+        .minutes_for_session(session_id)
+        .map_or_else(Vec::new, |m| topic_dtos(&m.topics));
     // 出处行（F-P2-09）：条目 → 最早来源句的时间与说话人；一次建表，避免每条都扫全量句子。
     let by_id: HashMap<i64, (i64, Option<i64>)> = store
         .list_utterances(session_id)
@@ -481,6 +524,7 @@ pub fn minutes_view(
         session_id,
         round,
         items: items.iter().map(|i| item_dto(i, &by_id)).collect(),
+        topics,
         enabled,
         live,
         fail_streak,
@@ -1812,6 +1856,40 @@ mod tests {
         assert!(export_minutes(&s, a, MinutesFormat::Md)
             .unwrap()
             .contains("暂无条目"));
+    }
+
+    #[test]
+    fn minutes_view_reads_topics_tolerantly() {
+        // 没有纪要行 / 旧数据 `[]` / 坏 JSON 都按“无话题”，并且不影响条目。
+        let (s, a, _) = with_minutes();
+        let v = minutes_view(&s, a, true, true, 0).unwrap();
+        assert!(v.topics.is_empty());
+        assert_eq!(topic_dtos("[]"), Vec::new());
+        assert_eq!(topic_dtos("不是 JSON"), Vec::new());
+        assert_eq!(topic_dtos(r#"{"id":1}"#), Vec::new(), "整体不是数组");
+        // 单个元素不合法只丢该条；缺可选字段按 P0a 缺省值补齐。
+        let raw = r#"[
+            {"id":1,"title":"预算评审","status":"current","summary":"","item_ids":[],"started_at":70,"user_edited":false},
+            {"id":2,"title":"  ","status":"current"},
+            {"id":3,"title":"缺状态"},
+            {"title":"缺 id","status":"current"},
+            "不是对象"
+        ]"#;
+        let t = topic_dtos(raw);
+        assert_eq!(t.len(), 1, "只留下合法的一条");
+        assert_eq!(t[0].title, "预算评审");
+        assert_eq!(t[0].started_at, 70);
+        let min = topic_dtos(r#"[{"id":1,"title":"预算评审","status":"current"}]"#);
+        assert_eq!(
+            (
+                min[0].summary.clone(),
+                min[0].item_ids.clone(),
+                min[0].started_at,
+                min[0].user_edited
+            ),
+            (String::new(), vec![], 0, false),
+            "缺的字段按 P0a 缺省值补齐"
+        );
     }
 
     #[test]

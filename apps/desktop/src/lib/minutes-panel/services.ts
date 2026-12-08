@@ -3,7 +3,7 @@ import { commands, type DataFlowReport, type MinutesDto, type MinutesFormat, typ
 import { unwrap, type IpcResult } from '$lib/ipc';
 import { toLines } from '$lib/settings/history/services';
 import type { SessionSummary } from '$lib/settings/history/types';
-import type { MinutesItem, MinutesKind, MinutesState, SourceLine } from './types';
+import type { MinutesItem, MinutesKind, MinutesState, MinuteTopic, SourceLine, TopicStatus } from './types';
 
 export interface MinutesApi {
   listSessions(from: number | null, to: number | null): Promise<IpcResult<SessionSummary[]>>;
@@ -32,6 +32,8 @@ const realApi: MinutesApi = {
 
 export interface MinutesSnapshot {
   items: MinutesItem[];
+  /** 会中话题（SPEC-MT-01）：P0a 至多一条当前话题。 */
+  topics: MinuteTopic[];
   round: number;
   live: boolean;
   failStreak: number;
@@ -40,8 +42,23 @@ export interface MinutesSnapshot {
 
 const KINDS: readonly string[] = ['decision', 'todo', 'point', 'question'];
 const STATES: readonly string[] = ['open', 'closed', 'frozen'];
+const TOPIC_STATUSES: readonly string[] = ['current'];
 
-export function toSnapshot(d: MinutesDto): MinutesSnapshot {
+/** `toSnapshot` 的入参：历史页自己拼的 dto 还没有 `topics`，按“无话题”处理。 */
+export type SnapshotInput = Omit<MinutesDto, 'topics'> & { topics?: ReadonlyArray<MinuteTopicInput> };
+
+/** 生成绑定里的 `MinuteTopicDto` 与 `MinuteTopic` 的共同形状（status 在入口处收窄）。 */
+interface MinuteTopicInput {
+  id: number;
+  title: string;
+  status: string;
+  summary: string;
+  item_ids: number[];
+  started_at: number;
+  user_edited: boolean;
+}
+
+export function toSnapshot(d: SnapshotInput): MinutesSnapshot {
   return {
     items: d.items
       .filter((i) => KINDS.includes(i.kind) && STATES.includes(i.state))
@@ -55,6 +72,17 @@ export function toSnapshot(d: MinutesDto): MinutesSnapshot {
         speaker_id: i.speaker_id ?? null,
         pinned: i.pinned,
         user_edited: i.user_edited,
+      })),
+    topics: (d.topics ?? [])
+      .filter((t) => TOPIC_STATUSES.includes(t.status))
+      .map((t) => ({
+        id: t.id,
+        title: t.title,
+        status: t.status as TopicStatus,
+        summary: t.summary,
+        item_ids: t.item_ids,
+        started_at: t.started_at,
+        user_edited: t.user_edited,
       })),
     round: d.round,
     live: d.live,

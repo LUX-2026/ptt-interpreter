@@ -1010,6 +1010,24 @@ pub struct MinutesItemDto {
     pub user_edited: bool,
 }
 
+/// 会中当前话题（SPEC-MT-01）。P0a 只有一条、`status:"current"`；`summary`/`item_ids`/改名留给 P0b。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct MinuteTopicDto {
+    pub id: i64,
+    /// 模型给出的当前话题标题（≤14 字素）；界面单行省略号显示、完整标题进可访问名。
+    pub title: String,
+    /// `current`（P0b 起出现已结束话题）。
+    pub status: String,
+    /// 话题摘要；P0a 恒为空串。
+    pub summary: String,
+    /// 归属条目；P0a 恒为空数组（不挂条目）。
+    pub item_ids: Vec<i64>,
+    /// 当前话题首次出现的时刻（毫秒）。
+    pub started_at: i64,
+    /// 用户改过标题（P0b）；P0a 恒为 false。
+    pub user_edited: bool,
+}
+
 /// 纪要页的数据：某场会话的条目 + 生成状态。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct MinutesDto {
@@ -1017,6 +1035,8 @@ pub struct MinutesDto {
     /// 已落库的条目数变化时递增（前端据此丢弃过期快照）：取 `updated_at`。
     pub round: i64,
     pub items: Vec<MinutesItemDto>,
+    /// 会中话题（SPEC-MT-01）：P0a 至多一条当前话题；没有话题时为空数组。
+    pub topics: Vec<MinuteTopicDto>,
     /// 配置里纪要总开关（`llm.tasks.minutes.enabled`）。
     pub enabled: bool,
     /// 该场正在生成（会议进行中且纪要线程在跑）。

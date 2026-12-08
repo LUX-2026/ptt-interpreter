@@ -22,7 +22,7 @@ pub mod trigger;
 pub use background::{Background, BgSource, BgVersion};
 pub use config::MinutesConfig;
 pub use engine::{BgOutcome, MinutesEngine, RoundOutcome, RoundStats};
-pub use model::{Item, ItemKind, ItemState, Segment};
+pub use model::{Item, ItemKind, ItemState, Segment, Topic, TopicStatus};
 pub use ops::{Op, ParseError};
 pub use trigger::{TickCtx, TriggerDecision, TriggerReason, WaitReason};
 

@@ -28,6 +28,7 @@ const minutes = (items: MinutesItemDto[], over: Partial<MinutesDto> = {}): Minut
   session_id: 7,
   round: 100,
   items,
+  topics: [],
   enabled: true,
   live: false,
   fail_streak: 0,
@@ -96,6 +97,14 @@ describe('纪要本地逻辑', () => {
     expect(s.items.map((i) => i.id)).toEqual([1]);
     expect(s.items[0]).toMatchObject({ pinned: true, user_edited: true });
     expect([s.live, s.failStreak]).toEqual([true, 2]);
+  });
+
+  it('toSnapshot 带上当前话题，丢弃未知状态；历史页拼的 dto 没有 topics 时为空', () => {
+    const topic = { id: 1, title: '预算评审', status: 'current', summary: '', item_ids: [], started_at: 70_000, user_edited: false };
+    const s = toSnapshot(minutes([], { topics: [topic, { ...topic, id: 2, status: 'weird' }] }));
+    expect(s.topics).toEqual([topic]);
+    const legacy = toSnapshot({ session_id: 7, round: 0, items: [], enabled: true, live: false, fail_streak: 0 });
+    expect(legacy.topics).toEqual([]);
   });
 
   it('来源句带上说话人显示名', async () => {

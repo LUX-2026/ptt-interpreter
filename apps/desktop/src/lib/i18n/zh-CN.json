@@ -972,6 +972,8 @@
   "overlay.switch.confirm": "听译文还开着，要一起关吗",
   "overlay.switch.confirm_all": "一起关",
   "overlay.summary.title": "总结",
+  "overlay.summary.topic": "当前话题 · {title}",
+  "overlay.summary.topic_pending": "正在整理话题…",
   "overlay.summary.collapse": "收起",
   "overlay.summary.expand": "展开",
   "overlay.empty": "从这里开始",
