@@ -19,7 +19,8 @@
 #   --pack both 的门禁只跑一次，构建由 build-dmg.sh 串行完成。
 #
 # 构建后校验（每包独立，任一不通过即退出非 0）：
-#   - scripts/verify-dmg.sh 挂载 DMG：卷内恰一个 .app；许可文本与 third-party-notices.html 非空；
+#   - scripts/verify-dmg.sh 挂载 DMG：卷内恰一个 .app；卷根有 /Applications 快捷方式与非空《首次打开.txt》
+#     （与 assets/首次打开.txt 逐字一致）；许可文本与 third-party-notices.html 非空；
 #     Info.plist 版本一致；卷内无 *.pkg；推荐包按 bundle-manifest.json 逐文件校验路径/字节/sha256，
 #     最小包断言无 models/、无 model-pack.json、无 bundle-manifest.json。
 #
