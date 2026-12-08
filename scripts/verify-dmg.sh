@@ -11,12 +11,15 @@
 #   --version   与 .app 的 CFBundleShortVersionString 比对；省略则只要求非空。
 #   --selftest  临时夹具目录 + hdiutil 生成的 fixture DMG 跑红/绿断言，不构建、不联网、不写 dist/。
 #
-# 两包共同校验：卷根恰有一个 .app；assets/licenses/ 每份许可正文与 third-party-notices.html 非空；
+# 两包共同校验：卷根恰有一个 .app；卷根有指向 /Applications 的快捷方式与非空《首次打开.txt》（正文与
+#   assets/首次打开.txt 逐字一致）；assets/licenses/ 每份许可正文与 third-party-notices.html 非空；
 #   卷内无任何 *.pkg（BlackHole 官方安装包不得再分发）。
 # 退出码：0 通过；1 校验失败；2 用法错误/缺依赖。
 set -euo pipefail
 . "$(dirname "$0")/lib/common.sh"
 enter_root
+
+FIRST_OPEN_SRC="$PTT_ROOT/assets/首次打开.txt"   # DMG 根目录说明文件的唯一源（REL-2/REL-4）
 
 DMG=""
 DIR=""
@@ -48,7 +51,19 @@ selftest() {
   st_ok() { printf '[selftest] ok: %s\n' "$*"; }
   st_fail() { printf '[selftest] FAIL: %s\n' "$*" >&2; failures=$((failures + 1)); }
   expect_ok() { local label="$1"; shift; if "$@" >/dev/null 2>&1; then st_ok "$label"; else st_fail "$label"; fi; }
-  expect_fail() { local label="$1"; shift; if "$@" >/dev/null 2>&1; then st_fail "${label}（本应失败）"; else st_ok "$label"; fi; }
+  # 只认校验失败（1）：用法错误/崩溃（2 等）不能算「正确拒绝」。
+  expect_fail() {
+    local label="$1" rc=0
+    shift
+    "$@" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -eq 1 ]; then st_ok "$label"; else st_fail "${label}（期望退出码 1，实际 ${rc}）"; fi
+  }
+  expect_rc() {
+    local want="$1" label="$2" rc=0
+    shift 2
+    "$@" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" = "$want" ]; then st_ok "$label"; else st_fail "${label}（期望退出码 ${want}，实际 ${rc}）"; fi
+  }
 
   # shellcheck disable=SC2329  # 经 expect_ok "$label" probe ... 间接调用
   probe() { bash "$PTT_SELF" "$@"; }
@@ -73,6 +88,10 @@ selftest() {
 EOF
     copy_licenses "$app/Contents/Resources/licenses"
   }
+  mk_dmg_chrome() { # <卷根>：DMG 根目录的 /Applications 快捷方式与《首次打开.txt》
+    ln -s /Applications "$1/Applications"
+    cp "$FIRST_OPEN_SRC" "$1/首次打开.txt"
+  }
   write_manifest() { # <Resources 根> <输出文件>
     local res="$1" out="$2" tmp rel bytes sha
     tmp="$out.tmp"
@@ -92,6 +111,7 @@ EOF
   }
   mk_rec_vol() { # <卷根>
     mk_app "$1" 1.2.3
+    mk_dmg_chrome "$1"
     local res="$1/TongChuanXiang.app/Contents/Resources"
     mkdir -p "$res/models/member-one" "$res/models/member-two"
     printf 'member one weights\n' > "$res/models/member-one/a.bin"
@@ -99,7 +119,10 @@ EOF
     printf '{"pack":"recommended","schema_version":2}\n' > "$res/model-pack.json"
     write_manifest "$res" "$res/bundle-manifest.json"
   }
-  mk_min_vol() { mk_app "$1" 1.2.3; }
+  mk_min_vol() { mk_app "$1" 1.2.3; mk_dmg_chrome "$1"; }
+
+  # 0. 用法错误必须是 2，不能混进「校验失败」（expect_fail 只认 1）
+  expect_rc 2 "未知参数退出码 2" probe --bogus
 
   # 1. 推荐包绿路径
   mk_rec_vol "$T/rec"
@@ -107,6 +130,22 @@ EOF
   # 2. 最小包绿路径
   mk_min_vol "$T/min"
   expect_ok "最小包（目录）通过" probe --dir "$T/min" --pack minimal --version 1.2.3
+  # 2b. REL-2：DMG 根目录必须有 /Applications 快捷方式与非空《首次打开.txt》，正文与仓库源一致
+  mk_min_vol "$T/no-note"
+  rm -f "$T/no-note/首次打开.txt"
+  expect_fail "缺 首次打开.txt 被拒绝" probe --dir "$T/no-note" --pack minimal
+  mk_min_vol "$T/empty-note"
+  : > "$T/empty-note/首次打开.txt"
+  expect_fail "首次打开.txt 为空被拒绝" probe --dir "$T/empty-note" --pack minimal
+  mk_min_vol "$T/no-apps-link"
+  rm -f "$T/no-apps-link/Applications"
+  expect_fail "缺 Applications 快捷方式被拒绝" probe --dir "$T/no-apps-link" --pack minimal
+  mk_min_vol "$T/wrong-apps-link"
+  ln -sfn /tmp "$T/wrong-apps-link/Applications"
+  expect_fail "Applications 快捷方式指向别处被拒绝" probe --dir "$T/wrong-apps-link" --pack minimal
+  mk_min_vol "$T/wrong-note"
+  printf '不是同一份说明\n' > "$T/wrong-note/首次打开.txt"
+  expect_fail "首次打开.txt 与源文件不一致被拒绝" probe --dir "$T/wrong-note" --pack minimal
   # 3. 最小包不得带模型/标记/清单
   mkdir -p "$T/min/TongChuanXiang.app/Contents/Resources/models/x"
   expect_fail "最小包有 models/ 被拒绝" probe --dir "$T/min" --pack minimal
@@ -226,7 +265,25 @@ fi
 ok "应用：$(basename "$APP")"
 RES="$APP/Contents/Resources"
 
-# 2. 许可文本 + notices
+# 2. DMG 根目录：/Applications 快捷方式 + 非空《首次打开.txt》（REL-2）
+APPS_LINK="$(readlink "$ROOT_VOL/Applications" 2>/dev/null || true)"
+if [ "$APPS_LINK" = "/Applications" ]; then
+  ok "DMG 含指向 /Applications 的快捷方式"
+else
+  bad "DMG 根目录缺指向 /Applications 的快捷方式（实际：${APPS_LINK:-无}）"
+fi
+FIRST_OPEN="$ROOT_VOL/首次打开.txt"
+if [ ! -s "$FIRST_OPEN" ]; then
+  bad "缺 首次打开.txt（或为空）"
+elif [ ! -f "$FIRST_OPEN_SRC" ]; then
+  bad "仓库缺说明源文件：${FIRST_OPEN_SRC}（无法比对 DMG 内正文）"
+elif cmp -s "$FIRST_OPEN_SRC" "$FIRST_OPEN"; then
+  ok "首次打开.txt 非空且与仓库源文件逐字一致"
+else
+  bad "首次打开.txt 与仓库源文件 ${FIRST_OPEN_SRC} 不一致"
+fi
+
+# 3. 许可文本 + notices
 LIC_SRC="$PTT_ROOT/assets/licenses"
 lic_missing=0
 lic_count=0
@@ -248,7 +305,7 @@ else
   bad "缺 third-party-notices.html（或为空）"
 fi
 
-# 3. 版本
+# 4. 版本
 PLIST="$APP/Contents/Info.plist"
 PLIST_VER="$(plutil -extract CFBundleShortVersionString raw -o - "$PLIST" 2>/dev/null || true)"
 if [ -n "$VERSION" ]; then
@@ -263,7 +320,7 @@ else
   bad "Info.plist 缺 CFBundleShortVersionString"
 fi
 
-# 4. 无第三方安装器（acceptance 15）
+# 5. 无第三方安装器（acceptance 15）
 PKG_HIT="$(find "$ROOT_VOL" -iname '*.pkg' -print -quit 2>/dev/null || true)"
 if [ -z "$PKG_HIT" ]; then
   ok "卷内无 *.pkg（含 BlackHole 官方安装包）"
@@ -271,7 +328,7 @@ else
   bad "卷内出现第三方安装包：${PKG_HIT}"
 fi
 
-# 5. 包型断言
+# 6. 包型断言
 if [ "$PACK" = "minimal" ]; then
   if [ ! -e "$RES/models" ]; then ok "最小包无 Contents/Resources/models"; else bad "最小包不应有 Contents/Resources/models"; fi
   if [ ! -e "$RES/model-pack.json" ]; then ok "最小包无 model-pack.json"; else bad "最小包不应有 model-pack.json"; fi

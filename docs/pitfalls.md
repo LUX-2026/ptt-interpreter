@@ -69,8 +69,8 @@
 
 - **症状**：双击应用提示「无法打开」或「已损坏」。
 - **原因**：应用为 ad-hoc 或自签证书签名、未做 Apple 公证，从网络下载的 DMG 带隔离属性。
-- **正确做法**：先走 GUI：双击 → 点「完成」→ 系统设置 → 隐私与安全性 → 「仍要打开」→ 密码；按钮只在尝试打开后的短时间内出现（见 README「首次启动（Gatekeeper）」）。始终没有按钮或提示「已损坏」时，确认安装包来自官方 Releases，再在终端执行 `xattr -dr com.apple.quarantine "/Applications/同传箱.app"`。换机器或换证书后需重新授权麦克风与系统音频。
-- **自动检查**：`scripts/check-docs-manifest.py` 校验发布说明里的 DMG 名；放行流程靠真机安装验收。
+- **正确做法**：先走 GUI，三步：1. 打开 DMG，把「同传箱」拖进「应用程序」。2. 从「应用程序」打开；系统拦一次时，去 系统设置 → 隐私与安全性 → 「仍要打开」。3. 授予麦克风与「屏幕与系统音频录制」。升级：退出同传箱 → 打开新 DMG，把「同传箱」拖进「应用程序」替换旧版本 → 按首次打开的第 2 步再放行一次。「仍要打开」只在尝试打开后的短时间内出现（见 README「首次启动（Gatekeeper）」）。始终没有按钮或提示「已损坏」时，确认安装包来自官方 Releases，再在终端执行 `xattr -dr com.apple.quarantine "/Applications/同传箱.app"`。换机器、换证书或升级到新版本后需重新授权麦克风与系统音频。
+- **自动检查**：`scripts/check-docs-manifest.py` 校验发布说明里的 DMG 名；`scripts/verify-dmg.sh` 校验 DMG 内的《首次打开.txt》非空且与 `assets/首次打开.txt` 逐字一致；放行流程靠真机安装验收。
 
 ## 11. 日志与诊断包泄露用户内容
 
@@ -181,8 +181,8 @@
 
 - **症状**：CI 红了，PR 里多出一行 `#[allow(clippy::unwrap_used)]`、一个裸 `#[ignore]`、一个调窄的选组规则，或一个改松的阈值；测试「通过」了，但没有新行为被验证。
 - **原因**：把红灯当成要消掉的噪声，而不是要解释的信号；审查只看测试结果，不看测试本身改了什么。
-- **正确做法**：放宽必须是有说明的决定——正文写 `测试变更：<放开了什么、为什么、由哪条测试补上>`；能补测试就先补测试，阈值只因口径变化而改并给出前后数据。
-- **自动检查**：`PR self-check` 对新增 `#[allow]`（含 `#![allow]`、多 lint 与 `all`/`warnings`）、`[workspace.lints]`、`clippy.toml`、CI 选组文件、裸 `#[ignore]`、`#[cfg_attr(…, ignore)]`、`.only`/`.skip`/`.todo` 与删测试判红，并要求足够具体的 `测试变更：` 行。
+- **正确做法**：放宽必须是有说明的决定——正文写 `Test changes: <放开了什么、为什么、由哪条测试补上>`；能补测试就先补测试，阈值只因口径变化而改并给出前后数据。
+- **自动检查**：`PR self-check` 对新增 `#[allow]`（含 `#![allow]`、多 lint 与 `all`/`warnings`）、`[workspace.lints]`、`clippy.toml`、CI 选组文件、裸 `#[ignore]`、`#[cfg_attr(…, ignore)]`、`.only`/`.skip`/`.todo` 与删测试判红，并要求足够具体的 `Test changes:` 行。
 
 ## 27. 生成物依赖本机 locale
 

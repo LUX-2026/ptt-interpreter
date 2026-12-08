@@ -43,6 +43,7 @@
 #              再整目录随包进 Contents/Resources/licenses/（两包都带）。同样经 tauri build --config 的临时 JSON
 #              （bundle.resources）叠加；构建后核对每份许可正文与 notices 存在且非空。
 # 产物：dist/<pack>/TongChuanXiang-<ver>-<pack>-<arch>.dmg 与同名 .sha256（dist/ 已被 git 忽略）。
+#   每个 DMG 根目录：<App>.app、指向 /Applications 的快捷方式、《首次打开.txt》（源 assets/首次打开.txt）。
 #   版本取 PTT_RELEASE_VERSION，否则 apps/desktop/src-tauri/tauri.conf.json 的 version。
 # 规则（任务卡与 spec/packaging.md）：
 #   - 固定证书：名称 TongChuanXiang Local Sign，签名时用它的 SHA-1（.secrets/signing/cert-sha1.txt 或环境变量
@@ -159,6 +160,7 @@ RES_ROOT_REL="Contents/Resources"                              # bundle-manifest
 STAGE_ROOT="${PTT_BUNDLE_STAGING:-$ROOT/.cache/bundle-staging}" # 各包暂存根（.cache/ 被 git 忽略）
 MODELS_FILES=0
 LICENSES_SRC="$ROOT/assets/licenses"                           # 仓库内许可正文源
+FIRST_OPEN_SRC="$ROOT/assets/首次打开.txt"                      # DMG 根目录说明文件的唯一源（REL-2）
 LICENSES_RES_DIR="licenses"                                    # 包内 Contents/Resources/licenses/
 LICENSE_FILES="Apache-2.0.txt Silero-MIT.txt FunASR-Model-License-1.1.txt VCTK-CC-BY-4.0.txt MeloTTS-MIT.txt README.md"
 NOTICES_FILE="third-party-notices.html"
@@ -781,6 +783,8 @@ build_one_pack() { # <minimal|recommended>
   register_cleanup "$TMP_DMG" "$PACK_DIST"
   ditto "$APP" "$STAGE/$APP_DISPLAY_NAME.app"
   ln -s /Applications "$STAGE/Applications"
+  cp "$FIRST_OPEN_SRC" "$STAGE/首次打开.txt" || die "复制《首次打开.txt》进 DMG staging 失败：${FIRST_OPEN_SRC}"
+  [ -s "$STAGE/首次打开.txt" ] || die "DMG staging 里的《首次打开.txt》为空：${FIRST_OPEN_SRC}"
   verify_no_installers "$STAGE" || die "DMG staging 出现第三方安装包（*.pkg）；BlackHole 官方 pkg 不得再分发。"
   hdiutil create -volname "$APP_DISPLAY_NAME" -srcfolder "$STAGE" -ov -format UDZO "$TMP_DMG" >/dev/null \
     || die "hdiutil 打 dmg 失败（磁盘空间不足？）。上一次的 ${PACK_DMG} 未被改动。"
@@ -837,6 +841,9 @@ preflight_common() {
     [ -s "$LICENSES_SRC/$f" ] || pre_fail "缺少随包许可文本 assets/licenses/${f}（或为空）。下一步：从仓库恢复该文件，或核对 THIRD_PARTY_LICENSES.md 的来源链接。"
   done
   cargo about --version >/dev/null 2>&1 || pre_fail "缺少 cargo-about，无法生成 third-party-notices.html。下一步：cargo install cargo-about（版本与 CI 一致），或先运行 bash scripts/bootstrap.sh --with-dev-tools。"
+
+  # DMG 根目录说明文件（与发布页/README/pitfalls 同一套首次打开与升级步骤）
+  [ -s "$FIRST_OPEN_SRC" ] || pre_fail "缺 DMG 说明文件 assets/首次打开.txt（或为空）。下一步：从仓库恢复该文件。"
 
   # rust target（不自动 rustup target add：需联网，由你决定）
   if command -v rustup >/dev/null 2>&1; then

@@ -37,6 +37,10 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 ## 内容与 dmg
 - 随包：两包都带 `assets/licenses/`（许可正文与生成的 `third-party-notices.html`）；推荐包另带 `profiles.recommended` 的模型（解压形态，见下节）。**不随包** BlackHole 官方 pkg（上游 All rights reserved，不得再分发；DMG 内不得出现 `BlackHole*.pkg`）。
 - `hdiutil create -volname 同传箱 -srcfolder dist/<pack>/stage -format UDZO dist/<pack>/TongChuanXiang-<ver>-<pack>-<arch>.dmg`；生成同名 `.sha256`。文件名与输出目录按包区分，见下节。
+- **DMG 根目录**：`同传箱.app`、指向 `/Applications` 的快捷方式、《首次打开.txt》。说明文件源为仓库 `assets/首次打开.txt`，`build-dmg.sh` 在 `hdiutil create` 前复制进 staging；`verify-dmg.sh` 挂载后断言快捷方式存在、说明文件非空且与源文件逐字一致。DMG 窗口背景与布局不在 v1。
+- **发布页**：正文由 `.github/release-footer.md` 渲染，含两个 DMG、各自同名 `.sha256`、≤3 条本版变更、首次打开三步、升级三步与已知限制；`release.yml` 渲染后断言占位符不残留、摘要非空。
+- **首次打开与升级（四处同一套文字：发布页、README、`docs/pitfalls.md`、DMG 内《首次打开.txt》）**：① 打开 DMG，把「同传箱」拖进「应用程序」；② 从「应用程序」打开；系统拦一次时，去 系统设置 → 隐私与安全性 → 「仍要打开」；③ 授予麦克风与「屏幕与系统音频录制」。升级：退出同传箱 → 打开新 DMG，把「同传箱」拖进「应用程序」替换旧版本 → 按首次打开的第 2 步再放行一次。权限名称以 `apps/desktop/src-tauri/Info.plist` 的三条用途说明为准；系统弹窗的实际名称需在 macOS 15.0 干净机器上核对。
+- **不做 Developer ID 签名与公证**（C7），保留 ad-hoc 或固定自签证书的本地签名；**不做自动更新与检查更新**，关于页不新增网络请求。
 
 ## 模型清单契约 v2
 
@@ -100,7 +104,7 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 - **证据门禁的机械模式**（`python3 -m ptt_e2e.gate --ci`）：输入全部显式给出——`--sha`（40 位十六进制提交 sha）、`--l1-report`、`--junit <band>=<path>`（可重复，band 为 `ci` / `realtime`）、`--manifest tests/e2e/ci-expectations.toml`、`--run-dir`。它不扫描目录、不回退旧报告：输入缺失或损坏、sha 不一致、L1 报告混层、任一层出现 FAIL/ERROR、PASS 数低于清单 `min_pass`、或清单要求的用例没有以 PASS 出现（SKIP 说明没执行，不算），均判失败；全部满足才写 `report.json` / `report.md` 并退出 0。清单字段为 `[l1].min_pass`、`[l2].min_pass`、`[l2].required_in_ci`、`[l2].required_in_realtime`（后两者是正则，匹配用例 ID）。`--l12-only` 遇到最新的 `report.json` 损坏时同样判失败，不再退回更旧的一份。
 - 构建后校验（每包独立）：DMG 存在、`hdiutil attach -nobrowse -readonly` 可挂载、卷内一个 `.app`、`Contents/Resources/licenses/` 下 `assets/licenses/` 每份许可文本与 `third-party-notices.html` 非空、卷内不得出现 `BlackHole*.pkg` 或其它第三方安装包、`Info.plist` 的 `CFBundleShortVersionString` 与发布版本一致；推荐包另验收据见下条。不过即退出非 0。
 - **推荐包的 e2e 证据：两层分开判**。L1/L2 有三个来源，只能选一个：本机 `.cache/e2e/` 的同提交报告（默认）；同一提交的 CI 产物（`build-dmg.sh --e2e-ci-evidence <dir>`，`<dir>` 是 `ci.yml` 三个 artifact 的下载结果，必须有 `l1/report-l1.json`、`ci/junit.xml`、`realtime/junit.xml`，交给 `ptt_e2e.gate --ci` 重算并以 `ptt_e2e.gate --l12-only` 判定，`.cache/e2e/` 的旧报告不参与，构建机上的历史证据不能顶替）；显式跳过（`--allow-e2e-unverified`，非默认、名字即其行为，旧名 `--allow-e2e-stale` 已移除，且与 `--e2e-ci-evidence` 互斥）。真机层（L3）在任何来源下都单独检查（`ptt_e2e.gate --l3-only`：24 小时内至少一条 PASS/RECORDED 且无 FAIL/ERROR）：没有证据就失败，`--allow-real-device-missing` 才能放行，且输出醒目警告、产物不声称真机层已验证；`evaluate` 的引导期豁免（从未有过真实 L3 记录）不适用于发布构建。CI 产物目录每次先清空 `.cache/e2e-ci/`，清不掉即失败；缺任一文件也失败，消息点名 `E2E evidence gate` 作业与要重跑什么。发布 workflow 的推荐包固定走 CI 产物这条路。重算需要 Python 3.11+（读 TOML 用 `tomllib`）；macOS runner 自带的 `python3` 是 3.9，所以发布 workflow 先装 `python@3.13` 并把它的 `libexec/bin`（含不带版本号的 `python3`）放进 `PATH`。
-- **独立挂载探针** `scripts/verify-dmg.sh`：只读 DMG 挂载卷（`--dmg`）或已挂载/夹具目录（`--dir`），不依赖构建过程内存状态，release 与 CI 调用同一份。按包内 `bundle-manifest.json` 逐文件校验相对路径、字节、sha256，并与实际载荷（`model-pack.json` + `models/**`）双向一致；推荐包校验 `model-pack.json` 为 `{pack:"recommended",schema_version:2}` 且每个成员目录存在；最小包断言无 `models/`、无标记、无清单；两包都校验许可、版本、单个 `.app`、无 `*.pkg`。`--selftest` 用临时夹具目录与 `hdiutil` 生成的 fixture DMG 跑红/绿断言，不依赖真实构建。
+- **独立挂载探针** `scripts/verify-dmg.sh`：只读 DMG 挂载卷（`--dmg`）或已挂载/夹具目录（`--dir`），不依赖构建过程内存状态，release 与 CI 调用同一份。校验卷根 `/Applications` 快捷方式与《首次打开.txt》（非空、与 `assets/首次打开.txt` 逐字一致）；按包内 `bundle-manifest.json` 逐文件校验相对路径、字节、sha256，并与实际载荷（`model-pack.json` + `models/**`）双向一致；推荐包校验 `model-pack.json` 为 `{pack:"recommended",schema_version:2}` 且每个成员目录存在；最小包断言无 `models/`、无标记、无清单；两包都校验许可、版本、单个 `.app`、无 `*.pkg`。`--selftest` 用临时夹具目录与 `hdiutil` 生成的 fixture DMG 跑红/绿断言（含缺《首次打开.txt》、空文件、缺快捷方式、正文不一致），不依赖真实构建。
 - 版本（不修改版本文件；由发布车道 A 维护）：`PTT_RELEASE_VERSION` → HEAD 精确 git tag（去前导 `v`）→ `tauri.conf.json` version。
 - 产物命名（**每包一个 DMG**）：`dist/<pack>/TongChuanXiang-<ver>-<pack>-<arch>.dmg` + 同名 `.sha256`；`pack` 为 `minimal` 或 `recommended`，架构记在文件名。`--pack both` 产出四份文件（两个 DMG + 两个 `.sha256`）。同一份 universal 同时支持 Intel Mac 与 Apple 芯片 Mac，不为 Intel 单独出包。版本/架构/提交另记在 `dist/release-manifest.json` 与 `.app` 的 `Info.plist`。
 - `dist/release-manifest.json`：`version`、`git_sha`、`built_at`（`SOURCE_DATE_EPOCH` 优先，ISO8601 UTC）、`arch`、`model_pack_mode`（minimal/recommended/both）、`model_packs[]`（每包 `pack`、`dmg{name,bytes,sha256}`、`sha256_file{name,bytes,sha256}`）、`artifacts[]`（全部产物文件名/字节数/sha256）、`licenses[]`、`sbom[]`。
@@ -129,7 +133,7 @@ xattr -dr com.apple.quarantine "/Applications/同传箱.app" && open "/Applicati
 **【v1 未实现（P3-v2-15-5）】** 上面的 `打开说明/解除隔离.command` 目前未随 dmg 产出（`scripts/build-dmg.sh` 无此步骤，`README.md` 也没有 xattr 说明）。v1 暂以“系统设置→仍要打开”为唯一被拦时的流程；补脚本或补用户指引，登记在 `spec/` 的安装指引条目，并待 U10 整包安装验证时定夺。
 
 ## 升级与卸载
-- 升级：覆盖安装；配置 schema_version 迁移；模型目录在 Application Support，不随 app 重复拷贝。
+- 升级：覆盖安装；配置 schema_version 迁移；模型目录在 Application Support，不随 app 重复拷贝。Gatekeeper 会对新包再拦一次，按「首次打开」第 2 步放行；设置与历史保留。
 - **换包型**：升级/覆盖安装/换包一律不重开向导（只看 `onboarding.guided`）。最小→推荐：组合归 `recommended`，旧 user 副本变 duplicate，只列可回收、不自动删。推荐→最小：组合保留 `recommended`，随包文件消失导致核心缺失 → `Blocked` + `PackDowngraded` 原因标记（`pack_status.pack_change="downgraded"` / `pack_downgraded=true`）；后端不改组合、不自动下载，界面据此提供“下载推荐组合 / 改用最小组合”。同包型升级不弹换包说明；悬空槽/偏好按 `plan_repaired` 修复，其余组合不改写。
 - 卸载脚本 `卸载并清理.command`：删除 app、数据目录 `~/Library/Application Support/com.local.tongchuanxiang`（以及开发期遗留的旧 identifier 目录 `~/Library/Application Support/app.ptt.interpreter`，两个都清理）、对应 `~/Library/Caches/<bundle id>`、`~/Library/Preferences/<bundle id>.plist`；可选 sudo 删除 `/Library/Audio/Plug-Ins/HAL/BlackHole2ch.driver`；提示用 `tccutil reset` 清授权。
 
