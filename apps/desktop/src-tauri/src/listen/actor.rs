@@ -4678,7 +4678,9 @@ impl Actor {
                 "diar prompt wait timed out"
             );
         }
-        self.spawn_translate_now(utt);
+        // 等标注的这段时间里名额可能被别的句占了：重新走 `spawn_translate` 的名额/去重检查，
+        // 不再直接 `spawn_translate_now`（`prompt_waited` 已置位，不会再等第二次）。
+        self.spawn_translate(utt);
     }
 
     /// 完成/取消一句后按 FIFO 补发起，直到名额用完；已取消的句直接跳过。
