@@ -40,13 +40,7 @@
 - 可选：`cargo-nextest`（更快的测试）、`cargo-deny`（许可检查）、`cargo-about`（生成随包 `third-party-notices.html`）、`uv`（e2e Python 环境）、BlackHole 2ch（发言写入会议）。
 - 可选：Playwright 浏览器（前端冒烟）。`@playwright/test` 已作为 devDependency 固定在 `apps/desktop/package.json`，`pnpm install` 会装包但不会装浏览器；首次运行前执行 `pnpm -C apps/desktop exec playwright install chromium`。冒烟用例的组织与运行方式见 [前端 Playwright 冒烟测试](apps/desktop/e2e/README.md)，CI 的 `ui-smoke` 作业会在前端路径变化时运行同一套用例。
 
-Homebrew 示例：
-
-```bash
-brew install jq node pnpm uv
-rustup toolchain install 1.99.1
-corepack enable
-```
+Homebrew 安装基础工具：`brew install jq node pnpm uv`；Rust 按 `rust-toolchain.toml` 用 `rustup` 安装。
 
 ## 初始化
 
@@ -56,7 +50,7 @@ bash scripts/bootstrap.sh
 
 它会依次检查工具链、安装前端依赖、下载并校验本地模型、拉取 sherpa-onnx 静态库，最后跑一遍基础检查。可重复运行，已就绪的步骤会跳过。
 
-公开仓库已默认启用构建与开发所需的联网依赖（sherpa-onnx、genai、tauri-nspanel、rusqlite、rubato/rtrb 等），跑完 `bootstrap.sh` 即可直接开发/构建，不需要再运行 `enable-online-deps.sh`；该脚本只用于可选安装 Playwright 冒烟依赖等单项操作（见「环境要求」）。
+构建与开发所需的联网依赖已默认启用（sherpa-onnx、genai、tauri-nspanel、rusqlite、rubato/rtrb 等），跑完 `bootstrap.sh` 即可直接开发/构建；`enable-online-deps.sh` 只用于可选安装 Playwright 冒烟依赖等单项操作。
 
 常用参数：
 
@@ -64,15 +58,7 @@ bash scripts/bootstrap.sh
 - `--skip-frontend`：不安装前端依赖。
 - `--with-dev-tools`：安装 nextest / cargo-deny / cargo-about / typos 等辅助工具。
 
-模型也可以在之后单独拉取：
-
-```bash
-bash scripts/fetch-models.sh            # 推荐包成员（core）
-bash scripts/fetch-models.sh --group all   # 含组合外模型与默认评测资源
-bash scripts/verify-models.sh
-```
-
-模型写入 `.cache/`（已被 git 忽略），不会进入仓库。
+模型也可以之后单独拉取，命令见下文「1. 准备模型」；模型写入 `.cache/`（已被 git 忽略），不会进入仓库。
 
 ## 开发运行
 
@@ -291,7 +277,7 @@ gh workflow run release.yml
 
 一次成功的演练必须：`verify`（完整 CI）通过，产出两个 DMG artifact：`TongChuanXiang-<version>-minimal-universal.dmg` 与 `TongChuanXiang-<version>-recommended-universal.dmg`，并由 `Attest release artifacts` 任务生成 `SHA256SUMS`、SBOM（`sbom.spdx.json`）与 provenance 证明。这些文件以 `release-artifacts` artifact 随本次 run 保留，provenance 也可在 run 的 attestations 中查看。演练与 tag 发布的唯一区别是 `Draft GitHub release` 任务只在 tag 推送时执行；演练不会创建或发布 release。推荐包在 workflow 里从本次 run 的 `e2e-l1-report`、`e2e-l2-ci-junit`、`e2e-l2-realtime-junit` 三份 artifact 重算 L1/L2 证据；真机层（L3）不在自动演练内，发布时缺失会被报告而不是静默放行。
 
-预计耗时：`prepare` 约 1 分钟，`verify`（完整 CI）约 20–40 分钟；两个 DMG 并行构建，单个 job timeout 180 分钟，通常 40–90 分钟，推荐包更久。在 Actions 的 `release` workflow run 页面查看日志与 artifacts；失败时按 job 名定位：`Resolve version and check notes`（版本一致性）、`Full CI on the release commit`（测试）、`Build <pack> DMG`（打包）。
+预计耗时：`prepare` 约 1 分钟，`verify`（完整 CI）约 20–40 分钟；演练时两个 DMG 串行构建（tag 发布并行），单个 job timeout 180 分钟，通常 40–90 分钟，推荐包更久。在 Actions 的 `release` workflow run 页面查看日志与 artifacts；失败时按 job 名定位：`Resolve version and check notes`（版本一致性）、`Full CI on the release commit`（测试）、`Build <pack> DMG`（打包）。
 
 ### 7. 端到端测试（本地可选）
 
@@ -337,7 +323,7 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 | 必需检查 | 拦什么 | 本地复现 |
 |---|---|---|
 | `CI OK` | `changes` / `static` / `contracts` / `frontend` / `ui-smoke` / `e2e-l1` / `rust-test` / `rust-realtime` / `e2e-gate` 的汇总，只接受 success 或 skipped（分组见 [spec/engineering.md](spec/engineering.md) §9）。其中 `ui-smoke` 用 Playwright 跑 mock 了 Tauri IPC 的 `@smoke`，只证明界面渲染，不是 e2e 证据，也不满足发布门禁 | `bash scripts/check.sh --full` |
-| `docs-manifest` | 新/移文档已登记，预算与过程产物门禁 | `python3 scripts/check-docs-manifest.py`；改文档清单或门禁脚本的 PR 需 `docs-approved` |
+| `docs-manifest` | 新/移文档已登记，文档内相对链接与图片目标存在，预算与过程产物门禁 | `python3 scripts/check-docs-manifest.py`；改文档清单或门禁脚本的 PR 需 `docs-approved` |
 | `Rust real-time bounds, run alone (macOS)` | 实时界用例串行执行（见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)） | 同上，`rust-realtime` 作业 |
 | `PR self-check` | 正文必填小节、`Fixes #N` / `Refs #N` 或「无 Issue：理由」、界面截图、spec 路径、门禁放宽是否已由 `测试变更：` 说明 | `gh pr view --json body --jq .body > /tmp/pr.md`，再 `python3 scripts/pr-body-check.py --body-file /tmp/pr.md --base origin/main --head HEAD` |
 | `Conventional PR title` | 标题为 `type(scope?): 摘要`，类型表在 [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml) | 按该 workflow 的 `types` 人工核对 |
@@ -358,7 +344,7 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 
 文档只保留最新态：禁止更新记录、修订历史、工作日志等流水账；任务卡、调研、临时设计、会议记录，以及 `docs/agents/`、`docs/product/`、`.personal/` 等过程目录不得入库。过时内容直接删除或并入现有文档，不追加历史章节。
 
-提交前运行 `python3 scripts/check-docs-manifest.py`；PR 改动清单、门禁脚本或 CI 时必须带 `docs-approved`。维护者需在 GitHub 手工创建 `docs-approved` 标签并配置分支保护。
+提交前运行 `python3 scripts/check-docs-manifest.py`；它同时校验文档里的相对链接与图片目标真实存在（行内代码与围栏代码块里的示例不算链接）。PR 改动清单、门禁脚本或 CI 时必须带 `docs-approved`。维护者需在 GitHub 手工创建 `docs-approved` 标签并配置分支保护。
 
 个人本机规则只能用仓根的 `AGENTS.local.md` 或 `CLAUDE.local.md` 定义（二选一或都用，已被 git 忽略、不入库），并由它们指向根目录 `.personal/`：个人规则、`.personal/scratch/`、`.personal/harness/` 本地安装件都放那里，整个目录同样被忽略、不入库。不要用其他本地规则文件；这些内容只在本机生效，需要团队照做的改正式文档。
 
