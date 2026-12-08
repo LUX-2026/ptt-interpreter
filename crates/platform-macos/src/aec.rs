@@ -135,11 +135,6 @@ unsafe fn clear_callbacks(unit: *mut objc2_audio_toolbox::OpaqueAudioComponentIn
     ok
 }
 
-/// 只有计数归零才允许 Dispose 并释放 `Ctx`。
-fn should_dispose(drained: bool) -> bool {
-    drained
-}
-
 /// 回调在途计数守卫：进入加一，任何返回路径（含提前 return）Drop 时减一。
 struct InflightGuard<'a>(&'a AtomicUsize);
 
@@ -586,12 +581,6 @@ mod tests {
         let t0 = Instant::now();
         assert!(wait_inflight(&inflight, Duration::from_millis(50)));
         assert!(t0.elapsed() < Duration::from_millis(50));
-    }
-
-    #[test]
-    fn stop_only_disposes_after_inflight_drains() {
-        assert!(!should_dispose(false), "未归零不得 Dispose");
-        assert!(should_dispose(true));
     }
 
     #[test]
