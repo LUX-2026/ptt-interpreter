@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. The format follows [Keep a Ch
 
 ### Added
 
+- DMG 内附《首次打开.txt》：首次打开、升级放行与权限授予步骤，与发布页、README、常见问题同一套文字；README 补下载校验命令。
 - 模型组合：安装包可带推荐包或最小包；「本机模型」按能力分组，显示组合内、在用与已下载状态；关于页与第三方许可清单。
 - 虚拟麦克风四态（已可用 / 未安装 / 已安装未加载 / 读取失败）贯穿向导、面板、设置与设备状态，读不到不再当成没装。
 
@@ -30,5 +31,4 @@ First public release.
 
 ## Pre-release history
 
-- 2026-11: listen and speak chains working end to end; local speech models, speaker diarization, TTS and virtual microphone integrated; main window, subtitle overlay, quick panel and onboarding usable; end-to-end tests and packaging in place.
-- 2026-10: project started on Rust, Tauri v2 and Svelte 5 with a local-first privacy boundary; platform abstraction, contract-first specs and automated checks established.
+- 2026-11: listen and speak chains working end to end; local speech models, speaker diarization, TTS and virtual microphone integrated; main window, subtitle overlay, quick panel and onboarding usable; end-to-end tests and packaging in place. 2026-10: project started on Rust, Tauri v2 and Svelte 5 with a local-first privacy boundary; platform abstraction, contract-first specs and automated checks established.
