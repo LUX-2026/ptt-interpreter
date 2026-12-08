@@ -111,7 +111,7 @@ fn mt_p0a_current_topic_persisted() {
     let path = dir.path().join("session.db");
     let mut s = SqliteStore::open(&path).unwrap();
     let sid = open_session(&mut s);
-    let mut d = MinutesDriver::new(sid, cfg(true), 0);
+    let mut d = MinutesDriver::new(&s, sid, cfg(true), 0);
 
     const R2: &str = "预算评审";
     const R3: &str = "下周发布计划";
@@ -227,7 +227,8 @@ fn mt_p0a_current_topic_persisted() {
     );
 }
 
-/// M1：重启后新驱动从库里装回话题；下一轮合法标题只改标题，`started_at` 保持首次出现的时刻。
+/// M1：重启后新建驱动时从库里装回话题（构造即恢复）；下一轮合法标题只改标题，
+/// `started_at` 保持首次出现的时刻。
 #[test]
 fn mt_p0a_restart_keeps_started_at() {
     let dir = tempfile::tempdir().unwrap();
@@ -237,7 +238,7 @@ fn mt_p0a_restart_keeps_started_at() {
     let rt = rt();
 
     // 第一次运行：第 1 轮建立话题，started_at = 70_000。
-    let mut d = MinutesDriver::new(sid, cfg(true), 0);
+    let mut d = MinutesDriver::new(&s, sid, cfg(true), 0);
     let llm = Scripted::new(vec![reply(json!([]), Some(json!("预算评审")))]);
     feed(&mut s, sid, 70_000, "预算评审开始");
     d.ingest(&s, 70_000);
@@ -250,10 +251,9 @@ fn mt_p0a_restart_keeps_started_at() {
     drop(d);
     drop(s);
 
-    // 重启：新驱动必须从库里装回已有话题（`MinutesHub` 启动线程时同样调用 `load_topics`）。
+    // 重启：仅靠构造路径（`MinutesDriver::new`）就必须装回已有话题，没有额外的装配步骤可漏。
     let mut s = SqliteStore::open(&path).unwrap();
-    let mut d = MinutesDriver::new(sid, cfg(true), 190_000);
-    d.load_topics(&s);
+    let mut d = MinutesDriver::new(&s, sid, cfg(true), 190_000);
     let llm = Scripted::new(vec![reply(json!([]), Some(json!("下周发布计划")))]);
     feed(&mut s, sid, 190_000, "发布计划对齐");
     d.ingest(&s, 190_000);
@@ -281,7 +281,7 @@ fn mt_p0a_invalid_topic_keeps_previous() {
     let path = dir.path().join("session.db");
     let mut s = SqliteStore::open(&path).unwrap();
     let sid = open_session(&mut s);
-    let mut d = MinutesDriver::new(sid, cfg(true), 0);
+    let mut d = MinutesDriver::new(&s, sid, cfg(true), 0);
     let rt = rt();
 
     const KEEP: &str = "预算评审";
@@ -335,7 +335,7 @@ fn mt_p0a_disabled_writes_nothing_until_next_round() {
     let path = dir.path().join("session.db");
     let mut s = SqliteStore::open(&path).unwrap();
     let sid = open_session(&mut s);
-    let mut d = MinutesDriver::new(sid, cfg(false), 0);
+    let mut d = MinutesDriver::new(&s, sid, cfg(false), 0);
     let rt = rt();
 
     feed(&mut s, sid, 10_000, "关闭期间的转写");

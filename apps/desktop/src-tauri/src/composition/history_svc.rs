@@ -461,42 +461,24 @@ fn ordered_items(store: &dyn Store, session_id: i64) -> (i64, Vec<MinutesItem>) 
     (m.updated_at, items)
 }
 
-/// 库里的 `minutes.topics` JSON → 话题 DTO（SPEC-MT-01）。整体不是数组、或单个元素不合法
-/// 就当作没有该话题（旧数据 `[]` 同样为空），绝不让 `minutes_get` 因此失败。
+/// 库里的 `minutes.topics` JSON → 话题 DTO（SPEC-MT-01）。解析只有一份：
+/// [`ptt_minutes::Topic::list_from_json`]（与重启装回引擎走同一套容错口径，避免两处容忍度漂移）。
+/// 整体不是数组、或单个元素不合法就当作没有该话题（旧数据 `[]` 同样为空），绝不让 `minutes_get` 因此失败。
 fn topic_dtos(raw: &str) -> Vec<MinuteTopicDto> {
-    let Ok(serde_json::Value::Array(items)) = serde_json::from_str(raw) else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .filter_map(|v| {
-            let o = v.as_object()?;
-            let id = o.get("id")?.as_i64()?;
-            let title = o.get("title")?.as_str()?.trim();
-            if title.is_empty() {
-                return None;
-            }
-            let status = o.get("status")?.as_str()?;
-            Some(MinuteTopicDto {
-                id,
-                title: title.to_string(),
-                status: status.to_string(),
-                summary: o
-                    .get("summary")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or_default()
-                    .to_string(),
-                item_ids: o
-                    .get("item_ids")
-                    .and_then(|x| x.as_array())
-                    .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
-                    .unwrap_or_default(),
-                started_at: o.get("started_at").and_then(|x| x.as_i64()).unwrap_or(0),
-                user_edited: o
-                    .get("user_edited")
-                    .and_then(|x| x.as_bool())
-                    .unwrap_or(false),
-            })
+    ptt_minutes::Topic::list_from_json(raw)
+        .into_iter()
+        .map(|t| MinuteTopicDto {
+            id: i64::try_from(t.id).unwrap_or(0),
+            title: t.title,
+            status: t.status.as_str().to_string(),
+            summary: t.summary,
+            item_ids: t
+                .item_ids
+                .iter()
+                .filter_map(|x| i64::try_from(*x).ok())
+                .collect(),
+            started_at: i64::try_from(t.started_at).unwrap_or(0),
+            user_edited: t.user_edited,
         })
         .collect()
 }
