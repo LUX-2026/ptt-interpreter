@@ -110,7 +110,7 @@ fn tone(secs: usize) -> Input {
 
 fn silence(secs: usize) -> Input {
     Input::MicFrame {
-        samples: vec![0.0; secs * RATE],
+        samples: vec![0.0; secs * RATE].into(),
         sample_rate: 16_000,
         channels: 1,
     }

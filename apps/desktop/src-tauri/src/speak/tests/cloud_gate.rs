@@ -145,6 +145,7 @@ fn spawn_actor_with_cloud(
         cfg,
         tx,
         ntx,
+        Arc::new(super::super::MicFrameQueue::new()),
         Arc::new(Mutex::new(None)),
         Arc::new(Mutex::new(None)),
     );
@@ -169,7 +170,7 @@ async fn m10a_suspended_cloud_speak_blocks_hold_toggle_live_and_never_falls_back
 
     actor.handle(Msg::In(Input::HotkeyPressed { now_ms: 100 }));
     actor.handle(Msg::In(Input::MicFrame {
-        samples: vec![0.25; 1600],
+        samples: vec![0.25; 1600].into(),
         sample_rate: 16_000,
         channels: 1,
     }));
@@ -193,7 +194,7 @@ async fn m10a_suspended_cloud_speak_blocks_hold_toggle_live_and_never_falls_back
 
     actor.handle(Msg::In(Input::HotkeyPressed { now_ms: 100 }));
     actor.handle(Msg::In(Input::MicFrame {
-        samples: vec![0.25; 1600],
+        samples: vec![0.25; 1600].into(),
         sample_rate: 16_000,
         channels: 1,
     }));
@@ -227,7 +228,7 @@ async fn m10a_suspended_cloud_speak_blocks_hold_toggle_live_and_never_falls_back
     assert!(notices.contains(&Notice::Capture(true)));
     leg.set_state(LinkPhase::Degraded, true);
     actor.handle(Msg::In(Input::MicFrame {
-        samples: vec![0.25; 1600],
+        samples: vec![0.25; 1600].into(),
         sample_rate: 16_000,
         channels: 1,
     }));
@@ -255,7 +256,7 @@ async fn m10c_actor_second_cloud_final_discards_only_second_and_confirm_releases
 
     actor.handle(Msg::In(Input::HotkeyPressed { now_ms: 100 }));
     actor.handle(Msg::In(Input::MicFrame {
-        samples: vec![0.3; 1600],
+        samples: vec![0.3; 1600].into(),
         sample_rate: 16_000,
         channels: 1,
     }));
@@ -357,7 +358,7 @@ async fn cloud_confirm_wait_keeps_listen_tts_paused_until_send_or_discard() {
     // 第 1 轮：按住 → 定稿 → 松手进确认面板；等待期间不得恢复朗读，发送后恢复。
     actor.handle(Msg::In(Input::HotkeyPressed { now_ms: 100 }));
     actor.handle(Msg::In(Input::MicFrame {
-        samples: vec![0.3; 1_600],
+        samples: vec![0.3; 1_600].into(),
         sample_rate: 16_000,
         channels: 1,
     }));
@@ -387,7 +388,7 @@ async fn cloud_confirm_wait_keeps_listen_tts_paused_until_send_or_discard() {
     // 第 2 轮：放弃同样要恢复（不能一直静音到下一轮）。
     actor.handle(Msg::In(Input::HotkeyPressed { now_ms: 500 }));
     actor.handle(Msg::In(Input::MicFrame {
-        samples: vec![0.3; 1_600],
+        samples: vec![0.3; 1_600].into(),
         sample_rate: 16_000,
         channels: 1,
     }));
@@ -424,7 +425,7 @@ async fn cloud_confirm_send_gate_blocks_release_and_persist_until_fixed() {
 
     actor.handle(Msg::In(Input::HotkeyPressed { now_ms: 100 }));
     actor.handle(Msg::In(Input::MicFrame {
-        samples: vec![0.3; 1_600],
+        samples: vec![0.3; 1_600].into(),
         sample_rate: 16_000,
         channels: 1,
     }));

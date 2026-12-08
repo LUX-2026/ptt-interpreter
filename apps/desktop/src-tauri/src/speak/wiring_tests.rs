@@ -144,7 +144,7 @@ fn live_cfg() -> SpeakCfg {
 
 fn frame(amp: f32, ms: u32) -> Input {
     Input::MicFrame {
-        samples: vec![amp; (16 * ms) as usize],
+        samples: vec![amp; (16 * ms) as usize].into(),
         sample_rate: 16_000,
         channels: 1,
     }

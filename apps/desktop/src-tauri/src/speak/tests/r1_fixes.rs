@@ -47,6 +47,7 @@ fn actor() -> (Actor, mpsc::UnboundedReceiver<Notice>) {
             live_cfg(),
             tx,
             ntx,
+            Arc::new(super::super::MicFrameQueue::new()),
             Arc::new(Mutex::new(None)),
             Arc::new(Mutex::new(None)),
         ),

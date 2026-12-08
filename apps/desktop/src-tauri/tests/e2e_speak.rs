@@ -238,7 +238,8 @@ mod rehearsal_gate {
         h.send(Input::MicFrame {
             samples: (0..16_000)
                 .map(|k| 0.3 * (2.0 * std::f32::consts::PI * 220.0 * k as f32 / 16_000.0).sin())
-                .collect(),
+                .collect::<Vec<f32>>()
+                .into(),
             sample_rate: 16_000,
             channels: 1,
         });
