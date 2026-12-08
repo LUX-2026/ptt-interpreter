@@ -93,7 +93,7 @@ pnpm -C apps/desktop check
 ```
 同一工作区不要同时跑两个 `cargo nextest` / `cargo test`：后启动的 cargo 会重建测试二进制，正在执行的进程再 spawn 时失败，报 `double-spawn ... No such file or directory`，看起来像某条用例失败。串行跑，或给第二个进程单独的 `CARGO_TARGET_DIR`。
 
-全量本地测试的前置与 CI 相同，只是 CI 在 runner 上做：先 `bash scripts/fetch-models.sh` 拉必需模型，再 `--only tts_fixed` 拉 Kokoro，然后 `bash scripts/gen-fixtures.sh` 用 Kokoro 生成 `tests/fixtures/synthetic/`（需要 `uv`）。`tests/audio-golden/` 与 `tests/fixtures/` 的用途与来源见 [测试音频说明](tests/audio-golden/README.md)、[测试夹具说明](tests/fixtures/README.md)。
+全量本地测试的前置与 CI 相同，只是 CI 在 runner 上做：先 `bash scripts/fetch-models.sh` 拉必需模型，再 `bash scripts/fetch-models.sh --only tts_fixed` 拉 Kokoro，然后 `bash scripts/gen-fixtures.sh` 用 Kokoro 生成 `tests/fixtures/synthetic/`（需要 `uv`）。`tests/audio-golden/` 与 `tests/fixtures/` 的用途与来源见 [测试音频说明](tests/audio-golden/README.md)、[测试夹具说明](tests/fixtures/README.md)。
 
 缺前置不是统一 SKIP：`e2e_replay_*` 直接失败并提示先生成 fixtures；自测装配用例缺必需模型判 `models_broken`；标 `#[ignore]` 的模型集成测试默认不跑，`--ignored` 时缺模型打印 SKIP 后返回。
 
@@ -107,7 +107,7 @@ CI 只排除 `.config/nextest.toml` 中 `ci` profile 过滤的时序/速率敏�
 bash scripts/check.sh --full
 ```
 
-`scripts/check.sh` 并行执行 Rust 组（fmt、clippy、IPC 绑定漂移、许可）、静态组（平台隔离、配置真值、模型计划、拒绝码、命令覆盖、界面文案、脚本套件、丢弃结果、shell 变量编码、设计令牌、文档清单）与前端组（check/test/build）。默认按改动路径选组，规则与 PR 跳过条件见 `spec/engineering.md` §7、§9。`--all` 强制三组全跑；`--full` 在 `--all` 上追加契约检查并要求前端依赖存在，前端依赖缺失直接失败（只想让缺失失败时加 `--require-frontend`）。单项检查仍可单独跑 `check-contracts.sh`、`check-platform-isolation.sh`、`check-config-truth.sh`、`check-contract-drift.sh`。
+`scripts/check.sh` 并行执行 Rust 组（fmt、clippy、IPC 绑定漂移、许可）、静态组（平台隔离、配置真值、模型计划、拒绝码、命令覆盖、界面文案、脚本套件、丢弃结果、shell 变量编码、设计令牌、文档清单）与前端组（check/test/build）。默认按改动路径选组，规则与 PR 跳过条件见 `spec/engineering.md` §7、§9。`--all` 强制三组全跑；`--full` 在 `--all` 上追加契约检查并要求前端依赖存在，前端依赖缺失直接失败（只想让缺失失败时加 `--require-frontend`）。单项检查仍可单独跑 `bash scripts/check-contracts.sh`、`bash scripts/check-platform-isolation.sh`、`bash scripts/check-config-truth.sh`、`bash scripts/check-contract-drift.sh`。
 
 ### 多 worktree（并行开发）
 
