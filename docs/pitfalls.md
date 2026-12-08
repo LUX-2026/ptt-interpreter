@@ -181,8 +181,8 @@
 
 - **症状**：CI 红了，PR 里多出一行 `#[allow(clippy::unwrap_used)]`、一个裸 `#[ignore]`、一个调窄的选组规则，或一个改松的阈值；测试「通过」了，但没有新行为被验证。
 - **原因**：把红灯当成要消掉的噪声，而不是要解释的信号；审查只看测试结果，不看测试本身改了什么。
-- **正确做法**：放宽必须是有说明的决定——正文写 `测试变更：<放开了什么、为什么、由哪条测试补上>`；能补测试就先补测试，阈值只因口径变化而改并给出前后数据。
-- **自动检查**：`PR self-check` 对新增 `#[allow]`（含 `#![allow]`、多 lint 与 `all`/`warnings`）、`[workspace.lints]`、`clippy.toml`、CI 选组文件、裸 `#[ignore]`、`#[cfg_attr(…, ignore)]`、`.only`/`.skip`/`.todo` 与删测试判红，并要求足够具体的 `测试变更：` 行。
+- **正确做法**：放宽必须是有说明的决定——正文写 `Test changes: <放开了什么、为什么、由哪条测试补上>`；能补测试就先补测试，阈值只因口径变化而改并给出前后数据。
+- **自动检查**：`PR self-check` 对新增 `#[allow]`（含 `#![allow]`、多 lint 与 `all`/`warnings`）、`[workspace.lints]`、`clippy.toml`、CI 选组文件、裸 `#[ignore]`、`#[cfg_attr(…, ignore)]`、`.only`/`.skip`/`.todo` 与删测试判红，并要求足够具体的 `Test changes:` 行。
 
 ## 27. 生成物依赖本机 locale
 

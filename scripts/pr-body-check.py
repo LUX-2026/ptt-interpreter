@@ -108,7 +108,9 @@ COMMAND_HINT = re.compile(
     r"|`[^`]*(?:/[^`]*|\s[^`]*)`",
     re.M,
 )
-UNVERIFIED = re.compile(r"(?im)^\s*(?:[-*]\s*)?未验证\s*[:：]\s*(\S.{3,})$")
+UNVERIFIED = re.compile(
+    r"(?im)^\s*(?:[-*]\s*)?(?:未验证|unverified|not[ \t]+verified)\s*[:：]\s*(\S.{3,})$"
+)
 MIN_TEST_CHANGES = 10
 MIN_SECTION = 4
 # Sections that must say something; contract/security legitimately answer "不涉及".
@@ -547,7 +549,7 @@ def analyze(body: str, changes: Changes) -> Report:
 
     evidence = sections.get("evidence", "")
     if meaningful(evidence) and not (COMMAND_HINT.search(evidence) or UNVERIFIED.search(evidence)):
-        report.error("`## 测试证据` 里没有可复现的命令；贴命令与结果，或写「未验证：<项与原因>」")
+        report.error("`## 测试证据` 里没有可复现的命令；贴命令与结果，或写 `未验证：`/`Unverified:` 加原因")
 
     spec_touched = any(path.startswith("spec/") for path in changes.paths())
     for problem in contract_findings(sections, spec_touched):
@@ -997,6 +999,15 @@ def selftest() -> int:
         GOOD_BODY.replace(
             "`python3 -I scripts/pr-body-check.py --selftest` 全绿；`bash scripts/check.sh --full`。",
             "未验证：本机没有 macOS 26 SDK，无法启动应用。",
+        ),
+        clean,
+        0,
+    )
+    case(
+        "unverified evidence in english",
+        GOOD_BODY.replace(
+            "`python3 -I scripts/pr-body-check.py --selftest` 全绿；`bash scripts/check.sh --full`。",
+            "Unverified: macOS 26 SDK is not installed, so the app could not be launched.",
         ),
         clean,
         0,
