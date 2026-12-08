@@ -10,9 +10,11 @@
 # 只读、不联网；依赖 jq、awk、grep、find。退出码：0 一致；1 有漂移（FAIL: 行）；2 用法错误/缺依赖/缺文件。
 set -euo pipefail
 . "$(dirname "$0")/lib/common.sh"
+SELFTEST=0
 for a in "$@"; do
   case "$a" in
     --help|-h) usage; exit 0 ;;
+    --selftest) SELFTEST=1 ;;
     *) usage_err "未知参数：$a" ;;
   esac
 done
@@ -21,10 +23,72 @@ ROOT="${DRIFT_ROOT:-$PTT_ROOT}"
 # 过滤器在脚本自己所在的仓库树里（DRIFT_ROOT 只换被测目录树，不换工具）
 STRIP_PY="$PTT_ROOT/scripts/lib/strip_rust_nontest.py"
 [ -f "$STRIP_PY" ] || need_user "缺少 ${STRIP_PY}（Rust 非测试源码过滤器；git status 看是否被误删）"
+
+# R5 的 awk 过滤器只在这里写一份：主检查与 --selftest 共用，避免两边语义走样。
+write_ts_typed_awk() {
+cat > "$1" <<'AWK'
+BEGIN { SEP = sprintf("%c", 30); while ((getline l < keys) > 0) { split(l, p, "\t"); n++; K[n] = p[1]; T[n] = p[2]; L[n] = p[4] } }
+function flush(  i) { for (i = 1; i <= n; i++) if ((L[i] in acc) && (T[i] in wd)) print K[i]; delete acc; delete wd }
+# Rust 输入先过 strip_rust_nontest.py --separator：保留“单文件累计”的文件边界。
+# 边界处要连 skip 一起清掉：字段形态的 #[cfg(test)]（如 `#[cfg(test)] _serial: ..`）会被 strip 原样输出，
+# 若不清，后续文件的字段/词表会一直停在跳过状态，R5 共现读者整批丢失（曾是 speak.guard 误报的根因）。
+$0 == SEP { flush(); skip = 0; next }
+FNR == 1 && NR > 1 { flush(); skip = 0 }
+/^[[:space:]]*#\[cfg\(test\)\]/ { skip = 1; next }
+# strip 只留下“字段/参数形态”的 #[cfg(test)]（item 形态连属性带块一起删掉）。属性修饰的是紧接着的
+# 那一行，所以跳过中间的空行/注释/其它属性后，在被修饰行结束时复位；不能像旧实现那样遮住文件余下部分。
+skip {
+  if ($0 ~ /^[[:space:]]*(#|\/\/|\/\*|\*|$)/) next
+  skip = 0
+  next
+}
+{
+  line = $0
+  while (match(line, /\.[a-z_0-9]+/)) { acc[substr(line, RSTART + 1, RLENGTH - 1)] = 1; line = substr(line, RSTART + RLENGTH) }
+  line = $0
+  while (match(line, /\[[\047"][a-z_0-9]+[\047"]\]/)) { acc[substr(line, RSTART + 2, RLENGTH - 4)] = 1; line = substr(line, RSTART + RLENGTH) }
+  line = $0
+  while (match(line, /[A-Za-z_0-9]+/)) { wd[substr(line, RSTART, RLENGTH)] = 1; line = substr(line, RSTART + RLENGTH) }
+}
+END { flush() }
+AWK
+}
+
+# 门禁自检（#107）：文件中部一个字段形态的 #[cfg(test)] 之后，R5 仍必须看到该文件的配置键读者。
+selftest() {
+  local w got
+  w="$(mktemp -d)"
+  trap 'rm -r "$w"' RETURN
+  write_ts_typed_awk "$w/ts_typed.awk"
+  printf 'speak.max_record_s\tspeak\tmax_record\tmax_record_s\n' > "$w/keys"
+  cat > "$w/fixture.rs" <<'RS'
+use ptt_config::speak;
+
+struct Guard {
+    #[cfg(test)]
+    serial: u8,
+}
+
+fn read(c: &Cfg) {
+    let _ = c.speak.max_record_s;
+}
+RS
+  got="$(python3 "$STRIP_PY" --separator < "$w/fixture.rs" | awk -v keys="$w/keys" -f "$w/ts_typed.awk")"
+  if ! printf '%s\n' "$got" | grep -qx 'speak.max_record_s'; then
+    echo "FAIL: 自检未通过——字段形态 #[cfg(test)] 之后的读者没有被 R5 计入（实际输出：${got:-空}）" >&2
+    return 1
+  fi
+  echo "check-contract-drift selftest: OK（中段 #[cfg(test)] 之后的读者仍被计入）"
+}
+
 cd "$ROOT" || die "无法进入 $ROOT"
 need_cmd jq "brew install jq"
 need_cmd python3 "python3 随 Xcode CLT 提供：xcode-select --install"
 export LC_ALL=C
+if [ "$SELFTEST" = 1 ]; then
+  selftest
+  exit 0
+fi
 for f in spec/ipc.md spec/errors.md spec/config.schema.json apps/desktop/src-tauri/src/ipc.rs scripts/contract-exemptions.txt; do
   [ -f "$f" ] || need_user "缺少漂移检查依赖的文件 ${f}（git status 看是否被误删/移动）"
 done
@@ -172,26 +236,7 @@ if [ -s "$W/f_rs_mapper" ]; then xargs python3 "$STRIP_PY" < "$W/f_rs_mapper" > 
 grep -hoE '\.[a-z_0-9]+([^a-z_0-9(]|$)' "$W/rs_readers.txt" | sed -E 's/^\.([a-z_0-9]+).*/\1/' | sort -u > "$W/rs_fields" || true
 awk -F'\t' 'FILENAME==ARGV[1]{m[$0]=1; next} FILENAME==ARGV[2]{f[$0]=1; next} ($1 in m) && (($4 in f) || (($3 "_" $4) in f)) {print $1}' "$W/map_keys" "$W/rs_fields" "$W/sk_parts" | sort -u > "$W/rs_typed" || true
 grep -v '/lib/settings/' "$W/f_fe" > "$W/f_fe_reader" || true
-cat > "$W/ts_typed.awk" <<'AWK'
-BEGIN { SEP = sprintf("%c", 30); while ((getline l < keys) > 0) { split(l, p, "\t"); n++; K[n] = p[1]; T[n] = p[2]; L[n] = p[4] } }
-function flush(  i) { for (i = 1; i <= n; i++) if ((L[i] in acc) && (T[i] in wd)) print K[i]; delete acc; delete wd }
-# Rust 输入先过 strip_rust_nontest.py --separator：保留“单文件累计”的文件边界。
-# 边界处要连 skip 一起清掉：字段形态的 #[cfg(test)]（如 `#[cfg(test)] _serial: ..`）会被 strip 原样输出，
-# 若不清，后续文件的字段/词表会一直停在跳过状态，R5 共现读者整批丢失（曾是 speak.guard 误报的根因）。
-$0 == SEP { flush(); skip = 0; next }
-FNR == 1 && NR > 1 { flush(); skip = 0 }
-/^[[:space:]]*#\[cfg\(test\)\]/ { skip = 1 }
-skip { next }
-{
-  line = $0
-  while (match(line, /\.[a-z_0-9]+/)) { acc[substr(line, RSTART + 1, RLENGTH - 1)] = 1; line = substr(line, RSTART + RLENGTH) }
-  line = $0
-  while (match(line, /\[[\047"][a-z_0-9]+[\047"]\]/)) { acc[substr(line, RSTART + 2, RLENGTH - 4)] = 1; line = substr(line, RSTART + RLENGTH) }
-  line = $0
-  while (match(line, /[A-Za-z_0-9]+/)) { wd[substr(line, RSTART, RLENGTH)] = 1; line = substr(line, RSTART + RLENGTH) }
-}
-END { flush() }
-AWK
+write_ts_typed_awk "$W/ts_typed.awk"
 : > "$W/fe_typed"; : > "$W/fe_lit"
 if [ -s "$W/f_fe_reader" ]; then
   xargs awk -v keys="$W/sk_parts" -f "$W/ts_typed.awk" < "$W/f_fe_reader" 2>/dev/null | sort -u > "$W/fe_typed" || true
