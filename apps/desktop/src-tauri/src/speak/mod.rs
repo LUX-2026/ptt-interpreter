@@ -152,6 +152,7 @@ mod mic_queue_tests {
         q.push(frame(1.0));
         q.push(frame(2.0));
         q.flush_into(&tx);
+        // 允许丢弃：test-only 发送端仍在作用域内，接收端未关闭；这里只验证入队顺序。
         let _ = tx.send(Msg::In(Input::Cancel));
         match rx.try_recv() {
             Ok(Msg::In(Input::MicFrame { samples, .. })) => assert_eq!(&*samples, &[1.0]),
@@ -1280,7 +1281,7 @@ impl SpeakHandle {
                 if dropped {
                     let total = self.mic.dropped();
                     // 只报首次与每 100 帧一次，避免持续过载时刷屏。
-                    if total == 1 || total % 100 == 0 {
+                    if total == 1 || total.is_multiple_of(100) {
                         tracing::warn!(
                             target: "ptt::speak",
                             dropped = total,
@@ -1315,13 +1316,7 @@ impl SpeakHandle {
         now: impl Fn() -> u64 + Send + 'static,
         held: impl Fn() -> Option<bool> + Send + 'static,
     ) -> tokio::task::JoinHandle<()> {
-        ticker(
-            self.tx.clone(),
-            Arc::clone(&self.mic),
-            every,
-            now,
-            held,
-        )
+        ticker(self.tx.clone(), Arc::clone(&self.mic), every, now, held)
     }
 }
 

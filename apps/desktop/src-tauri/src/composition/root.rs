@@ -682,7 +682,7 @@ pub fn thread_budget(
             let desired_speak = if tier == Some("C") || tier.is_none() || ram_gb < 12.0 {
                 2
             } else {
-                i32::try_from(cores / 2).unwrap_or(2).clamp(2, 4)
+                (cores / 2).clamp(2, 4)
             };
             // 给 TTS 下限留余量；两个识别角色都至少留 1 个线程。
             // 余量本身不足 2 个线程时（弱机），再缩识别也满足不了总量，按下限优先保持期望值。
@@ -711,9 +711,7 @@ fn shrink_asr(mut listen: i32, mut speak: i32, budget: i32) -> (i32, i32) {
     while listen + speak > budget && (listen > MIN_ASR_THREADS || speak > MIN_ASR_THREADS) {
         if listen <= MIN_ASR_THREADS {
             speak -= 1;
-        } else if speak <= MIN_ASR_THREADS {
-            listen -= 1;
-        } else if listen > speak {
+        } else if speak <= MIN_ASR_THREADS || listen > speak {
             listen -= 1;
         } else if speak > listen {
             speak -= 1;
@@ -2018,7 +2016,10 @@ mod tune_tests {
     #[test]
     fn thread_budget_floors_win_on_small_machines() {
         let b = thread_budget(4, None, Some("C"), 8.0, true, true);
-        assert_eq!((b.listen, b.speak, b.draft, b.punct, b.tts), (2, 2, 1, 1, 2));
+        assert_eq!(
+            (b.listen, b.speak, b.draft, b.punct, b.tts),
+            (2, 2, 1, 1, 2)
+        );
         assert_eq!(b.total(), 8, "下限之和可以超过物理核");
     }
 
