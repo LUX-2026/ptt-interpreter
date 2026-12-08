@@ -202,6 +202,8 @@ async fn e2e_wiring_room_listen_aec_switch_reaches_platform_capture() {
         patch["link"]["listen"]["aec"] = json!(on);
         let r = common::rig(Opts {
             grant_mic: true,
+            asr_text: "Hello everyone this meeting starts now",
+            asr_lang: "en",
             patch,
             ..Opts::default()
         })
@@ -215,6 +217,12 @@ async fn e2e_wiring_room_listen_aec_switch_reaches_platform_capture() {
             r.mock.room_mic.aec_mode(),
             want,
             "aec={on}：开关值必须到达平台采集"
+        );
+        // 开关两种取值都要真正走到译文定稿：AEC 只改采集链，后面的 VAD/识别/翻译必须照常。
+        r.play_room_meeting(&tone_stream(1, 1000, 1000)).await;
+        assert!(
+            r.wait(|o| matches!(o, Outbound::Ui(UiOut::SubtitleFinal(e)) if e.data.translated.as_deref() == Some("Translated text"))).await,
+            "aec={on}：房间麦帧应经同一条链路出译文定稿"
         );
         r.shutdown();
     }
