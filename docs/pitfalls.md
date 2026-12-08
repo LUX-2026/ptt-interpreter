@@ -69,8 +69,8 @@
 
 - **症状**：双击应用提示「无法打开」或「已损坏」。
 - **原因**：应用为 ad-hoc 或自签证书签名、未做 Apple 公证，从网络下载的 DMG 带隔离属性。
-- **正确做法**：先走 GUI：DMG 拖到「应用程序」→ 双击 → 点「完成」→ 系统设置 → 隐私与安全性 → 「仍要打开」→ 密码；按钮只在尝试打开后短时间内出现（见 README「首次启动（Gatekeeper）」）。始终没有按钮或提示「已损坏」时，确认安装包来自官方 Releases，再在终端执行 `xattr -dr com.apple.quarantine "/Applications/同传箱.app"`。换机器、换证书或升级后需重新授权麦克风与系统音频。
-- **自动检查**：`scripts/check-docs-manifest.py` 校验发布说明里的 DMG 名；放行流程靠真机安装验收。
+- **正确做法**：三步放行：1. 打开 DMG，把「同传箱」拖进「应用程序」；2. 从「应用程序」打开，被拦时去系统设置 → 隐私与安全性 → 「仍要打开」；3. 授予麦克风与「屏幕与系统音频录制」。升级：退出 → 用新 DMG 替换 → 再走第 2 步。「仍要打开」只在尝试打开后短时间内出现（见 README「首次启动（Gatekeeper）」）。始终没有按钮或提示「已损坏」时，确认安装包来自官方 Releases，再在终端执行 `xattr -dr com.apple.quarantine "/Applications/同传箱.app"`。换机器、换证书或升级后需重新授权麦克风与系统音频。
+- **自动检查**：`scripts/check-docs-manifest.py` 校验发布说明里的 DMG 名；`scripts/verify-dmg.sh` 校验 DMG 内《首次打开.txt》非空且与 `assets/首次打开.txt` 逐字一致；放行流程靠真机安装验收。
 
 ## 11. 日志与诊断包泄露用户内容
 
