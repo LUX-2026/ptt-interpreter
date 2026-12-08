@@ -132,15 +132,14 @@ core → platform（只用 trait 与 PlatformServices）
 |---|---|
 | 入口 | 设置二级页「关于」的「第三方许可」按钮（`AboutPage.svelte` → `SubpageServices.openLicenses`） |
 | 装配点 | `ipc_settings::licenses_open`（`collect_commands!` 注册）；资源目录 `licenses/third-party-notices.html` |
-| 真实实现 | `find_licenses_notices` 定位文件，`platform::open_path` 交系统默认应用打开；缺失返回 `rejected:licenses_missing`；notices 由 `scripts/gen-licenses.sh` 读清单、`Cargo.lock`、生产依赖 LICENSE 文件、前端依赖与 `assets/licenses/` 生成 |
+| 真实实现 | `find_licenses_notices` 定位文件，`platform::open_path` 交系统默认应用打开；缺失返回 `rejected:licenses_missing`；notices 由 `scripts/gen-licenses.sh` 读清单、`Cargo.lock`、生产依赖 LICENSE、前端依赖与 `assets/licenses/` 生成，只在打包时用 `--notices` 产出，源码树不含该文件 |
 | 断言 | `ipc_settings` 单测 `licenses_notices_is_found_in_resources_licenses_only`；`subpages.test.ts` 关于页入口；`scripts/gen-licenses.sh --check-docs`；`scripts/build-dmg.sh` 产物校验 |
 
-`third-party-notices.html` 只在打包时由 `scripts/gen-licenses.sh --notices` 生成，源码树不含该文件。
-
 ### 诊断报告：安装包与模型来源（验收 41）
+
 | 环 | 位置 |
 |---|---|
-| 入口 / 装配 / 实现 / 断言 | 关于页 `pack_plan_get`（`AboutPage.svelte` → `SubpageServices.packPlan`）、`export_diagnostics` 的 `pack_plan` 与摘要「安装包与模型计划」一节（`DiagExportBox.svelte`）、`health_check` 的 `pack_plan`；`ipc_diag::collect_blocking` 从 `Services.model_roots` + 内嵌清单构造，`collect_commands!` 注册 `pack_plan_get`；`pack_plan_facts` 按 `plan_svc::effective(models.plan/models.slots)` 的选择调 `ptt_models::plan::build_plan`，来源取 `ModelRoots::sealed_member`，就绪按成员各自的根探测，只输出包型、清单 id、来源与状态固定枚举，不含路径、识别/翻译文本或密钥；`ipc_diag::tests::pack_plan_*`、`tests/e2e_wiring_diag.rs`、`PackPlanFacts` 与关于页组件测试 |
+| 入口 / 装配 / 实现 / 断言 | 入口：关于页 `pack_plan_get`（`AboutPage.svelte` → `SubpageServices.packPlan`）、`export_diagnostics` 的 `pack_plan` 与「安装包与模型计划」摘要（`DiagExportBox.svelte`）、`health_check` 的 `pack_plan`。装配：`ipc_diag::collect_blocking` 从 `Services.model_roots` + 内嵌清单构造，`collect_commands!` 注册 `pack_plan_get`。实现：`pack_plan_facts` 按 `plan_svc::effective(models.plan/models.slots)` 调 `ptt_models::plan::build_plan`，来源取 `ModelRoots::sealed_member`，就绪按成员各自的根探测，只输出包型、清单 id、来源与状态固定枚举，不含路径、识别/翻译文本或密钥。断言：`ipc_diag::tests::pack_plan_*`、`tests/e2e_wiring_diag.rs`、`PackPlanFacts` 与关于页组件测试 |
 
 ## 契约与真值
 
