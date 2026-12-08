@@ -1,7 +1,20 @@
 //! 旁听链路：识别→翻译→字幕、门控、暂停、语言提示、积压。
 
 use super::*;
+use crate::listen::ports::ListenReplay;
 use crate::quick::ListenHealth;
+
+/// 仍保留落盘音频、可“重新识别”的句 id（与 `spill.rs` 同口径）。
+fn retryable(rig: &Rig) -> Vec<u64> {
+    rig.pipeline
+        .shared
+        .retryable
+        .lock()
+        .unwrap()
+        .iter()
+        .copied()
+        .collect()
+}
 
 #[tokio::test]
 async fn chain_recognizes_translates_and_emits_final_in_order() {
@@ -88,6 +101,148 @@ async fn asr_admission_delay_does_not_reorder_finals() {
     );
     assert_eq!(rig.pipeline.stats().asr_drop_total, 0, "识别不丢句");
     admission::reset();
+    rig.state.session_end();
+}
+
+/// T-ORD-1 续（CodeRabbit Major 1）：翻译完成先后不得决定定稿顺序。
+/// 翻译并发 2：utt 1 的翻译一直不返回，utt 2 先译完；utt 2 的 `subtitle_final`
+/// 必须等 utt 1 定稿后才发（普通 final 的 `utt_id` 严格递增），`late` final 不进这个序列。
+#[tokio::test]
+async fn translate_completion_order_does_not_reorder_finals() {
+    /// 第一句的翻译一直挂起，其余立即返回；`calls` = 已发起的翻译调用数。
+    struct HoldFirst {
+        calls: AtomicUsize,
+        release: tokio::sync::Notify,
+    }
+    impl Translator for HoldFirst {
+        fn translate<'a>(
+            &'a self,
+            req: &'a TranslateRequest,
+        ) -> BoxFuture<'a, Result<TranslateResponse, TranslateError>> {
+            let first = req.id.0 == 1;
+            let text = format!("译{}", req.id.0);
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                if first {
+                    self.release.notified().await;
+                }
+                Ok(TranslateResponse {
+                    text,
+                    backend: "hold".into(),
+                    model: String::new(),
+                    engine: None,
+                    fixes: Vec::new(),
+                })
+            })
+        }
+    }
+
+    let hold = Arc::new(HoldFirst {
+        calls: AtomicUsize::new(0),
+        release: tokio::sync::Notify::new(),
+    });
+    let mut o = RigOpts::new(
+        Box::new(script(&["first sentence here", "second sentence here"])),
+        vec![],
+    );
+    o.translator = Some(hold.clone());
+    o.config_patch = Some(serde_json::json!({
+        "pipeline": {"translate_concurrency": 2},
+        "subtitle": {"trans_stream": false}
+    }));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&tone_stream(2, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || hold.calls.load(Ordering::SeqCst) == 2).await,
+        "并发 2 时两句翻译都应发起：{:?}",
+        rig.sink.finals()
+    );
+    // 不给 utt 1 放行，让 utt 2 先译完；定稿必须保持等待。
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let early: Vec<u64> = rig.sink.finals().iter().map(|f| f.utt_id).collect();
+    assert!(
+        early.is_empty(),
+        "utt 1 未定稿前不得先发 utt 2 的 subtitle_final：{early:?}"
+    );
+    hold.release.notify_one();
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 2).await,
+        "放行后两句都应定稿：{:?}",
+        rig.sink.finals()
+    );
+    let ids: Vec<u64> = rig.sink.finals().iter().map(|f| f.utt_id).collect();
+    assert_eq!(ids, vec![1, 2], "定稿顺序必须按 utt_id 严格递增：{ids:?}");
+    assert_eq!(rig.pipeline.stats().asr_drop_total, 0, "识别不丢句");
+    rig.state.session_end();
+}
+
+/// T-ORD-1 续（CodeRabbit Major 2）：旧句的补录结果不得并入更新的句子。
+/// utt 1 识别失败、音频保留；utt 2 是无标点短句，正在 `pending_merge` 等合并；
+/// 此时重试 utt 1 成功（`late:true` 补录）——补录必须保留在原 `utt_id` 上，
+/// 不得反向并入 utt 2（旧行为会连 `late` 一起摘掉，原 id 上就没有补录了）。
+#[tokio::test]
+async fn late_backfill_does_not_merge_into_a_newer_pending_sentence() {
+    let mut o = RigOpts::new(
+        Box::new(OnceAsrFactory::scripted(vec![
+            Err("asr"),
+            Ok("second short"),
+            Ok("first old"),
+        ])),
+        ok_steps(2),
+    );
+    // 打开合并窗口：utt 2 无句末标点，识别完先暂缓等下一段（上限 2000ms）。
+    o.config_patch = Some(serde_json::json!({"listen": {"merge_gap_ms": 2000}}));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&tone_stream(2, 1000, 1000)).await;
+    // 等 utt 1 失败留下可重试音频，且 utt 2 已识别并进入暂缓（草稿带原文）。
+    assert!(
+        wait_until(6, || {
+            !retryable(&rig).is_empty()
+                && rig
+                    .sink
+                    .drafts()
+                    .iter()
+                    .any(|d| d.utt_id == 2 && d.raw.is_some())
+        })
+        .await,
+        "应出现 utt 1 可重试、utt 2 暂缓等合并；finals={:?}",
+        rig.sink.finals()
+    );
+    let old = retryable(&rig)[0];
+    assert!(rig.pipeline.retry_asr(old), "有保留音频 → 受理");
+    assert!(
+        wait_until(8, || rig.sink.finals().iter().any(|f| f.utt_id == old)).await,
+        "补录必须回到原 utt_id：{:?}",
+        rig.sink.finals()
+    );
+    let back = rig
+        .sink
+        .finals()
+        .into_iter()
+        .find(|f| f.utt_id == old)
+        .expect("补录 final");
+    assert!(back.late, "补识别定稿带 late");
+    assert_eq!(
+        back.raw,
+        Secret("first old".into()),
+        "补录不得并入更新的句子"
+    );
+    assert!(back.translated.is_some(), "补录走完翻译");
+    assert!(
+        wait_until(10, || rig.sink.finals().iter().any(|f| f.utt_id == 2)).await,
+        "新句仍应自己定稿：{:?}",
+        rig.sink.finals()
+    );
+    let newer = rig
+        .sink
+        .finals()
+        .into_iter()
+        .find(|f| f.utt_id == 2)
+        .expect("新句 final");
+    assert!(!newer.late, "新句不是补录");
+    assert_eq!(newer.raw, Secret("second short".into()), "新句保持自己一行");
     rig.state.session_end();
 }
 

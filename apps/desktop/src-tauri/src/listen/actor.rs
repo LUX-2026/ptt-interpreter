@@ -4,7 +4,7 @@
 //! `Action` 落成 IO，并把识别/翻译/采集结果作为事件回灌。子任务带 `epoch`，与当前不符（暂停/会话结束/一键全停后
 //! 的迟到结果）即丢弃——状态机侧同时因在途集合清空而不受理，两道保险（见 docs/pitfalls.md 第 6 条）。
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -303,6 +303,84 @@ struct Utt {
     interrupted: bool,
     /// 落盘补识别后回填的句子（ORD-4）：以 `subtitle_final{late:true}` 发出，不参与“严格递增”规则。
     late: bool,
+}
+
+/// 已到、等待前面句子的普通定稿快照。
+///
+/// 释放可能晚于 `PersistUtterance`（该动作会把已定稿句从 `utts` 摘掉），所以到达时就把字段取下来，
+/// 放行时不再读 `utts`。`ended` 保留，`ended_ago_ms` 按真正发出的时刻算。
+struct PendingFinal {
+    speaker: String,
+    speaker_uncertain: bool,
+    raw: String,
+    translated: Option<String>,
+    same_lang: bool,
+    engine: Option<String>,
+    interrupted: bool,
+    ended: Instant,
+}
+
+/// 普通定稿的有序释放（T-ORD-1）。
+///
+/// 准入闸只保证「识别按序」，翻译并发 2 时靠后句可以先译完、先到 `TrOk`；`subtitle_final`
+/// 立即发出就会乱序（同语言旁路与失败路径同理）。这里在每个识别受理的句子上登记一个释放位，
+/// 定稿事件先排队，只有所有更小 `utt_id` 都已释放或进入终态（失败/空/抑制/并入合并）才发。
+/// `late`（落盘补识别）不进这个序列：它按原 `utt_id` 原位补录，不参与严格递增。
+#[derive(Default)]
+struct FinalOrder {
+    /// 已受理、尚未定稿也未进入终态的 id。
+    owed: BTreeSet<u64>,
+    /// 定稿已到、等待前面 id 的 id 及其快照。
+    ready: BTreeMap<u64, PendingFinal>,
+}
+
+impl FinalOrder {
+    /// 识别受理（`Submit::Queued`）：登记释放位；同一 id 重复受理幂等。
+    fn admit(&mut self, utt: u64) {
+        self.owed.insert(utt);
+    }
+
+    /// 定稿事件已到：进入等待队列（`late` 不走这里）。
+    fn ready(&mut self, utt: u64, p: PendingFinal) {
+        self.owed.insert(utt);
+        self.ready.insert(utt, p);
+    }
+
+    /// 终态但没有 final：推进释放位，避免后面的句子永远等。
+    fn done(&mut self, utt: u64) {
+        self.owed.remove(&utt);
+        self.ready.remove(&utt);
+    }
+
+    /// 取下一个可释放的 id：它是已到定稿的最小 id，且没有更小的未终态 id。
+    ///
+    /// `exists` = 该 id 仍在 actor 的句子表里；不在（终态路径漏登记）也推进——
+    /// 卡住后面的定稿比漏一个终态更糟，宁可在这里兜底。
+    fn next_releasable(&mut self, exists: impl Fn(u64) -> bool) -> Option<u64> {
+        loop {
+            let min = *self.owed.first()?;
+            if self.ready.contains_key(&min) {
+                self.owed.remove(&min);
+                return Some(min);
+            }
+            if !exists(min) {
+                self.owed.remove(&min);
+                continue;
+            }
+            return None;
+        }
+    }
+
+    /// 放行已取出的 id 的快照。
+    fn take_ready(&mut self, utt: u64) -> Option<PendingFinal> {
+        self.ready.remove(&utt)
+    }
+
+    /// epoch 清空（暂停/会话结束）时与准入闸一起重置。
+    fn reset(&mut self) {
+        self.owed.clear();
+        self.ready.clear();
+    }
 }
 
 /// 草稿通道状态（只在草稿启用且流式模型加载成功时存在）。
@@ -884,6 +962,8 @@ pub(super) struct Actor {
     backlog_warned: bool,
     // 句子
     utts: HashMap<u64, Utt>,
+    /// 普通定稿的有序释放（T-ORD-1）：与准入闸同寿命，epoch 清空时一起重置。
+    final_order: FinalOrder,
     /// 正在等待下一段合并的句（段尾无句末标点）。
     pending_merge: Option<u64>,
     /// 已在合并窗口内开始、正在识别中的下一句：它返回前不得按音频窗口释放暂缓句。
@@ -1034,6 +1114,7 @@ impl Actor {
             catching: None,
             backlog_warned: false,
             utts: HashMap::new(),
+            final_order: FinalOrder::default(),
             pending_merge: None,
             merge_candidate: None,
             merge_gen: 0,
@@ -1463,11 +1544,8 @@ impl Actor {
 
     fn on_ui(&mut self, ev: &UiEvent) {
         match ev {
-            UiEvent::SubtitleFinal { utt_id } => {
-                self.emit_final(utt_id.0);
-                self.note_unspoken(utt_id.0);
-            }
-            UiEvent::TranslationPending { utt_id } => self.emit_final(utt_id.0),
+            UiEvent::SubtitleFinal { utt_id } => self.final_ready(utt_id.0),
+            UiEvent::TranslationPending { utt_id } => self.final_ready(utt_id.0),
             UiEvent::OutputUnlocked => {
                 self.gate_closed = false;
                 self.pump_tts();
@@ -1480,6 +1558,12 @@ impl Actor {
     /// 朗读悄悄没了。这里补三件事：把译文记进补读缓存（解锁后 `tts_replay` 能读）、
     /// 计入未念缓冲（N 照实，**没装声音也要计**）、标“未朗读”（`tts_skipped{paused}`）。
     fn note_unspoken(&mut self, utt: u64) {
+        let dst = self.utts.get(&utt).and_then(|u| u.dst.clone());
+        self.note_unspoken_text(utt, dst.as_deref());
+    }
+
+    /// 同上，译文由调用方给出（有序释放时 `utts` 可能已被落库摘除）。
+    fn note_unspoken_text(&mut self, utt: u64, dst: Option<&str>) {
         if !self.cfg.listen_voice {
             // 听译文关着时到达的句子不计入未念（字幕窗 §2.1）。
             return;
@@ -1491,11 +1575,11 @@ impl Actor {
         if self.d.voice.is_some() && self.hold_for_preview() {
             return;
         }
-        let Some(dst) = self.utts.get(&utt).and_then(|u| u.dst.clone()) else {
+        let Some(dst) = dst else {
             return;
         };
-        self.remember_for_replay(utt, &dst);
-        self.note_unread(utt, &dst);
+        self.remember_for_replay(utt, dst);
+        self.note_unread(utt, dst);
         self.d.sink.tts_skipped(utt, "paused");
     }
 
@@ -3493,6 +3577,8 @@ impl Actor {
         let peak = pcm.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
         if peak < SILENCE_PEAK {
             self.utts.remove(&utt);
+            // 终态（无 final）：推进定稿释放位。
+            self.final_done(utt);
             if shadow {
                 // 房间腿被噪声门/回声门静音：静默摘除，不弹「没听清」横幅。
                 self.fb(Event::AsrSuppressed {
@@ -3508,6 +3594,8 @@ impl Actor {
         }
         let Some(asr) = self.asr.clone() else {
             self.utts.remove(&utt);
+            // 终态（无 final）：推进定稿释放位。
+            self.final_done(utt);
             if shadow {
                 self.fb(Event::AsrSuppressed {
                     utt_id: UtteranceId(utt),
@@ -3528,6 +3616,8 @@ impl Actor {
             Submit::Queued => {
                 // 顺序闸门（ORD-3）：值只取 `live` 的最小 seq，不许有第二份计数。
                 self.shared.gate.set_head(self.spill.live_min());
+                // 定稿有序释放（T-ORD-1）：一次受理登记一个释放位，翻译完成先后不再决定 final 顺序。
+                self.final_order.admit(utt);
                 self.refresh_asr_depth();
                 self.run_asr(utt, pcm, asr, true);
             }
@@ -3757,6 +3847,8 @@ impl Actor {
         self.catching = None;
         // 顺序闸门回到空并换代：等闸门的任务看到 epoch 变化后退出（不 notify 就永远醒不来）。
         self.shared.gate.reset(self.epoch);
+        // 定稿释放位与准入闸同寿命：清空后迟到的 final 不再与旧序列比较。
+        self.final_order.reset();
         self.backlog_warned = false;
         self.refresh_asr_depth();
         self.shared
@@ -3836,6 +3928,8 @@ impl Actor {
             Ok(v) => v,
             Err(e) => {
                 self.utts.remove(&utt);
+                // 终态（无 final）：推进定稿释放位。
+                self.final_done(utt);
                 if shadow {
                     // 房间辅路识别失败：静默摘除。主腿若也失败会由主腿报错，不重复打扰用户。
                     tracing::warn!(target: "ptt::listen", utt, "shadow asr failed; line dropped");
@@ -3863,6 +3957,8 @@ impl Actor {
         let text = out.text.trim().to_string();
         if text.is_empty() {
             self.utts.remove(&utt);
+            // 终态（无 final）：推进定稿释放位。
+            self.final_done(utt);
             if shadow {
                 // 环境声/回声被识别成空：静默摘除，不弹「没听清」。
                 self.fb(Event::AsrSuppressed {
@@ -3983,10 +4079,12 @@ impl Actor {
         }
         // 短段合并：段尾无句末标点先不翻译，等下一段（窗口内、同说话人）合起来只翻一次。
         // 必须在 `fb(Event::AsrOk)` 之前设置 `held`，否则状态机的 `StartTranslate` 会先到。
-        let merged = self.try_merge_with_pending(utt);
+        // 补录（`late`）是旧句的迟到结果，不参与合并/暂缓：按原 id 直接定稿。
+        let late = self.utts.get(&utt).is_some_and(|u| u.late);
+        let merged = !late && self.try_merge_with_pending(utt);
         if !merged {
             // 提前切句切出的 forced 段已经是用户要的一行：不再等下一段合并（切出来就应立刻定稿）。
-            if !self.utts.get(&utt).is_some_and(|u| u.forced) {
+            if !late && !self.utts.get(&utt).is_some_and(|u| u.forced) {
                 self.hold_if_unpunctuated(utt);
             }
             self.d.sink.subtitle_draft(SubtitleDraft {
@@ -4115,6 +4213,8 @@ impl Actor {
     fn suppress_shadow(&mut self, utt: u64, reason: &'static str) {
         self.held_room.retain(|h| h.utt != utt);
         if self.utts.remove(&utt).is_some() {
+            // 终态（无 final）：推进定稿释放位。
+            self.final_done(utt);
             self.shadow_suppressed = self.shadow_suppressed.saturating_add(1);
             tracing::info!(
                 target: "ptt::listen",
@@ -4177,6 +4277,8 @@ impl Actor {
         self.remember_system_line(utt);
         self.cancel_draft(utt);
         self.utts.remove(&utt);
+        // 终态（无 final）：推进定稿释放位。
+        self.final_done(utt);
         tracing::info!(
             target: "ptt::listen",
             stage = "both_dedup",
@@ -4339,8 +4441,16 @@ impl Actor {
         }
         let gap_samples = self.cfg.merge_gap_ms.saturating_mul(ASR_RATE as u64 / 1000);
         let decision = match (self.utts.get(&p), self.utts.get(&utt)) {
-            (Some(pu), Some(nu)) if pu.held && pu.merge_count < 2 && pu.leg == nu.leg => {
-                let gap_ok = nu.seg_start_sample.saturating_sub(pu.seg_end_sample) <= gap_samples;
+            // 补录是旧句的迟到结果（落盘补识别/重新识别），不得并入更新的句子：
+            // 否则旧句连同 `late` 一起被摘掉，原 `utt_id` 上就没有补录了（CodeRabbit Major 2）。
+            (Some(pu), Some(nu))
+                if p < utt && !nu.late && pu.held && pu.merge_count < 2 && pu.leg == nu.leg =>
+            {
+                // 只接受「后段起点在本段终点之后（含相接）且落在窗口内」；反向/重叠不是合并窗口。
+                let gap_ok = nu
+                    .seg_start_sample
+                    .checked_sub(pu.seg_end_sample)
+                    .is_some_and(|g| g <= gap_samples);
                 let spk_ok =
                     pu.speaker.is_empty() || nu.speaker.is_empty() || pu.speaker == nu.speaker;
                 let chars = pu.raw.chars().filter(|c| !c.is_whitespace()).count()
@@ -4381,6 +4491,8 @@ impl Actor {
         self.utts.remove(&utt);
         self.pcm_for.remove(&utt);
         self.cancel_draft(utt);
+        // 终态（无 final，文本已并入前一段）：推进定稿释放位。
+        self.final_done(utt);
         self.d.sink.subtitle_draft(SubtitleDraft {
             utt_id: p,
             speaker: spk,
@@ -4750,23 +4862,86 @@ impl Actor {
 
     // ───────────── 字幕定稿 / 落库 / 补译 ─────────────
 
-    fn emit_final(&mut self, utt: u64) {
+    /// 定稿事件到达：`late` 原位即发；普通 final 进入有序释放队列。
+    fn final_ready(&mut self, utt: u64) {
+        let Some(u) = self.utts.get(&utt) else {
+            // 句子已被摘除（终态路径）：推进释放位，别让后面的句子永远等。
+            self.final_order.done(utt);
+            self.drain_finals();
+            return;
+        };
+        if u.late {
+            // 补录不参与严格递增：按原 `utt_id` 原位插入，到达即发。
+            self.emit_final(utt);
+            self.note_unspoken(utt);
+            return;
+        }
+        let p = PendingFinal {
+            speaker: u.speaker.clone(),
+            speaker_uncertain: u.speaker_uncertain,
+            raw: u.raw.clone(),
+            translated: u.dst.clone(),
+            same_lang: u.same_lang,
+            engine: u.engine.clone(),
+            interrupted: u.interrupted,
+            ended: u.ended,
+        };
+        self.final_order.ready(utt, p);
+        self.drain_finals();
+    }
+
+    /// 终态但没有 `subtitle_final`：推进释放位。
+    fn final_done(&mut self, utt: u64) {
+        self.final_order.done(utt);
+        self.drain_finals();
+    }
+
+    /// 按 `utt_id` 顺序放行已到定稿的句子（所有更小 id 都已释放或进入终态才发）。
+    fn drain_finals(&mut self) {
+        while let Some(utt) = self
+            .final_order
+            .next_releasable(|id| self.utts.contains_key(&id))
+        {
+            let Some(p) = self.final_order.take_ready(utt) else {
+                continue;
+            };
+            self.emit_pending_final(utt, &p, false);
+            self.note_unspoken_text(utt, p.translated.as_deref());
+        }
+    }
+
+    fn emit_final(&self, utt: u64) {
         let Some(u) = self.utts.get(&utt) else {
             return;
         };
-        let ago = u32::try_from(u.ended.elapsed().as_millis()).unwrap_or(u32::MAX);
+        let p = PendingFinal {
+            speaker: u.speaker.clone(),
+            speaker_uncertain: u.speaker_uncertain,
+            raw: u.raw.clone(),
+            translated: u.dst.clone(),
+            same_lang: u.same_lang,
+            engine: u.engine.clone(),
+            interrupted: u.interrupted,
+            ended: u.ended,
+        };
+        self.emit_pending_final(utt, &p, u.late);
+    }
+
+    /// 发一条 `subtitle_final`。`late` = 补录（落盘补识别后回填），不参与严格递增。
+    fn emit_pending_final(&self, utt: u64, p: &PendingFinal, late: bool) {
+        let ago = u32::try_from(p.ended.elapsed().as_millis()).unwrap_or(u32::MAX);
         tracing::info!(target: "ptt::listen", stage = "latency_final_shown", utt, ms = ago, "latency");
         self.d.sink.subtitle_final(SubtitleFinal {
             utt_id: utt,
-            speaker: u.speaker.clone(),
-            speaker_uncertain: u.speaker_uncertain,
-            raw: Secret(u.raw.clone()),
-            translated: u.dst.clone().map(Secret),
-            same_lang: u.same_lang,
-            engine: u.engine.clone(),
+            speaker: p.speaker.clone(),
+            speaker_uncertain: p.speaker_uncertain,
+            raw: Secret(p.raw.clone()),
+            translated: p.translated.clone().map(Secret),
+            same_lang: p.same_lang,
+            engine: p.engine.clone(),
             ended_ago_ms: ago,
-            interrupted: u.interrupted,
-            late: u.late,
+            interrupted: p.interrupted,
+            late,
             ext: SubtitleExtras::default(),
         });
     }
