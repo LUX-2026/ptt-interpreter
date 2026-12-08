@@ -334,13 +334,11 @@ PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模
 | `PR self-check` | 正文必填小节、`Fixes #N` / `Refs #N` 或 `No issue: <reason>`、界面截图、spec 路径、门禁放宽是否已由 `Test changes:` 说明 | `gh pr view --json body --jq .body > /tmp/pr.md`，再 `python3 scripts/pr-body-check.py --body-file /tmp/pr.md --base origin/main --head HEAD` |
 | `Conventional PR title` | 标题为 `type(scope?): 摘要`，类型表在 [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml) | 按该 workflow 的 `types` 人工核对 |
 
-### PR 流程与合并窗口
+### 合并队列
 
-- **写与评**：PR owner 负责到自己那个 PR「可以合」——本地 `bash scripts/check.sh --full` 先过、正文按模板补齐；评审与 CI 并行，不等绿再排，「可合」只对当时那一版有效，之后的新提交要重新确认。
-- **排**：合并窗口按批开，窗口内把 ready 的 PR 一起入队；窗口外只允许 main 红、安全、卡住别人的修复插队。
-- **执**：执行方按队列参数合并，不自行二次重跑。队列参数（在规则集里配置，这里是唯一记录处）：构建并发 1、检查超时 90 分钟、最少 2 个条目且最多等 5 分钟入批、最多 5 个、`ALLGREEN`、`SQUASH`。
-- **一条红**：由 PR owner 定性为「重跑一次 / 停下 / 改代码」并写明理由；容量取消（`runner_name` 为空、`cancelled`）算「重跑一次」。组被踢时先看 `CI OK` 的 `::error title=Runner capacity::` 区分容量与真红。
-- **为什么单 runner**：`rust` 两步同 runner 顺序跑，一个 PR 只占一个 macOS runner；墙钟约 17→24 分钟，换两个 PR 能同时验证、一组只跑一轮。
+必需检查在 PR 上全绿后进入合并队列：队列把同一批的改动合成一个提交，用 `merge_group` 事件再验一次必需检查，然后整组合入。不必手动把分支更新到 main，一批 PR 只跑一轮 CI；队列要等前面的组跑完，等待是正常的。
+
+遇到容量取消（`runner_name` 为空、`cancelled`）或被踢出队列，可以重跑一次；同一根因连续两次红就停下，开 issue 写清现场，别反复重试。`rust` 作业把 `ci` 与 `realtime` 顺序跑在同一个 runner 上，单个 PR 约 24 分钟，换来两个 PR 能同时排队。
 
 还没开 PR 时，把打算写的正文存成文件，用同一命令自查。`PR self-check` 由 `pull_request` 触发，但从 **base 提交**取检查器，所以同一个 PR 里改检查逻辑不会改变它自己的判定；改 `pr-check.yml` 或 `pr-body-check.py` 需要维护者加 `docs-approved`。`bash scripts/check.sh --full` 不覆盖 PR 正文，正文、截图与门禁放宽只能靠上表自查。
 
