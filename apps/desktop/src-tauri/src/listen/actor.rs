@@ -92,6 +92,9 @@ const L5_AFTER_S: u32 = 30;
 const BACKFILL_RETRY_TICKS: u32 = 30;
 /// 说话人标注等待上限（AC-03）：超时按 `Failed` 丢弃结果，字幕定稿不等待；标注迟到也不改写文本。
 const DIAR_TIMEOUT: Duration = Duration::from_secs(5);
+/// 翻译发起前等标注的上限（AC-03 major b）：标注未到时最多等这么久；超时按无标签发起，
+/// 之后标签到达只补 `subtitle_patch`，不回填提示词与译文。
+const DIAR_PROMPT_WAIT: Duration = Duration::from_millis(200);
 
 /// 短段合并兜底定时器在窗口剩余部分之外额外留的时间：正常由音频推进释放，
 /// 只有采集停摆（不再来帧）时才靠它避免暂缓句永远不翻。
@@ -111,6 +114,14 @@ struct DiarSlot {
     tag: Option<SpeakerTag>,
     finished: bool,
     final_seen: bool,
+    /// 本句的翻译已为等标注让过一次路（只等一次，重试/补发起不再等）。
+    prompt_waited: bool,
+}
+
+/// 该句的翻译是否该先让标注一步：标注开启、槽在、还没有标签、标注没结束，且本句没让过。
+/// 标注未开启时第一个条件即返回，翻译路径不产生任何等待。
+fn should_wait_for_diar(tagger_on: bool, slot: Option<&DiarSlot>) -> bool {
+    tagger_on && slot.is_some_and(|d| !d.prompt_waited && d.tag.is_none() && !d.finished)
 }
 
 /// 发给 actor 的消息。
@@ -264,6 +275,11 @@ pub(super) enum Msg {
     EditContext {
         raw: String,
         text: String,
+    },
+    /// 翻译前等标注到期（AC-03 major b）：按无标签继续发起翻译。
+    DiarPromptWaitDone {
+        epoch: u64,
+        utt: u64,
     },
     /// 测试专用：查询某句的标注槽是否还在（`#[cfg(test)]`，不进发布构建）。
     #[cfg(test)]
@@ -882,6 +898,8 @@ pub(super) struct Actor {
     held_room: Vec<HeldRoom>,
     /// 进行中的说话人标注（AC-03）：`subtitle_final` 不等它；晚到的标签只发 patch。
     diar: HashMap<u64, DiarSlot>,
+    /// 正在为等标注而推迟翻译的句（AC-03 major b）：`utt` → 开始等的时刻（只用于超时日志）。
+    diar_wait: HashMap<u64, Instant>,
     /// 最近放行的房间句（`KEEP_MS` 内；晚到的系统句据此判重，N-1291）。
     released_room: VecDeque<ReleasedRoom>,
     room_hold_gen: u64,
@@ -1111,6 +1129,7 @@ impl Actor {
             vad_banner_sent: false,
             aec_degraded_sent: false,
             diar: HashMap::new(),
+            diar_wait: HashMap::new(),
             vad_fail_streak: 0,
             vad_ok_pushes: 0,
             vad_retry_at: None,
@@ -1344,6 +1363,13 @@ impl Actor {
                     DiarResult::Stale(epoch)
                 };
                 self.on_diar_done(utt, res);
+                // 标注先到：正在为它让路的翻译立刻发起，不等满 200ms。
+                self.resume_diar_prompt_wait(utt, false);
+            }
+            Msg::DiarPromptWaitDone { epoch, utt } => {
+                if epoch == self.epoch {
+                    self.resume_diar_prompt_wait(utt, true);
+                }
             }
             Msg::RetryAsr(utt) => self.on_retry_asr(utt),
             Msg::RetrySystemMt { utt, reply } => {
@@ -4569,6 +4595,24 @@ impl Actor {
 
     /// 名额已确认后的真正发起（调用方保证 `utt` 在 `utts` 且不在暂缓队列）。
     fn spawn_translate_now(&mut self, utt: u64) {
+        // 已在本句的等标注窗口里：到期/标注到达由 `resume_diar_prompt_wait` 重新发起。
+        if self.diar_wait.contains_key(&utt) {
+            return;
+        }
+        // AC-03 major b：标注未到时最多等 `DIAR_PROMPT_WAIT`，让提示词带上说话人；超时按无标签继续。
+        // 只有真正开启标注（tagger 在）才进这个分支；未开启时零等待。
+        if should_wait_for_diar(self.d.tagger.is_some(), self.diar.get(&utt)) {
+            if let Some(slot) = self.diar.get_mut(&utt) {
+                slot.prompt_waited = true;
+            }
+            self.diar_wait.insert(utt, Instant::now());
+            let (tx, epoch) = (self.tx.clone(), self.epoch);
+            tokio::spawn(async move {
+                tokio::time::sleep(DIAR_PROMPT_WAIT).await;
+                let _ = tx.send(Msg::DiarPromptWaitDone { epoch, utt });
+            });
+            return;
+        }
         let Some((raw, speaker)) = self
             .utts
             .get(&utt)
@@ -4612,6 +4656,28 @@ impl Actor {
             };
             let _ = tx.send(Msg::TrDone { epoch, utt, res });
         });
+    }
+
+    /// 等标注到期（或标注先到）：按当前标签发起翻译；只有超时且仍无标签时记一条日志。
+    fn resume_diar_prompt_wait(&mut self, utt: u64, timed_out: bool) {
+        let Some(t0) = self.diar_wait.remove(&utt) else {
+            return;
+        };
+        if !self.utts.contains_key(&utt) {
+            // 等的过程里这句被取消/摘除：不再发起翻译。
+            return;
+        }
+        if timed_out && self.diar.get(&utt).and_then(|d| d.tag.as_ref()).is_none() {
+            let waited_ms = u32::try_from(t0.elapsed().as_millis()).unwrap_or(u32::MAX);
+            tracing::info!(
+                target: "ptt::listen",
+                kind = "diar_prompt_wait_timeout",
+                utt,
+                waited_ms,
+                "diar prompt wait timed out"
+            );
+        }
+        self.spawn_translate_now(utt);
     }
 
     /// 完成/取消一句后按 FIFO 补发起，直到名额用完；已取消的句直接跳过。
@@ -5439,6 +5505,7 @@ impl Actor {
         self.job = CancellationToken::new();
         self.utts.clear();
         self.diar.clear();
+        self.diar_wait.clear();
         self.pcm_for.clear();
         self.tr_inflight.clear();
         self.tr_deferred.clear();
@@ -5614,6 +5681,31 @@ async fn recv_opt<T: Clone>(
 #[cfg(test)]
 mod helper_tests {
     use super::*;
+
+    /// AC-03 major b：未开启标注时零等待（第一个条件即 false，不进等待分支）；
+    /// 没有槽/已有标签/标注已结束都不等；只有「槽在、无标签、未结束、没等过」才让路。
+    #[test]
+    fn should_wait_for_diar_only_for_a_pending_unwaited_slot() {
+        let mut slot = DiarSlot::default();
+        assert!(
+            !should_wait_for_diar(false, Some(&slot)),
+            "未开启标注不得等待"
+        );
+        assert!(!should_wait_for_diar(true, None), "没有槽不等");
+        assert!(should_wait_for_diar(true, Some(&slot)), "槽在且无标签才等");
+        slot.prompt_waited = true;
+        assert!(!should_wait_for_diar(true, Some(&slot)), "等过一次不再等");
+        slot.prompt_waited = false;
+        slot.finished = true;
+        assert!(!should_wait_for_diar(true, Some(&slot)), "标注已结束不等");
+        slot.finished = false;
+        slot.tag = Some(SpeakerTag {
+            label: "spk1".into(),
+            uncertain: false,
+            degraded: None,
+        });
+        assert!(!should_wait_for_diar(true, Some(&slot)), "标签已到不等");
+    }
 
     /// 整次调用上限必须大于单次超时×尝试次数，否则外层会掐断路由器内部重试。
     #[test]
