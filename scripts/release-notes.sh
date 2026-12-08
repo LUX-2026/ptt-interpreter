@@ -23,11 +23,13 @@ if [ -z "$(printf '%s' "$notes" | tr -d '[:space:]')" ]; then
   exit 1
 fi
 if [ "$mode" = "summary" ]; then
-  summary="$(printf '%s\n' "$notes" | grep -E '^[[:space:]]*[-*][[:space:]]' | head -n 3 || true)"
-  if [ -z "$summary" ]; then
-    summary="$(printf '%s\n' "$notes" | grep -vE '^[[:space:]]*(#|[[:space:]]*$)' | head -n 3 || true)"
-  fi
-  printf '%s\n' "$summary"
+  printf '%s\n' "$notes" | awk '
+    /^[[:space:]]*[-*][[:space:]]/ { if (bullets < 3) { print; bullets++ }; next }
+    { if ($0 !~ /^[[:space:]]*(#|[[:space:]]*$)/) prose[++lines] = $0 }
+    END {
+      if (bullets > 0) exit
+      for (i = 1; i <= lines && i <= 3; i++) print prose[i]
+    }'
   exit 0
 fi
 printf '%s\n' "$notes"
