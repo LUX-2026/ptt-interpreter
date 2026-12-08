@@ -5,7 +5,7 @@
 **事件**
 - `tts_listen_failed` `{utt_id}`：字幕行内「▶ 听」合成/播放失败。载荷只有句子 id，**不含任何文本**；字幕窗据此就地提示「这句没合成出来，再点一次试试。」，不清该句任何标记；不弹全局 Banner。
 - `backlog_level` `{level:"L0".."L5", prev, reason, q_t, q_s, lag_sub_s, lag_tts_s}`：积压阶梯变化（升档持续 2s、降档持续 5s 后才发）。
-- `subtitle_patch` `{utt_id, field:"raw"|"translated", text, status:"done"}`：补识别/补译回填，按 seq 原位替换并短暂高亮；`utt.asr_status/tr_status=pending` 时字幕标“补识别中/译文待补”。
+- `subtitle_patch` `{utt_id, field:"raw"|"translated", text, status:"done"|"failed"}`：补识别/补译回填，按 seq 原位替换并短暂高亮（`status="failed"` 只用于逃生口句实时翻译终局失败的收尾，不写正文；之后后台补译补回时对同一 `utt_id` 再发 `status="done"` 的 patch，界面切回正文）；`utt.asr_status/tr_status=pending` 时字幕标“补识别中/译文待补”。
 - `tts_skipped` `{utt_id, reason:"skip_latest"|"expired"|"paused"|"failed"|"crosstalk"|"synth_failed"}`（后两者为发言 live 链路：串音句不朗读、合成失败）：朗读被略过（字幕仍在，可 `tts_replay`）。`skip_latest`=队列超 `pipeline.tts_queue_max` 或 L2+ 只读最新；`expired`=排队超 `voice.catchup.tts_expire_s` 且已有更新句；`paused`=一键全停闸门/统一自动暂停期间到句或补读（补读命中缓存但被闸住时也发）；统一自动暂停含：未念 >20 句（`unread`）、输出设备不可用（`device_unavailable`）、系统输出音量为 0（`output_volume_zero`）、发言让路（`yield`）；**例外：试听触发的让路（Q98）不标 `paused`**——正在朗读的句与试听期间到句都暂存，试听结束后续播；**不再有 5s/30s 秒数或队列深度阈值触发暂停**（`voice.catchup.pause_after_s` 为历史键，不生效）；`failed`=该句合成/播放失败（降级链用尽）。旁听侧由 `listen/actor.rs` 发出。
 - `playback_backlog` 旁听侧：队列因上限/L2 被裁时随 `tts_skipped` 一并发 `{depth, rate, skipped_utt_ids}`；另在**倍速变化时**（积压升档/队列深度变化使追赶倍速改变，及读空后恢复 1.0）发一次 `{depth, rate, skipped_utt_ids:[]}`。`rate` = 旁听朗读当前真实倍速（1.0 = 原速，1.1→`voice.catchup.max_rate` 渐升，上限 1.3；对合成后 PCM 做不变调时间拉伸）。
 - `llm_status` `{task, backend, state:"ok"|"degraded"|"down"|"switched", mode, detail?, kind?}`（V2 G54：`kind?` 翻译失败分类，见 [15-v2-record-selftest-tray.md](15-v2-record-selftest-tray.md)；缺字段=旧行为）；`backend_switched` 含在其中（state=switched）。

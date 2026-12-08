@@ -573,6 +573,9 @@ mod tests {
             crate::ipc_events::SysStatsData {
                 cpu_pct: 1.5,
                 mem_mb: 42.0,
+                asr_live_depth: 2,
+                asr_drop_total: 0,
+                draft_drop_total: 3,
             },
         );
         let v = ui_json(&out).expect("sys_stats 必须在 H1 白名单内");

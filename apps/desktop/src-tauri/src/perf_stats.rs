@@ -57,6 +57,10 @@ impl SysStatsSampler {
         SysStatsData {
             cpu_pct: round2(cpu_pct),
             mem_mb: round1(mem_mb),
+            // 旁听计数由组合根用 `ListenPipeline::stats()` 填入（本采样器只负责进程 CPU/内存）。
+            asr_live_depth: 0,
+            asr_drop_total: 0,
+            draft_drop_total: 0,
         }
     }
 }

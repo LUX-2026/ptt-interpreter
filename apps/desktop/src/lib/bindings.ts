@@ -2991,7 +2991,10 @@ export type SubtitleFinalData = {
 	/**  说话人归属不确定：界面在称呼后标 `?`（V2-04）。 */
 	speaker_uncertain: boolean,
 	raw: string,
-	/**  `null` = 译文待补（仅原文，后续 `subtitle_patch` 补回）。 */
+	/**
+	 *  `null` = 译文未到：`translation_pending=true` 为译文待补（后续 `subtitle_patch` 补回）；
+	 *  缺省 = 管道已明确判定这句翻译失败。
+	 */
 	translated: string | null,
 	/**  GC-3：同语言、没调翻译（`translated` 即原文）。界面只上原文并说明这一句为何没有译文。 */
 	same_lang: boolean,
@@ -3002,6 +3005,16 @@ export type SubtitleFinalData = {
 	ended_ago_ms: number,
 	/**  这一句在被打断时收尾（卡 20）；缺省 `false` = 正常句尾。 */
 	interrupted?: boolean,
+	/**
+	 *  落盘补识别后回填的句子（ORD-4）：前端按 `utt_id` 原位插入并标「补录」。
+	 *  缺省 `false` = 普通定稿；`late` 定稿不参与「`utt_id` 严格递增」规则。
+	 */
+	late?: boolean,
+	/**
+	 *  译文待补（01c:21 逃生口）：`translated=null` 且本字段为 `true` = 译文还在路上，
+	 *  等待 `subtitle_patch` 补回；缺省 `false` 且 `translated=null` = 管道已明确判定翻译失败。
+	 */
+	translation_pending?: boolean,
 	/**  双同传方案字段（ADR-0020；缺省 = 本地腿旧行为，不序列化）。 */
 	scheme?: string | null,
 	origin?: number | null,
@@ -3024,7 +3037,7 @@ export type SubtitlePatchData = {
 	/**  `raw` | `translated` */
 	field: string,
 	text: string,
-	/**  恒 `done` */
+	/**  `done` | `failed`：`failed` 只用于逃生口先行定稿的句子最终没有译文（回填通道的失败终态） */
 	status: string,
 	/**  双同传方案字段（ADR-0020；缺省 = 本地腿旧行为，不序列化）。 */
 	origin?: number | null,
@@ -3076,6 +3089,12 @@ export type SysStatsData = {
 	cpu_pct: number | null,
 	/**  本进程 RSS（MB）。 */
 	mem_mb: number | null,
+	/**  识别队列实时深度（`AsrSpill.live` 的大小）。 */
+	asr_live_depth: number,
+	/**  识别丢句累计：当前实现从不丢音频（队列满即落盘补识别），恒为 0；e2e 用来证明没丢。 */
+	asr_drop_total: number,
+	/**  草稿帧因有界队列满被丢的累计（草稿可丢、定稿不丢）。 */
+	draft_drop_total: number,
 };
 
 export type SysStatsEvent = {

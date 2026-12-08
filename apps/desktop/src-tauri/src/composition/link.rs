@@ -156,6 +156,10 @@ impl ListenSink for LocalListenSink {
     fn diar_degraded(&self, reason: &'static str) {
         self.inner.diar_degraded(reason);
     }
+
+    fn asr_backlog(&self, depth: u32) {
+        self.inner.asr_backlog(depth);
+    }
 }
 
 /// 发言草稿（`Notice::SpeakSrc`）：原文先出。
@@ -266,5 +270,41 @@ impl crate::listen::ports::SchemeSource for LinkSchemeSource {
             return source_tag_of(&ls);
         }
         source_tag_of(&self.local.link_state())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Recorder {
+        backlogs: Mutex<Vec<u32>>,
+    }
+
+    impl ListenSink for Recorder {
+        fn subtitle_draft(&self, _: SubtitleDraft) {}
+        fn subtitle_final(&self, _: SubtitleFinal) {}
+        fn subtitle_patch(&self, _: SubtitlePatch) {}
+        fn backlog_level(&self, _: BacklogEvent) {}
+        fn lang_hint(&self, _: LangHintEvent) {}
+        fn listen_health(&self, _: ListenHealthEvent) {}
+        fn asr_backlog(&self, depth: u32) {
+            self.backlogs.lock().unwrap().push(depth);
+        }
+    }
+
+    /// CodeRabbit Minor：`composition::root` 绑定的生产装饰器必须转发 `asr_backlog`；
+    /// 否则 `AppSink` 侧永远收不到（测试用的 `Both` sink 有转发，会把这一层漏掉）。
+    #[test]
+    fn local_sink_forwards_asr_backlog_to_the_inner_sink() {
+        let inner = Arc::new(Recorder::default());
+        let sink = LocalListenSink::new(
+            Arc::clone(&inner) as Arc<dyn ListenSink>,
+            LocalInterpreter::new(Direction::Listen),
+        );
+        sink.asr_backlog(3);
+        assert_eq!(*inner.backlogs.lock().unwrap(), vec![3]);
     }
 }

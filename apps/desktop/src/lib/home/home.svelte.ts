@@ -435,6 +435,9 @@ export class HomeStore {
   }
 
   private onPatch(d: SubtitlePatchData): void {
+    // 回填通道的失败终态（逃生口句最终没有译文）：预览卡只存数据、没有译文渲染位，
+    // 这里不写正文即可——也没有「待补」状态会因此留死。
+    if (d.status === 'failed') return;
     this.preview = this.preview.map((r) => (r.id === d.utt_id ? { ...r, [d.field === 'raw' ? 'raw' : 'translated']: d.text } : r));
   }
 

@@ -62,8 +62,8 @@
 
 | event | data | 语义（与字幕窗一致） |
 |---|---|---|
-| subtitle_final | 同 `spec/ipc/08-history-listen-events.md` 的 `subtitle_final` data（`utt_id, chain, speaker, speaker_uncertain, raw, translated?, same_lang, ts, ended_ago_ms, engine?, interrupted, …`） | 一句定稿。`translated=null` = 管道已判定这句翻译失败，页面只显示原文、译文位是「待补」语义；之后由 `subtitle_patch` 回填。`same_lang=true` = 没调翻译，`translated` 即原文。`chain="speak"` 的行为「我」 |
-| subtitle_patch | 同 `subtitle_patch` data（`utt_id, field:"raw"\|"translated", text, status:"done", origin?`） | 按 `(chain, utt_id)` 原位替换对应字段（页面只处理 `field="translated"`；v1 后端只发这一种） |
+| subtitle_final | 同 `spec/ipc/08-history-listen-events.md` 的 `subtitle_final` data（`utt_id, chain, speaker, speaker_uncertain, raw, translated?, same_lang, ts, ended_ago_ms, engine?, interrupted, …`） | 一句定稿。`translated=null` = 译文位显示「待补」语义：`translation_pending=true` 是逃生口先行定稿（译文还在路上，显示「翻译中」），之后由 `subtitle_patch` 补回；实时翻译终局失败时先收到 `status="failed"`（显示「这句没翻成」），之后后台补译补回时同一 `utt_id` 的 `status="done"` patch 再切回正文；不带该字段 = 管道已判定这句翻译失败（显示「这句没翻成」）。`same_lang=true` = 没调翻译，`translated` 即原文。`chain="speak"` 的行为「我」 |
+| subtitle_patch | 同 `subtitle_patch` data（`utt_id, field:"raw"\|"translated", text, status:"done"\|"failed", origin?`） | 按 `(chain, utt_id)` 原位替换对应字段（页面只处理 `field="translated"`；v1 后端只发这一种）。`status="failed"`：不写正文，把该行译文位落成「这句没翻成」（之后 `status="done"` 的 patch 到达时切回正文） |
 
 - **只读**：只接受 `GET`；不接受请求体、不接受页面输入、不写库、不落盘。
 - **帧边界（防注入/断帧）**：`data` 是**单行 JSON 字符串**（标准 SSE 帧 `event:` 一行 + `data:` 一行 + 空行）。字幕文本中的换行、回车、C0 控制字符由 JSON 转义，文本内容不参与帧结构；页面 `JSON.parse` 后用 `textContent` 显示，标签/引号/脚本/超长/控制字符只作字面文本。同一份文本经 `JSON.parse` 后必须逐字节还原（不截断、不改写；「逐字节」指解析后的字符串，线上格式是单行 JSON）。
@@ -81,7 +81,7 @@
 - 页面只消费上面的 `subtitle_final` / `subtitle_patch` 事件，**不消费 `subtitle_draft`（SSE 不发送草稿）**。因此页面不另设草稿位：「定稿替换草稿」在页面上落为**同一个 `utt_id` 的定稿原地覆盖/更新同一条 DOM**（不重复追加）；「补译原位更新」落为 `subtitle_patch{field:"translated"}` 原位替换该行译文。
 - 行按 `utt_id` 索引（与字幕窗 `utt_id` 唯一性口径一致）；`subtitle_final` 到达时若该行已存在则更新、否则新建；`subtitle_patch` 找不到对应行时忽略（页面不补造历史）。
 - `same_lang=true`：只显示原文 + 固定说明「这句话和你说的是同一种语言，不需要翻译」，不显示译文行、不空等。
-- 旁听链定稿 `translated=null`：原文保留，译文位显示「这句没翻成」；之后的 `subtitle_patch` 原位补回译文。发言链定稿无译文显示「翻译中」（等待补译）。
+- 旁听链定稿 `translated=null`：原文保留；`translation_pending=true` 的译文位显示「翻译中」，等 `subtitle_patch` 补回（或 `status="failed"` 落成「这句没翻成」；之后补译成功的 `status="done"` patch 再切回正文），不带该字段的直接显示「这句没翻成」。发言链定稿无译文显示「翻译中」（等待补译）。
 - `engine="system_mt"` 且译文可见：译文行前标「系统翻译」（与字幕窗同一标记）。
 - 称呼：发言链「我」；旁听链按字幕窗默认（未达编号门槛的稳定标签写「对方」，`unknown` 写「发言人 ?」，其它标签原样）；`speaker_uncertain=true` 后缀 ` ?`。
 - 只渲染本次连接期间收到的事件；DOM 最多保留最近 200 行，超出从顶部裁掉。滚动只在用户已在底部附近时跟随最新句。

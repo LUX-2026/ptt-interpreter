@@ -198,7 +198,12 @@ fn main() {
                 let sink: DraftSink = Arc::new(move |o| {
                     m2.lock().unwrap().push((ms(t0), o.text.chars().count()));
                 });
-                let mut w = DraftWorker::spawn(engine, sink, DRAFT_THROTTLE);
+                let mut w = DraftWorker::spawn(
+                    engine,
+                    sink,
+                    DRAFT_THROTTLE,
+                    Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                );
                 let mut dropped_feed = 0u32;
                 for c in s.chunks(1_600) {
                     if !w.feed(c) {
