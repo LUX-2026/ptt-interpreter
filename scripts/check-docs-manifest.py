@@ -66,6 +66,7 @@ IMAGE_RE = re.compile(
 )
 REF_DEF_RE = re.compile(r"^\s{0,3}\[([^\]]+)\]:\s*<?([^\s>]+)>?")
 REF_USE_RE = re.compile(r"(?<!!)\[[^\]]*\]\[([^\]]+)\]")
+IMAGE_REF_USE_RE = re.compile(r"!\[[^\]]*\]\[([^\]]+)\]")
 
 
 class UsageError(Exception):
@@ -146,16 +147,20 @@ def line_count(text: str) -> int:
 
 
 def strip_fences(text: str) -> list[tuple[int, str]]:
-    """去掉围栏代码块，返回 (原始行号, 内容)。"""
+    """去掉围栏代码块，返回 (原始行号, 内容)。
+
+    开围栏记录字符与长度；只有同字符、长度不短于开围栏的行才关闭（CommonMark）：
+    ```` 块里的 ``` 只是代码内容，不是结束符。
+    """
     kept: list[tuple[int, str]] = []
-    fence: str | None = None
+    fence: tuple[str, int] | None = None
     for line_no, line in enumerate(text.splitlines(), 1):
-        m = re.match(r"^\s*(```+|~~~+)", line)
+        m = re.match(r"^\s*(`{3,}|~{3,})", line)
         if m:
-            marker = m.group(1)[0]
+            marker = m.group(1)
             if fence is None:
-                fence = marker
-            elif fence == marker:
+                fence = (marker[0], len(marker))
+            elif marker[0] == fence[0] and len(marker) >= fence[1]:
                 fence = None
             continue
         if fence is None:
@@ -164,8 +169,8 @@ def strip_fences(text: str) -> list[tuple[int, str]]:
 
 
 def strip_inline_code(line: str) -> str:
-    """把行内代码（`…`）替换成空格：其中的 `[x](y)` 是示例，不是链接。"""
-    return re.sub(r"`[^`\n]*`", " ", line)
+    """把行内代码（等长反引号包起来的片段）替换成空格：其中的 `[x](y)` 是示例，不是链接。"""
+    return re.sub(r"(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)", " ", line)
 
 
 def resolve_target(src: str, target: str) -> str | None:
@@ -205,6 +210,12 @@ def extract_links(source: str, text: str) -> set[str]:
             if resolved:
                 found.add(resolved)
         for m in REF_USE_RE.finditer(line):
+            label = m.group(1).strip().lower()
+            if label in refs:
+                resolved = resolve_target(source, refs[label])
+                if resolved:
+                    found.add(resolved)
+        for m in IMAGE_REF_USE_RE.finditer(line):
             label = m.group(1).strip().lower()
             if label in refs:
                 resolved = resolve_target(source, refs[label])
@@ -1266,6 +1277,32 @@ def run_self_test() -> int:
         _st_build(root)
         _st_write(root, "CONTRIBUTING.md", "# CONTRIBUTING\n\n写 `![页面名](…)` 占位。\n")
         results.append(_st_check("行内代码示例链接不算失效", _st_run(root), 0, "检查通过"))
+
+        # 4e. 多反引号行内代码同样不算链接
+        root = parent / "multi-backtick"
+        _st_build(root)
+        _st_write(root, "CONTRIBUTING.md", "# CONTRIBUTING\n\n示例：``[x](missing.md)`` 占位。\n")
+        results.append(_st_check("多反引号示例链接不算失效", _st_run(root), 0, "检查通过"))
+
+        # 4f. 更短的围栏不能关闭更长的围栏
+        root = parent / "fence-length"
+        _st_build(root)
+        _st_write(
+            root,
+            "CONTRIBUTING.md",
+            "# CONTRIBUTING\n\n````\n```\n[x](missing.md)\n```\n````\n",
+        )
+        results.append(_st_check("四反引号块内的三反引号不提前闭合", _st_run(root), 0, "检查通过"))
+
+        # 4g. 引用式图片目标同样受检
+        root = parent / "image-ref"
+        _st_build(root)
+        _st_write(
+            root,
+            "README.md",
+            "# Fixture\n\n[one](docs/one.md)\n\n![pic][asset]\n\n[asset]: missing.png\n",
+        )
+        results.append(_st_check("引用式图片目标不存在红", _st_run(root), 1, "不存在的路径"))
 
         # 5. 非根文档 linked_from 为空红（即使有实际入链）
         root = parent / "isolated"
