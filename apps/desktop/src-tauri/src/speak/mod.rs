@@ -300,17 +300,23 @@ mod mic_queue_tests {
         popped_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("A 应取到第一帧");
+        let (b_enter_tx, b_enter_rx) = std::sync::mpsc::channel();
         let (b_done_tx, b_done_rx) = std::sync::mpsc::channel();
         let b = {
             let h = Arc::clone(&h);
             std::thread::spawn(move || {
+                // 先握手「B 即将进入 send」：主线程据此确认 B 已被调度，超时才真正代表「被锁住」。
+                b_enter_tx.send(()).expect("signal B enter");
                 h.send(Input::HotkeyReleased { now_ms: 1 });
                 b_done_tx.send(()).expect("signal B done");
             })
         };
+        b_enter_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("B 应在 5s 内进入 send 前");
         // 修复前 B 会在 A 停顿期间先送出第 2 帧；修复后 B 被 send_lock 拦在 flush 之前。
         // 允许丢弃：只给 B 一个抢跑窗口；修复后这里必然超时，超时本身是预期结果。
-        let _ = b_done_rx.recv_timeout(Duration::from_millis(300));
+        let _ = b_done_rx.recv_timeout(Duration::from_secs(1));
         go_tx.send(()).expect("release A");
         a.join().expect("A");
         b.join().expect("B");
@@ -1373,8 +1379,10 @@ pub struct SpeakHandle {
     tx: mpsc::UnboundedSender<Msg>,
     /// 麦克风帧专用有界队列（控制消息仍走 `tx`，见 [`MicFrameQueue`]）。
     mic: Arc<MicFrameQueue>,
-    /// 串行化「flush 已排队音频 + 发送控制消息」。专用锁，不复用帧队列的锁
-    /// （避免与采集线程 `push` 争用同一把锁放大延迟）；Tick 不参与（它不碰音频）。
+    /// 只串行化 `send` 的「flush 已排队帧 + 发控制消息」这一段，不是整条 `send`：
+    /// `press_hook` 在拿锁**之前**执行（`HotkeyPressed` 先调 hook，再进下面的 `other` 分支）。
+    /// 专用锁，不复用帧队列的锁（避免与采集线程 `push` 争用同一把锁放大延迟）；
+    /// Tick 不参与（它不碰音频）。
     send_lock: Mutex<()>,
     pub notices: mpsc::UnboundedReceiver<Notice>,
     gate: Arc<EchoGate>,
@@ -1478,8 +1486,9 @@ impl SpeakHandle {
                 }
             }
             other => {
-                // flush + 控制消息是一步串行：多个生产者并发调用时，不能让 A 的 flush 与
-                // B 的控制消息交错，把帧挤到控制消息之后（打乱采集顺序）。
+                // 只锁「flush + 控制消息」这一段（`press_hook` 已在锁外执行完）：多个生产者
+                // 并发调用时，不能让 A 的 flush 与 B 的控制消息交错，把帧挤到控制消息之后
+                // （打乱采集顺序）。
                 let _guard = self
                     .send_lock
                     .lock()
