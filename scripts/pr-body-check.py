@@ -88,8 +88,10 @@ SCREENSHOT_HOSTS = (
 # Release assets are the only GitHub-hosted screenshot a command line can produce:
 # `gh release upload` needs no browser session, so the evidence still lives on GitHub.
 # Matched exactly, so neighbouring GitHub pages (/releases/tag/…, /blob/…) do not pass.
+# `?` and `#` are excluded from the tag and file names: with either, the URL's path ends at
+# the delimiter and `…/download/#evidence/ui.png` is a fragment, not an asset.
 RELEASE_ASSET = re.compile(
-    r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/[^/\s]+/[^/\s]+$"
+    r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/[^/\s?#]+/[^/\s?#]+$"
 )
 
 IMAGE_MD = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
@@ -719,6 +721,16 @@ def selftest() -> int:
         "https://github.com/LUX-2026/ptt-interpreter/releases/tag/evidence",
     )
     case("release page is not an asset link", release_page, visual, 1)
+    release_fragment = UI_BODY.replace(
+        "https://github.com/user-attachments/assets/abc-123",
+        "https://github.com/LUX-2026/ptt-interpreter/releases/download/#evidence/ui.png",
+    )
+    case("fragment is not a tag and file", release_fragment, visual, 1)
+    release_query = UI_BODY.replace(
+        "https://github.com/user-attachments/assets/abc-123",
+        "https://github.com/LUX-2026/ptt-interpreter/releases/download/?evidence/ui.png",
+    )
+    case("query is not a tag and file", release_query, visual, 1)
 
     spec = Changes(status={"spec/ipc.md": "M"})
     case("spec without path", GOOD_BODY, spec, 1)
