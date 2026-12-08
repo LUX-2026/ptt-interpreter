@@ -306,16 +306,20 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 8. 维护者可能会 squash 合并；合并后删除主题分支。
 9. `.github/CODEOWNERS` 声明维护者归属：外部 PR 会自动请求维护者评审；它不改变合并条件，必需检查仍由规则集决定。
 
+### PR 与 Issue 的语言
+
+PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模板与 Issue 模板同为英文。代码、命令、标识符、报错与界面文案可按原样引用。这条只约束 PR 与 Issue，README、docs/、spec/ 的语言按各自约定（#73 暂缓）。
+
 ### PR 正文常见错误
 
 | 错误 | 正确写法 |
 |---|---|
 | 小节只留模板提示 | 提示是 HTML 注释，不算内容；每节写实际内容 |
-| 「无 Issue」不写理由 | `无 Issue：<至少 6 字的理由>` |
+| 「无 Issue」不写理由 | `No issue: <reason>` |
 | 截图用本机路径或外链 | 把图拖进 PR 后粘贴 `https://github.com/user-attachments/assets/…`，写成 `![页面名](…)` |
 | 改了 `apps/desktop/src` 下的 `.svelte` / `.css` 或 `apps/desktop/src/windows/*/index.html` 却没截图 | `## UI` 每页一张，标题写页面名 |
-| 改了 `spec/` 但「契约变更」没点名 | 列出受影响的 `spec/` 路径 |
-| 为过 CI 加 `#[allow(clippy::…)]`、裸 `#[ignore]`、`.only`、收窄选组或删测试 | 先补测试；确需放宽就写 `测试变更：<放开什么、为什么、哪条测试补上>` |
+| 改了 `spec/` 但 `Contract Changes` 没点名 | 在 `Contract Changes` 列出受影响的 `spec/` 路径 |
+| 为过 CI 加 `#[allow(clippy::…)]`、裸 `#[ignore]`、`.only`、收窄选组或删测试 | 先补测试；确需放宽就写 `Test changes: <放开什么、为什么、哪条测试补上>` |
 
 ### 合并前会跑什么
 
@@ -326,7 +330,7 @@ bash scripts/e2e.sh            # L1 + L2 + L3
 | `CI OK` | `changes` / `static` / `contracts` / `frontend` / `ui-smoke` / `e2e-l1` / `rust-test` / `rust-realtime` / `e2e-gate` 的汇总，只接受 success 或 skipped（分组见 [spec/engineering.md](spec/engineering.md) §9）。其中 `ui-smoke` 用 Playwright 跑 mock 了 Tauri IPC 的 `@smoke`，只证明界面渲染，不是 e2e 证据，也不满足发布门禁 | `bash scripts/check.sh --full` |
 | `docs-manifest` | 新/移文档已登记，文档内相对链接与图片目标存在，预算与过程产物门禁 | `python3 scripts/check-docs-manifest.py`；改文档清单或门禁脚本的 PR 需 `docs-approved` |
 | `Rust real-time bounds, run alone (macOS)` | 实时界用例串行执行（见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)） | 同上，`rust-realtime` 作业 |
-| `PR self-check` | 正文必填小节、`Fixes #N` / `Refs #N` 或「无 Issue：理由」、界面截图、spec 路径、门禁放宽是否已由 `测试变更：` 说明 | `gh pr view --json body --jq .body > /tmp/pr.md`，再 `python3 scripts/pr-body-check.py --body-file /tmp/pr.md --base origin/main --head HEAD` |
+| `PR self-check` | 正文必填小节、`Fixes #N` / `Refs #N` 或 `No issue: <reason>`、界面截图、spec 路径、门禁放宽是否已由 `Test changes:` 说明 | `gh pr view --json body --jq .body > /tmp/pr.md`，再 `python3 scripts/pr-body-check.py --body-file /tmp/pr.md --base origin/main --head HEAD` |
 | `Conventional PR title` | 标题为 `type(scope?): 摘要`，类型表在 [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml) | 按该 workflow 的 `types` 人工核对 |
 
 还没开 PR 时，把打算写的正文存成文件，用同一命令自查。`PR self-check` 由 `pull_request` 触发，但从 **base 提交**取检查器，所以同一个 PR 里改检查逻辑不会改变它自己的判定；改 `pr-check.yml` 或 `pr-body-check.py` 需要维护者加 `docs-approved`。`bash scripts/check.sh --full` 不覆盖 PR 正文，正文、截图与门禁放宽只能靠上表自查。
