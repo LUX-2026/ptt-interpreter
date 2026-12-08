@@ -197,6 +197,81 @@ mod mic_queue_tests {
             "有界队列本身不得超过 cap"
         );
     }
+
+    /// 构造一个「actor 永不消费」的句柄：`spawn` 把 `rx` 移进 actor 任务，测试拿不到；
+    /// 这里按 `mk_actor_sink` 的既有做法直接组装句柄，保留接收端以断言投递内容。
+    fn stalled_handle() -> (SpeakHandle, mpsc::UnboundedReceiver<Msg>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (_ntx, nrx) = mpsc::unbounded_channel();
+        let preview = Arc::new(super::fakes::WavSink::new(ptt_platform::OutFormat {
+            sample_rate: 48_000,
+            channels: 2,
+        }));
+        let h = SpeakHandle {
+            tx,
+            mic: Arc::new(MicFrameQueue::new()),
+            notices: nrx,
+            gate: Arc::new(EchoGate::new(super::gate::GateCfg::default())),
+            replayable: Arc::new(Mutex::new(Vec::new())),
+            retryable: Arc::new(Mutex::new(None)),
+            previewable: Arc::new(Mutex::new(None)),
+            preview: preview as Arc<dyn VirtualMicSink>,
+            probe: Arc::new(super::fakes::FakeSynth::new(24_000, 500)),
+            press_hook: std::sync::OnceLock::new(),
+            task: tokio::spawn(std::future::pending::<()>()),
+        };
+        (h, rx)
+    }
+
+    /// 回归（PR #105 m4）：actor 停滞时，积压不得绕过有界队列——ticker 与控制消息都不得把
+    /// 超过 cap 的音频搬进无界控制通道，控制消息本身不得被丢帧逻辑连坐或换序。
+    #[tokio::test(start_paused = true)]
+    async fn stalled_actor_backlog_never_bypasses_the_bounded_mic_queue() {
+        let (h, mut rx) = stalled_handle();
+        // 真实 ticker 是高频路径：actor 不消费时，它也不得替 actor 搬音频。
+        let ticker = h.spawn_ticker(Duration::from_millis(10), || 0, || None);
+        h.send(Input::Cancel); // 控制 #1：此刻队列为空
+        for i in 0..200u32 {
+            h.send(Input::MicFrame {
+                samples: vec![i as f32].into(),
+                sample_rate: 16_000,
+                channels: 1,
+            });
+            if i % 20 == 19 {
+                tokio::time::advance(Duration::from_millis(10)).await;
+            }
+        }
+        // 控制 #2 会把当时排队的 ≤cap 帧按序送进去；#3 时队列已空。
+        h.send(Input::HotkeyPressed { now_ms: 1 });
+        h.send(Input::HotkeyReleased { now_ms: 2 });
+        ticker.abort();
+
+        let mut frames = 0usize;
+        let mut controls = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                Msg::In(Input::MicFrame { .. }) => frames += 1,
+                Msg::In(Input::Cancel) => controls.push("Cancel"),
+                Msg::In(Input::HotkeyPressed { .. }) => controls.push("HotkeyPressed"),
+                Msg::In(Input::HotkeyReleased { .. }) => controls.push("HotkeyReleased"),
+                _ => {}
+            }
+        }
+        assert!(
+            frames <= MIC_QUEUE_CAP,
+            "actor 停滞时 {frames} 帧绕过了 {MIC_QUEUE_CAP} 帧的有界队列"
+        );
+        assert_eq!(
+            h.mic_frames_dropped(),
+            200 - MIC_QUEUE_CAP as u64,
+            "有界队列应丢最旧、只留 cap 帧"
+        );
+        assert_eq!(
+            controls,
+            ["Cancel", "HotkeyPressed", "HotkeyReleased"],
+            "控制消息不得被丢帧逻辑连坐或换序"
+        );
+    }
 }
 
 #[cfg(test)]
