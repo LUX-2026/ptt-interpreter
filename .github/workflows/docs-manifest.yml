@@ -3,6 +3,8 @@ name: docs-manifest
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
+  # `docs-manifest` is a required check, so the merge queue needs a verdict on the group commit too.
+  merge_group:
 
 permissions:
   contents: read
@@ -18,17 +20,39 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Fetch base branch
+      - name: Resolve base
+        # A pull request classifies against its base branch tip; a merge group against the exact
+        # commit it queued on (`base_sha`, a parent of the group commit, so the full-history checkout
+        # already has it). Using the commit avoids guessing at the ref's shape.
+        id: base
         env:
-          BASE_REF: ${{ github.base_ref }}
-        run: git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          PR_BASE_REF: ${{ github.base_ref }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          if [ -n "${PR_BASE_REF}" ]; then
+            git fetch --no-tags origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
+            echo "base=origin/${PR_BASE_REF}" >> "$GITHUB_OUTPUT"
+          else
+            echo "base=${MG_BASE_SHA}" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Check docs manifest
         env:
-          BASE_REF: ${{ github.base_ref }}
+          BASE: ${{ steps.base.outputs.base }}
+          EVENT: ${{ github.event_name }}
         run: |
-          LABELS="$(jq -r '[.pull_request.labels[].name] | join(",")' "$GITHUB_EVENT_PATH")"
-          python3 scripts/check-docs-manifest.py \
-            --base "origin/${BASE_REF}" \
-            --labels "$LABELS" \
-            --history
+          if [ "$EVENT" = "merge_group" ]; then
+            # A merge group carries no pull-request labels. The `docs-approved` rule was applied to the
+            # pull request itself, and only a green required check let it into the queue; re-checking
+            # it here would fail every gate-file PR that reaches the queue. The manifest and history
+            # checks still run, against the queue's base.
+            python3 scripts/check-docs-manifest.py \
+              --base "$BASE" \
+              --history
+          else
+            LABELS="$(jq -r '[.pull_request.labels[].name] | join(",")' "$GITHUB_EVENT_PATH")"
+            python3 scripts/check-docs-manifest.py \
+              --base "$BASE" \
+              --labels "$LABELS" \
+              --history
+          fi

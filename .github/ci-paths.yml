@@ -1,4 +1,4 @@
-# Which pull-request changes may skip the macOS Rust CI jobs (rust-test, rust-realtime).
+# Which pull-request changes may skip the macOS Rust CI job (`rust`, the only one).
 # Read by scripts/ci-changed-groups.sh and scripts/check.sh (the local pre-commit selection uses the same file).
 # A PR skips the Rust jobs only when EVERY changed file matches a no_rust or no_rust_tests pattern;
 # any other path runs them.

@@ -9,10 +9,10 @@
 min_pass = 130
 
 [l2]
-# rust-test（--profile ci）与 rust-realtime（--profile realtime）合并后的 PASS 下限。
+# rust（--profile ci）与 rust（--profile realtime）两个步骤合并后的 PASS 下限。
 min_pass = 50
 
-# 必须以 PASS 出现在 ci 组（rust-test）里的用例：证明并行组真的跑到了装配测试。
+# 必须以 PASS 出现在 ci 组（`--profile ci` 步骤）里的用例：证明并行组真的跑到了装配测试。
 required_in_ci = [
   "e2e_metrics_parity",
 ]
