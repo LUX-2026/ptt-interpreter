@@ -189,13 +189,13 @@ fn aec_reference_is_attenuated_and_mode_reaches_platform() {
     assert!(mic.push_samples(vec![0.5_f32; 320]));
     let out = rx.try_recv().unwrap();
     let speech = 0.1_f32;
-    let gain = 10.0_f32.powf(crate::mock::MOCK_AEC_ATTEN_DB / 20.0);
-    let want = 0.4 * gain;
+    // 固定 −12 dB：按契约直接断言衰减量，不重算假实现自己的增益。
     for i in [0usize, 160, 319] {
         let residual = out.samples[i] - speech;
+        let got_db = 20.0 * (residual / 0.4).log10();
         assert!(
-            (residual - want).abs() / want < 0.06,
-            "第 {i} 个样本的参考成分 {residual} 应≈{want}：参考要覆盖整帧，不能只消开头"
+            (got_db + 12.0).abs() < 0.5,
+            "第 {i} 个样本的参考成分应是 −12 dB（实际 {got_db:.2} dB）：参考要覆盖整帧，不能只消开头"
         );
     }
     mic.stop(handle).unwrap();
