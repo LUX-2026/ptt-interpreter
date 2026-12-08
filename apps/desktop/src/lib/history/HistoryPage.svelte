@@ -16,6 +16,7 @@
   import { t, tf } from '$lib/i18n';
   import { IpcError, unwrap } from '$lib/ipc';
   import { friendlyMessage } from '$lib/privacy/logic';
+  import { getReadOnlyInfo } from '$lib/read-only';
   import { DEFAULT_PROVIDER_ID, providerById } from '$lib/settings/ai/providers';
   import { createHistoryServices, isSessionRunning, type HistoryApi } from '$lib/settings/history/services';
   import { createSpeakerOps, type SpeakersApi, type SpeakersData } from '$lib/speakers/ops';
@@ -64,6 +65,7 @@
     now = () => Date.now(),
     focus = null,
     speakersApi,
+    readOnly: readOnlyProp,
   }: {
     recording: boolean;
     recBusy?: boolean;
@@ -76,6 +78,8 @@
     focus?: { session: number; utt: number } | null;
     /** 说话人回填命令（§3.6a）；缺省走真实 bindings，测试可注入。 */
     speakersApi?: SpeakersApi;
+    /** 只读（tray_state 到达后由主窗传入；迟到的 tray_state 也要能更新，spec/testing.md §177）。 */
+    readOnly?: boolean;
   } = $props();
 
   const svc = $derived(createHistoryServices(api));
@@ -99,6 +103,9 @@
   let minutesSnap = $state<MinutesSnapshot | null>(null);
   let minutesOpen = $state(false);
   let minutesFailed = $state(false);
+  /** 启动期只读：纪要页的改名 / 话题维护入口一并隐藏（SPEC-MT-02）。主窗传入的 prop 优先，
+   * 迟到的 tray_state 靠它刷新；直接挂载本组件（测试）时退回挂载时的快照。 */
+  const readOnly = $derived(readOnlyProp ?? getReadOnlyInfo() !== null);
   // 票 15 / C5：复制及时总结（整份条目 → 富文本 + Markdown 一次进剪贴板）。
   let copyBusy = $state(false);
   let copyNotice = $state<string | null>(null);
@@ -326,6 +333,7 @@
             session_id: id,
             round: mins.round ?? 0,
             items: mins.items,
+            topics: mins.topics,
             enabled: mins.enabled ?? true,
             live: mins.live ?? false,
             fail_streak: mins.fail_streak ?? 0,
@@ -358,6 +366,7 @@
         session_id: id,
         round: mins.round ?? 0,
         items: mins.items,
+        topics: mins.topics,
         enabled: mins.enabled ?? true,
         live: mins.live ?? false,
         fail_streak: mins.fail_streak ?? 0,
@@ -795,7 +804,7 @@
     else await refresh(true);
     batchNotice = notice;
   }
-  async function rename(id: number, title: string) {
+  async function rename(id: number, title: string | null) {
     try {
       const updated = await svc.rename(id, title);
       sessions = sessions.map((s) => (s.id === id ? updated : s));
@@ -803,6 +812,17 @@
       say(friendlyMessage(e), { warn: true });
       throw e;
     }
+  }
+
+  /** 话题维护（SPEC-MT-02）：库先行，成功后重读该场快照；失败由纪要面板就地提示。 */
+  async function renameTopic(sessionId: number, topicId: number, title: string) {
+    await svc.renameMinutesTopic(sessionId, topicId, title);
+    if (selectedId === sessionId) await reloadMinutes();
+  }
+
+  async function deleteTopic(sessionId: number, topicId: number) {
+    await svc.deleteMinutesTopic(sessionId, topicId);
+    if (selectedId === sessionId) await reloadMinutes();
   }
 
   async function removeOne(id: number): Promise<'deleted' | 'running' | 'failed'> {
@@ -1157,15 +1177,22 @@
                   <MinutesPanel
                     sessionId={selected.id}
                     items={minutesSnap.items}
+                    topics={minutesSnap.topics}
+                    title={selected.title}
+                    titleDisplay={displayTitle(selected)}
                     round={minutesSnap.round}
                     lines={sourceLines}
                     enabled={minutesSnap.enabled}
                     live={minutesSnap.live}
                     failStreak={minutesSnap.failStreak}
+                    readOnly={readOnly}
                     emptyMode="ended"
                     onEdit={(id, text) => svc.editMinutesItem(id, text)}
                     onPin={(id, pinned) => svc.pinMinutesItem(id, pinned)}
                     onDelete={(id) => svc.deleteMinutesItem(id)}
+                    onRenameTitle={(title) => rename(selected.id, title)}
+                    onTopicRename={(id, title) => renameTopic(selected.id, id, title)}
+                    onTopicDelete={(id) => deleteTopic(selected.id, id)}
                     onExport={(f) => svc.exportMinutes(selected.id, f)}
                   />
                 {/if}

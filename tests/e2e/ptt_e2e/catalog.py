@@ -23,11 +23,25 @@ L2 = {
     "metrics-parity": ("e2e_metrics_parity", "Rust/Python 度量口径对拍"),
     "speak-chain": ("e2e_speak", "发言链路整句 wav 内容/时长（已有）"),
     "closed-loop": ("e2e_closed_loop", "无设备闭环自测（已有）"),
-    "MT-1": ("e2e_wiring_minutes_topic", "MT-1 合法 topic 落库，minutes_get.topics[0].title 非空且逐字一致"),
-    "MT-2": ("e2e_wiring_minutes_topic", "MT-2 重启后同场话题仍在且只有一个，下一轮不改写 started_at"),
-    "MT-3": ("e2e_wiring_minutes_topic", "MT-3 非法 topic 保留上一轮，不报错、不加 fail_streak"),
+    "MT-1": ("e2e_wiring_minutes_topic", "MT-1 合法 open 落库，minutes_get.topics[0].title 非空且逐字一致"),
+    "MT-2": ("e2e_wiring_minutes_topic", "MT-2 重启后同场话题仍在且只有一个，下一轮 update 不改写 started_at"),
+    "MT-3": ("e2e_wiring_minutes_topic", "MT-3 非法 topics/open 标题保留上一轮，不报错、不加 fail_streak"),
     "MT-4": ("e2e_wiring_minutes_topic", "MT-4 纪要关闭时不写话题，打开后从下一轮开始"),
-    "MT-5": ("e2e_wiring_minutes_topic", "MT-5 P0a 不挂条目，条目与导出不变"),
+    "MT-5": ("e2e_wiring_minutes_topic", "MT-5 本轮新建条目挂到当前话题；无话题导出仍走扁平分组"),
+    "MT-6": ("e2e_wiring_minutes_topic", "MT-6 真实装配 compose 接线，先 open 再 update 只改同一条话题"),
+    "MT-7": ("e2e_wiring_minutes_topics", "MT-7 多话题分组：条目挂在所属话题下，未归属单独成组"),
+    "MT-8": ("e2e_wiring_minutes_topics", "MT-8 用户改名：3 轮不覆盖、重启仍在、user_edited=true、summary 可更新"),
+    "MT-9": ("e2e_wiring_minutes_topics", "MT-9 删除话题条目变未归类；删条目后话题无悬空 id"),
+    "MT-10": ("e2e_wiring_minutes_topics", "MT-10 会议标题：16 字接受、17 字拒绝、空恢复默认、导出使用"),
+    "MT-11": ("e2e_wiring_minutes_topics", "MT-11 导出 md/txt 与共享 fixture 逐字一致，未归属排最后（Rust 与 TS 两端对拍）"),
+    "MT-12": ("e2e_wiring_minutes_topics", "MT-12 13 个话题合并最旧两个，条目数不变"),
+    "MT-13": ("e2e_wiring_minutes_topics", "MT-13 纪要关闭：enabled=false 且不写库"),
+}
+# L2 里的 TS 侧对拍：scenario → Vitest 规格文件。MT-11 的 Rust 与 TS 读同一份 fixture
+# （crates/minutes/tests/fixtures/minutes_export_topics.json），只跑 Rust 端会让 TS 侧漂移不被发现，
+# 所以 `run_l2` 会把这些规格一起跑。
+L2_VITEST = {
+    "MT-11": ("src/lib/export/export.test.ts",),
 }
 # 默认 L2 跑仓库里**全部** `e2e_*.rs`（E-01：不再维护白名单，新增测试文件自动纳入）。
 L2_GLOB = "apps/desktop/src-tauri/tests/e2e_*.rs"
@@ -106,9 +120,24 @@ def selectable_ids() -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def l2_vitest(scenarios: list[str] | None = None) -> list[str]:
+    """L2 场景对应的 Vitest 规格（`all`/缺省 = 全部）。"""
+    keys = L2_VITEST.keys() if not scenarios or "all" in scenarios else (s for s in scenarios if s in L2_VITEST)
+    out: list[str] = []
+    for k in keys:
+        for spec in L2_VITEST[k]:
+            if spec not in out:
+                out.append(spec)
+    return out
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--l2-binary"] and len(argv) == 2:
         print(L2[argv[1]][0] if argv[1] in L2 else "")
+        return 0
+    if argv[:1] == ["--l2-vitest"]:
+        scenarios = None if len(argv) < 2 else [s for s in argv[1].split(",") if s]
+        print("\n".join(l2_vitest(scenarios)))
         return 0
     if argv[:1] == ["--ids"]:
         print(" ".join(selectable_ids()))

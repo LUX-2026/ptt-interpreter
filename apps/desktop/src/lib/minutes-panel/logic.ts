@@ -1,5 +1,13 @@
 // 纪要面板的纯逻辑：分组、相对上一轮的“新增/更新/完成”标记、来源句解析。不依赖 Svelte。
-import { KIND_ORDER, type Mark, type MinutesItem, type MinutesKind, type SourceLine } from './types';
+import {
+  KIND_ORDER,
+  type Mark,
+  type MinuteTopic,
+  type MinutesItem,
+  type MinutesKind,
+  type SourceLine,
+  type TopicStatus,
+} from './types';
 
 export interface MinutesView {
   items: MinutesItem[];
@@ -97,6 +105,42 @@ export interface Group {
 /** 按 决定/待办/要点/问题 分组，空组不出现；组内保持原顺序。 */
 export function groupItems(items: MinutesItem[]): Group[] {
   return KIND_ORDER.map((kind) => ({ kind, items: items.filter((i) => i.kind === kind) })).filter((g) => g.items.length > 0);
+}
+
+/** 话题分组段：`id=null` 是未归类（没有话题时整页就只有这一段，不显示标题）。 */
+export interface TopicSection {
+  id: number | null;
+  title: string;
+  status: TopicStatus | null;
+  items: MinutesItem[];
+}
+
+/**
+ * 按话题分组（SPEC-MT-02 / MT-7）：话题顺序即后端顺序（当前在前），空话题不显示；
+ * 不属于任何话题的条目最后单独成段。没有话题时退回单段扁平列表（P0a 旧行为）。
+ */
+export function groupByTopic(items: MinutesItem[], topics: readonly MinuteTopic[]): TopicSection[] {
+  if (topics.length === 0) return items.length ? [{ id: null, title: '', status: null, items }] : [];
+  const tagged = new Set<number>(topics.flatMap((t) => t.item_ids));
+  const sections: TopicSection[] = topics.map((t) => ({
+    id: t.id,
+    title: t.title,
+    status: t.status,
+    items: items.filter((i) => t.item_ids.includes(i.id)),
+  }));
+  const loose = items.filter((i) => !tagged.has(i.id));
+  if (loose.length > 0) sections.push({ id: null, title: '', status: null, items: loose });
+  return sections.filter((s) => s.items.length > 0 || s.id !== null);
+}
+
+/** 用户改话题标题：本地立即生效（后端已成功），标题也置 `user_edited`。 */
+export function renameTopicLocal(topics: readonly MinuteTopic[], id: number, title: string): MinuteTopic[] {
+  return topics.map((t) => (t.id === id ? { ...t, title, user_edited: true } : t));
+}
+
+/** 用户删话题：话题消失，条目本身不动（下一轮快照会以未归类出现）。 */
+export function deleteTopicLocal(topics: readonly MinuteTopic[], id: number): MinuteTopic[] {
+  return topics.filter((t) => t.id !== id);
 }
 
 export function isDone(it: MinutesItem): boolean {

@@ -49,6 +49,11 @@ function api(over: Partial<MinutesApi> = {}): MinutesApi {
     minutesItemEdit: vi.fn(() => ok(null)),
     minutesItemPin: vi.fn(() => ok(null)),
     minutesItemDelete: vi.fn(() => ok(null)),
+    minutesTopicRename: vi.fn(() => ok(null)),
+    minutesTopicDelete: vi.fn(() => ok(null)),
+    renameSession: vi.fn((id: number, title: string | null) =>
+      ok({ id, started_at: 1_000_000, ended_at: 1_600_000, title, utt_count: 1, source: 'record', status: 'ended' }),
+    ),
     minutesExport: vi.fn(() => ok('# 会议纪要\n')),
     dataFlow: vi.fn(() =>
       ok({
@@ -319,5 +324,64 @@ describe('纪要标签（V2-12，02 §6.6）：顶卡/状态/出处/整理版', 
     await fireEvent.click(screen.getAllByTestId('minutes-source')[0] as HTMLElement);
     await fireEvent.click(await screen.findByTestId('minutes-view-in-talk'));
     expect(onViewInTalk).toHaveBeenCalledWith(7, 11);
+  });
+});
+
+describe('纪要页：话题与会议标题（SPEC-MT-02）', () => {
+  const withTopics = () =>
+    api({
+      minutesGet: vi.fn(() =>
+        ok(
+          minutes([dto(1, { kind: 'decision', text: '预算先过' }), dto(2, { text: '周五发版' })], {
+            topics: [
+              { id: 2, title: '发布计划', status: 'current', summary: '', item_ids: [2], started_at: 20, user_edited: false },
+              { id: 1, title: '预算评审', status: 'closed', summary: '', item_ids: [1], started_at: 10, user_edited: false },
+            ],
+          }),
+        ),
+      ),
+    });
+
+  it('topics 从 minutes_get 传到面板：按话题分组、未归类不出现；会议标题取 sessions.title', async () => {
+    render(MinutesScreen, { props: { enabled: true, api: withTopics() } });
+    await screen.findAllByTestId('minutes-topic');
+    const sections = screen.getAllByTestId('minutes-topic');
+    expect(sections.map((s) => s.getAttribute('data-topic-id'))).toEqual(['2', '1']);
+    expect(sections[0]).toHaveTextContent('发布计划');
+    expect(sections[0]).toHaveTextContent('周五发版');
+    expect(sections[1]).toHaveTextContent('预算评审');
+    expect(screen.getByTestId('minutes-title-text')).toHaveTextContent('周会');
+  });
+
+  it('改会议标题走同一条 rename_session 命令，成功后列表里的标题随之更新', async () => {
+    const a = withTopics();
+    render(MinutesScreen, { props: { enabled: true, api: a } });
+    await screen.findAllByTestId('minutes-topic');
+    await fireEvent.click(screen.getByTestId('minutes-title-edit'));
+    await fireEvent.input(screen.getByTestId('minutes-title-input'), { target: { value: '客户周会' } });
+    await fireEvent.click(screen.getByTestId('minutes-title-save'));
+    await waitFor(() => expect(a.renameSession).toHaveBeenCalledWith(7, '客户周会'));
+    await waitFor(() => expect(screen.getByTestId('minutes-title-text')).toHaveTextContent('客户周会'));
+  });
+
+  it('改话题名：先写库再刷新快照（rename 命令带会话 id 与话题 id）', async () => {
+    const a = withTopics();
+    render(MinutesScreen, { props: { enabled: true, api: a } });
+    await screen.findAllByTestId('minutes-topic');
+    await fireEvent.click(screen.getAllByTestId('minutes-topic-edit')[0] as HTMLElement);
+    await fireEvent.input(screen.getByTestId('minutes-topic-input'), { target: { value: '发布节奏' } });
+    await fireEvent.click(screen.getByTestId('minutes-topic-save'));
+    await waitFor(() => expect(a.minutesTopicRename).toHaveBeenCalledWith(7, 2, '发布节奏'));
+    await waitFor(() => expect(a.minutesGet).toHaveBeenCalledTimes(2), { timeout: 2000 });
+  });
+
+  it('删话题：二次确认后调用命令并刷新；条目保留', async () => {
+    const a = withTopics();
+    render(MinutesScreen, { props: { enabled: true, api: a } });
+    await screen.findAllByTestId('minutes-topic');
+    await fireEvent.click(screen.getAllByTestId('minutes-topic-delete')[0] as HTMLElement);
+    await fireEvent.click(screen.getAllByTestId('minutes-topic-delete-yes')[0] as HTMLElement);
+    await waitFor(() => expect(a.minutesTopicDelete).toHaveBeenCalledWith(7, 2));
+    expect(screen.getAllByTestId('minutes-item')).toHaveLength(2);
   });
 });

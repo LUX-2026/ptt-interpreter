@@ -13,6 +13,8 @@
   import { getPath } from '$lib/settings/logic';
   import { realSettingsServices } from '$lib/settings/services';
   import { sessionTitle } from '$lib/settings/history/logic';
+  import { displayTitle } from '$lib/history/logic';
+  import { getReadOnlyInfo } from '$lib/read-only';
   import type { SessionSummary } from '$lib/settings/history/types';
   import MinutesPanel from './MinutesPanel.svelte';
   import { createMinutesServices, type MinutesApi, type MinutesSnapshot } from './services';
@@ -55,6 +57,7 @@
 
   onMount(() => {
     if (enabledProp !== undefined) on = enabledProp;
+    readOnly = getReadOnlyInfo() !== null;
     void init();
     void svc
       .dataFlow()
@@ -93,7 +96,13 @@
   let sourceLines = $state<SourceLine[]>([]);
   let loaded = $state(false);
   let failed = $state(false);
+  /** 启动期只读（数据来自更新版本 / 迁移失败）：隐藏改名与整理入口。 */
+  let readOnly = $state(false);
   let seq = 0;
+
+  const currentSession = $derived(sessions.find((s) => s.id === sessionId) ?? null);
+  const currentTitle = $derived(currentSession?.title ?? null);
+  const currentTitleDisplay = $derived(currentSession ? displayTitle(currentSession) : '');
   // 会议刚结束后的“收尾补轮询”（P3-v2-07-3）：结束时会再做最后一轮纪要（flush），它比“会议结束”事件晚几秒落库；
   // live 一变成 false 就再轮询一小段时间，纪要有新一轮（round 变大）或超时就停。
   const SETTLE_MS = 30_000;
@@ -148,6 +157,23 @@
     sourceLines = [];
     void load(id, true);
   });
+
+  // ── 会议标题 / 话题维护（SPEC-MT-02）：先写库，再按库里的结果刷新快照 ──
+  async function renameTitle(title: string | null) {
+    if (sessionId === null) return;
+    const s = await svc.renameSession(sessionId, title);
+    sessions = sessions.map((x) => (x.id === sessionId ? { ...x, title: s.title } : x));
+  }
+  async function renameTopic(topicId: number, title: string) {
+    if (sessionId === null) return;
+    await svc.renameTopic(sessionId, topicId, title);
+    await load(sessionId, false);
+  }
+  async function deleteTopic(topicId: number) {
+    if (sessionId === null) return;
+    await svc.deleteTopic(sessionId, topicId);
+    await load(sessionId, false);
+  }
 
   // 会议进行中轮询；刚结束的一小段时间里（settling）也轮询，等最后一轮纪要落库。
   $effect(() => {
@@ -220,10 +246,14 @@
         <MinutesPanel
           sessionId={sessionId}
           items={snap?.items ?? []}
+          topics={snap?.topics ?? []}
+          title={currentTitle}
+          titleDisplay={currentTitleDisplay}
           round={snap?.round ?? 0}
           lines={sourceLines}
           enabled={on}
           live={snap?.live ?? false}
+          readOnly={readOnly}
           failStreak={snap?.failStreak ?? 0}
           emptyMode={snap?.live ? 'live' : 'ended'}
           {intervalMin}
@@ -231,6 +261,9 @@
           {onStartRecord}
           onViewLine={onViewInTalk ? (u) => onViewInTalk?.(sessionId as number, u) : undefined}
           onRefresh={svc.refresh}
+          onRenameTitle={renameTitle}
+          onTopicRename={renameTopic}
+          onTopicDelete={deleteTopic}
           onEdit={svc.edit}
           onPin={svc.pin}
           onDelete={svc.remove}

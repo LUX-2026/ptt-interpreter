@@ -163,6 +163,16 @@ pub fn apply_click_through_removal(v: &mut Value) -> bool {
         .is_some()
 }
 
+/// 2026-12-08（SPEC-MT-02）：`hotkeys.discard` 全仓无读者（确认面板「放弃」走
+/// `hotkeys.confirm_discard`，Esc 在窗内硬编码），从 schema 删除；读到即移除，否则
+/// `hotkeys.additionalProperties:false` 会把旧配置判成损坏。旧值不迁移、界面无变化。返回是否有改动。
+pub fn apply_hotkeys_discard_removal(v: &mut Value) -> bool {
+    v.get_mut("hotkeys")
+        .and_then(Value::as_object_mut)
+        .and_then(|h| h.remove("discard"))
+        .is_some()
+}
+
 /// 旧/重复键别名（权威为 `llm.*`，冲突时 llm 优先）：仅当用户配置里**没有**目标键时，才把别名键的值拷过去。
 /// 必须在 `fill_defaults` 之前调用（补齐后目标键恒存在）。多个别名指向同一目标时按表序取第一个存在者。
 /// 返回是否有改动。见 spec/config.schema.json 的 translate.timeout_s / listen|speak.context_turns 描述与 ADR-0012。
@@ -826,6 +836,24 @@ mod tests {
             Some(&serde_json::json!(true))
         );
         assert!(!apply_click_through_removal(&mut v), "第二次无改动");
+    }
+
+    #[test]
+    fn hotkeys_discard_removal_keeps_other_hotkeys_and_is_idempotent() {
+        let mut v = serde_json::json!({
+            "hotkeys": {"discard": "Escape", "send": "Return", "confirm_discard": "Cmd+Backspace"}
+        });
+        assert!(apply_hotkeys_discard_removal(&mut v));
+        assert_eq!(v.pointer("/hotkeys/discard"), None);
+        assert_eq!(
+            v.pointer("/hotkeys/send"),
+            Some(&serde_json::json!("Return"))
+        );
+        assert_eq!(
+            v.pointer("/hotkeys/confirm_discard"),
+            Some(&serde_json::json!("Cmd+Backspace"))
+        );
+        assert!(!apply_hotkeys_discard_removal(&mut v), "第二次无改动");
     }
 
     #[test]

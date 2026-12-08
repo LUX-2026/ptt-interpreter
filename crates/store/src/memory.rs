@@ -964,6 +964,16 @@ impl Store for MemoryStore {
         if c.new_cursor < cur {
             return Err(StoreError::Constraint("cursor must not go backwards"));
         }
+        // 删条目与话题写入是一个提交：先全部校验，任何一个不存在就整体不写。
+        for item_id in &c.delete_item_ids {
+            match self.items.get(item_id) {
+                Some(it) if it.minutes_id == c.minutes_id => {}
+                _ => return Err(StoreError::NotFound("minutes_item")),
+            }
+        }
+        for item_id in &c.delete_item_ids {
+            self.items.remove(item_id);
+        }
         let mut ids = Vec::with_capacity(c.items.len());
         for it in c.items {
             let id = self.alloc();

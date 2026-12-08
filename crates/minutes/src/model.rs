@@ -79,28 +79,31 @@ impl std::fmt::Debug for Item {
     }
 }
 
-/// 话题状态：P0a 只有“当前话题”；已结束话题由 P0b 引入。
+/// 话题状态（SPEC-MT-02）：当前话题与已结束话题。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TopicStatus {
     Current,
+    Closed,
 }
 
 impl TopicStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Current => "current",
+            Self::Closed => "closed",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "current" => Some(Self::Current),
+            "closed" => Some(Self::Closed),
             _ => None,
         }
     }
 }
 
-/// 会中当前话题（SPEC-MT-01）。标题由模型给出，`id` 与 `started_at` 由代码分配；
-/// P0a 不挂条目、不生成摘要、不改名（`summary`/`item_ids`/`user_edited` 是 P0b 的字段位）。
+/// 会中话题（SPEC-MT-01/02）。标题由模型给出，`id` 与 `started_at` 由代码分配。
+/// `topics[0]` 在有当前话题时恒为当前话题；已结束话题按最近关闭在前排列（模型只读写当前与最近关闭）。
 #[derive(Clone, PartialEq, Eq)]
 pub struct Topic {
     pub id: u64,
@@ -208,6 +211,15 @@ mod tests {
             user_edited: true,
         };
         assert_eq!(Topic::from_json(&t.to_json()).as_ref(), Some(&t));
+        // `closed` 与 `current` 一样能往返；未知状态仍按不合法丢弃。
+        let closed = Topic {
+            status: TopicStatus::Closed,
+            ..t.clone()
+        };
+        assert_eq!(Topic::from_json(&closed.to_json()).as_ref(), Some(&closed));
+        assert_eq!(TopicStatus::parse("closed"), Some(TopicStatus::Closed));
+        assert_eq!(TopicStatus::parse("Closed"), None);
+        assert_eq!(TopicStatus::Closed.as_str(), "closed");
         // 坏 JSON / 非数组 → 没有话题；坏元素只丢该条。
         assert_eq!(Topic::list_from_json("不是 JSON"), Vec::new());
         assert_eq!(Topic::list_from_json(r#"{"id":1}"#), Vec::new());

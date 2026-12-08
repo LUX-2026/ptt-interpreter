@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { invoke } from '@tauri-apps/api/core';
-import type { AppErrorDto, MinutesItemDto, SearchHitDto, SessionDetail, SessionSummaryDto } from '$lib/bindings';
+import type { AppErrorDto, MinuteTopicDto, MinutesItemDto, SearchHitDto, SessionDetail, SessionSummaryDto } from '$lib/bindings';
 import type { HistoryApi } from '$lib/settings/history/services';
 import type { SessionSummary } from '$lib/settings/history/types';
 import { transcriptToSrt } from '$lib/export/transcript';
@@ -148,7 +148,7 @@ function mount(props: Record<string, unknown> = {}) {
   const notify = vi.fn();
   const api = (props.api as HistoryApi | undefined) ?? fakeApi();
   const rendered = render(HistoryPage, { props: { recording: false, onToggleRecord, notify, api, now: () => NOW, ...props } as never });
-  return { onToggleRecord, notify, api, unmount: rendered.unmount };
+  return { onToggleRecord, notify, api, unmount: rendered.unmount, rerender: rendered.rerender };
 }
 
 describe('左列分组与行内容（§3.2–§3.3）', () => {
@@ -1547,5 +1547,61 @@ describe('历史页「纪要」入口（bl-10）', () => {
     await screen.findAllByTestId('hp-session');
     await screen.findByTestId('hp-summary-empty');
     expect(screen.queryByTestId('hp-minutes-toggle')).toBeNull();
+  });
+
+  it('话题结构进入纪要面板：按话题分组，改名与删除走新命令', async () => {
+    const loose = { ...items[0]!, id: 8, text: '会后确认参会名单' };
+    const topics: MinuteTopicDto[] = [
+      { id: 2, title: '发布计划', status: 'current', summary: '', item_ids: [7], started_at: NOW, user_edited: false },
+      { id: 1, title: '预算评审', status: 'closed', summary: '', item_ids: [], started_at: NOW - 60_000, user_edited: false },
+    ];
+    const rename = vi.fn(() => ok(null));
+    const remove = vi.fn(() => ok(null));
+    const api = fakeApi([TODAY], {
+      getMinutes: vi.fn(() => ok({ items: [...items, loose], topics, round: 3, enabled: true, live: false, fail_streak: 0 })),
+      minutesTopicRename: rename,
+      minutesTopicDelete: remove,
+    });
+    mount({ api });
+    await screen.findAllByTestId('hp-session');
+    await fireEvent.click(await screen.findByTestId('hp-minutes-toggle'));
+    await screen.findByTestId('minutes-panel');
+
+    const cards = screen.getAllByTestId('minutes-topic');
+    expect(cards.map((c) => within(c).getByTestId('minutes-topic-title').textContent)).toEqual(['发布计划', '预算评审']);
+    expect(within(cards[1]!).getByTestId('minutes-topic-status')).toHaveTextContent('已结束');
+    expect(within(cards[0]!).getAllByTestId('minutes-item')).toHaveLength(1);
+    expect(screen.getByTestId('minutes-topic-untagged')).toHaveTextContent('会后确认参会名单');
+
+    await fireEvent.click(within(cards[0]!).getByTestId('minutes-topic-edit'));
+    await fireEvent.input(screen.getByTestId('minutes-topic-input'), { target: { value: '发布节奏' } });
+    await fireEvent.click(screen.getByTestId('minutes-topic-save'));
+    await waitFor(() => expect(rename).toHaveBeenCalledWith(2, 2, '发布节奏'));
+    await waitFor(() => expect(screen.queryByTestId('minutes-topic-input')).toBeNull());
+
+    await fireEvent.click(within(screen.getAllByTestId('minutes-topic')[0]!).getByTestId('minutes-topic-delete'));
+    await fireEvent.click(screen.getByTestId('minutes-topic-delete-yes'));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith(2, 2));
+  });
+
+  it('迟到的 tray_state：只读到达后纪要维护入口立刻隐藏（spec/testing.md §177）', async () => {
+    const topics: MinuteTopicDto[] = [{ id: 2, title: '发布计划', status: 'current', summary: '', item_ids: [7], started_at: NOW, user_edited: false }];
+    const api = fakeApi([TODAY], { getMinutes: vi.fn(() => ok({ items, topics, round: 3, enabled: true, live: false, fail_streak: 0 })) });
+    const m = mount({ api, readOnly: false });
+    await screen.findAllByTestId('hp-session');
+    await fireEvent.click(await screen.findByTestId('hp-minutes-toggle'));
+    await screen.findByTestId('minutes-panel');
+    expect(screen.getByTestId('minutes-topic-edit')).toBeInTheDocument();
+    expect(screen.getByTestId('minutes-title-edit')).toBeInTheDocument();
+
+    // 主窗的 tray_state 往往晚于首屏到达：同一个已挂载页面要被改成只读。
+    await m.rerender({ recording: false, onToggleRecord: m.onToggleRecord, notify: m.notify, api, now: () => NOW, readOnly: true });
+    await waitFor(() => expect(screen.queryByTestId('minutes-topic-edit')).toBeNull());
+    expect(screen.queryByTestId('minutes-topic-delete')).toBeNull();
+    expect(screen.queryByTestId('minutes-title-edit')).toBeNull();
+    expect(screen.queryByTestId('minutes-edit')).toBeNull();
+    expect(screen.queryByTestId('minutes-delete')).toBeNull();
+    // 内容照常可看。
+    expect(screen.getByTestId('minutes-panel')).toHaveTextContent('下月定路线图');
   });
 });

@@ -1,6 +1,6 @@
 // 历史页的真实服务（T-0058）：会话列表、一场的逐句、全文检索、删除。命令来自生成的 bindings。
 // 逐句里的说话人显示名在这里按“当前改名/合并结果”解析好，界面只管展示。
-import { commands, type AppErrorDto, type InterruptionDto, type MinutesCopyReceipt, type MinutesFormat, type MinutesItemDto, type ReplaceReceipt, type SearchHitDto, type SessionDetail, type SessionSummaryDto, type TranslationEditReceipt } from '$lib/bindings';
+import { commands, type AppErrorDto, type InterruptionDto, type MinutesCopyReceipt, type MinutesFormat, type MinutesItemDto, type MinuteTopicDto, type ReplaceReceipt, type SearchHitDto, type SessionDetail, type SessionSummaryDto, type TranslationEditReceipt } from '$lib/bindings';
 import { t } from '$lib/i18n';
 import { IpcError, unwrap, type IpcResult } from '$lib/ipc';
 import type { TranscriptLine } from '$lib/export/transcript';
@@ -13,6 +13,8 @@ import type { SessionSummary } from './types';
 /** 纪要快照的宽松形状（`minutes_get`）：真实命令给全字段，测试 mock 可只给 `items`（缺省按开、非进行中、round 0 解释）。 */
 export interface HistoryMinutesDto {
   items: MinutesItemDto[];
+  /** 会中话题（SPEC-MT-02）：当前在前；旧数据/测试 mock 可缺省，按“无话题”扁平展示。 */
+  topics?: MinuteTopicDto[];
   round?: number;
   enabled?: boolean;
   live?: boolean;
@@ -48,6 +50,10 @@ export interface HistoryApi {
   minutesItemEdit?(itemId: number, text: string): Promise<IpcResult<null>>;
   minutesItemPin?(itemId: number, pinned: boolean): Promise<IpcResult<null>>;
   minutesItemDelete?(itemId: number): Promise<IpcResult<null>>;
+  /** 话题改名（SPEC-MT-02，trim 后 1–20 字）。 */
+  minutesTopicRename?(sessionId: number, topicId: number, title: string): Promise<IpcResult<null>>;
+  /** 删除话题；条目保留并变为未归类。 */
+  minutesTopicDelete?(sessionId: number, topicId: number): Promise<IpcResult<null>>;
   minutesExport?(sessionId: number, format: MinutesFormat): Promise<IpcResult<string>>;
   /** 复制及时总结（票 15）：一次写入 HTML/RTFD/Markdown，回执按位报告实际写入的表示。 */
   minutesCopy?(sessionId: number): Promise<IpcResult<MinutesCopyReceipt>>;
@@ -74,6 +80,8 @@ const realApi: HistoryApi = {
   minutesItemEdit: (i, t) => commands.minutesItemEdit(i, t),
   minutesItemPin: (i, p) => commands.minutesItemPin(i, p),
   minutesItemDelete: (i) => commands.minutesItemDelete(i),
+  minutesTopicRename: (s, t, title) => commands.minutesTopicRename(s, t, title),
+  minutesTopicDelete: (s, t) => commands.minutesTopicDelete(s, t),
   minutesExport: (s, f) => commands.minutesExport(s, f),
   minutesCopy: (id) => commands.minutesCopy(id),
   listInterruptions: (id) => commands.listInterruptions(id),
@@ -216,6 +224,14 @@ export function createHistoryServices(api: HistoryApi = realApi) {
     deleteMinutesItem: async (itemId: number): Promise<void> => {
       if (!api.minutesItemDelete) throw new Error('not_ready');
       unwrap(await api.minutesItemDelete(itemId));
+    },
+    renameMinutesTopic: async (sessionId: number, topicId: number, title: string): Promise<void> => {
+      if (!api.minutesTopicRename) throw new Error('not_ready');
+      unwrap(await api.minutesTopicRename(sessionId, topicId, title));
+    },
+    deleteMinutesTopic: async (sessionId: number, topicId: number): Promise<void> => {
+      if (!api.minutesTopicDelete) throw new Error('not_ready');
+      unwrap(await api.minutesTopicDelete(sessionId, topicId));
     },
     exportMinutes: async (sessionId: number, format: MinutesFormat): Promise<string> => {
       if (!api.minutesExport) throw new Error('not_ready');

@@ -18,6 +18,11 @@ export function setReadOnlyInfo(info: ReadOnlyInfo | null | undefined): void {
   current = info ?? null;
 }
 
+/** 当前是否只读（以及原因）；深层组件据此隐藏写入入口（设置保存 / 纪要整理 / 话题维护）。 */
+export function getReadOnlyInfo(): ReadOnlyInfo | null {
+  return current;
+}
+
 /** 后端写入被只读拒绝（config 保存 `config_read_only`；会话库写入 `store_read_only`）。 */
 export function isReadOnlyWriteError(e: unknown): boolean {
   const dto = (e as { dto?: { detail?: unknown } } | null)?.dto;

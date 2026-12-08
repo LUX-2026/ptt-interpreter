@@ -71,6 +71,7 @@ where
                 items: delta.items,
                 round,
                 now,
+                delete_item_ids: Vec::new(),
             })?;
             Ok(RoundOutcome::Advanced {
                 cursor: last,
@@ -176,6 +177,7 @@ mod tests {
             items: vec![],
             round: 1,
             now: 1,
+            delete_item_ids: Vec::new(),
         })
         .unwrap();
         let back = s.commit_minutes_round(MinutesCommit {
@@ -185,6 +187,7 @@ mod tests {
             items: vec![],
             round: 2,
             now: 2,
+            delete_item_ids: Vec::new(),
         });
         assert!(back.is_err());
         assert_eq!(s.get_minutes(mid).unwrap().cursor_utt_id, 3);

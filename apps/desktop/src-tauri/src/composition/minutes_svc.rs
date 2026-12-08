@@ -37,6 +37,9 @@ const FLUSH_MIN_CHARS: usize = 20;
 /// 会议结束最后一轮失败后的自动重试次数与间隔（R-B3）。
 const FLUSH_RETRIES: u32 = 2;
 const FLUSH_RETRY_GAP: Duration = Duration::from_secs(3);
+/// 恢复话题时把库条目 id 搬进引擎 id 空间的保留高位：引擎条目 id 从 1 重新分配，
+/// 直接混用会与恢复进来的库 id 撞号（SPEC-MT-02）。
+const TOPIC_ITEM_BASE: u64 = 1 << 48;
 
 /// 当前 unix 毫秒（本模块与历史/纪要命令共用的唯一一份）。
 pub fn now_ms() -> i64 {
@@ -144,8 +147,14 @@ pub struct MinutesDriver {
     minutes_id: Option<i64>,
     /// 引擎条目 id → 库条目 id。
     ids: HashMap<u64, i64>,
+    /// 恢复话题里的库条目 id（引擎 id 空间：`TOPIC_ITEM_BASE + 库 id`）→ 库条目 id。
+    restored_topic_items: HashMap<u64, i64>,
+    /// 上次成功落库的话题 id；用来识别“用户删掉了库里的旧话题”，避免下一轮把它写回。
+    known_topics: HashSet<u64>,
     /// 用户删掉的引擎条目：不再写回。
     gone: HashSet<u64>,
+    /// 用户亲手改过（含清空）会议标题：模型草稿不再写回 `sessions.title`。
+    title_user_edited: bool,
     /// 已喂入引擎的最大句 id。
     seen_utt: i64,
     /// 最近一句定稿的时间（算“静音多久”）。
@@ -162,17 +171,38 @@ impl MinutesDriver {
     /// `started_at` 沿用首次出现的时刻，下一轮合法标题只改标题。
     pub fn new(store: &dyn Store, session_id: i64, cfg: MinutesConfig, now: i64) -> Self {
         let mut engine = MinutesEngine::new(cfg, u64::try_from(now).unwrap_or(0));
-        engine.restore_topics(
-            store
-                .minutes_for_session(session_id)
-                .map_or_else(Vec::new, |m| Topic::list_from_json(&m.topics)),
-        );
+        // 恢复整张话题表（当前 + 已结束，原顺序）。话题里的条目 id 是库 id，先搬进保留高位，
+        // 落库时再映射回来，避免与引擎从 1 重新分配的条目 id 撞号。
+        let mut restored_topic_items = HashMap::new();
+        let topics: Vec<Topic> = store
+            .minutes_for_session(session_id)
+            .map_or_else(Vec::new, |m| Topic::list_from_json(&m.topics))
+            .into_iter()
+            .map(|mut t| {
+                t.item_ids = t
+                    .item_ids
+                    .into_iter()
+                    .filter_map(|id| {
+                        let lib = i64::try_from(id).ok()?;
+                        let engine_id = TOPIC_ITEM_BASE.checked_add(id)?;
+                        restored_topic_items.insert(engine_id, lib);
+                        Some(engine_id)
+                    })
+                    .collect();
+                t
+            })
+            .collect();
+        let known_topics = topics.iter().map(|t| t.id).collect();
+        engine.restore_topics(topics);
         Self {
             session_id,
             engine,
             minutes_id: None,
             ids: HashMap::new(),
+            restored_topic_items,
+            known_topics,
             gone: HashSet::new(),
+            title_user_edited: false,
             seen_utt: 0,
             last_speech_ms: now,
             timeouts: 0,
@@ -220,6 +250,11 @@ impl MinutesDriver {
 
     pub fn pending_chars(&self) -> usize {
         self.engine.pending_chars()
+    }
+
+    /// 引擎当前话题（只读；命令层做同步间隙判断用）。
+    pub fn topics(&self) -> &[Topic] {
+        self.engine.topics()
     }
 
     /// 语言守卫提示（读后清零）。
@@ -335,7 +370,61 @@ impl MinutesDriver {
         (out, ok)
     }
 
+    /// 引擎条目 id → 库条目 id（新条目走 `ids`，恢复话题里的库 id 走保留高位映射）。
+    fn lib_item_id(&self, engine_item_id: u64) -> Option<i64> {
+        self.ids
+            .get(&engine_item_id)
+            .copied()
+            .or_else(|| self.restored_topic_items.get(&engine_item_id).copied())
+    }
+
+    /// 用户在库里删了条目（命令层已先写库）：引擎的话题里摘掉它；引擎条目本身标记 `gone`。
+    pub fn forget_item(&mut self, lib_item_id: i64) {
+        let engine_ids: Vec<u64> = self
+            .ids
+            .iter()
+            .filter(|(_, lib)| **lib == lib_item_id)
+            .map(|(eid, _)| *eid)
+            .chain(
+                self.restored_topic_items
+                    .iter()
+                    .filter(|(_, lib)| **lib == lib_item_id)
+                    .map(|(eid, _)| *eid),
+            )
+            .collect();
+        for eid in engine_ids {
+            self.engine.forget_item(eid);
+            self.gone.insert(eid);
+        }
+    }
+
+    /// 用户在库里改了话题标题（命令层已先写库）：同步引擎内存，避免下一轮模型标题盖回去。
+    pub fn sync_renamed_topic(&mut self, topic_id: i64, title: &str) {
+        if let Ok(id) = u64::try_from(topic_id) {
+            self.engine.rename_topic(id, title);
+        }
+    }
+
+    /// 用户在库里删了话题（命令层已先写库）：同步引擎内存，下一轮不再写回。
+    pub fn sync_deleted_topic(&mut self, topic_id: i64) {
+        if let Ok(id) = u64::try_from(topic_id) {
+            self.engine.delete_topic(id);
+        }
+    }
+
+    /// 用户亲手改过（或清空）会议标题：模型草稿不再覆盖。清空后标题是 `None`，
+    /// 只靠“标题为空”判断会让下一轮模型草稿又写回来。
+    pub fn mark_title_user_edited(&mut self) {
+        self.title_user_edited = true;
+        // 已攒下的旧草稿也作废，避免拿到锁时补写。
+        let _ = self.engine.take_title_draft();
+    }
+
     /// 把引擎条目同步进库。已存在的条目：用户改过文本的保留文本；库里已没有的（用户删了）记入 `gone` 不再写回。
+    ///
+    /// 话题（SPEC-MT-02）：库是用户操作的权威。落库前先对齐——库里已删的旧话题从引擎移除，
+    /// `user_edited` 的标题以库为准；条目 id 只写库里仍存在的条目。这样即使命令层的引擎同步被跳过
+    /// （互斥锁正被一轮模型调用占用），用户改动也不会被下一轮覆盖。
     pub fn persist(&mut self, store: &mut dyn Store, now: i64) -> Result<(), StoreError> {
         let mid = match self.minutes_id {
             Some(m) => m,
@@ -376,22 +465,57 @@ impl MinutesDriver {
         }
         // 游标只前进；空提交只更新游标与时间（`round` 以 updated_at 体现给界面）。
         let cursor = i64::try_from(self.engine.cursor()).unwrap_or(0);
-        let cur = store.get_minutes(mid)?.cursor_utt_id;
-        // 话题（SPEC-MT-01）写进既有 `minutes.topics`：引擎还没有话题时写 `None`，
-        // 让 `COALESCE` 保留库里上一版（重启后新引擎先空跑时不至于把已有话题清掉）。
-        let topics = (!self.engine.topics().is_empty())
-            .then(|| {
-                serde_json::to_string(
-                    &self
-                        .engine
-                        .topics()
-                        .iter()
-                        .map(|t| t.to_json())
-                        .collect::<Vec<_>>(),
-                )
-                .ok()
+        let m = store.get_minutes(mid)?;
+        let cur = m.cursor_utt_id;
+
+        // 库 → 引擎对齐（用户操作优先）。
+        let db_topics = Topic::list_from_json(&m.topics);
+        let db_topic_ids: HashSet<u64> = db_topics.iter().map(|t| t.id).collect();
+        let engine_topic_ids: HashSet<u64> = self.engine.topics().iter().map(|t| t.id).collect();
+        let deleted: Vec<u64> = self
+            .known_topics
+            .iter()
+            .copied()
+            .filter(|id| !db_topic_ids.contains(id) && engine_topic_ids.contains(id))
+            .collect();
+        for id in deleted {
+            self.engine.delete_topic(id);
+        }
+        for t in &db_topics {
+            if t.user_edited && engine_topic_ids.contains(&t.id) {
+                self.engine.rename_topic(t.id, &t.title);
+            }
+        }
+
+        // 上限合并必须排在「库 → 引擎对齐」之后（SPEC-MT-02 cap 12）：用户可能刚在库里删掉最旧的
+        // 已结束话题 A，而本轮模型又 open 了新话题；先合并会把 A 与 B 合成 A 的 id，再按库删 A 时
+        // 连 B 的条目一起丢掉。先对齐（A 已被移除），合并只会落在仍存在的两条旧话题上。
+        self.engine.enforce_topic_cap();
+
+        // 只写仍然存在的库条目 id（用户删掉的条目从话题里消失，不留悬空 id）。
+        let live_items: HashSet<i64> = store.list_items(mid).iter().map(|i| i.id).collect();
+        let engine_topics: Vec<_> = self
+            .engine
+            .topics()
+            .iter()
+            .map(|t| {
+                let mut v = t.to_json();
+                let ids: Vec<i64> = t
+                    .item_ids
+                    .iter()
+                    .filter_map(|eid| self.lib_item_id(*eid))
+                    .filter(|lib| live_items.contains(lib))
+                    .collect();
+                v["item_ids"] = serde_json::json!(ids);
+                v
             })
-            .flatten();
+            .collect();
+        // 曾落过话题而现在一条不剩（用户删光了）：要显式写 `[]`，不能让 `COALESCE` 把旧话题留着。
+        let topics = if engine_topics.is_empty() && self.known_topics.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&engine_topics).ok()
+        };
         store.commit_minutes_round(MinutesCommit {
             minutes_id: mid,
             new_cursor: cursor.max(cur),
@@ -399,7 +523,20 @@ impl MinutesDriver {
             items: Vec::new(),
             round: i64::from(self.engine.round()),
             now,
+            delete_item_ids: Vec::new(),
         })?;
+        self.known_topics = self.engine.topics().iter().map(|t| t.id).collect();
+
+        // 会议标题草稿：只在场次标题为空、且用户没亲手改过（含清空）时写入；写完即取走。
+        if let Some(title) = self.engine.take_title_draft() {
+            let empty = store
+                .get_session(self.session_id)
+                .map(|s| s.title.is_none())
+                .unwrap_or(false);
+            if empty && !self.title_user_edited {
+                store.rename_session(self.session_id, Some(&title))?;
+            }
+        }
         Ok(())
     }
 }
@@ -410,12 +547,71 @@ struct Shared {
     fail_streak: AtomicU32,
 }
 
+/// 纪要线程与命令层共享的内存状态：驱动 + 待补的用户操作。
+struct LiveMemory {
+    /// 与纪要线程共享的驱动；命令层的话题/条目操作先写库，再尽量同步这里的内存。
+    driver: Mutex<MinutesDriver>,
+    /// 驱动正被一轮模型调用占用、暂时同步不进内存的操作；下一轮开始前补上（库已是权威）。
+    pending: Mutex<Vec<DriverOp>>,
+}
+
 struct Live {
     session_id: i64,
     stop: Arc<AtomicBool>,
     refresh: Arc<AtomicBool>,
     shared: Arc<Shared>,
+    memory: Arc<LiveMemory>,
     handle: std::thread::JoinHandle<()>,
+}
+
+/// 用户操作在引擎内存里的对应动作（库已先写好）。只带 id 与最终标题，不带其它文本。
+enum DriverOp {
+    RenameTopic {
+        topic_id: i64,
+        title: String,
+    },
+    DeleteTopic {
+        topic_id: i64,
+    },
+    ForgetItem {
+        item_id: i64,
+    },
+    /// 用户亲手改过（含清空）会议标题：模型草稿不再写回。
+    TitleUserEdited,
+}
+
+fn apply_driver_op(d: &mut MinutesDriver, op: DriverOp) {
+    match op {
+        DriverOp::RenameTopic { topic_id, title } => d.sync_renamed_topic(topic_id, &title),
+        DriverOp::DeleteTopic { topic_id } => d.sync_deleted_topic(topic_id),
+        DriverOp::ForgetItem { item_id } => d.forget_item(item_id),
+        DriverOp::TitleUserEdited => d.mark_title_user_edited(),
+    }
+}
+
+/// 把命令层攒下的用户操作补进驱动内存（调用方须已持有驱动锁）。
+/// **持久化之前必须再排空一次**：用户删条目时驱动的 id → 库 id 映射还在，
+/// 若先 persist，SQLite 可能把删掉的 id 复用给新条目，旧映射会覆盖/遗忘新条目。
+fn flush_pending(d: &mut MinutesDriver, memory: &LiveMemory) {
+    for op in memory
+        .pending
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .drain(..)
+    {
+        apply_driver_op(d, op);
+    }
+}
+
+/// 一轮成功后的落库：先补用户操作，再写库（见 [`flush_pending`] 的顺序理由）。
+fn persist_with_pending(
+    d: &mut MinutesDriver,
+    store: &mut dyn Store,
+    memory: &LiveMemory,
+    now: i64,
+) -> Result<(), StoreError> {
+    flush_pending(d, memory);
+    d.persist(store, now)
 }
 
 /// “立即生成”的结果。
@@ -574,15 +770,30 @@ impl MinutesHub {
         if no_save {
             return;
         }
+        let cfg0 = self
+            .cfg
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut driver = {
+            let g = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            MinutesDriver::new(&**g, session_id, engine_config(&cfg0, &my_lang), now_ms())
+        };
+        driver.set_terms_board(Arc::clone(&self.terms));
+        let memory = Arc::new(LiveMemory {
+            driver: Mutex::new(driver),
+            pending: Mutex::new(Vec::new()),
+        });
         let stop = Arc::new(AtomicBool::new(false));
         let refresh = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Shared::default());
         let hub = Arc::clone(self);
         let (s2, r2, sh2) = (Arc::clone(&stop), Arc::clone(&refresh), Arc::clone(&shared));
+        let m2 = Arc::clone(&memory);
         self.count(session_id, 0);
         let spawned = std::thread::Builder::new()
             .name("minutes".into())
-            .spawn(move || hub.run_loop(session_id, &my_lang, &s2, &r2, &sh2));
+            .spawn(move || hub.run_loop(session_id, &my_lang, &s2, &r2, &sh2, &m2));
         let Ok(handle) = spawned else {
             tracing::warn!(target: "ptt::app", "minutes thread spawn failed");
             return;
@@ -594,6 +805,7 @@ impl MinutesHub {
             stop,
             refresh,
             shared,
+            memory,
             handle,
         });
     }
@@ -625,6 +837,7 @@ impl MinutesHub {
         stop: &AtomicBool,
         refresh: &AtomicBool,
         shared: &Shared,
+        memory: &LiveMemory,
     ) {
         // 纪要 LLM 走 reqwest（要建 TCP 连接）：current_thread 运行时必须同时开 io，否则首轮 HTTP 就 panic
         // “A Tokio 1.x context was found, but IO is disabled”，纪要永远落不了库。
@@ -637,16 +850,6 @@ impl MinutesHub {
             return;
         };
         let llm = self.llm.minutes_llm();
-        let cfg0 = self
-            .cfg
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let mut driver = {
-            let g = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-            MinutesDriver::new(&**g, session_id, engine_config(&cfg0, my_lang), now_ms())
-        };
-        driver.set_terms_board(Arc::clone(&self.terms));
         let mut since_tick = Duration::ZERO;
         let mut last_count = 0_u32;
         loop {
@@ -654,6 +857,9 @@ impl MinutesHub {
             since_tick += Duration::from_millis(200);
             let stopping = stop.load(Ordering::Relaxed);
             let manual = refresh.swap(false, Ordering::Relaxed);
+            let mut d = memory.driver.lock().unwrap_or_else(PoisonError::into_inner);
+            // 命令层在驱动被上一轮模型调用占用时攒下的用户操作（库里已生效），这里补进引擎内存。
+            flush_pending(&mut d, memory);
             // `llm.tasks.background.pinned` 每次循环对一次真值：设置页一拨就生效（≤200ms），不等 10s 评估周期。
             // 值没变时 `set_background_pinned` 只是赋同一个布尔，代价可忽略。
             let pinned = self
@@ -662,7 +868,7 @@ impl MinutesHub {
                 .unwrap_or_else(PoisonError::into_inner)
                 .get_bool("llm.tasks.background.pinned")
                 .unwrap_or(false);
-            driver.set_background_pinned(pinned);
+            d.set_background_pinned(pinned);
             if !(stopping || manual || since_tick >= TICK_EVERY) {
                 continue;
             }
@@ -673,21 +879,21 @@ impl MinutesHub {
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone();
             let enabled = cfg.get_bool("llm.tasks.minutes.enabled").unwrap_or(false);
-            driver.set_config_enabled(enabled);
-            driver.reload_thresholds(&engine_config(&cfg, my_lang));
+            d.set_config_enabled(enabled);
+            d.reload_thresholds(&engine_config(&cfg, my_lang));
             let now = now_ms();
             {
                 let g = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-                driver.ingest(&**g, now);
+                d.ingest(&**g, now);
             }
             // 会议结束时的最后一轮（flush）失败即终局（P3-v1-07-7，已核对取舍）：线程随会议结束退出，不再退避重试；
             // 未生成的转写留在库里，用户可在纪要页“立即生成”手动补跑（会议已结束时走 `request_refresh` 的 NoMeeting 提示）。
-            let flush = stopping && enabled && driver.pending_chars() >= FLUSH_MIN_CHARS;
+            let flush = stopping && enabled && d.pending_chars() >= FLUSH_MIN_CHARS;
             // 总开关关着：手动请求也不跑（命令层已拒绝；这里再兜一次，防“点了之后又关掉”）。
             if enabled {
                 let outcome = if flush {
                     // R-B3：最后一轮失败即终局的话，最后一段会议永久没有纪要且无提示——先自动重试，仍失败给一条 toast。
-                    let (o, ok) = rt.block_on(driver.run_flush(
+                    let (o, ok) = rt.block_on(d.run_flush(
                         &llm,
                         ROUND_TIMEOUT,
                         FLUSH_RETRIES,
@@ -698,11 +904,9 @@ impl MinutesHub {
                     }
                     o
                 } else {
-                    rt.block_on(driver.run_bounded(&llm, now, manual, ROUND_TIMEOUT))
+                    rt.block_on(d.run_bounded(&llm, now, manual, ROUND_TIMEOUT))
                 };
-                shared
-                    .fail_streak
-                    .store(driver.fail_streak(), Ordering::Relaxed);
+                shared.fail_streak.store(d.fail_streak(), Ordering::Relaxed);
                 // 本轮用量首次越过会话 token 上限：提示一次“已降频”（P3-v1-07-1；此前信号被丢弃）。
                 if let Some(RoundOutcome::Applied {
                     newly_throttled: true,
@@ -712,20 +916,25 @@ impl MinutesHub {
                     self.notice("minutes_throttled");
                 }
                 // P3-v1-07-8：引擎判出“纪要语言连续与设定不符”的提示（只提示一次，读后清零），此前没人消费。
-                if driver.take_lang_hint() {
+                if d.take_lang_hint() {
                     self.notice("minutes_lang_hint");
                 }
                 if matches!(outcome, Some(RoundOutcome::Applied { .. })) {
-                    let mut g = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-                    if driver.persist(&mut **g, now).is_err() {
-                        tracing::warn!(target: "ptt::app", "minutes persist failed");
-                    } else {
-                        drop(g);
-                        let n = driver.item_count();
-                        if n != last_count {
-                            last_count = n;
-                            self.count(session_id, n);
+                    // 模型调用期间攒下的用户操作（尤其删条目）必须先补进引擎：persist 会插入新条目，
+                    // SQLite 可能复用刚删掉的 id；旧映射若晚一步应用，会覆盖/遗忘新条目。
+                    let n = {
+                        let mut g = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+                        match persist_with_pending(&mut d, &mut **g, memory, now) {
+                            Ok(()) => d.item_count(),
+                            Err(_) => {
+                                tracing::warn!(target: "ptt::app", "minutes persist failed");
+                                last_count
+                            }
                         }
+                    };
+                    if n != last_count {
+                        last_count = n;
+                        self.count(session_id, n);
                     }
                 }
             }
@@ -733,6 +942,127 @@ impl MinutesHub {
                 break;
             }
         }
+    }
+
+    // ───────────── 用户操作（库先行，引擎内存随后对齐；SPEC-MT-02） ─────────────
+
+    /// 把用户操作应用到正在跑的驱动：拿到锁就立刻同步，拿不到（一轮模型调用进行中）就排队，
+    /// 下一轮开始前补上；即使一直排不上，`persist` 也会按库里的权威数据对齐。库写成功即视为成功。
+    fn sync_driver(&self, live: &Live, op: DriverOp) {
+        match live.memory.driver.try_lock() {
+            Ok(mut d) => apply_driver_op(&mut d, op),
+            Err(std::sync::TryLockError::WouldBlock) => live
+                .memory
+                .pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(op),
+            Err(std::sync::TryLockError::Poisoned(p)) => {
+                let mut d = p.into_inner();
+                apply_driver_op(&mut d, op);
+            }
+        }
+    }
+
+    /// 话题改名：有在跑的驱动就「先写库、再同步内存」，否则直接写库。
+    /// 超过 20 字按 [`TOPIC_TITLE_MAX_CHARS`] 截断（与库里的落库值一致）。
+    pub fn rename_topic(
+        &self,
+        session_id: i64,
+        topic_id: i64,
+        title: &str,
+    ) -> Result<(), crate::composition::history_svc::HistoryError> {
+        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(l) = live.as_ref().filter(|l| l.session_id == session_id) else {
+            drop(live);
+            let mut g = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            return crate::composition::history_svc::rename_topic(
+                &mut **g, session_id, topic_id, title,
+            );
+        };
+        let mut g = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        crate::composition::history_svc::rename_topic(&mut **g, session_id, topic_id, title)?;
+        // 以库里的规范值（trim/截断后）同步引擎，避免两边标题不一致。
+        let canonical = crate::composition::history_svc::session_topics(&**g, session_id)
+            .into_iter()
+            .find(|t| i64::try_from(t.id).ok() == Some(topic_id))
+            .map(|t| t.title);
+        drop(g);
+        if let Some(title) = canonical {
+            self.sync_driver(l, DriverOp::RenameTopic { topic_id, title });
+        }
+        Ok(())
+    }
+
+    /// 删除话题：条目保留（变未归类）。库先行；库里还没有而引擎里有（同步间隙）也算成功。
+    pub fn delete_topic(
+        &self,
+        session_id: i64,
+        topic_id: i64,
+    ) -> Result<(), crate::composition::history_svc::HistoryError> {
+        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(l) = live.as_ref().filter(|l| l.session_id == session_id) else {
+            drop(live);
+            let mut g = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            return crate::composition::history_svc::delete_topic(&mut **g, session_id, topic_id);
+        };
+        let mut g = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        match crate::composition::history_svc::delete_topic(&mut **g, session_id, topic_id) {
+            Ok(()) => {}
+            Err(crate::composition::history_svc::HistoryError::NotFound(_)) => {
+                // 库里没有但引擎里还有（上一轮刚落库、命令层同步被跳过）：仍要清掉引擎，别让它写回来。
+                let present = l
+                    .memory
+                    .driver
+                    .try_lock()
+                    .map(|d| {
+                        d.topics()
+                            .iter()
+                            .any(|t| i64::try_from(t.id).ok() == Some(topic_id))
+                    })
+                    .unwrap_or(false);
+                if !present {
+                    return Err(crate::composition::history_svc::HistoryError::NotFound(
+                        "topic",
+                    ));
+                }
+            }
+            Err(e) => return Err(e),
+        }
+        drop(g);
+        self.sync_driver(l, DriverOp::DeleteTopic { topic_id });
+        Ok(())
+    }
+
+    /// 删除条目（`minutes_item_delete`）：库先行（同时从话题摘掉该 id），再让引擎忘掉。
+    pub fn delete_item(
+        &self,
+        item_id: i64,
+    ) -> Result<(), crate::composition::history_svc::HistoryError> {
+        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(l) = live.as_ref() else {
+            drop(live);
+            let mut g = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            return crate::composition::history_svc::delete_item(&mut **g, item_id);
+        };
+        let mut g = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let session_id = crate::composition::history_svc::item_session(&**g, item_id)?;
+        crate::composition::history_svc::delete_item(&mut **g, item_id)?;
+        // 在释放库锁之前入队：此后任何新条目（persist 插入）都不可能先于这次 forget 拿到 id。
+        if l.session_id == session_id {
+            self.sync_driver(l, DriverOp::ForgetItem { item_id });
+        }
+        drop(g);
+        Ok(())
+    }
+
+    /// 用户亲手改过（含清空）会议标题：让在跑的驱动记住，下一轮模型草稿不再写回。
+    pub fn note_title_user_edited(&self, session_id: i64) {
+        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(l) = live.as_ref().filter(|l| l.session_id == session_id) else {
+            return;
+        };
+        self.sync_driver(l, DriverOp::TitleUserEdited);
     }
 }
 
@@ -938,6 +1268,88 @@ mod tests {
         assert_eq!(llm.calls.load(Ordering::Relaxed), 0);
     }
 
+    #[test]
+    fn queued_forget_runs_before_persist_so_a_reused_item_id_is_not_lost() {
+        use ptt_store::SqliteStore;
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = SqliteStore::open(&dir.path().join("session.db")).unwrap();
+        let a = s
+            .create_session(NewSession {
+                started_at: 0,
+                preset: "careful".into(),
+                tier: Tier::B,
+                peer_lang: "en".into(),
+                my_lang: "zh".into(),
+                title: None,
+                no_save: false,
+            })
+            .unwrap();
+        let memory = LiveMemory {
+            driver: Mutex::new(MinutesDriver::new(&s, a, cfg(), 0)),
+            pending: Mutex::new(Vec::new()),
+        };
+        let mut d = memory.driver.lock().unwrap();
+
+        // 第一轮：一条条目挂在当前话题下 → 库条目 id 1。
+        let mut u = NewUtterance::new(a, ChainKind::Listen, "一", 100);
+        u.translated = Some("译:一".into());
+        s.add_utterance(u).unwrap();
+        d.ingest(&s, 100);
+        let first = Fake::new(vec![Ok(
+            r#"{"ops":[{"op":"add","kind":"todo","text":"旧条目"}],"topics":[{"op":"open","title":"当前"}]}"#
+                .into(),
+        )]);
+        rt().block_on(d.run(&first, 100, true));
+        persist_with_pending(&mut d, &mut s, &memory, 100).unwrap();
+        let mid = s.minutes_for_session(a).unwrap().id;
+        let old_id = s.list_items(mid)[0].id;
+        assert_eq!(old_id, 1, "首个条目拿到 id 1（后续删除会让它被复用）");
+
+        // 用户在驱动被模型调用占用时删条目：库已删，驱动只能把 forget 排队。
+        crate::composition::history_svc::delete_item(&mut s, old_id).unwrap();
+        memory
+            .pending
+            .lock()
+            .unwrap()
+            .push(DriverOp::ForgetItem { item_id: old_id });
+
+        // 下一轮新增条目：persist 会插入新条目，SQLite 复用刚删掉的 id 1。
+        let mut u = NewUtterance::new(a, ChainKind::Listen, "二", 200);
+        u.translated = Some("译:二".into());
+        s.add_utterance(u).unwrap();
+        d.ingest(&s, 200);
+        let second = Fake::new(vec![Ok(
+            r#"{"ops":[{"op":"add","kind":"point","text":"新条目"}]}"#.into(),
+        )]);
+        rt().block_on(d.run(&second, 200, true));
+        // 生产路径（run_loop）与这里走同一个 helper：先补 forget 再 persist。
+        persist_with_pending(&mut d, &mut s, &memory, 200).unwrap();
+
+        let items = s.list_items(mid);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, old_id, "新条目复用了被删条目的 id");
+        assert_eq!(items[0].text, "新条目", "旧条目的映射没有覆盖新条目");
+        let topics = Topic::list_from_json(&s.minutes_for_session(a).unwrap().topics);
+        assert!(
+            topics[0].item_ids.contains(&u64::try_from(old_id).unwrap()),
+            "新条目仍归属当前话题"
+        );
+
+        // 下一轮再排空：队列已空，不会把复用了同一 id 的新条目忘掉。
+        flush_pending(&mut d, &memory);
+        let engine_topics = d.topics().to_vec();
+        assert_eq!(
+            engine_topics[0].item_ids.len(),
+            1,
+            "新条目没有被迟到的 forget 摘掉"
+        );
+        assert_eq!(
+            d.lib_item_id(engine_topics[0].item_ids[0]),
+            Some(old_id),
+            "引擎里留下的正是新条目（复用 id 1）"
+        );
+    }
+
     fn hub_with(store: MemoryStore) -> Arc<MinutesHub> {
         hub_cfg(store, false)
     }
@@ -1027,6 +1439,109 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         h.join().is_ok()
+    }
+
+    #[test]
+    fn live_hub_topic_rename_and_delete_land_in_db_and_engine() {
+        use serde_json::json;
+        let (mut s, a) = setup(&["a"]);
+        let mid = s.ensure_minutes(a, 0).unwrap();
+        s.commit_minutes_round(MinutesCommit {
+            minutes_id: mid,
+            new_cursor: 0,
+            topics: Some(
+                json!([
+                    {"id":2,"title":"当前","status":"current","summary":"","item_ids":[],"started_at":20,"user_edited":false},
+                    {"id":1,"title":"已结束","status":"closed","summary":"","item_ids":[],"started_at":10,"user_edited":false}
+                ])
+                .to_string(),
+            ),
+            items: Vec::new(),
+            round: 0,
+            now: 1,
+            delete_item_ids: Vec::new(),
+        })
+        .unwrap();
+        let hub = hub_cfg(s, false);
+        hub.start(a);
+        assert_eq!(hub.live_session(), Some(a));
+
+        hub.rename_topic(a, 2, "  用户改名  ").unwrap();
+        {
+            let g = hub.store.lock().unwrap();
+            let ts = Topic::list_from_json(&g.minutes_for_session(a).unwrap().topics);
+            assert_eq!(ts[0].title, "用户改名", "库先写（trim）");
+            assert!(ts[0].user_edited);
+        }
+        // 驱动内存随后对齐（若当时正被占用则下一轮开始前补上）。
+        std::thread::sleep(Duration::from_millis(400));
+        {
+            let live = hub.live.lock().unwrap();
+            let d = live.as_ref().unwrap().memory.driver.lock().unwrap();
+            assert!(
+                d.topics()
+                    .iter()
+                    .any(|t| t.id == 2 && t.title == "用户改名" && t.user_edited),
+                "引擎内存同步了用户改名"
+            );
+        }
+
+        hub.delete_topic(a, 1).unwrap();
+        {
+            let g = hub.store.lock().unwrap();
+            let ts = Topic::list_from_json(&g.minutes_for_session(a).unwrap().topics);
+            assert_eq!(ts.len(), 1, "库里话题已删");
+            assert_eq!(ts[0].id, 2);
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        {
+            let live = hub.live.lock().unwrap();
+            let d = live.as_ref().unwrap().memory.driver.lock().unwrap();
+            assert!(d.topics().iter().all(|t| t.id != 1), "引擎内存同步了删除");
+        }
+
+        assert!(exits(hub.stop(a).unwrap()));
+    }
+
+    #[test]
+    fn live_hub_delete_item_strips_it_from_topics() {
+        use serde_json::json;
+        let (mut s, a) = setup(&["a", "b"]);
+        let mid = s.ensure_minutes(a, 0).unwrap();
+        let item = s
+            .insert_item(
+                mid,
+                &ItemWrite {
+                    kind: ItemKind::Todo,
+                    text: "写文档".into(),
+                    state: ItemState::Open,
+                    last_ref_round: 0,
+                    src_utt_ids: vec![],
+                },
+            )
+            .unwrap();
+        s.commit_minutes_round(MinutesCommit {
+            minutes_id: mid,
+            new_cursor: 0,
+            topics: Some(
+                json!([{"id":1,"title":"当前","status":"current","summary":"","item_ids":[item],"started_at":20,"user_edited":false}])
+                    .to_string(),
+            ),
+            items: Vec::new(),
+            round: 0,
+            now: 1,
+            delete_item_ids: Vec::new(),
+        })
+        .unwrap();
+        let hub = hub_cfg(s, false);
+        hub.start(a);
+        hub.delete_item(item).unwrap();
+        let g = hub.store.lock().unwrap();
+        let ts = Topic::list_from_json(&g.minutes_for_session(a).unwrap().topics);
+        assert!(ts[0].item_ids.is_empty(), "删条目后话题里不留悬空 id");
+        assert!(g.get_item(item).is_err(), "条目确实删了");
+        drop(g);
+        assert!(exits(hub.stop(a).unwrap()));
     }
 
     #[test]

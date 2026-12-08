@@ -715,6 +715,8 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
     call!("minutes_item_edit", ptt_app::ipc_history::minutes_item_edit(app.state(), 9_999, "x".into()));
     call!("minutes_item_pin", ptt_app::ipc_history::minutes_item_pin(app.state(), 9_999, true));
     call!("minutes_item_delete", ptt_app::ipc_history::minutes_item_delete(app.state(), 9_999));
+    call!("minutes_topic_rename", ptt_app::ipc_history::minutes_topic_rename(app.state(), 9_999, 1, "改".into()));
+    call!("minutes_topic_delete", ptt_app::ipc_history::minutes_topic_delete(app.state(), 9_999, 1));
     skip!("minutes_export", "参数含导出格式枚举；由 history_svc 单测覆盖");
     // 场次不存在 → `not_found:session`，在碰剪贴板前就返回（真实写入见 e2e_wiring_minutes_copy）。
     call!("minutes_copy", ptt_app::ipc_history::minutes_copy(app.state(), 9_999));

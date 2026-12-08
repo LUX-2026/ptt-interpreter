@@ -675,10 +675,6 @@
           "type": "string",
           "default": "Enter"
         },
-        "discard": {
-          "type": "string",
-          "default": "Escape"
-        },
         "toggle_overlay": {
           "type": "string",
           "default": "Ctrl+Alt+S"

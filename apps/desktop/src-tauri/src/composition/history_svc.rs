@@ -538,13 +538,16 @@ fn to_engine_item(i: &MinutesItem) -> ptt_minutes::Item {
 }
 
 /// 导出纪要文本（与 `ptt_minutes::export` 逐字一致；置顶条目在各分组内排前面）。
+/// P0b：带上会议标题与会中话题，按「标题 → 话题 → 类型」分组；没有话题时保持原扁平布局。
 pub fn export_minutes(store: &dyn Store, session_id: i64, format: MinutesFormat) -> Res<String> {
-    store.get_session(session_id)?;
+    let session = store.get_session(session_id)?;
     let (_, items) = ordered_items(store, session_id);
     let items: Vec<ptt_minutes::Item> = items.iter().map(to_engine_item).collect();
+    let topics = session_topics(store, session_id);
+    let title = session.title.as_deref();
     Ok(match format {
-        MinutesFormat::Md => ptt_minutes::export::to_markdown(&items),
-        MinutesFormat::Txt => ptt_minutes::export::to_plain_text(&items),
+        MinutesFormat::Md => ptt_minutes::export::to_markdown_topics(&items, title, &topics),
+        MinutesFormat::Txt => ptt_minutes::export::to_plain_text_topics(&items, title, &topics),
     })
 }
 
@@ -558,15 +561,17 @@ pub fn copy_minutes(
     clipboard: &dyn ptt_platform::Clipboard,
     session_id: i64,
 ) -> Res<MinutesCopyReceipt> {
-    store.get_session(session_id)?;
+    let session = store.get_session(session_id)?;
     let (_, items) = ordered_items(store, session_id);
     if items.is_empty() {
         return Err(HistoryError::Invalid("no_minutes"));
     }
     let items: Vec<ptt_minutes::Item> = items.iter().map(to_engine_item).collect();
+    let topics = session_topics(store, session_id);
+    let title = session.title.as_deref();
     let payload = ptt_platform::RichClipboard {
-        html: ptt_minutes::export::to_html(&items),
-        text: ptt_minutes::export::to_markdown(&items),
+        html: ptt_minutes::export::to_html_topics(&items, title, &topics),
+        text: ptt_minutes::export::to_markdown_topics(&items, title, &topics),
     };
     let formats = clipboard
         .write_rich(&payload)
@@ -578,7 +583,7 @@ pub fn copy_minutes(
     })
 }
 
-fn item_session(store: &dyn Store, item_id: i64) -> Res<i64> {
+pub(crate) fn item_session(store: &dyn Store, item_id: i64) -> Res<i64> {
     let it = store.get_item(item_id)?;
     Ok(store.get_minutes(it.minutes_id)?.session_id)
 }
@@ -610,8 +615,108 @@ pub fn pin_item(store: &mut dyn Store, item_id: i64, pinned: bool) -> Res<()> {
 }
 
 pub fn delete_item(store: &mut dyn Store, item_id: i64) -> Res<()> {
-    item_session(store, item_id)?;
-    Ok(store.delete_item(item_id)?)
+    let session_id = item_session(store, item_id)?;
+    // SPEC-MT-02 数据规则：条目删除与从每个话题的 `item_ids` 摘掉必须是同一次提交
+    // （否则第二步失败会留下“条目已删、话题仍引用它”的悬空 id）。
+    let Some(m) = store.minutes_for_session(session_id) else {
+        return Err(HistoryError::NotFound("minutes"));
+    };
+    let target = u64::try_from(item_id).ok();
+    let mut topics = session_topics(store, session_id);
+    let mut changed = false;
+    for t in &mut topics {
+        let before = t.item_ids.len();
+        t.item_ids.retain(|id| Some(*id) != target);
+        changed |= t.item_ids.len() != before;
+    }
+    let raw = if changed {
+        Some(topics_to_json(&topics)?)
+    } else {
+        None
+    };
+    store.commit_minutes_round(ptt_store::store::MinutesCommit {
+        minutes_id: m.id,
+        new_cursor: m.cursor_utt_id,
+        topics: raw,
+        items: Vec::new(),
+        round: 0,
+        now: crate::composition::minutes_svc::now_ms(),
+        delete_item_ids: vec![item_id],
+    })?;
+    Ok(())
+}
+
+// ───────────── 话题（SPEC-MT-02） ─────────────
+
+/// 话题标题上限（SPEC-MT-02）：trim 后 1–20 字。
+pub const TOPIC_TITLE_MAX_CHARS: usize = 20;
+
+/// 本场话题（从 `minutes.topics` JSON 还原；没有纪要行或坏数据即空）。
+pub(crate) fn session_topics(store: &dyn Store, session_id: i64) -> Vec<ptt_minutes::Topic> {
+    store
+        .minutes_for_session(session_id)
+        .map_or_else(Vec::new, |m| ptt_minutes::Topic::list_from_json(&m.topics))
+}
+
+/// 整表写回 `minutes.topics`（游标不变；`updated_at` 前进，前端据此刷新快照）。
+fn store_topics(store: &mut dyn Store, session_id: i64, topics: &[ptt_minutes::Topic]) -> Res<()> {
+    let Some(m) = store.minutes_for_session(session_id) else {
+        return Err(HistoryError::NotFound("minutes"));
+    };
+    let raw = topics_to_json(topics)?;
+    store.commit_minutes_round(ptt_store::store::MinutesCommit {
+        minutes_id: m.id,
+        new_cursor: m.cursor_utt_id,
+        topics: Some(raw),
+        items: Vec::new(),
+        round: 0,
+        now: crate::composition::minutes_svc::now_ms(),
+        delete_item_ids: Vec::new(),
+    })?;
+    Ok(())
+}
+
+/// 话题表 → `minutes.topics` 的 JSON 文本。
+fn topics_to_json(topics: &[ptt_minutes::Topic]) -> Res<String> {
+    serde_json::to_string(
+        &topics
+            .iter()
+            .map(ptt_minutes::Topic::to_json)
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|_| HistoryError::Invalid("topics"))
+}
+
+/// 话题改名（MT-8）：trim 后按 20 字截断，空标题拒绝；存在才写，找不到返回 `NotFound("topic")`。
+/// 改名一律置 `user_edited=true`，之后模型只可更新摘要、不再覆盖标题。
+pub fn rename_topic(store: &mut dyn Store, session_id: i64, topic_id: i64, title: &str) -> Res<()> {
+    store.get_session(session_id)?;
+    let clean: String = title.trim().chars().take(TOPIC_TITLE_MAX_CHARS).collect();
+    if clean.is_empty() {
+        return Err(HistoryError::Invalid("empty_title"));
+    }
+    let mut topics = session_topics(store, session_id);
+    let Some(t) = topics
+        .iter_mut()
+        .find(|t| i64::try_from(t.id).ok() == Some(topic_id))
+    else {
+        return Err(HistoryError::NotFound("topic"));
+    };
+    t.title = clean;
+    t.user_edited = true;
+    store_topics(store, session_id, &topics)
+}
+
+/// 删除话题（MT-9）：条目留在库里，只是不再归属该话题（变未归类）。
+pub fn delete_topic(store: &mut dyn Store, session_id: i64, topic_id: i64) -> Res<()> {
+    store.get_session(session_id)?;
+    let mut topics = session_topics(store, session_id);
+    let before = topics.len();
+    topics.retain(|t| i64::try_from(t.id).ok() != Some(topic_id));
+    if topics.len() == before {
+        return Err(HistoryError::NotFound("topic"));
+    }
+    store_topics(store, session_id, &topics)
 }
 
 // ───────────── 说话人回填 ─────────────
@@ -1795,11 +1900,12 @@ mod tests {
         assert!(v.items[0].pinned);
         assert_eq!(v.items.len(), 3);
         let md = export_minutes(&s, a, MinutesFormat::Md).unwrap();
-        assert!(md.starts_with("# 会议纪要"));
+        // SPEC-MT-02：导出首行用会话标题（无标题时才回落「会议纪要」）。
+        assert!(md.starts_with("# 周会"));
         let todo_at = |t: &str| md.find(t).unwrap();
         assert!(todo_at("订会议室") < todo_at("发周报"), "置顶在组内靠前");
         let txt = export_minutes(&s, a, MinutesFormat::Txt).unwrap();
-        assert!(txt.starts_with("会议纪要") && txt.contains("【待办】"));
+        assert!(txt.starts_with("周会") && txt.contains("【待办】"));
     }
 
     #[test]
@@ -2305,6 +2411,7 @@ mod tests {
             }],
             round: 1,
             now: 1,
+            delete_item_ids: Vec::new(),
         })
         .unwrap();
 

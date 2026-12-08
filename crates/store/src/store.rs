@@ -58,6 +58,9 @@ pub struct MinutesCommit {
     pub items: Vec<NewItem>,
     pub round: i64,
     pub now: i64,
+    /// 同一事务里删掉的条目（用户删条目：删除与话题 `item_ids` 的摘除必须一起成功或一起回滚）。
+    /// 空 = 不删。条目不存在 → `NotFound("minutes_item")`，整次提交不写。
+    pub delete_item_ids: Vec<i64>,
 }
 
 pub trait Store {

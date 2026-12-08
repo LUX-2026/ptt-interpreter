@@ -259,7 +259,36 @@ pub fn minutes_item_pin(state: State<'_, AppState>, item_id: i64, pinned: bool) 
 #[tauri::command]
 #[specta::specta]
 pub fn minutes_item_delete(state: State<'_, AppState>, item_id: i64) -> Res<()> {
-    with_store(&state, |s| h::delete_item(s, item_id))
+    // 有正在跑的纪要线程时先写库、再同步引擎内存（SPEC-MT-02；库写成功即算成功）。
+    match state.services().minutes.get() {
+        Some(hub) => hub.delete_item(item_id).map_err(fail),
+        None => with_store(&state, |s| h::delete_item(s, item_id)),
+    }
+}
+
+/// 话题改名（MT-8）：trim 后 1–20 字，置 `user_edited`（之后模型不再覆盖标题）。
+#[tauri::command]
+#[specta::specta]
+pub fn minutes_topic_rename(
+    state: State<'_, AppState>,
+    session_id: i64,
+    topic_id: i64,
+    title: String,
+) -> Res<()> {
+    match state.services().minutes.get() {
+        Some(hub) => hub.rename_topic(session_id, topic_id, &title).map_err(fail),
+        None => with_store(&state, |s| h::rename_topic(s, session_id, topic_id, &title)),
+    }
+}
+
+/// 删除话题（MT-9）：话题下的条目保留，变为未归类。
+#[tauri::command]
+#[specta::specta]
+pub fn minutes_topic_delete(state: State<'_, AppState>, session_id: i64, topic_id: i64) -> Res<()> {
+    match state.services().minutes.get() {
+        Some(hub) => hub.delete_topic(session_id, topic_id).map_err(fail),
+        None => with_store(&state, |s| h::delete_topic(s, session_id, topic_id)),
+    }
 }
 
 /// 导出纪要文本（Markdown / 纯文本），由界面写文件或复制。

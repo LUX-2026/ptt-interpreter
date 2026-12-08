@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup } from '@testing-library/svelte';
 import { copyText, saveAsFile } from './download';
@@ -375,6 +377,23 @@ describe('export 纪要：与 Rust 导出逐字一致', () => {
   it('纯文本（同 plain_text_groups_and_empty）', () => {
     expect(minutesToText(base)).toBe('会议纪要\n\n【决定】\n- 采用方案 B\n\n【待办】\n- [ ] 写文档\n- [x] 发版 本周\n');
     expect(minutesToText([])).toBe('会议纪要\n\n（暂无条目）\n');
+  });
+});
+
+describe('export 纪要（按话题分组，MT-11 共享 fixture）', () => {
+  type Fixture = {
+    title: string;
+    topics: Array<{ id: number; title: string; status: 'current' | 'closed'; summary: string; item_ids: number[]; started_at: number; user_edited: boolean }>;
+    items: MinutesItem[];
+    expected_md: string;
+    expected_txt: string;
+  };
+  const fixture = JSON.parse(
+    readFileSync(resolve(process.cwd(), '../../crates/minutes/tests/fixtures/minutes_export_topics.json'), 'utf8'),
+  ) as Fixture;
+  it('Markdown / 纯文本与 Rust 后端逐字一致，未归类最后', () => {
+    expect(minutesToMarkdown(fixture.items, { title: fixture.title, topics: fixture.topics })).toBe(fixture.expected_md);
+    expect(minutesToText(fixture.items, { title: fixture.title, topics: fixture.topics })).toBe(fixture.expected_txt);
   });
 });
 

@@ -545,6 +545,7 @@
           onToggleRecord={(on) => void home.setRecord(on)}
           notify={notifyHistory}
           onGoSettings={(r) => go(r)}
+          readOnly={readOnly !== null}
         />
       {:else if route.subpage}
         <!-- 设置二级页（票 32）：页面标题照常，内容区顶部给「返回设置」。 -->

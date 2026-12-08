@@ -154,6 +154,8 @@ impl Config {
         migrate::apply_listen_consumer_migration(&mut value);
         // 2026-11-25：点击穿透档位已移除，读到即删（否则 schema 会判 unknown）。
         migrate::apply_click_through_removal(&mut value);
+        // 2026-12-08：`hotkeys.discard` 已从 schema 删除（全仓无读取），旧配置读到即删。
+        migrate::apply_hotkeys_discard_removal(&mut value);
         // 别名键 → llm.* 权威键（llm 已有则不覆盖），须先于补齐默认值。
         migrate::apply_key_aliases(&mut value);
         fill_defaults(&mut value, schema());
@@ -246,6 +248,8 @@ impl Config {
         migrate::apply_listen_consumer_migration(&mut value);
         // 字幕窗不再做点击穿透（2026-11-25）：旧 `subtitle.click_through` 读到即删，一律整窗可点。
         migrate::apply_click_through_removal(&mut value);
+        // `hotkeys.discard` 已从 schema 删除（2026-12-08）：旧配置读到即删，不算损坏。
+        migrate::apply_hotkeys_discard_removal(&mut value);
         // `subtitle.enabled` 缺键按 schema 默认（2026-11-25「说话并入字幕」起为 true：字幕窗默认显示；
         // 它只表示窗口可见性，不再参与采集判定），由下面的补齐逻辑统一写入。
         let Some(ver) = value.get("schema_version").and_then(Value::as_u64) else {
@@ -473,6 +477,26 @@ mod tests {
         assert_eq!(c.get_f64("translate.backlog.lag_hint_s"), Some(6.0));
         assert_eq!(c.get_i64("subtitle.auto_jump_s"), Some(15));
         assert_eq!(c.get_i64("privacy.audio_cache_mb"), Some(500));
+    }
+
+    /// SPEC-MT-02：`hotkeys.discard` 已从 schema 删除（全仓无读取）。旧配置带该键
+    /// 必须能正常加载（`hotkeys.additionalProperties:false` 会把它判成损坏），
+    /// 并在序列化时被移除，不再回写。
+    #[test]
+    fn hotkeys_discard_in_old_config_loads_and_is_dropped_on_write_back() {
+        let out = Config::load_str(
+            r#"{"schema_version":6,"hotkeys":{"discard":"Escape","send":"Return"}}"#,
+        );
+        let LoadOutcome::Ok { config, .. } = out else {
+            panic!("带 hotkeys.discard 的旧配置应正常加载，实际: {out:?}");
+        };
+        assert_eq!(config.get("hotkeys.discard"), None);
+        assert_eq!(config.get_str("hotkeys.send"), Some("Return"));
+        assert_eq!(
+            config.as_value().pointer("/hotkeys/discard"),
+            None,
+            "写回配置不得再含 hotkeys.discard"
+        );
     }
 
     /// 票 51：用户配置缺 `speak.tap_to_lock` 时，加载后行为必须等于契约默认

@@ -233,6 +233,7 @@ mod tests {
             items: vec![],
             round: 1,
             now: 1,
+            delete_item_ids: Vec::new(),
         })
         .unwrap();
         s.save_draft(a, "{}", 1).unwrap();

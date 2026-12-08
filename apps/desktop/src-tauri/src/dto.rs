@@ -1010,21 +1010,21 @@ pub struct MinutesItemDto {
     pub user_edited: bool,
 }
 
-/// 会中当前话题（SPEC-MT-01）。P0a 只有一条、`status:"current"`；`summary`/`item_ids`/改名留给 P0b。
+/// 会中话题（SPEC-MT-01/02）。`status` 为 `current` 或 `closed`，当前话题恒在 `topics[0]`。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct MinuteTopicDto {
     pub id: i64,
-    /// 模型给出的当前话题标题（≤14 字素）；界面单行省略号显示、完整标题进可访问名。
+    /// 模型给出或用户改过的话题标题（≤14 字素）；界面单行省略号显示、完整标题进可访问名。
     pub title: String,
-    /// `current`（P0b 起出现已结束话题）。
+    /// `current` 或 `closed`（P0b 起出现已结束话题）。
     pub status: String,
-    /// 话题摘要；P0a 恒为空串。
+    /// 话题摘要（模型可更新）。
     pub summary: String,
-    /// 归属条目；P0a 恒为空数组（不挂条目）。
+    /// 归属条目 id（本轮新建条目挂到当前话题；一篇条目至多属于一个话题）。
     pub item_ids: Vec<i64>,
-    /// 当前话题首次出现的时刻（毫秒）。
+    /// 话题首次出现的时刻（毫秒）。
     pub started_at: i64,
-    /// 用户改过标题（P0b）；P0a 恒为 false。
+    /// 用户改过标题（P0b 起）；此后再有模型标题也不覆盖。
     pub user_edited: bool,
 }
 
