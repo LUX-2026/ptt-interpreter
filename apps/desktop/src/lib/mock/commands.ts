@@ -502,6 +502,11 @@ export function handlers(sc: Scenario, config: Record<string, unknown>, emit: Em
         { id: 3, kind: 'point', text: '收入环比增长 12%', state: 'closed', src_seg_ids: [304], pinned: false, user_edited: true },
         { id: 4, kind: 'question', text: '发布日期能否提前到 15 号？', state: 'open', src_seg_ids: [302], pinned: false, user_edited: false },
       ],
+      // SPEC-MT-02 截图数据：当前话题 + 已结束话题 + 未归类条目（id 3）。
+      topics: [
+        { id: 2, title: '发布计划', status: 'current', summary: '', item_ids: [2, 4], started_at: 1_780_000_120_000, user_edited: false },
+        { id: 1, title: '预算评审', status: 'closed', summary: '', item_ids: [1], started_at: 1_780_000_060_000, user_edited: false },
+      ],
     }),
     // 票 15 截图：`?copy=fail|empty` 看剪贴板全失败与条目已空两种就地回执；缺省成功（三种表示都写入）。
     minutes_copy: () => {
