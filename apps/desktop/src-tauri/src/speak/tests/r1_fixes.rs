@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 use super::super::fakes::{FakeAsr, FakeSynth, WavSink};
 use super::super::gate::{EchoGate, GateCfg};
 use super::super::{Actor, Input, LiveSent, MonotonicClock, Msg, Notice, SpeakCfg, SpeakDeps, Tag};
+use super::{cfg, mk_actor};
 
 fn live_cfg() -> SpeakCfg {
     let mut c = SpeakCfg::new("zh", "en");
@@ -114,4 +115,26 @@ async fn cancelling_live_inflight_sentences_still_persists_their_source() {
     // 再取消一次不重复落库。
     a.act(ptt_core::Action::CancelInflight);
     assert!(n.try_recv().is_err());
+}
+
+/// 评审批次：释放类输入（松键/会话结束）必须先把已排队的麦克风帧交给 `on_mic_frame`，
+/// 否则 `rx` 的 `biased` 优先级会让释放越过尾音（最多 160ms），最后一帧被丢。
+#[tokio::test]
+async fn release_drains_queued_mic_frames_before_ending_capture() {
+    let (mut a, _rx) = mk_actor(cfg());
+    a.handle(Msg::In(Input::HotkeyPressed { now_ms: 1_000 }));
+    assert!(a.capturing, "按住后应进入采集");
+    let n = 4u64;
+    for i in 0..n {
+        a.mic_frames.push(super::super::MicFrame {
+            samples: vec![i as f32; 1_600].into(),
+            sample_rate: 16_000,
+            channels: 1,
+        });
+    }
+    a.handle(Msg::In(Input::HotkeyReleased { now_ms: 1_500 }));
+    assert_eq!(
+        a.mic_frames_seen, n as usize,
+        "释放前已排队的麦克风帧必须全部先交给 on_mic_frame（尾音不得丢）"
+    );
 }
