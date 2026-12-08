@@ -626,6 +626,9 @@ fn compose_root(app: &tauri::App, services: Services) -> composition::root::Root
     let headphone_pref = Arc::new(std::sync::RwLock::new(
         composition::platform_events::preferred_tts_out(&services.config.get()),
     ));
+    // 推理线程在 `compose` 内由 `tune_snapshot` 与 ASR 同源决定（spec/audio-pipeline/01b §2b
+    // 「推理总预算与让位」）；这里只提供硬件读数。
+    let hardware = ipc_auto::hardware().0;
     let root = composition::root::compose(composition::root::RootDeps {
         platform: platform::services(),
         engines: composition::root::Engines {
@@ -647,7 +650,7 @@ fn compose_root(app: &tauri::App, services: Services) -> composition::root::Root
             model_roots,
             data_dir,
         },
-        hardware: ipc_auto::hardware().0,
+        hardware,
         emit: composition::root::Emit {
             applied: Arc::new(move |a| ipc::emit_applied(&h1, a)),
             out: Arc::new(move |o| ipc::emit_outbound(&h2, o)),

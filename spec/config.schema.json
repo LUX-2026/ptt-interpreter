@@ -1002,7 +1002,7 @@
             "integer"
           ],
           "default": "auto",
-          "description": "识别推理线程：auto=按档位与核数（旁听 A=4 其余 2；发言 A/B=clamp(核数/2,2,4)、C=2，见 spec/audio-pipeline/01 §2b）；整数=两个角色都取该值（截到 1–4）"
+          "description": "识别推理线程：auto=按档位与核数取上限，并在物理核≥8 时受推理总预算收缩（spec/audio-pipeline/01b §2b）；整数=用户显式设定，两个 ASR 角色都取该值（截到 1–4），不参与总预算"
         },
         "subtitle_refresh": {
           "enum": [

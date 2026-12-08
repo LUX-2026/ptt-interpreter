@@ -13,7 +13,8 @@
 //! ```
 //! 可选环境变量：
 //! - `PTT_MODELS_DIR`：模型根目录（缺省 `<repo>/.cache/models`）。
-//! - `PTT_TTS_THREADS`：推理线程数（缺省 8，与生产 `local_tts_threads()` 在本机的取值一致）。
+//! - `PTT_TTS_THREADS`：推理线程数（缺省 8，保持历史首播延迟测量口径；生产线程数现由
+//!   `composition` 的 `Tune.tts_threads` 预算决定，见 `spec/audio-pipeline/01b` §2b）。
 //! - `PTT_KOKORO_OUT`：结果 Markdown 输出目录（缺省 `<repo>/.cache/eval-tts/kokoro-latency`）。
 //!
 //! 产物仅供人工/文档引用；不入 git。
