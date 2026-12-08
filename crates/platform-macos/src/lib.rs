@@ -6,6 +6,11 @@
 //! `services()` 现已接入 capture / output(枚举+事件) / vmic / hotkey / perms / power / speech；
 //! overlay / tray / secrets / autolaunch / dirs 由 app 层（Tauri）承担，此处仍为 Unsupported 占位。
 
+#[cfg(target_os = "macos")]
+mod aec;
+/// 非 macOS：同形占位，`start` 恒 `AecUnavailable`（VPIO 不存在）。
+#[cfg(not(target_os = "macos"))]
+#[path = "aec_stub.rs"]
 mod aec;
 mod capture;
 mod devices;
