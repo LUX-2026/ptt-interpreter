@@ -101,6 +101,40 @@ fn wait_inflight(inflight: &AtomicUsize, timeout: Duration) -> bool {
     }
 }
 
+/// 把两个回调属性设为空回调（`inputProc=None`），返回两个属性是否都设置成功。
+///
+/// # Safety
+/// `unit` 必须是已初始化、尚未 Dispose 的 AudioUnit；调用方负责保证它在这一刻仍有效。
+unsafe fn clear_callbacks(unit: *mut objc2_audio_toolbox::OpaqueAudioComponentInstance) -> bool {
+    let empty = objc2_audio_toolbox::AURenderCallbackStruct {
+        inputProc: None,
+        inputProcRefCon: std::ptr::null_mut(),
+    };
+    let size = std::mem::size_of::<objc2_audio_toolbox::AURenderCallbackStruct>() as u32;
+    let mut ok = true;
+    for (prop, scope) in [
+        (
+            objc2_audio_toolbox::kAudioUnitProperty_SetRenderCallback,
+            objc2_audio_toolbox::kAudioUnitScope_Input,
+        ),
+        (
+            objc2_audio_toolbox::kAudioOutputUnitProperty_SetInputCallback,
+            objc2_audio_toolbox::kAudioUnitScope_Global,
+        ),
+    ] {
+        let st = objc2_audio_toolbox::AudioUnitSetProperty(
+            unit,
+            prop,
+            scope,
+            0,
+            &empty as *const _ as *const c_void,
+            size,
+        );
+        ok &= st == 0;
+    }
+    ok
+}
+
 /// 只有计数归零才允许 Dispose 并释放 `Ctx`。
 fn should_dispose(drained: bool) -> bool {
     drained
@@ -445,22 +479,32 @@ impl Session {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
-        // 先停 Unit，再有界等在途回调退出；只有归零才 Dispose 并释放 `Ctx`。
+        // 先停 Unit，再把两个回调属性清成空回调，最后有界等在途回调退出。
+        // `AudioOutputUnitStop` 只保证不再发起新的一轮，不保证返回后不会有回调首次进入；
+        // 清掉属性 + `inflight` 归零，Dispose 的前置条件才是完整的。
         unsafe {
             objc2_audio_toolbox::AudioOutputUnitStop(self.unit);
         }
-        let drained = wait_inflight(&ctx.inflight, STOP_DRAIN_TIMEOUT);
-        if should_dispose(drained) {
+        // SAFETY: Unit 已 Stop、尚未 Dispose；清属性失败时下面不会 Dispose（保活）。
+        let cleared = unsafe { clear_callbacks(self.unit) };
+        let drained = cleared && wait_inflight(&ctx.inflight, STOP_DRAIN_TIMEOUT);
+        if drained {
             unsafe {
                 objc2_audio_toolbox::AudioUnitUninitialize(self.unit);
                 objc2_audio_toolbox::AudioComponentInstanceDispose(self.unit);
             }
             ctx.unit.store(std::ptr::null_mut(), Ordering::Release);
         } else {
-            // 超时：AudioUnit 可能还有回调在跑。不 Dispose、不释放 `Ctx`（故意泄漏），绝不 UAF。
-            tracing::warn!(
-                "aec stop timed out waiting for in-flight callbacks; keeping AudioUnit and Ctx alive"
-            );
+            // 属性没清掉或仍有回调在跑：不 Dispose、不释放 `Ctx`（故意泄漏），绝不 UAF。
+            if cleared {
+                tracing::warn!(
+                    "aec stop timed out waiting for in-flight callbacks; keeping AudioUnit and Ctx alive"
+                );
+            } else {
+                tracing::warn!(
+                    "aec stop could not clear callbacks; keeping AudioUnit and Ctx alive"
+                );
+            }
             if let Some(ctx) = self._ctx.take() {
                 std::mem::forget(ctx);
             }
@@ -469,8 +513,9 @@ impl Session {
 }
 
 /// 打开/关闭一次 VPIO 会话；`Session` 离开作用域时由 [`Session::stop`] 显式关闭。
-// SAFETY: 会话独占一个 VPIO 实例；`stop` 先停 Unit 再等 `inflight` 归零才 Dispose/释放 `Ctx`，
-// 超时则保活（不释放），所以跨线程只传递所有权不会造成回调 UAF。
+// SAFETY: 会话独占一个 VPIO 实例；`stop` 先停 Unit，再把两个回调属性清成空回调，
+// 并等 `inflight` 归零后才 Dispose/释放 `Ctx`；清属性失败或等待超时则保活（不释放），
+// 所以跨线程只传递所有权不会造成回调 UAF。
 unsafe impl Send for Session {}
 
 pub(crate) struct AecCapture {
@@ -544,6 +589,12 @@ mod tests {
     }
 
     #[test]
+    fn stop_only_disposes_after_inflight_drains() {
+        assert!(!should_dispose(false), "未归零不得 Dispose");
+        assert!(should_dispose(true));
+    }
+
+    #[test]
     fn wait_inflight_times_out_with_a_still_running_callback() {
         let inflight = AtomicUsize::new(1);
         let t0 = Instant::now();
@@ -555,11 +606,5 @@ mod tests {
             elapsed < Duration::from_secs(1),
             "等待必须有界，elapsed={elapsed:?}"
         );
-    }
-
-    #[test]
-    fn stop_only_disposes_after_inflight_drains() {
-        assert!(!should_dispose(false), "未归零不得 Dispose");
-        assert!(should_dispose(true));
     }
 }
