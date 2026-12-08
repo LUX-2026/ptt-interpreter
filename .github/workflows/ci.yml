@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # The merge queue re-runs this file on the group commit it is about to merge. `CI OK` is a
+  # required check, so without this trigger a queued group would never get a verdict.
+  merge_group:
   workflow_dispatch:
   workflow_call:
 
@@ -15,7 +18,13 @@ concurrency:
   # Include the workflow name so a release dry run's reusable CI (caller: release, ref: main) does
   # not share a group with the main-push CI; the two used to wait on each other and cancel each
   # other's long macOS jobs. Pull requests still supersede their own previous run.
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # A merge-queue build groups by its base branch, not by its own ref: every queue entry has a
+  # different `gh-readonly-queue/...` ref, and a per-entry group would let several group builds run
+  # at once and take every macOS runner. One group per base branch serializes them instead.
+  # The event category is part of the group because a new run in a group also replaces a *pending*
+  # run there (independent of `cancel-in-progress`): without it, a main push and a queue build —
+  # both on `refs/heads/main` — would cancel each other while waiting.
+  group: ci-${{ github.workflow }}-${{ github.event.merge_group.base_ref || github.ref }}-${{ github.event_name == 'merge_group' && 'queue' || 'branch' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -119,7 +128,7 @@ jobs:
   # touches spec, docs, scripts or workflows finishes in about a minute instead of paying the macOS
   # queue plus toolchain setup (measured: 8m45s before the split, of which these checks were ~35s).
   # This job has no `needs.changes` condition: it is the only place these checks run on a `main` push,
-  # where the Rust side runs only `rust-test`.
+  # where the Rust job runs only the `ci` profile.
   contracts:
     name: Contracts
     runs-on: ubuntu-latest
@@ -219,16 +228,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The Rust work runs as two macOS jobs: `rust-test` carries lint and tests, `rust-realtime` the
-  # timing-sensitive tests. They were three parallel jobs; at three, one Rust PR already exceeded the
-  # account's macOS concurrency (observed as low as 2), so queued jobs were cancelled after ~15 minutes
-  # and the run had to be re-run from scratch. Folding lint into the test job asks for two runners,
-  # not three, and reuses one checkout and one cache.
-  # On `main` only `rust-test` runs: the merged tree is the tree the PR already gated, and repeating
-  # lint/realtime there doubles the macOS demand of a merge that lands while a PR run is still in
-  # flight. Tag pushes (the release workflow calls this file) and `workflow_dispatch` still run
-  # everything.
-  rust-test:
+  # All Rust work is one macOS job with two sequential test steps: `--profile ci` (parallel, the
+  # workspace minus the timing-sensitive tests) then `--profile realtime` (single-threaded, retried).
+  # They share the runner, the checkout and the target directory, so the second step never rebuilds,
+  # and a PR asks for one macOS runner instead of two. That number is what decides whether a PR is
+  # validated at all: the account's macOS concurrency is as low as 2, and a job queued more than
+  # ~15 minutes is cancelled without ever getting a runner.
+  # The real-time step does not run on `main`: the merged tree is the tree the PR already gated, and
+  # repeating it there only adds demand to a merge that lands while another run is in flight. Tag
+  # pushes (the release workflow calls this file) and `workflow_dispatch` still run everything.
+  rust:
     name: Rust checks and tests (macOS)
     needs: changes
     # `rust`, not a lint-specific key: since the contract scripts moved to the ubuntu `contracts` job,
@@ -236,13 +245,16 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     # macOS 26 SDK: the system-mt Swift helper uses its Translation APIs.
     runs-on: macos-26
-    timeout-minutes: 75
+    # The two test profiles were measured at 75 and 60 minutes when they ran as separate jobs;
+    # 150 keeps that budget plus 15 minutes of margin, so a slow `ci` step cannot run the clock out
+    # and show up as a real-time timeout.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/rust-env
         with:
           cache-key: rust-test
-          # cargo-deny backs the license check below; nextest runs the tests.
+          # cargo-nextest runs both profiles; cargo-deny backs the license check below.
           tools: cargo-nextest,cargo-deny
       # Cheap, asset-free checks first so a lint defect fails before the model download.
       - run: cargo fmt --all -- --check
@@ -265,29 +277,18 @@ jobs:
           path: target/nextest/ci/junit.xml
           if-no-files-found: error
           retention-days: 7
-
-  rust-realtime:
-    name: Rust real-time bounds, run alone (macOS)
-    needs: changes
-    # Same rule as rust-test: a PR gate, not repeated on main.
-    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main')
-    runs-on: macos-26
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/rust-env
-        with:
-          # Same key as rust-test: both build the test profile, so one cache serves both.
-          cache-key: rust-test
-          tools: cargo-nextest
-      - uses: ./.github/actions/speech-assets
       - name: Tests (real-time bounds, run alone)
         id: realtime
+        # A PR gate, not repeated on main, for the same reason the job's second step is separate.
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         # See the `realtime` profile in .config/nextest.toml: single-threaded, retried, and the
-        # timing/rate-sensitive tests that the `ci` profile excludes.
+        # timing/rate-sensitive tests that the `ci` profile excludes. It runs after the `ci` step on
+        # the same build, so the workspace is already compiled.
         run: cargo nextest run -p ptt-app -p ptt-platform-macos --profile realtime
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        # Upload only when the real-time step actually ran: when an earlier lint or test step failed,
+        # the evidence does not exist and this job is already red.
+        if: always() && (steps.realtime.conclusion == 'success' || steps.realtime.conclusion == 'failure')
         with:
           name: e2e-l2-realtime-junit
           path: target/nextest/realtime/junit.xml
@@ -296,11 +297,11 @@ jobs:
 
   # The only consumer of the evidence produced above. It runs on Ubuntu, reads the three artifacts,
   # and recomputes the verdict with `ptt_e2e.gate --ci`; a missing, short or red artifact fails it.
-  # Runs wherever the two Rust jobs run (PRs, tag pushes, dispatch), so a main push — which only
-  # repeats rust-test — skips it rather than failing on absent real-time evidence.
+  # Runs wherever the Rust job runs (PRs, merge queue, tag pushes, dispatch), so a main push — which
+  # runs only the `ci` profile — skips it rather than failing on absent real-time evidence.
   e2e-gate:
     name: E2E evidence gate
-    needs: [changes, e2e-l1, rust-test, rust-realtime]
+    needs: [changes, e2e-l1, rust]
     if: >-
       always() && needs.changes.outputs.rust == 'true'
       && (github.event_name != 'push' || github.ref != 'refs/heads/main')
@@ -344,7 +345,7 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [changes, static, contracts, frontend, ui-smoke, e2e-l1, rust-test, rust-realtime, e2e-gate]
+    needs: [changes, static, contracts, frontend, ui-smoke, e2e-l1, rust, e2e-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:

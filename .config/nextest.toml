@@ -13,7 +13,7 @@ default-filter = "kind(lib)"
 [profile.slow]
 default-filter = "kind(test)"
 
-# CI 的两个作业共用这两个 profile：过滤器、重试与并行度都写在这里，workflow 只传 --profile。
+# CI 的 `rust` 作业两步共用这两个 profile：过滤器、重试与并行度都写在这里，workflow 只传 --profile。
 # ci = 并行全量，去掉对调度抖动敏感的时序/速率用例；realtime = 单线程、带重试地跑这些用例。
 # 两处过滤互补且不重叠，合起来就是 `cargo nextest run --workspace` 的全部用例。
 # 时序断言测的是 sink 相对每块推送时间的延迟，生产者抖动会抵消（issue #35）；共享 VM 仍可能把
@@ -29,7 +29,7 @@ retries = 0
 fail-fast = false
 default-filter = "not (test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/drop_grace_runs_on_a_multi_thread_runtime/) | test(/e2e_wiring_confirm_send_rate_override_changes_that_sentence_only/) | test(/power::tests::network_poller_emits_only_on_change/) | test(/listen::ports::punct_tests::worker_is_idle_after_a_timed_out_call/) | binary(e2e_closed_loop) | binary(e2e_wiring_link))"
 
-# CI 的聚合门禁（`ptt_e2e.gate --ci`）读这两个 profile 的 junit 作为 L2 证据：两个作业各上传一份，
+# CI 的聚合门禁（`ptt_e2e.gate --ci`）读这两个 profile 的 junit 作为 L2 证据：两步各上传一份，
 # 缺一份就无法证明整个工作区都跑过。路径相对 target 目录，落在 target/nextest/<profile>/junit.xml。
 [profile.ci.junit]
 path = "junit.xml"

@@ -3,6 +3,9 @@ name: PR self-check
 # Validates the parts of a pull request that CI cannot see: the body contract, the front-end
 # screenshot, and an unloosened gate.
 #
+# On a merge group there is no pull request to read: the queue only admits pull requests whose
+# required checks already passed, so this job reports success with a notice instead.
+#
 # `pull_request`, not `pull_request_target`: this organization's public repositories never start a
 # `pull_request_target` run (every event is a startup_failure with zero jobs; the same workflow in a
 # private repository runs, so it is the event, not this file). A gate that silently never runs is
@@ -15,6 +18,10 @@ on:
   pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
     branches: [main]
+  # `PR self-check` is a required check. A merge group has no pull-request body to read, so this
+  # workflow reports success with a notice there; the body was checked on the pull request that is
+  # now in the queue.
+  merge_group:
 
 permissions:
   contents: read
@@ -22,7 +29,7 @@ permissions:
 concurrency:
   # No cancel-in-progress: `edited` and `synchronize` often land together, and a cancelled run
   # would leave a cancelled check on the head commit. The job takes seconds, so let both finish.
-  group: pr-self-check-${{ github.event.pull_request.number }}
+  group: pr-self-check-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -31,13 +38,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Merge queue
+        if: github.event_name == 'merge_group'
+        run: 'echo "::notice::merge queue: the body contract was checked on the pull request."'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name != 'merge_group'
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
       # If the workflow lands before the checker (e.g. cherry-picked alone), the base has no
       # script; skip with a notice instead of failing on a missing file.
       - name: Bootstrap guard
+        if: github.event_name != 'merge_group'
         run: |
           if [ ! -f scripts/pr-body-check.py ]; then
             echo "::notice::scripts/pr-body-check.py is not on the base branch yet; skipping."
@@ -45,12 +57,12 @@ jobs:
           fi
         id: bootstrap
       - name: Fetch PR head as diff data only
-        if: steps.bootstrap.outputs.skip != 'true'
+        if: github.event_name != 'merge_group' && steps.bootstrap.outputs.skip != 'true'
         env:
           PR: ${{ github.event.pull_request.number }}
         run: git fetch --no-tags origin "+refs/pull/${PR}/head:refs/remotes/pr/head"
       - name: Check body and diff
-        if: steps.bootstrap.outputs.skip != 'true'
+        if: github.event_name != 'merge_group' && steps.bootstrap.outputs.skip != 'true'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: python3 -I scripts/pr-body-check.py --base "$BASE_SHA" --head refs/remotes/pr/head

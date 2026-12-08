@@ -194,7 +194,7 @@
 ## 28. 排队超时被取消，不是测试失败
 
 - **症状**：macOS job 在 PR 上红叉，点进去 `conclusion` 是 `cancelled`、`runner_name` 为空、日志 404；同一提交本地全绿，重跑就过。
-- **原因与正确做法**：macOS runner 容量争用：账号可用并发实测 2–5（官方未写明上限），排队约 15 分钟后被取消（两次实测均为 15 分 02 秒）。一个 Rust PR 占 2 个 macOS job（lint 并入 `rust-test`），`main` push 占 1 个，演练的 DMG 构建与探针串行；仍可能与别的 run 叠加。别当测试失败改代码：`CI OK` 会输出 `::error title=Runner capacity::` 点名 job，按提示 `gh run rerun <id> --failed`。
+- **原因与正确做法**：macOS runner 容量争用：账号可用并发实测 2–5（官方未写明上限），排队久未分到 runner 就会被取消（实测 13m26s 与 15m02s 各一次，`runner_name` 为 `null`）。一个 Rust PR 占 1 个 macOS job（lint、`ci`、`realtime` 在同一步骤序列里顺序跑，`realtime` 不再有干净 VM：它开始偶发红时先怀疑上一步留下的后台进程或 `target/` 状态，别加 `retries` 盖过去），`main` push 也占 1 个，演练的 DMG 构建与探针串行；仍可能与别的 run 叠加。要同时验证多个 PR 就用合并队列：整组只跑一轮。别当测试失败改代码：`CI OK` 会输出 `::error title=Runner capacity::` 点名 job，按提示 `gh run rerun <id> --failed`。
 - **自动检查**：`ci-ok` 的 capacity 分支（`runner_name` 为空且结论为 `cancelled`/`failure`/`abandoned`）。容量本身不可控，这条只保证红叉可解释、可恢复。
 
 ## 29. 公开仓里 `pull_request_target` 起不来
@@ -202,4 +202,11 @@
 - **症状**：workflow 在 PR 上显示 `startup_failure`，零 job、无日志、`gh run rerun` 拒绝重跑；门禁从此静默失效，PR 照常合入。
 - **原因与正确做法**：本组织的**公开仓**不启动 `pull_request_target`：同一批 workflow 在私有仓全绿，翻转可见性后 3 分钟内全红，最小裸 `on: pull_request_target` 也复现（2026-12-07 实测，两个一次性仓库；API 读不到组织策略）。别改 YAML。改用 `pull_request`，检查器仍从 **base 提交**取，再设为必需：检查不出现同样禁止合入，PR 删掉 workflow 也过不去；改 workflow 或检查器本身要 `docs-approved`。
 - **自动检查**：`docs-manifest` 的 `SENSITIVE_PATHS`（含 `pr-check.yml` 与 `pr-body-check.py`）要求 `docs-approved`；检查缺失由必需检查拦住。
+
+## 30. 同一次失败的两条事件不是同时可见
+
+- **症状**：e2e 偶发红，断言「给出权限错误」失败；出错现场的状态事件（如 `passthrough_state off/no_mic`）已经在列表里，错误事件还不在。本机单跑必绿，只在 CI 并行（`ci` profile，`retries = 0`）时出现（run 48071190577）。
+- **原因**：一次失败分两条事件上报：先同步发状态事件（`SpeakMicSink::failed` 里的 `set_mic_ok(false)`），再取配置/状态锁构造并发错误事件；这段间隔平时几十微秒，被调度放大到毫秒级时测试的 5ms 轮询正好落在中间。
+- **正确做法**：错误事件一律用 `wait_until(…, || r.has_error(…))` 等，不紧跟另一个事件的等待立即断言；同一错误受 5s 同因限流，状态与错误本就不一一对应，别把两者的先后当契约。
+- **自动检查**：无机械检查；评审新增 e2e 断言时按本条核对。
 

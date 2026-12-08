@@ -97,9 +97,7 @@ pnpm -C apps/desktop check
 
 缺前置不是统一 SKIP：`e2e_replay_*` 直接失败并提示先生成 fixtures；自测装配用例缺必需模型判 `models_broken`；标 `#[ignore]` 的模型集成测试默认不跑，`--ignored` 时缺模型打印 SKIP 后返回。
 
-CI 的 `rust-test` / `rust-realtime` 由 `.github/actions/speech-assets` 拉模型：必需模型每次拉并校验 sha256；`tests/fixtures/synthetic/` 与模型目录按 `spec/models-manifest.json`、`scripts/py/gen_fixtures.py` 的哈希缓存，未命中现场生成（PR 只恢复不保存）。默认测试不依赖 Apple Translation helper（用例注入假 shell helper），helper 缺失只影响运行期降级（`E_TR_SYSMT_UNAVAILABLE`）。
-
-CI 只排除 `.config/nextest.toml` 中 `ci` profile 过滤的时序/速率敏感用例，由 `realtime` profile 单线程重试运行；两侧集合逐条相同，`tests/e2e/l1/test_levels.py` 机械比对，漏改一侧即失败。`scripts/e2e.sh` 的 L2 用 default profile（不过滤）跑 `ptt-app`，junit 来自 `[profile.default.junit]`。
+CI 的 `rust` 作业由 `.github/actions/speech-assets` 拉模型：必需模型每次拉并校验 sha256；`tests/fixtures/synthetic/` 与模型目录按 `spec/models-manifest.json`、`scripts/py/gen_fixtures.py` 的哈希缓存，未命中现场生成（PR 只恢复不保存）。默认测试不依赖 Apple Translation helper（用例注入假 shell helper），helper 缺失只影响运行期降级（`E_TR_SYSMT_UNAVAILABLE`）。
 
 提交前跑一键门禁：
 
@@ -327,15 +325,20 @@ PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模
 
 ### 合并前会跑什么
 
-必需检查由仓库规则集定义（不在 git 里），当前是这五条：
+必需检查由仓库规则集定义（不在 git 里），当前是这四条（从 `Rust` 作业合并那次起）；规则集调整必须按顺序收尾：**先在规则集里移除 `Rust real-time bounds, run alone (macOS)`，再开 Require merge queue**。那条检查在合并后的 CI 里不再产生，留着它所有 PR 都会永久停在 `Expected`；靠 skipped 过关也不行，skipped 不等于验过。
 
 | 必需检查 | 拦什么 | 本地复现 |
 |---|---|---|
-| `CI OK` | `changes` / `static` / `contracts` / `frontend` / `ui-smoke` / `e2e-l1` / `rust-test` / `rust-realtime` / `e2e-gate` 的汇总，只接受 success 或 skipped（分组见 [spec/engineering.md](spec/engineering.md) §9）。其中 `ui-smoke` 用 Playwright 跑 mock 了 Tauri IPC 的 `@smoke`，只证明界面渲染，不是 e2e 证据，也不满足发布门禁 | `bash scripts/check.sh --full` |
+| `CI OK` | `changes` / `static` / `contracts` / `frontend` / `ui-smoke` / `e2e-l1` / `rust` / `e2e-gate` 的汇总，只接受 success 或 skipped（分组见 [spec/engineering.md](spec/engineering.md) §9）。其中 `ui-smoke` 用 Playwright 跑 mock 了 Tauri IPC 的 `@smoke`，只证明界面渲染，不是 e2e 证据，也不满足发布门禁 | `bash scripts/check.sh --full` |
 | `docs-manifest` | 新/移文档已登记，文档内相对链接与图片目标存在，预算与过程产物门禁 | `python3 scripts/check-docs-manifest.py`；改文档清单或门禁脚本的 PR 需 `docs-approved` |
-| `Rust real-time bounds, run alone (macOS)` | 实时界用例串行执行（见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)） | 同上，`rust-realtime` 作业 |
 | `PR self-check` | 正文必填小节、`Fixes #N` / `Refs #N` 或 `No issue: <reason>`、界面截图、spec 路径、门禁放宽是否已由 `Test changes:` 说明 | `gh pr view --json body --jq .body > /tmp/pr.md`，再 `python3 scripts/pr-body-check.py --body-file /tmp/pr.md --base origin/main --head HEAD` |
 | `Conventional PR title` | 标题为 `type(scope?): 摘要`，类型表在 [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml) | 按该 workflow 的 `types` 人工核对 |
+
+### 合并队列
+
+必需检查在 PR 上全绿后进入合并队列：队列把同一批的改动合成一个提交，用 `merge_group` 事件再验一次必需检查，然后整组合入。不必手动把分支更新到 main，一批 PR 只跑一轮 CI；队列要等前面的组跑完，等待是正常的。
+
+遇到容量取消（`runner_name` 为空、`cancelled`）或被踢出队列，可以重跑一次；同一根因连续两次红就停下，开 issue 写清现场，别反复重试。`rust` 作业把 `ci` 与 `realtime` 顺序跑在同一个 runner 上，单个 PR 约 24 分钟，换来两个 PR 能同时排队。
 
 还没开 PR 时，把打算写的正文存成文件，用同一命令自查。`PR self-check` 由 `pull_request` 触发，但从 **base 提交**取检查器，所以同一个 PR 里改检查逻辑不会改变它自己的判定；改 `pr-check.yml` 或 `pr-body-check.py` 需要维护者加 `docs-approved`。`bash scripts/check.sh --full` 不覆盖 PR 正文，正文、截图与门禁放宽只能靠上表自查。
 
