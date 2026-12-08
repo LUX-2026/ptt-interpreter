@@ -466,7 +466,7 @@ impl MicCapture for MockMic {
         s.reference_frames += 1;
         s.reference_16k.clear();
         s.reference_16k.reserve(samples.len() * 2 / 3);
-        for c in samples.chunks_exact(3) {
+        for c in samples.as_chunks::<3>().0 {
             s.reference_16k.push((c[0] + c[1]) / 2.0);
             s.reference_16k.push((c[1] + c[2]) / 2.0);
         }
