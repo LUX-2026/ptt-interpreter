@@ -1377,7 +1377,7 @@ impl Actor {
                 // 同一句可能因重识别重起标注：只认当前槽的这次尝试；旧尝试的结果（哪怕 epoch 未变）一律丢弃，
                 // 否则会把旧标签贴到这一句、甚至摘掉新尝试的槽让它真正的标签无处可落。
                 if self.diar.get(&utt).is_none_or(|d| d.attempt != attempt) {
-                    tracing::debug!(target: "ptt::listen", utt, attempt, "superseded diarization result dropped");
+                    tracing::debug!(target: "ptt::listen", utt, "superseded diarization result dropped");
                     return;
                 }
                 let res = if epoch == self.epoch {
