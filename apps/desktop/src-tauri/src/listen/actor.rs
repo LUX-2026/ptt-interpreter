@@ -111,6 +111,9 @@ pub(super) enum DiarResult {
 /// 一句已识别文本的标注等待槽：`tag` 晚到，`final_seen` = `subtitle_final` 已发出（之后的标注只能发 patch）。
 #[derive(Default)]
 struct DiarSlot {
+    /// 本次标注尝试的序号：同一句可能因重识别重起标注，旧尝试晚到的结果必须丢弃，
+    /// 不能改/摘新尝试的槽（否则会把旧标签贴到这一句上）。
+    attempt: u64,
     tag: Option<SpeakerTag>,
     finished: bool,
     final_seen: bool,
@@ -173,6 +176,8 @@ pub(super) enum Msg {
     DiarDone {
         epoch: u64,
         utt: u64,
+        /// 这次标注尝试的序号（见 [`DiarSlot::attempt`]）。
+        attempt: u64,
         res: DiarResult,
     },
     /// 用户要求重新识别某句（G18 `asr_retry`，N-286）。
@@ -898,6 +903,8 @@ pub(super) struct Actor {
     held_room: Vec<HeldRoom>,
     /// 进行中的说话人标注（AC-03）：`subtitle_final` 不等它；晚到的标签只发 patch。
     diar: HashMap<u64, DiarSlot>,
+    /// 标注尝试序号发号器（每起一次标注 +1）。
+    diar_seq: u64,
     /// 正在为等标注而推迟翻译的句（AC-03 major b）：`utt` → 开始等的时刻（只用于超时日志）。
     diar_wait: HashMap<u64, Instant>,
     /// 最近放行的房间句（`KEEP_MS` 内；晚到的系统句据此判重，N-1291）。
@@ -1129,6 +1136,7 @@ impl Actor {
             vad_banner_sent: false,
             aec_degraded_sent: false,
             diar: HashMap::new(),
+            diar_seq: 0,
             diar_wait: HashMap::new(),
             vad_fail_streak: 0,
             vad_ok_pushes: 0,
@@ -1357,7 +1365,18 @@ impl Actor {
                 res,
                 pcm,
             } if epoch == self.epoch => self.on_asr_done(utt, res, pcm),
-            Msg::DiarDone { epoch, utt, res } => {
+            Msg::DiarDone {
+                epoch,
+                utt,
+                attempt,
+                res,
+            } => {
+                // 同一句可能因重识别重起标注：只认当前槽的这次尝试；旧尝试的结果（哪怕 epoch 未变）一律丢弃，
+                // 否则会把旧标签贴到这一句、甚至摘掉新尝试的槽让它真正的标签无处可落。
+                if self.diar.get(&utt).is_none_or(|d| d.attempt != attempt) {
+                    tracing::debug!(target: "ptt::listen", utt, attempt, "superseded diarization result dropped");
+                    return;
+                }
                 let res = if epoch == self.epoch {
                     res
                 } else {
@@ -3651,9 +3670,19 @@ impl Actor {
     fn run_asr(&mut self, utt: u64, pcm: Vec<f32>, asr: Arc<Mutex<Box<dyn ListenAsr>>>) {
         // 关标注时既不建槽也不起标注任务（`tag_ex` 本来就直接返回 None）。
         let tagger = self.d.tagger.clone().filter(|_| self.diar_on());
-        if tagger.is_some() {
-            self.diar.insert(utt, DiarSlot::default());
-        }
+        let attempt = if tagger.is_some() {
+            self.diar_seq = self.diar_seq.wrapping_add(1);
+            self.diar.insert(
+                utt,
+                DiarSlot {
+                    attempt: self.diar_seq,
+                    ..DiarSlot::default()
+                },
+            );
+            self.diar_seq
+        } else {
+            0
+        };
         let (tx, epoch) = (self.tx.clone(), self.epoch);
         // 切句完成 → 识别任务发起：状态机处理 + 调度的间隔（`ms` 距“说完”）。
         let since_end = self.utts.get(&utt).map_or(0, |u| {
@@ -3678,6 +3707,7 @@ impl Actor {
                 let _ = dtx.send(Msg::DiarDone {
                     epoch: depoch,
                     utt,
+                    attempt,
                     res,
                 });
             });
