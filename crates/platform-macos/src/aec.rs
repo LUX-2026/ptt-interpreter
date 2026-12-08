@@ -188,6 +188,9 @@ unsafe extern "C-unwind" fn render_cb(
     }
     let out = unsafe { std::slice::from_raw_parts_mut(buf.mData as *mut f32, want) };
     out.fill(0.0);
+    // 实时回调只用 `try_lock`：不阻塞、不进内核。`ref_rx` 在 `open` 时就从 `AecShared` 取走，
+    // 逻辑上只归本回调所有；锁只为拿到 `&mut` 端点（rtrb 是 wait-free SPSC），不用于跨线程互斥。
+    // 争用只可能来自同一回调被并发调用——那时等待并无进展保证，输出已清零，静音这一块即可。
     let mut g = match ctx.ref_rx.try_lock() {
         Ok(g) => g,
         Err(_) => return 0,
@@ -211,6 +214,8 @@ unsafe extern "C-unwind" fn input_cb(
         return 0;
     };
     let n = frames as usize;
+    // 同上：`scratch`/`mic_tx` 都只归本回调所有，`try_lock` 不阻塞；失败就整块丢弃（返回 0，
+    // 不半填），下一次回调照常继续。
     let mut scratch = match ctx.scratch.try_lock() {
         Ok(s) => s,
         Err(_) => return 0,
