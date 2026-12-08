@@ -291,6 +291,15 @@ impl MinutesEngine {
     pub fn topics(&self) -> &[Topic] {
         &self.topics
     }
+    /// 重启恢复（M1）：把库里已有的当前话题装回引擎。之后 `apply_topic` 只改标题，
+    /// `started_at` 保持首次出现的时刻，不按重启后的 `now` 重置。
+    pub fn restore_topics(&mut self, topics: Vec<Topic>) {
+        self.topics = topics
+            .into_iter()
+            .filter(|t| t.status == TopicStatus::Current)
+            .take(1)
+            .collect();
+    }
     pub fn cursor(&self) -> u64 {
         self.cursor
     }
@@ -902,6 +911,31 @@ mod tests {
             e.topics()[0].to_json()["status"],
             json!("current"),
             "落库形态与 DTO 一致"
+        );
+    }
+
+    #[test]
+    fn restored_topic_keeps_started_at_and_only_title_changes() {
+        let mut e = eng();
+        // 重启恢复：库里已有当前话题（首次出现于 70_000）。
+        e.restore_topics(vec![Topic {
+            id: 1,
+            title: "预算评审".into(),
+            status: TopicStatus::Current,
+            summary: String::new(),
+            item_ids: Vec::new(),
+            started_at: 70_000,
+            user_edited: false,
+        }]);
+        let m = Mock::with(vec![Ok(r#"{"ops":[],"terms":[],"topic":"下周发布计划"}"#)]);
+        e.push_segment(seg(1, "重启后的第一轮"));
+        block_on(e.run_round(&m, 190_000));
+        assert_eq!(e.topics().len(), 1, "不重复建话题");
+        assert_eq!(e.topics()[0].title, "下周发布计划");
+        assert_eq!(
+            e.topics()[0].started_at,
+            70_000,
+            "started_at 保持首次出现的时刻，不按重启后的 now 重置"
         );
     }
 

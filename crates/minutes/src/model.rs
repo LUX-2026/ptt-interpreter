@@ -126,6 +126,43 @@ impl Topic {
             "user_edited": self.user_edited,
         })
     }
+
+    /// 从 `minutes.topics` 的单个 JSON 元素还原（重启恢复用）；不合法返回 `None`。
+    pub fn from_json(v: &Value) -> Option<Self> {
+        let o = v.as_object()?;
+        let title = o.get("title")?.as_str()?.trim();
+        if title.is_empty() {
+            return None;
+        }
+        Some(Self {
+            id: o.get("id")?.as_u64()?,
+            title: title.to_string(),
+            status: TopicStatus::parse(o.get("status")?.as_str()?)?,
+            summary: o
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            item_ids: o
+                .get("item_ids")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_u64).collect())
+                .unwrap_or_default(),
+            started_at: o.get("started_at").and_then(Value::as_u64).unwrap_or(0),
+            user_edited: o
+                .get("user_edited")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+
+    /// 整段 `minutes.topics` JSON → 话题列表；不是数组/坏 JSON 按“没有话题”，单个元素不合法只丢该条。
+    pub fn list_from_json(raw: &str) -> Vec<Self> {
+        match serde_json::from_str::<Value>(raw) {
+            Ok(Value::Array(items)) => items.iter().filter_map(Self::from_json).collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 impl std::fmt::Debug for Topic {
@@ -152,5 +189,44 @@ impl std::fmt::Debug for Segment {
             .field("id", &self.id)
             .field("text_chars", &self.text.chars().count())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn topic_json_roundtrip_and_tolerant_list_parse() {
+        let t = Topic {
+            id: 1,
+            title: "预算评审".into(),
+            status: TopicStatus::Current,
+            summary: "摘要".into(),
+            item_ids: vec![2, 3],
+            started_at: 70_000,
+            user_edited: true,
+        };
+        assert_eq!(Topic::from_json(&t.to_json()).as_ref(), Some(&t));
+        // 坏 JSON / 非数组 → 没有话题；坏元素只丢该条。
+        assert_eq!(Topic::list_from_json("不是 JSON"), Vec::new());
+        assert_eq!(Topic::list_from_json(r#"{"id":1}"#), Vec::new());
+        let list = Topic::list_from_json(
+            r#"[{"id":1,"title":"预算评审","status":"current","started_at":70},
+                {"id":2,"title":"  ","status":"current"},
+                {"id":3,"title":"缺状态"},
+                "不是对象"]"#,
+        );
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].started_at, 70);
+        assert_eq!(
+            (
+                list[0].summary.as_str(),
+                list[0].item_ids.len(),
+                list[0].user_edited
+            ),
+            ("", 0, false),
+            "缺的可选字段按缺省值补齐"
+        );
     }
 }

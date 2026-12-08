@@ -18,7 +18,7 @@ use std::time::Duration;
 use ptt_core::{Action, Chain, Config};
 use ptt_minutes::{
     Item, ItemKind as EKind, ItemState as EState, MinutesConfig, MinutesEngine, MinutesLlm,
-    RoundOutcome, Segment, TickCtx,
+    RoundOutcome, Segment, TickCtx, Topic,
 };
 use ptt_store::store::MinutesCommit;
 use ptt_store::{ChainKind, ItemKind, ItemState, ItemWrite, Stage, Store, StoreError};
@@ -174,6 +174,14 @@ impl MinutesDriver {
     /// 接上术语板（票 18）：由 `MinutesHub` 装配；每轮成功后发布本场术语。
     pub fn set_terms_board(&mut self, board: Arc<TermsBoard>) {
         self.terms = Some(board);
+    }
+
+    /// 重启恢复（M1）：把库里本场已有话题装回引擎。`started_at` 沿用首次出现的时刻，
+    /// 下一轮合法标题只改标题；`MinutesHub` 启动线程时调用。
+    pub fn load_topics(&mut self, store: &dyn Store) {
+        if let Some(m) = store.minutes_for_session(self.session_id) {
+            self.engine.restore_topics(Topic::list_from_json(&m.topics));
+        }
     }
 
     fn publish_terms(&self) {
@@ -635,6 +643,12 @@ impl MinutesHub {
             .clone();
         let mut driver = MinutesDriver::new(session_id, engine_config(&cfg0, my_lang), now_ms());
         driver.set_terms_board(Arc::clone(&self.terms));
+        // 重启恢复（M1）：线程可能是应用重启后接上的，先把库里已有话题装回引擎，
+        // 避免下一轮把 `started_at` 重置成重启后的时刻。
+        {
+            let g = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            driver.load_topics(&**g);
+        }
         let mut since_tick = Duration::ZERO;
         let mut last_count = 0_u32;
         loop {

@@ -2,8 +2,9 @@
 //! `MinutesDriver` + 逐轮脚本化的假 LLM。时钟由调用方注入固定值，不真实等待任何一轮间隔。
 //!
 //! 场景：`MT-1` 第 2 轮起 `minutes_get.topics[0].title` 非空且与模型输出逐字一致；`MT-2` 重启后同场
-//! topics 仍在且只有一个；`MT-3` 非法 topic 保留上一轮、不报错、不加 `fail_streak`；`MT-4` 纪要关闭时
-//! 不写 topics、打开后从下一轮开始；`MT-5` P0a 不挂条目、条目与导出保持原样。
+//! topics 仍在且只有一个（含重启后的下一轮不改写 `started_at`）；`MT-3` 非法 topic 保留上一轮、不报错、
+//! 不加 `fail_streak`；`MT-4` 纪要关闭时不写 topics、打开后从下一轮开始；`MT-5` P0a 不挂条目、条目与
+//! 导出保持原样。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use ptt_app::composition::history_svc as h;
@@ -223,6 +224,53 @@ fn mt_p0a_current_topic_persisted() {
         stored_topics(&s2, sid),
         after,
         "库与 minutes_get 同一份真值"
+    );
+}
+
+/// M1：重启后新驱动从库里装回话题；下一轮合法标题只改标题，`started_at` 保持首次出现的时刻。
+#[test]
+fn mt_p0a_restart_keeps_started_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.db");
+    let mut s = SqliteStore::open(&path).unwrap();
+    let sid = open_session(&mut s);
+    let rt = rt();
+
+    // 第一次运行：第 1 轮建立话题，started_at = 70_000。
+    let mut d = MinutesDriver::new(sid, cfg(true), 0);
+    let llm = Scripted::new(vec![reply(json!([]), Some(json!("预算评审")))]);
+    feed(&mut s, sid, 70_000, "预算评审开始");
+    d.ingest(&s, 70_000);
+    assert!(matches!(
+        rt.block_on(d.run(&llm, 70_000, true)),
+        Some(RoundOutcome::Applied { .. })
+    ));
+    d.persist(&mut s, 70_000).unwrap();
+    assert_eq!(stored_topics(&s, sid)[0]["started_at"], json!(70_000));
+    drop(d);
+    drop(s);
+
+    // 重启：新驱动必须从库里装回已有话题（`MinutesHub` 启动线程时同样调用 `load_topics`）。
+    let mut s = SqliteStore::open(&path).unwrap();
+    let mut d = MinutesDriver::new(sid, cfg(true), 190_000);
+    d.load_topics(&s);
+    let llm = Scripted::new(vec![reply(json!([]), Some(json!("下周发布计划")))]);
+    feed(&mut s, sid, 190_000, "发布计划对齐");
+    d.ingest(&s, 190_000);
+    assert!(matches!(
+        rt.block_on(d.run(&llm, 190_000, true)),
+        Some(RoundOutcome::Applied { .. })
+    ));
+    d.persist(&mut s, 190_000).unwrap();
+
+    let stored = stored_topics(&s, sid);
+    assert_eq!(stored.as_array().unwrap().len(), 1, "重启后不重复建话题");
+    assert_eq!(stored[0]["id"], json!(1));
+    assert_eq!(stored[0]["title"], json!("下周发布计划"), "标题随本轮更新");
+    assert_eq!(
+        stored[0]["started_at"],
+        json!(70_000),
+        "started_at 保持首次出现的时刻，不按重启后的 now 重置"
     );
 }
 
