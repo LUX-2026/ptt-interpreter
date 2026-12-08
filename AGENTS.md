@@ -24,4 +24,4 @@
 - 修缺陷先找该拦住它的层：能机械检查就补检查，否则补 `docs/pitfalls.md`；没有落点不算修完。
 - 文档：新增或移动先改 `docs/manifest.json`；只写已实现的行为，计划、过程记录与未实现内容不得入库（见 CONTRIBUTING「文档准入与预算」）。
 - 提交前跑 `bash scripts/check.sh --full`；PR 正文由 `PR self-check` 校验，自查见 CONTRIBUTING「合并前会跑什么」。
-- PR 与 Issue 的标题、正文一律用英文，不中英混写（代码、命令、报错原文可引用）；模板与判据见 CONTRIBUTING「PR 与 Issue 的语言」。
+- PR 与 Issue 的标题、正文一律用英文，不中英混写（代码、命令、报错与界面文案原文可引用）；模板与判据见 CONTRIBUTING「PR 与 Issue 的语言」。
