@@ -38,9 +38,9 @@ impl CaptureEchoGuard {
     /// 关掉时恢复到按 `exclude_self_effective` 判定的原行为。
     pub fn set_aec_active(&mut self, active: bool) {
         self.aec_active = active;
-        if active {
-            self.paused = false;
-        }
+        // AEC 可能在一句播放中途被关（设备变更重建采集、输出切成耳机类）：此时 `paused`
+        // 还停在 AEC 启用时清掉的 false，若不重算，这句剩下的部分会绕开暂停直接进识别。
+        self.paused = self.playback_depth > 0 && !self.exclude_self_effective && !self.aec_active;
     }
 
     pub fn aec_active(&self) -> bool {
@@ -136,6 +136,24 @@ mod tests {
         g.set_aec_active(false);
         assert!(g.playback_started());
         assert!(!g.accepts_frames());
+    }
+
+    /// 播报期间 AEC 被关（设备变更重建采集、输出切成耳机类）：剩下的播放必须重新按退化路径
+    /// 暂停送帧，否则这句的后半段会把自己的外放采回来。
+    #[test]
+    fn turning_aec_off_mid_playback_pauses_the_rest_of_the_sentence() {
+        let mut g = CaptureEchoGuard::new();
+        g.set_exclude_self_effective(false);
+        g.set_aec_active(true);
+        assert!(!g.playback_started(), "AEC 启用时播报不暂停采集");
+        assert!(g.accepts_frames());
+        g.set_aec_active(false);
+        assert!(g.is_paused(), "AEC 关掉后剩余播报必须暂停采集");
+        assert!(!g.accepts_frames());
+        assert!(g.playback_finished(), "最后一句播完仍要等冷却");
+        assert!(!g.accepts_frames());
+        assert!(g.resume());
+        assert!(g.accepts_frames());
     }
 
     /// 连续多句：句与句之间不中途恢复（不能把下一句的开头自采回来）。
