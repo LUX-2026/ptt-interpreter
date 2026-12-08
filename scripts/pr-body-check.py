@@ -85,6 +85,13 @@ SCREENSHOT_HOSTS = (
     "https://private-user-images.githubusercontent.com/",
 )
 
+# Release assets are the only GitHub-hosted screenshot a command line can produce:
+# `gh release upload` needs no browser session, so the evidence still lives on GitHub.
+# Matched exactly, so neighbouring GitHub pages (/releases/tag/…, /blob/…) do not pass.
+RELEASE_ASSET = re.compile(
+    r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/[^/\s]+/[^/\s]+$"
+)
+
 IMAGE_MD = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 IMAGE_HTML = re.compile(r"<img\b[^>]*\bsrc=\"([^\"]+)\"[^>]*>", re.I)
 HTML_ALT = re.compile(r"\balt=\"([^\"]*)\"", re.I)
@@ -292,11 +299,16 @@ def screenshot_findings(sections: dict[str, str]) -> tuple[list[str], list[str]]
         if src:
             shots.append((alt.group(1).strip() if alt else "", src.group(1).strip()))
 
-    hosted = [s for s in shots if any(s[1].startswith(h) for h in SCREENSHOT_HOSTS)]
+    hosted = [
+        s
+        for s in shots
+        if any(s[1].startswith(h) for h in SCREENSHOT_HOSTS) or RELEASE_ASSET.match(s[1])
+    ]
     if not hosted:
         errors.append(
             "前端视觉面有改动，但 `## UI` 里没有 GitHub 附件截图"
-            "（需 `https://github.com/user-attachments/assets/...` 这类链接）"
+            "（需 `https://github.com/user-attachments/assets/…`"
+            " 或 `…/releases/download/<tag>/<file>` 这类链接）"
         )
     uncaptioned = [alt for alt, _ in hosted if len(alt.strip()) < 2]
     if uncaptioned:
@@ -694,6 +706,19 @@ def selftest() -> int:
     not_github = UI_BODY.replace("https://github.com/user-attachments/assets/abc-123",
                                  "https://example.com/a.png")
     case("screenshot not on GitHub", not_github, visual, 1)
+
+    release_asset = UI_BODY.replace(
+        "https://github.com/user-attachments/assets/abc-123",
+        "https://github.com/LUX-2026/ptt-interpreter/releases/download/evidence/ui.png",
+    )
+    case("screenshot as release asset", release_asset, visual, 0)
+    release_asset_uncaptioned = release_asset.replace("![设置页]", "![]")
+    case("release asset without caption", release_asset_uncaptioned, visual, 1)
+    release_page = UI_BODY.replace(
+        "https://github.com/user-attachments/assets/abc-123",
+        "https://github.com/LUX-2026/ptt-interpreter/releases/tag/evidence",
+    )
+    case("release page is not an asset link", release_page, visual, 1)
 
     spec = Changes(status={"spec/ipc.md": "M"})
     case("spec without path", GOOD_BODY, spec, 1)
