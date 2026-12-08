@@ -239,8 +239,10 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     # macOS 26 SDK: the system-mt Swift helper uses its Translation APIs.
     runs-on: macos-26
-    # The two test profiles were measured at 75 and 60 minutes when they ran as separate jobs.
-    timeout-minutes: 135
+    # The two test profiles were measured at 75 and 60 minutes when they ran as separate jobs;
+    # 150 keeps that budget plus 15 minutes of margin, so a slow `ci` step cannot run the clock out
+    # and show up as a real-time timeout.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/rust-env
