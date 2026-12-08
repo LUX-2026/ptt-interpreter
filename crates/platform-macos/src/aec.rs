@@ -347,8 +347,11 @@ impl Session {
                 )
             };
             if st != 0 {
+                // 这里只知道「VPIO 不接受这个设备」，不能确认设备真的被拔了（也可能不被该单元支持、
+                // 被独占等）。已确认的「设备不存在」由调用方（`mic.rs` 解析设备 id 失败）报
+                // `DeviceNotFound`；此处按「AEC 起不来」上报，前端提示才不会误导成设备丢失。
                 unsafe { objc2_audio_toolbox::AudioComponentInstanceDispose(unit) };
-                return Err(PlatformError::DeviceNotFound(format!("aec device {dev}")));
+                return Err(PlatformError::AecUnavailable);
             }
         }
 
