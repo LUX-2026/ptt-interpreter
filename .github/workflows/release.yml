@@ -259,16 +259,19 @@ jobs:
           path: dist
       - name: Release notes
         run: |
-          bash scripts/release-notes.sh "${{ needs.prepare.outputs.version }}" > notes.md
-          cat .github/release-footer.md >> notes.md
-          sed -i "s/<version>/${{ needs.prepare.outputs.version }}/g" notes.md
+          bash scripts/release-notes.sh "${{ needs.prepare.outputs.version }}" --summary > changes.md
+          awk -v ver="${{ needs.prepare.outputs.version }}" -v changes="changes.md" '
+            /^\{\{CHANGES\}\}$/ { while ((getline line < changes) > 0) print line; close(changes); next }
+            { gsub(/<version>/, ver); print }
+          ' .github/release-footer.md > notes.md
+          cat notes.md
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
-          flags=(--draft --verify-tag --title "TongChuanXiang $TAG" --notes-file notes.md)
+          flags=(--draft --verify-tag --title "同传箱 $TAG" --notes-file notes.md)
           if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
-          gh release create "$TAG" dist/TongChuanXiang-*.dmg dist/SHA256SUMS dist/sbom.spdx.json \
-            --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+          gh release create "$TAG" dist/TongChuanXiang-*.dmg dist/TongChuanXiang-*.dmg.sha256 \
+            dist/SHA256SUMS dist/sbom.spdx.json --repo "$GITHUB_REPOSITORY" "${flags[@]}"
