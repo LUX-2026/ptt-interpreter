@@ -622,6 +622,112 @@ impl SceneKeyHost for AppSceneKeys {
     }
 }
 
+/// 草稿（流式）识别固定占 1 个推理线程（`listen/engines.rs` 的 `SherpaStreaming::new(&paths, 1)`）。
+pub const DRAFT_THREADS: i32 = 1;
+/// 定稿标点固定占 1 个推理线程（`listen/engines.rs` 的 `SherpaPunctuator::new(&paths, 1)`）。
+pub const PUNCT_THREADS: i32 = 1;
+/// TTS 合成线程下限：低于 2 时 Kokoro int8 的 RTF 贴近 1.0，分块流水线容易欠载（N-1062 实测）。
+pub const MIN_TTS_THREADS: i32 = 2;
+/// TTS 合成线程上限：>8 时 RTF 反而上升（N-1062 实测），与旧 `clamp(核数,2,8)` 的上限一致。
+pub const MAX_TTS_THREADS: i32 = 8;
+/// 单类推理线程下限（`ptt_asr::cap_threads` 的下限也是 1）。
+const MIN_ASR_THREADS: i32 = 1;
+
+/// 全局推理线程预算（审计：旁听/发言/草稿/标点/TTS 各自定线程，合计可远超物理核）。
+///
+/// 规则（自动值）：
+/// - `draft`/`punct` 各 1（对应引擎实际创建线程数），未启用时不计；
+/// - `listen`/`speak` 先按原档位规则取期望值，再在不低于 1 的前提下交替收缩，给 TTS 留出
+///   [`MIN_TTS_THREADS`] 的余量；
+/// - `tts = clamp(核数 - listen - speak - draft - punct, 2, 8)`：剩余核全部给合成，下限 2、上限 8。
+///
+/// 物理核很少（例如 4 核）时，各项下限之和本身就可能超过核数；此时**下限优先**，不做进一步压缩。
+/// `perf.threads` 是用户显式覆盖（spec/config.schema.json：两个识别角色都取该值，截到 1–4），
+/// 按契约优先保留，预算只决定 TTS 的剩余值；这类机器上总数可能超过物理核，由用户的选择负责。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThreadBudget {
+    pub listen: i32,
+    pub speak: i32,
+    pub draft: i32,
+    pub punct: i32,
+    pub tts: i32,
+}
+
+impl ThreadBudget {
+    /// 各类推理线程之和（诊断/断言用）。
+    pub fn total(self) -> i32 {
+        self.listen + self.speak + self.draft + self.punct + self.tts
+    }
+}
+
+/// 由硬件、档位与配置算出全局推理线程预算（纯函数，便于单测每条规则）。
+pub fn thread_budget(
+    cores: u32,
+    forced: Option<i32>,
+    tier: Option<&str>,
+    ram_gb: f64,
+    draft_enabled: bool,
+    punctuation: bool,
+) -> ThreadBudget {
+    let cores = i32::try_from(cores).unwrap_or(i32::MAX).max(1);
+    let draft = if draft_enabled { DRAFT_THREADS } else { 0 };
+    let punct = if punctuation { PUNCT_THREADS } else { 0 };
+    let fixed = draft + punct;
+
+    let (listen, speak) = match forced {
+        // 用户显式覆盖：识别角色按契约取该值（`cap_threads` 截到 1–4）。
+        Some(n) => (ptt_asr::cap_threads(n), ptt_asr::cap_threads(n)),
+        None => {
+            let desired_listen = if tier == Some("A") { 4 } else { 2 };
+            let desired_speak = if tier == Some("C") || tier.is_none() || ram_gb < 12.0 {
+                2
+            } else {
+                i32::try_from(cores / 2).unwrap_or(2).clamp(2, 4)
+            };
+            // 给 TTS 下限留余量；两个识别角色都至少留 1 个线程。
+            // 余量本身不足 2 个线程时（弱机），再缩识别也满足不了总量，按下限优先保持期望值。
+            let budget_for_asr = cores - fixed - MIN_TTS_THREADS;
+            if budget_for_asr >= MIN_ASR_THREADS * 2 {
+                shrink_asr(desired_listen, desired_speak, budget_for_asr)
+            } else {
+                (desired_listen, desired_speak)
+            }
+        }
+    };
+
+    let tts = (cores - listen - speak - fixed).clamp(MIN_TTS_THREADS, MAX_TTS_THREADS);
+    ThreadBudget {
+        listen,
+        speak,
+        draft,
+        punct,
+        tts,
+    }
+}
+
+/// 交替削减较大的那一边（相等时轮流），直到 `listen + speak <= budget` 或都到下限。
+fn shrink_asr(mut listen: i32, mut speak: i32, budget: i32) -> (i32, i32) {
+    let mut turn = false;
+    while listen + speak > budget && (listen > MIN_ASR_THREADS || speak > MIN_ASR_THREADS) {
+        if listen <= MIN_ASR_THREADS {
+            speak -= 1;
+        } else if speak <= MIN_ASR_THREADS {
+            listen -= 1;
+        } else if listen > speak {
+            listen -= 1;
+        } else if speak > listen {
+            speak -= 1;
+        } else if turn {
+            listen -= 1;
+            turn = false;
+        } else {
+            speak -= 1;
+            turn = true;
+        }
+    }
+    (listen, speak)
+}
+
 /// 调参快照（spec/audio-pipeline/01 §2a/§2b/§2c/§2d；纯读，开始旁听时与创建识别引擎、预加载时各取一次）：
 /// - 旁听识别线程：当前档位（手动覆盖优先；有可用基准缓存取实测，否则硬件预计）为 A → 4，其余 2；
 /// - 发言识别线程：非 C 档且内存 ≥12GB → `clamp(核数/2,2,4)`，其余（C 档、8GB 机器、档位未知）2（保守）；
@@ -668,16 +774,17 @@ pub fn tune_of(
     let forced_threads = cfg
         .get("perf.threads")
         .and_then(serde_json::Value::as_i64)
-        .and_then(|n| i32::try_from(n).ok())
-        .map(ptt_asr::cap_threads);
-    let listen_threads = forced_threads.unwrap_or(if tier == Some("A") { 4 } else { 2 });
-    let speak_threads = forced_threads.unwrap_or_else(|| {
-        if tier == Some("C") || tier.is_none() || ram_gb < 12.0 {
-            2
-        } else {
-            i32::try_from(cores / 2).unwrap_or(2).clamp(2, 4)
-        }
-    });
+        .and_then(|n| i32::try_from(n).ok());
+    let punctuation = cfg.get_bool("listen.punctuation").unwrap_or(true);
+    // 旁听/发言/草稿/标点/TTS 共用同一份物理核预算，避免各自定线程把机器超订。
+    let budget = thread_budget(
+        cores,
+        forced_threads,
+        tier,
+        ram_gb,
+        draft_enabled,
+        punctuation,
+    );
     let share = match cfg.get_str("perf.asr_share") {
         Some("on") => true,
         Some("off") => false,
@@ -702,10 +809,11 @@ pub fn tune_of(
     };
     crate::listen::draft::Tune {
         incremental_asr,
-        punctuation: cfg.get_bool("listen.punctuation").unwrap_or(true),
+        punctuation,
         use_itn: cfg.get_bool("listen.use_itn").unwrap_or(true),
-        asr_threads: listen_threads,
-        speak_asr_threads: speak_threads,
+        asr_threads: budget.listen,
+        speak_asr_threads: budget.speak,
+        tts_threads: budget.tts,
         listen_lang: fixed("lang.peer").filter(|_| !peer_multi),
         speak_lang: fixed("lang.mine"),
         draft_enabled,
@@ -1800,9 +1908,13 @@ mod tune_tests {
     use ptt_capability::{Chip, HardwareInfo, OsVersion};
 
     fn hw(chip: Chip, gb: u64) -> HardwareInfo {
+        hw_cores(chip, gb, 8)
+    }
+
+    fn hw_cores(chip: Chip, gb: u64, cores: u32) -> HardwareInfo {
         HardwareInfo {
             chip,
-            cores: 8,
+            cores,
             ram_bytes: gb << 30,
             os: OsVersion::MIN_SUPPORTED,
         }
@@ -1815,10 +1927,11 @@ mod tune_tests {
     }
 
     /// A 档识别 4 线程 + 预加载；B 档 2 线程 + 预加载；C 档 2 线程、不预加载（保持懒加载）。
+    /// 线程数以不触发全局预算收缩的 16 核机型验证档位规则（8 核 A 档的收缩见 `thread_budget_*`）。
     #[test]
     fn threads_and_preload_follow_the_tier() {
         let none = serde_json::json!({});
-        let a = snap(none.clone(), &hw(Chip::AppleSilicon, 32));
+        let a = snap(none.clone(), &hw_cores(Chip::AppleSilicon, 32, 16));
         assert_eq!((a.asr_threads, a.preload_speak_asr), (4, true));
         let b = snap(none.clone(), &hw(Chip::AppleSilicon, 8));
         assert_eq!((b.asr_threads, b.preload_speak_asr), (2, true));
@@ -1863,7 +1976,9 @@ mod tune_tests {
         let c = cfgv(serde_json::json!({}));
         let t = |tier, cores, gb| tune_of(&c, tier, cores, gb, false).speak_asr_threads;
         assert_eq!(t(Some("A"), 14, 24.0), 4);
-        assert_eq!(t(Some("A"), 8, 16.0), 4);
+        // 8 核 A 档：4+4 个识别线程 + 标点 1 + TTS 下限 2 已超过物理核，预算把发言侧收到 3
+        // （旁听 2、发言 3，合计 5，TTS 2 → 总 8）。
+        assert_eq!(t(Some("A"), 8, 16.0), 3, "8 核受全局线程预算约束");
         assert_eq!(t(Some("B"), 4, 16.0), 2, "4 核 → 2");
         assert_eq!(t(Some("B"), 8, 8.0), 2, "8GB 保守");
         assert_eq!(t(Some("C"), 16, 32.0), 2, "C 档保守");
@@ -1873,6 +1988,49 @@ mod tune_tests {
         assert_eq!((f.asr_threads, f.speak_asr_threads), (3, 3));
         let big = cfgv(serde_json::json!({"perf": {"threads": 12}}));
         assert_eq!(tune_of(&big, None, 4, 8.0, false).asr_threads, 4, "截到 4");
+    }
+
+    /// 自动分配时，listen+speak+draft+punct+TTS 不超过物理核（4 核以下各项下限之和本身超核，另测）。
+    #[test]
+    fn thread_budget_fits_physical_cores_for_auto_values() {
+        for (tier, cores) in [
+            (Some("A"), 8),
+            (Some("A"), 10),
+            (Some("A"), 14),
+            (Some("A"), 16),
+            (Some("B"), 8),
+            (Some("C"), 8),
+            (None, 12),
+        ] {
+            let b = thread_budget(cores, None, tier, 16.0, true, true);
+            assert!(
+                b.total() <= i32::try_from(cores).unwrap(),
+                "tier={tier:?} cores={cores} budget={b:?} total={}",
+                b.total()
+            );
+            assert!(b.listen >= MIN_ASR_THREADS);
+            assert!(b.speak >= MIN_ASR_THREADS);
+            assert!((MIN_TTS_THREADS..=MAX_TTS_THREADS).contains(&b.tts));
+        }
+    }
+
+    /// 弱机下限优先：4 核时 1+1+1+1+2=6 > 4，但每类都拿到下限，不再互相压缩到 0。
+    #[test]
+    fn thread_budget_floors_win_on_small_machines() {
+        let b = thread_budget(4, None, Some("C"), 8.0, true, true);
+        assert_eq!((b.listen, b.speak, b.draft, b.punct, b.tts), (2, 2, 1, 1, 2));
+        assert_eq!(b.total(), 8, "下限之和可以超过物理核");
+    }
+
+    /// 草稿/标点未启用时不计入预算，剩余核给 TTS；TTS 上限仍为 8（N-1062 实测 >8 回退）。
+    #[test]
+    fn thread_budget_counts_optional_workers_and_caps_tts() {
+        let off = thread_budget(8, None, Some("C"), 16.0, false, false);
+        assert_eq!((off.draft, off.punct), (0, 0));
+        assert_eq!((off.listen, off.speak), (2, 2));
+        assert_eq!(off.tts, 4);
+        let huge = thread_budget(32, None, Some("C"), 32.0, false, false);
+        assert_eq!(huge.tts, MAX_TTS_THREADS);
     }
 
     /// 固定语种：发言取 lang.mine、旁听取 lang.peer；按句判语种或对方多语言 → auto；不支持的语言 → auto。
