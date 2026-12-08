@@ -1,7 +1,7 @@
 //! 旁听链路：识别→翻译→字幕、门控、暂停、语言提示、积压。
 
 use super::*;
-use crate::listen::ports::ListenReplay;
+use crate::listen::ports::{ListenReplay, PatchField};
 use crate::quick::ListenHealth;
 
 /// 仍保留落盘音频、可“重新识别”的句 id（与 `spill.rs` 同口径）。
@@ -107,40 +107,47 @@ async fn asr_admission_delay_does_not_reorder_finals() {
 /// T-ORD-1 续（CodeRabbit Major 1）：翻译完成先后不得决定定稿顺序。
 /// 翻译并发 2：utt 1 的翻译一直不返回，utt 2 先译完；utt 2 的 `subtitle_final`
 /// 必须等 utt 1 定稿后才发（普通 final 的 `utt_id` 严格递增），`late` final 不进这个序列。
+/// 第一句的翻译一直挂起，其余立即返回；`calls` = 已发起的翻译调用数。
+struct HoldFirst {
+    calls: AtomicUsize,
+    release: tokio::sync::Notify,
+}
+
+impl HoldFirst {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            calls: AtomicUsize::new(0),
+            release: tokio::sync::Notify::new(),
+        })
+    }
+}
+
+impl Translator for HoldFirst {
+    fn translate<'a>(
+        &'a self,
+        req: &'a TranslateRequest,
+    ) -> BoxFuture<'a, Result<TranslateResponse, TranslateError>> {
+        let first = req.id.0 == 1;
+        let text = format!("译{}", req.id.0);
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if first {
+                self.release.notified().await;
+            }
+            Ok(TranslateResponse {
+                text,
+                backend: "hold".into(),
+                model: String::new(),
+                engine: None,
+                fixes: Vec::new(),
+            })
+        })
+    }
+}
+
 #[tokio::test]
 async fn translate_completion_order_does_not_reorder_finals() {
-    /// 第一句的翻译一直挂起，其余立即返回；`calls` = 已发起的翻译调用数。
-    struct HoldFirst {
-        calls: AtomicUsize,
-        release: tokio::sync::Notify,
-    }
-    impl Translator for HoldFirst {
-        fn translate<'a>(
-            &'a self,
-            req: &'a TranslateRequest,
-        ) -> BoxFuture<'a, Result<TranslateResponse, TranslateError>> {
-            let first = req.id.0 == 1;
-            let text = format!("译{}", req.id.0);
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async move {
-                if first {
-                    self.release.notified().await;
-                }
-                Ok(TranslateResponse {
-                    text,
-                    backend: "hold".into(),
-                    model: String::new(),
-                    engine: None,
-                    fixes: Vec::new(),
-                })
-            })
-        }
-    }
-
-    let hold = Arc::new(HoldFirst {
-        calls: AtomicUsize::new(0),
-        release: tokio::sync::Notify::new(),
-    });
+    let hold = HoldFirst::new();
     let mut o = RigOpts::new(
         Box::new(script(&["first sentence here", "second sentence here"])),
         vec![],
@@ -174,6 +181,105 @@ async fn translate_completion_order_does_not_reorder_finals() {
     let ids: Vec<u64> = rig.sink.finals().iter().map(|f| f.utt_id).collect();
     assert_eq!(ids, vec![1, 2], "定稿顺序必须按 utt_id 严格递增：{ids:?}");
     assert_eq!(rig.pipeline.stats().asr_drop_total, 0, "识别不丢句");
+    rig.state.session_end();
+}
+
+/// spec/audio-pipeline/01c:21 的 1.5s 逃生口：前句译文一直不返回时，最多等 `ORDER_WAIT_MS`，
+/// 前句先以「译文待补」（`translated=null`，仅原文）定稿，后句随后上屏；不得无限期压住后句。
+#[tokio::test]
+async fn slow_first_translation_escapes_after_order_wait() {
+    let hold = HoldFirst::new();
+    let mut o = RigOpts::new(
+        Box::new(script(&["first sentence here", "second sentence here"])),
+        vec![],
+    );
+    o.translator = Some(hold.clone());
+    o.config_patch = Some(serde_json::json!({
+        "pipeline": {"translate_concurrency": 2},
+        "subtitle": {"trans_stream": false}
+    }));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&tone_stream(2, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || hold.calls.load(Ordering::SeqCst) == 2).await,
+        "并发 2 时两句翻译都应发起：{:?}",
+        rig.sink.finals()
+    );
+    // 不到 1.5s 不得先发后句（有序释放仍生效）。
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert!(
+        rig.sink.finals().is_empty(),
+        "前句译文未返回且未到 1.5s，不得先发后句：{:?}",
+        rig.sink.finals()
+    );
+    // 1.5s 逃生口：前句先行定稿（译文待补），后句上屏。
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 2).await,
+        "超时后前句应按译文待补定稿、后句上屏：{:?}",
+        rig.sink.finals()
+    );
+    let finals = rig.sink.finals();
+    let ids: Vec<u64> = finals.iter().map(|f| f.utt_id).collect();
+    assert_eq!(ids, vec![1, 2], "逃生口放行后仍按 utt_id 递增：{ids:?}");
+    assert!(
+        finals[0].translated.is_none(),
+        "前句先以译文待补（仅原文）定稿：{:?}",
+        finals[0]
+    );
+    assert_eq!(finals[1].translated, Some(Secret("译2".into())));
+    rig.state.session_end();
+}
+
+/// 1.5s 逃生口之后前句译文才返回：必须走已有的 `subtitle_patch` 原位补回，
+/// 不得再发第二条 `subtitle_final`（同一句只有一条定稿）。
+#[tokio::test]
+async fn late_translation_after_escape_patches_without_second_final() {
+    let hold = HoldFirst::new();
+    let mut o = RigOpts::new(
+        Box::new(script(&["first sentence here", "second sentence here"])),
+        vec![],
+    );
+    o.translator = Some(hold.clone());
+    o.config_patch = Some(serde_json::json!({
+        "pipeline": {"translate_concurrency": 2},
+        "subtitle": {"trans_stream": false}
+    }));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&tone_stream(2, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || hold.calls.load(Ordering::SeqCst) == 2).await,
+        "并发 2 时两句翻译都应发起：{:?}",
+        rig.sink.finals()
+    );
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 2).await,
+        "1.5s 逃生口应先定稿前句并放行后句：{:?}",
+        rig.sink.finals()
+    );
+    // 译文此时才返回：只补 patch。
+    hold.release.notify_one();
+    assert!(
+        wait_until(5, || !rig.sink.patches().is_empty()).await,
+        "前句译文后到必须走 subtitle_patch：{:?}",
+        rig.sink.finals()
+    );
+    let patches = rig.sink.patches();
+    assert_eq!(patches.len(), 1, "只补一次：{:?}", patches);
+    assert_eq!(patches[0].utt_id, 1);
+    assert_eq!(patches[0].field, PatchField::Translated);
+    assert_eq!(patches[0].text, Secret("译1".into()));
+    // 不再发第二条 final（同一 utt 只有一条 subtitle_final）。
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let finals = rig.sink.finals();
+    let ids: Vec<u64> = finals.iter().map(|f| f.utt_id).collect();
+    assert_eq!(ids, vec![1, 2], "不得再发第二条 subtitle_final：{ids:?}");
+    assert!(
+        finals[0].translated.is_none(),
+        "逃生口定稿保持译文待补，译文靠 patch 补：{:?}",
+        finals[0]
+    );
     rig.state.session_end();
 }
 

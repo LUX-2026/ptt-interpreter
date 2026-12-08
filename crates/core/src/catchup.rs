@@ -1,7 +1,6 @@
 //! 积压控制的纯逻辑部分（T-0031，ADR-0008）：只丢朗读，识别/翻译/字幕不丢。
 //! - [`AsrSpill`]：识别队列满时音频落盘、后台按 seq 补识别（去重、重试、崩溃后续跑、容量上限）。
 //! - [`TtsPlanner`]：按 [`BacklogLevel`] 决定朗读倍速/只读最新/作废/暂停。
-//! - [`OrderedRelease`]：翻译并发 2、按 seq 上屏，前句超 1.5s 标“译文待补”。
 //! - [`TrRepairQueue`]：译文待补队列，空闲后依序补译（≤3 次）。
 //! - [`lag_hint`]：字幕落后提示/自动跳转。
 //!
@@ -319,92 +318,6 @@ impl TtsPlanner {
     }
 }
 
-/// 翻译结果的按序上屏器。
-#[derive(Debug, Default)]
-pub struct OrderedRelease {
-    next: u64,
-    started: bool,
-    ready: BTreeMap<u64, u64>,
-    /// 当前被等待的 seq 及开始等待时刻。
-    waiting_since: Option<(u64, u64)>,
-    /// 已因超时先行上屏、前句仍待补的 seq。
-    skipped: BTreeSet<u64>,
-}
-
-/// 一次上屏动作。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Release {
-    /// 正常按序上屏。
-    Show(u64),
-    /// 前句超时：标“译文待补”。
-    MarkPending(u64),
-    /// 之前超时的句子完成，原位补回。
-    Backfill(u64),
-}
-
-impl OrderedRelease {
-    pub fn new(first_seq: u64) -> Self {
-        Self {
-            next: first_seq,
-            started: true,
-            ..Default::default()
-        }
-    }
-
-    /// 某句翻译完成（`now_ms` 为完成时刻），返回可上屏动作（按序）。
-    pub fn complete(&mut self, seq: u64, now_ms: u64) -> Vec<Release> {
-        if !self.started {
-            self.next = seq;
-            self.started = true;
-        }
-        if self.skipped.remove(&seq) {
-            return vec![Release::Backfill(seq)];
-        }
-        if seq < self.next {
-            return Vec::new(); // 已上屏，重复完成忽略
-        }
-        self.ready.insert(seq, now_ms);
-        self.drain(now_ms)
-    }
-
-    /// 周期调用：前一句等待超过 1.5s 则标待补，后一句先上屏。
-    pub fn tick(&mut self, now_ms: u64) -> Vec<Release> {
-        self.drain(now_ms)
-    }
-
-    fn drain(&mut self, now_ms: u64) -> Vec<Release> {
-        let mut out = Vec::new();
-        loop {
-            if self.ready.remove(&self.next).is_some() {
-                out.push(Release::Show(self.next));
-                self.next += 1;
-                self.waiting_since = None;
-                continue;
-            }
-            // next 未就绪；若后面有已完成句则开始/检查等待
-            let Some(_) = self.ready.iter().next() else {
-                break;
-            };
-            let since = match self.waiting_since {
-                Some((s, t)) if s == self.next => t,
-                _ => {
-                    self.waiting_since = Some((self.next, now_ms));
-                    now_ms
-                }
-            };
-            if now_ms.saturating_sub(since) >= ORDER_WAIT_MS {
-                out.push(Release::MarkPending(self.next));
-                self.skipped.insert(self.next);
-                self.next += 1;
-                self.waiting_since = None;
-                continue;
-            }
-            break;
-        }
-        out
-    }
-}
-
 /// 译文待补队列：按 seq 依序补译，≤3 次重试，不丢句。
 #[derive(Debug, Default)]
 pub struct TrRepairQueue {
@@ -709,31 +622,6 @@ mod tests {
     }
 
     #[test]
-    fn ordered_release_in_order_and_zero_reorder() {
-        let mut o = OrderedRelease::new(1);
-        assert!(o.complete(2, 0).is_empty());
-        assert_eq!(o.tick(1_000), vec![]);
-        assert_eq!(
-            o.complete(1, 1_200),
-            vec![Release::Show(1), Release::Show(2)]
-        );
-    }
-
-    #[test]
-    fn ordered_release_timeout_marks_pending_then_backfills() {
-        let mut o = OrderedRelease::new(1);
-        assert!(o.complete(2, 0).is_empty());
-        assert_eq!(o.tick(1_499), vec![]);
-        assert_eq!(
-            o.tick(1_500),
-            vec![Release::MarkPending(1), Release::Show(2)]
-        );
-        assert_eq!(o.complete(1, 5_000), vec![Release::Backfill(1)]);
-        // 重复完成忽略
-        assert!(o.complete(2, 6_000).is_empty());
-    }
-
-    #[test]
     fn repair_queue_order_retry_and_giveup() {
         let mut q = TrRepairQueue::default();
         q.push(5);
@@ -789,21 +677,5 @@ mod tests {
         a.submit(1, 0);
         let s = format!("{a:?} {:?}", TrRepairQueue::default());
         assert!(!s.to_lowercase().contains("text"));
-    }
-
-    /// 合成慢翻译：翻译丢句数=0、乱序率=0。
-    #[test]
-    fn synthetic_slow_translation_no_loss_no_reorder() {
-        let mut o = OrderedRelease::new(1);
-        let mut shown = Vec::new();
-        // 完成顺序打乱：3,1,2,5,4
-        for (t, s) in [(100, 3), (300, 1), (500, 2), (700, 5), (900, 4)] {
-            for r in o.complete(s, t) {
-                if let Release::Show(x) = r {
-                    shown.push(x);
-                }
-            }
-        }
-        assert_eq!(shown, vec![1, 2, 3, 4, 5]);
     }
 }

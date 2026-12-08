@@ -17,7 +17,7 @@ required_in_ci = [
   "e2e_metrics_parity",
 ]
 
-# 必须以 PASS 出现在 realtime 组里的用例：这 13 项是 .config/nextest.toml 从 ci 组排除、
+# 必须以 PASS 出现在 realtime 组里的用例：这 15 项是 .config/nextest.toml 从 ci 组排除、
 # 由单线程 job 补跑的时序/速率/竞态用例；少了任何一项都说明筛选规则漂移了。
 required_in_realtime = [
   "system_mt::tests::timeout_kills_and_restarts_helper",
@@ -34,4 +34,6 @@ required_in_realtime = [
   "listen::tests::chain::cancel_epoch_empties_the_gate_and_later_speech_still_finalizes",
   "listen::tests::chain::draft_frame_drops_are_counted_without_asr_drops",
   "listen::tests::chain::late_backfill_does_not_merge_into_a_newer_pending_sentence",
+  "listen::tests::chain::slow_first_translation_escapes_after_order_wait",
+  "listen::tests::chain::late_translation_after_escape_patches_without_second_final",
 ]
