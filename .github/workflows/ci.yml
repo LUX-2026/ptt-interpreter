@@ -58,17 +58,17 @@ jobs:
           # A merge_group run is classified the same way, against `merge_group.base_sha..HEAD`: without this,
           # every queued group — a docs-only batch included — started the full Rust job. The base commit also
           # supplies the config and the script, so a queued PR cannot classify away its own checks.
-          # A push to `main` carries a merge the queue already validated: under HEADGREEN with the
-          # ruleset's `min_entries_to_merge: 1` the group commit that passed is the commit this push
-          # carries, so its macOS run would repeat the same job on the same tree. The account's macOS
-          # concurrency is as low as 2, and a duplicate push build was measured holding a queued PR's
-          # job for ten minutes, so the macOS job is dropped here; the ubuntu jobs stay as a cheap
-          # post-merge sentinel. This rests on that one ruleset value, which is not in git (read it
-          # with `gh api repos/{owner}/{repo}/rulesets/<id>`): with `min_entries_to_merge` above 1 the
-          # group head is a different tree from the individual squash commits, and this branch must be
-          # removed in the same change that restores batching. See docs/pitfalls.md #28.
+          # A push to `main` only ever carries a merge the queue made: the branch's ruleset requires
+          # the merge queue, and HEADGREEN validates the group's merge result — the tree the pushed
+          # tip contains. Its macOS run would therefore repeat the same job on the same tree, while
+          # the account's macOS concurrency is as low as 2 (a duplicate push build was measured
+          # holding a queued PR's Rust job for ten minutes; see docs/pitfalls.md #28), so the macOS
+          # job is dropped here. The ubuntu jobs stay as a cheap post-merge sentinel.
+          # This rests on main taking merges only through the queue: a direct push's tree was never
+          # gated, so the change that drops that requirement must delete this branch too. It matches
+          # `refs/heads/main` exactly; the `on.push.branches` list is what keeps other branches out.
           # Tag pushes (release's `workflow_call`) and dispatch still run everything.
-          if [ "$EVENT" = "push" ] && [ "${GITHUB_REF#refs/heads/}" != "$GITHUB_REF" ]; then
+          if [ "$EVENT" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
             {
               echo "rust=false"
               echo "frontend=true"
