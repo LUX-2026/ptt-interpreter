@@ -205,7 +205,13 @@
   aria-label={t('minutes.live.title')}
 >
   {#if topic !== null || topicPending}
-    <div class="topic-row" data-testid="summary-topic" data-status={topic?.status ?? 'pending'}>
+    <div
+      class="topic-row"
+      data-testid="summary-topic"
+      data-status={topic?.status ?? 'pending'}
+      aria-live="polite"
+      aria-atomic="true"
+    >
       <span class="topic-dot" data-testid="summary-topic-dot" aria-hidden="true"></span>
       {#if topic !== null}
         {#key topic.title}

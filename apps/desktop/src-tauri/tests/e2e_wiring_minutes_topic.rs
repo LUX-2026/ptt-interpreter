@@ -5,15 +5,25 @@
 //! topics 仍在且只有一个（含重启后的下一轮不改写 `started_at`）；`MT-3` 非法 topic 保留上一轮、不报错、
 //! 不加 `fail_streak`；`MT-4` 纪要关闭时不写 topics、打开后从下一轮开始；`MT-5` P0a 不挂条目、条目与
 //! 导出保持原样。
+//!
+//! 另有 `mt_p0a_compose_wires_topics_into_minutes_get`：走真实 `compose`（`common::rig`）+ 真实
+//! `minutes_get` 命令，证明组合根确实挂了 `MinutesLifecycle`/`MinutesHub`，而不是测试自己拼的驱动。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
+
+use common::{ok_json_reply, rig, Opts};
 use ptt_app::composition::history_svc as h;
-use ptt_app::composition::minutes_svc::MinutesDriver;
+use ptt_app::composition::minutes_svc::{MinutesDriver, RefreshResult};
 use ptt_app::dto::MinutesFormat;
+use ptt_app::listen::fakes::wait_until;
 use ptt_minutes::{BoxFuture, LlmError, LlmRequest, MinutesConfig, MinutesLlm, RoundOutcome};
 use ptt_store::{ChainKind, NewSession, NewUtterance, SqliteStore, Store, Tier};
 use serde_json::{json, Value};
 use std::sync::Mutex;
+use tauri::Manager;
+use wiremock::matchers::{body_string_contains, method, path};
+use wiremock::Mock;
 
 /// 逐轮返回预设输出的假 LLM；同时记下每轮请求，证明“每轮都真的调了模型”。
 struct Scripted {
@@ -370,4 +380,121 @@ fn mt_p0a_disabled_writes_nothing_until_next_round() {
         json!("预算评审"),
         "打开后下一轮开始写"
     );
+}
+
+/// 真实装配的 P0a 端到端（CodeRabbit Major）：`compose` → 配置打开纪要 → 会话开始 → 假 LLM 两轮
+/// 不同 topic → 真实 `minutes_get` 命令读到 `topics`。此前本文件直接 `MinutesDriver::new` 并手填
+/// `enabled/live/fail_streak`，`compose` 漏挂 `MinutesLifecycle` 也照样绿。
+///
+/// 能变红的点：`compose` 漏挂 `MinutesLifecycle` → 会话开始不启纪要线程（`live_session` 空）；
+/// 漏 `services.minutes.set` → 命令层读不到 hub（`live=false`、永远不会跑轮次）。
+#[tokio::test]
+async fn mt_p0a_compose_wires_topics_into_minutes_get() {
+    let r = rig(Opts {
+        patch: json!({"llm": {"tasks": {"minutes": {"enabled": true, "primary": "mock"}}}}),
+        ..Opts::default()
+    })
+    .await;
+    // 纪要提示词一定带 <transcript>：第一轮按本轮源文本匹配，返回第一个标题。
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains("<transcript>"))
+        .and(body_string_contains("预算评审开始"))
+        .respond_with(ok_json_reply(r#"{"ops":[],"terms":[],"topic":"预算评审"}"#))
+        .with_priority(1)
+        .mount(&r.srv)
+        .await;
+
+    let (sid, start) = r.root.state.session_start().unwrap();
+    r.emit_applied(&start);
+    let sid = i64::try_from(sid).unwrap();
+
+    // 纪要开关走配置（不是给驱动塞布尔）：装配后的 hub 自己是开的，会话开始后线程跑在这一场。
+    let hub = r
+        .root
+        .state
+        .services()
+        .minutes
+        .get()
+        .cloned()
+        .expect("compose 必须装配纪要运行时");
+    assert!(hub.enabled(), "llm.tasks.minutes.enabled 经配置打开");
+    assert_eq!(
+        hub.live_session(),
+        Some(sid),
+        "MinutesLifecycle 必须把会话接到纪要线程"
+    );
+
+    // 真实命令层：`minutes_get` 自己从 hub 取 enabled/live/fail_streak，测试不手填。
+    let app = tauri::test::mock_app();
+    app.manage(r.root.state.clone());
+
+    feed_rig(&r, sid, 10_000, "预算评审开始");
+    assert_eq!(hub.request_refresh(), RefreshResult::Sent);
+    assert!(
+        wait_until(15, || {
+            topics_of(&app, sid).is_some_and(|t| t.first().is_some_and(|x| x.title == "预算评审"))
+        })
+        .await,
+        "第一轮 topic 应经 minutes_get 读到"
+    );
+    let first = topics_of(&app, sid).expect("minutes_get 应成功");
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].status, "current");
+    let first_id = first[0].id;
+
+    // 模型请求里必须有本轮源文本：ingest 真的把转写喂进了提示词，不是空跑。
+    let requests = r.srv.received_requests().await.unwrap_or_default();
+    assert!(
+        requests.iter().any(|q| {
+            let body = String::from_utf8_lossy(&q.body);
+            body.contains("<transcript>") && body.contains("预算评审开始")
+        }),
+        "纪要请求必须包含本轮源文本"
+    );
+
+    // 第二轮换标题：仍是同一条话题（id 不变、不重复建）。
+    r.srv.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains("<transcript>"))
+        .respond_with(ok_json_reply(
+            r#"{"ops":[],"terms":[],"topic":"下周发布计划"}"#,
+        ))
+        .with_priority(1)
+        .mount(&r.srv)
+        .await;
+    feed_rig(&r, sid, 70_000, "发布计划对齐");
+    assert_eq!(hub.request_refresh(), RefreshResult::Sent);
+    assert!(
+        wait_until(15, || {
+            topics_of(&app, sid)
+                .is_some_and(|t| t.first().is_some_and(|x| x.title == "下周发布计划"))
+        })
+        .await,
+        "第二轮应就地更新标题"
+    );
+    let after = topics_of(&app, sid).expect("minutes_get 应成功");
+    assert_eq!(after.len(), 1, "同一个话题，不重复建");
+    assert_eq!(after[0].id, first_id, "话题 id 不变");
+    assert_eq!(after[0].title, "下周发布计划");
+    assert_eq!(after[0].status, "current");
+}
+
+/// 往真实装配的共享库里种一条已定稿、已翻译的旁听句（等价于 ASR 落库后的状态）。
+fn feed_rig(r: &common::Rig, sid: i64, ts: i64, text: &str) {
+    let mut store = r.root.state.services().store.lock().unwrap();
+    let mut u = NewUtterance::new(sid, ChainKind::Listen, text, ts);
+    u.translated = Some(format!("译:{text}"));
+    store.add_utterance(u).unwrap();
+}
+
+/// 真实 `minutes_get` 命令的 `topics`（失败 = 没有）。
+fn topics_of<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+    sid: i64,
+) -> Option<Vec<ptt_app::dto::MinuteTopicDto>> {
+    ptt_app::ipc_history::minutes_get(app.state(), Some(sid))
+        .ok()
+        .map(|v| v.topics)
 }

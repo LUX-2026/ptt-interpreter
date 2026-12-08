@@ -292,6 +292,9 @@ describe('总结带 · 当前话题（SPEC-MT-01）', () => {
     const text = await screen.findByTestId('summary-topic-text');
     expect(text).toHaveTextContent('当前话题 · 预算评审');
     expect(screen.getByTestId('summary-topic')).toHaveAttribute('data-status', 'current');
+    // 话题行是常驻播报区：标题变化（含「整理中」→ 标题）由读屏整行播一次。
+    expect(screen.getByTestId('summary-topic')).toHaveAttribute('aria-live', 'polite');
+    expect(screen.getByTestId('summary-topic')).toHaveAttribute('aria-atomic', 'true');
     // 状态点永远与文字成对出现，不做只显示点的状态。
     expect(screen.getByTestId('summary-topic-dot')).toBeTruthy();
   });
@@ -310,6 +313,8 @@ describe('总结带 · 当前话题（SPEC-MT-01）', () => {
     render(SummaryBand, { props: { api, ...slow } });
     expect(await screen.findByTestId('summary-topic-pending')).toHaveTextContent('正在整理话题…');
     expect(screen.getByTestId('summary-topic')).toHaveAttribute('data-status', 'pending');
+    expect(screen.getByTestId('summary-topic')).toHaveAttribute('aria-live', 'polite');
+    expect(screen.getByTestId('summary-topic')).toHaveAttribute('aria-atomic', 'true');
     expect(screen.getByTestId('summary-topic-dot')).toBeTruthy();
   });
 
