@@ -338,6 +338,8 @@ PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模
 
 **合并走合并队列**：规则集开着 Require merge queue，必需检查在 PR 上全绿后进队列，队列把这一组的改动合成一个 commit，用 `merge_group` 事件重跑一次必需检查再整组合入。所以不需要为每个 PR 手动补 main；两个 PR 同时排队时只会跑一轮 macOS 作业。合并组里 `PR self-check`、`Conventional PR title` 直接报 success（正文与标题已在 PR 上验证），`docs-manifest` 不查 `docs-approved` 标签（组里没有标签）。一次只开一条 Rust 流水线：能等的小改并进在途 PR 或攒批。
 
+`rust` 作业把 `ci` 与 `realtime` 两步放在同一个 runner 上顺序跑，所以一个 PR 只占一个 macOS runner。代价是单 PR 墙钟从约 17 分钟（两个 runner 并行）涨到约 24 分钟；换来的是两个 PR 能同时验证，而不是第二个在队列里被判作废。
+
 还没开 PR 时，把打算写的正文存成文件，用同一命令自查。`PR self-check` 由 `pull_request` 触发，但从 **base 提交**取检查器，所以同一个 PR 里改检查逻辑不会改变它自己的判定；改 `pr-check.yml` 或 `pr-body-check.py` 需要维护者加 `docs-approved`。`bash scripts/check.sh --full` 不覆盖 PR 正文，正文、截图与门禁放宽只能靠上表自查。
 
 自动评审：CodeRabbit 在 PR 打开时自动评审一次并留下代码级评论；它只是建议，永不阻断合并。之后推送修复不会再自动评审，需要再看一轮时在 PR 里评论 `@coderabbitai review`。
