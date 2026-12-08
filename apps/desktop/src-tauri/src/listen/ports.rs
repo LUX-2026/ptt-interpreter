@@ -72,6 +72,9 @@ pub struct SubtitleFinal {
     /// 落盘补识别后回填的句子（ORD-4）：`true` = 前端按 `utt_id` 原位插入并标「补录」，
     /// 不参与普通定稿「严格递增」的顺序规则。
     pub late: bool,
+    /// 译文待补（01c:21 逃生口）：`translated=None` 且本字段为 `true` = 译文还在路上，
+    /// 等待 `subtitle_patch` 原位补回；`translated=None` 且本字段缺省 = 管道已明确判定这句翻译失败。
+    pub translation_pending: bool,
     /// 双同传方案字段（ADR-0020，见 [`SubtitleExtras`]）。
     pub ext: SubtitleExtras,
 }

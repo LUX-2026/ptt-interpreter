@@ -67,7 +67,8 @@ pub struct SubtitleFinalData {
     /// 说话人归属不确定：界面在称呼后标 `?`（V2-04）。
     pub speaker_uncertain: bool,
     pub raw: String,
-    /// `null` = 译文待补（仅原文，后续 `subtitle_patch` 补回）。
+    /// `null` = 译文未到：`translation_pending=true` 为译文待补（后续 `subtitle_patch` 补回）；
+    /// 缺省 = 管道已明确判定这句翻译失败。
     pub translated: Option<String>,
     /// GC-3：同语言、没调翻译（`translated` 即原文）。界面只上原文并说明这一句为何没有译文。
     pub same_lang: bool,
@@ -84,6 +85,10 @@ pub struct SubtitleFinalData {
     /// 缺省 `false` = 普通定稿；`late` 定稿不参与「`utt_id` 严格递增」规则。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
+    /// 译文待补（01c:21 逃生口）：`translated=null` 且本字段为 `true` = 译文还在路上，
+    /// 等待 `subtitle_patch` 补回；缺省 `false` 且 `translated=null` = 管道已明确判定翻译失败。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub translation_pending: bool,
     /// 双同传方案字段（ADR-0020；缺省 = 本地腿旧行为，不序列化）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheme: Option<String>,
@@ -1050,6 +1055,7 @@ pub fn speak_final_event(
             ended_ago_ms: 0,
             interrupted: false,
             late: false,
+            translation_pending: false,
             scheme: None,
             origin: None,
             stable_len: None,
@@ -1082,6 +1088,7 @@ pub fn final_event_for(env: Env, chain: ChainTag, f: SubtitleFinal) -> UiOut {
             ended_ago_ms: f.ended_ago_ms,
             interrupted: f.interrupted,
             late: f.late,
+            translation_pending: f.translation_pending,
             scheme: ext.scheme.map(|s| s.as_str().to_owned()),
             origin: ext.origin,
             stable_len: ext.stable_len,
@@ -1813,6 +1820,7 @@ mod tests {
                 ended_ago_ms: 420,
                 interrupted: false,
                 late: false,
+                translation_pending: false,
                 ext: Default::default(),
             },
         ) else {

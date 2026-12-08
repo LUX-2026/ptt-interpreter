@@ -336,8 +336,9 @@ struct PendingFinal {
 /// `late`（落盘补识别）不进这个序列：它按原 `utt_id` 原位补录，不参与严格递增。
 ///
 /// **1.5s 逃生口（01c:21）**：前句译文迟迟不回时不能无限期压住后句。最小释放位未 ready、
-/// 且后面已有 ready 句时开始计时，超过 `ORDER_WAIT_MS` 就把前句按「译文待补」（`translated=null`）
-/// 先行定稿并放行后句；前句译文随后到达时只走 `subtitle_patch` 原位补回，不再发第二条 final。
+/// 且后面已有 ready 句时开始计时，超过 `ORDER_WAIT_MS` 就把前句按「译文待补」（`translated=null` +
+/// `translation_pending=true`）先行定稿并放行后句；前句译文随后到达时只走 `subtitle_patch` 原位补回，
+/// 不再发第二条 final。
 /// 这是全仓**唯一**的定稿释放实现（`ptt_core::catchup` 里旧的 `OrderedRelease` 已删除）。
 #[derive(Default)]
 struct FinalOrder {
@@ -4988,7 +4989,7 @@ impl Actor {
             let Some(p) = self.final_order.take_ready(utt) else {
                 continue;
             };
-            self.emit_pending_final(utt, &p, false);
+            self.emit_pending_final(utt, &p, false, false);
             self.note_unspoken_text(utt, p.translated.as_deref());
         }
         self.arm_final_wait();
@@ -5014,7 +5015,8 @@ impl Actor {
                 interrupted: u.interrupted,
                 ended: u.ended,
             };
-            self.emit_pending_final(utt, &p, false);
+            // 逃生口定稿：译文还在路上（不是失败），前端据此显示「翻译中」等 patch。
+            self.emit_pending_final(utt, &p, false, true);
             self.note_unspoken_text(utt, None);
         }
     }
@@ -5063,11 +5065,18 @@ impl Actor {
             interrupted: u.interrupted,
             ended: u.ended,
         };
-        self.emit_pending_final(utt, &p, u.late);
+        self.emit_pending_final(utt, &p, u.late, false);
     }
 
-    /// 发一条 `subtitle_final`。`late` = 补录（落盘补识别后回填），不参与严格递增。
-    fn emit_pending_final(&self, utt: u64, p: &PendingFinal, late: bool) {
+    /// 发一条 `subtitle_final`。`late` = 补录（落盘补识别后回填），不参与严格递增；
+    /// `translation_pending` = 1.5s 逃生口先定稿（译文还在路上），仅这条路径为 `true`。
+    fn emit_pending_final(
+        &self,
+        utt: u64,
+        p: &PendingFinal,
+        late: bool,
+        translation_pending: bool,
+    ) {
         let ago = u32::try_from(p.ended.elapsed().as_millis()).unwrap_or(u32::MAX);
         tracing::info!(target: "ptt::listen", stage = "latency_final_shown", utt, ms = ago, "latency");
         self.d.sink.subtitle_final(SubtitleFinal {
@@ -5081,6 +5090,7 @@ impl Actor {
             ended_ago_ms: ago,
             interrupted: p.interrupted,
             late,
+            translation_pending,
             ext: SubtitleExtras::default(),
         });
     }

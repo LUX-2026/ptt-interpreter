@@ -130,6 +130,19 @@ describe('overlay feed：后端事件 → SubtitleModel 输入', () => {
     });
   });
 
+  it('逃生口定稿：translation_pending=true 透传为 translationPending，translated 保持 null', async () => {
+    const { src, fire } = source();
+    const h = handlers();
+    await createSubtitleFeed(src, { now: () => 0 }).subscribe(h);
+    fire<SubtitleFinalEvent>('subtitleFinal', {
+      ...env(1),
+      type: 'subtitle_final',
+      data: { utt_id: 11, chain: 'listen', speaker: 'spk1', speaker_uncertain: false, raw: 'hi', translated: null, same_lang: false, ts: 0, ended_ago_ms: 0, translation_pending: true },
+    });
+    expect(h.onFinal.mock.calls[0]?.[0].translationPending).toBe(true);
+    expect(h.onFinal.mock.calls[0]?.[0].translated).toBe(null);
+  });
+
   it('逐句引擎：定稿带 engine=system_mt 时原样交给字幕模型（发言链也适用）', async () => {
     const { src, fire } = source();
     const h = handlers();

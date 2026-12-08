@@ -2987,7 +2987,10 @@ export type SubtitleFinalData = {
 	/**  说话人归属不确定：界面在称呼后标 `?`（V2-04）。 */
 	speaker_uncertain: boolean,
 	raw: string,
-	/**  `null` = 译文待补（仅原文，后续 `subtitle_patch` 补回）。 */
+	/**
+	 *  `null` = 译文未到：`translation_pending=true` 为译文待补（后续 `subtitle_patch` 补回）；
+	 *  缺省 = 管道已明确判定这句翻译失败。
+	 */
 	translated: string | null,
 	/**  GC-3：同语言、没调翻译（`translated` 即原文）。界面只上原文并说明这一句为何没有译文。 */
 	same_lang: boolean,
@@ -3003,6 +3006,11 @@ export type SubtitleFinalData = {
 	 *  缺省 `false` = 普通定稿；`late` 定稿不参与「`utt_id` 严格递增」规则。
 	 */
 	late?: boolean,
+	/**
+	 *  译文待补（01c:21 逃生口）：`translated=null` 且本字段为 `true` = 译文还在路上，
+	 *  等待 `subtitle_patch` 补回；缺省 `false` 且 `translated=null` = 管道已明确判定翻译失败。
+	 */
+	translation_pending?: boolean,
 	/**  双同传方案字段（ADR-0020；缺省 = 本地腿旧行为，不序列化）。 */
 	scheme?: string | null,
 	origin?: number | null,

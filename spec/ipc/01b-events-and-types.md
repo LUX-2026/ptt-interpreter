@@ -7,7 +7,7 @@
 |---|---|---|
 | state | {chain:"listen"/"speak", state, detail?} | 状态机变化，枚举见 state-machine.md |
 | subtitle_draft | {utt_id,chain,speaker,speaker_uncertain,raw?,translated?,stage,append} | 识别中/翻译中占位（字段与语义以「旁听字幕事件」一节为准） |
-| subtitle_final | {utt_id,chain,speaker,speaker_uncertain,raw,translated?,ts,ended_ago_ms,late?} | 定稿；`translated=null` = 译文待补；`late=true` = 落盘补识别后的回填（按 `utt_id` 原位插入、不参与严格递增；字段以「旁听字幕事件」一节为准） |
+| subtitle_final | {utt_id,chain,speaker,speaker_uncertain,raw,translated?,ts,ended_ago_ms,late?,translation_pending?} | 定稿；`translated=null` 且 `translation_pending=true` = 译文待补（1.5s 逃生口先定稿，等 `subtitle_patch` 补回），`translated=null` 不带该字段 = 明确失败（「这句没翻成」）；`late=true` = 落盘补识别后的回填（按 `utt_id` 原位插入、不参与严格递增；字段以「旁听字幕事件」一节为准） |
 | confirm_backtranslation | {utt_id,text:string 或 null} | `chain:"speak"`；`confirm_backtranslate` 的结果。`text=null` = 失败/超时/翻译未配置/被新的请求顶替——**静默回退为无回译**（前端不弹错、不显示回译行）；同一 `utt_id` 的新请求会作废在途旧请求（只发最新一次的结果）。只在用户显式打开开关时才会有请求，不自动外发。**确认窗已退役，暂无前端监听**（见 `scripts/contract-exemptions.txt`） |
 | confirm_request | {utt_id,raw,translated,dir,forced?:"number"/"length_ratio"/"low_confidence"/"cross_talk"/"lang_mismatch",highlights?:[string],est_seconds?:number,voice?:string,rate?:number} | 打开确认面板；**没有 `timeout_s`、没有倒计时**——句子保留到用户发送/放弃或说下一句（新句顶替发 `DiscardedForRerecord`）。`forced` 存在=强制确认，面板标出原因；`highlights`=数字校验差异值（原文有译文无 / 译文有原文无），面板高亮；`forced:"lang_mismatch"`=模式 A / 键入发言里这句按文字系判定为“对方语言”（`classify_sentence`=`Target`，`lang.mine` 多半设反了），面板顶部显示醒目提示 + [互换我的/对方语言] [仍按当前设置翻译]（互换走通用 `set_config{lang:{mine,peer}}` 一次合并补丁，随后面板调 `retranslate` 按新方向重译；**无新增命令**）；面板另在前端侧发现“译文与原文去空白后相同”时给非强制警示条（同入口，不阻止发送）；确认期间临时键 ⌃⌥Y/N/R |
 | speak_off_prompt | {show:bool} | 关闭态按发言键后的一次性三选一面板；`show=true` 打开（字幕窗固定区），用户选择走 `speak_off_choice`，`show=false` 收起 |

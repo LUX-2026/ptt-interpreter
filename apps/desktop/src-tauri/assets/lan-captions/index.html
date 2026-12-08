@@ -298,6 +298,12 @@
       trans.appendChild(document.createTextNode(translated));
       return;
     }
+    // 01c:21 逃生口：无译文但“还在路上”（等 subtitle_patch），不是失败。
+    if (d.translation_pending === true) {
+      trans.className = 'trans pending';
+      trans.textContent = TEXT.pending;
+      return;
+    }
     if (rec.chain === 'speak') {
       trans.className = 'trans pending';
       trans.textContent = TEXT.pending;

@@ -720,6 +720,8 @@ fn port_final(f: &ptt_core::interpreter::SubtitleFinalEvent) -> SubtitleFinal {
         interrupted: f.interrupted,
         // 云端腿没有落盘补识别，不存在 late 定稿。
         late: false,
+        // 云端腿没有本地定稿释放位，不存在 1.5s 逃生口。
+        translation_pending: false,
         ext: SubtitleExtras {
             scheme: Some(f.scheme),
             origin: f.origin,

@@ -290,6 +290,51 @@ describe('overlay OverlayWindow 译文占位行高不变', () => {
     expect(screen.getByTestId('pending-caret')).toBeTruthy();
     expect(trans).not.toHaveTextContent('译文待补');
   });
+
+  it('逃生口定稿（translation_pending）→「翻译中」；补译到达后切正文、不再待补', async () => {
+    const store = mk();
+    render(OverlayWindow, { store });
+    store.final({
+      id: 'u1',
+      chain: 'listen',
+      speaker: '对方 A',
+      raw: 'Hello',
+      translated: null,
+      translationPending: true,
+    });
+    await tick();
+    const trans = screen.getByTestId('trans');
+    expect(trans.getAttribute('data-state')).toBe('pending');
+    expect(trans).toHaveTextContent('翻译中');
+    expect(trans.querySelector('[data-testid="failed-mark"]')).toBeNull();
+    expect(trans).not.toHaveTextContent('这句没翻成');
+
+    now = 1_700;
+    store.translation('u1', '你好');
+    await tick();
+    expect(trans.getAttribute('data-state')).toBe('text');
+    expect(trans).toHaveTextContent('你好');
+    expect(trans).not.toHaveTextContent('翻译中');
+    expect(screen.queryByTestId('pending-caret')).toBeNull();
+  });
+
+  it('明确失败（translation_pending=false）仍显示「这句没翻成」', async () => {
+    const store = mk();
+    render(OverlayWindow, { store });
+    store.final({
+      id: 'u1',
+      chain: 'listen',
+      speaker: '对方 A',
+      raw: 'Hello',
+      translated: null,
+      translationPending: false,
+    });
+    await tick();
+    const trans = screen.getByTestId('trans');
+    expect(trans.getAttribute('data-state')).toBe('failed');
+    expect(trans.querySelector('[data-testid="failed-mark"]')).toHaveTextContent('这句没翻成');
+    expect(trans).not.toHaveTextContent('翻译中');
+  });
 });
 
 describe('overlay 订阅生命周期', () => {

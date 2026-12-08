@@ -227,6 +227,16 @@ async fn slow_first_translation_escapes_after_order_wait() {
         "前句先以译文待补（仅原文）定稿：{:?}",
         finals[0]
     );
+    assert!(
+        finals[0].translation_pending,
+        "逃生口定稿必须标 translation_pending（前端据此显示「翻译中」而不是「这句没翻成」）：{:?}",
+        finals[0]
+    );
+    assert!(
+        !finals[1].translation_pending,
+        "正常定稿不得带 translation_pending：{:?}",
+        finals[1]
+    );
     assert_eq!(finals[1].translated, Some(Secret("译2".into())));
     rig.state.session_end();
 }
@@ -278,6 +288,11 @@ async fn late_translation_after_escape_patches_without_second_final() {
     assert!(
         finals[0].translated.is_none(),
         "逃生口定稿保持译文待补，译文靠 patch 补：{:?}",
+        finals[0]
+    );
+    assert!(
+        finals[0].translation_pending,
+        "逃生口定稿必须标 translation_pending：{:?}",
         finals[0]
     );
     rig.state.session_end();
@@ -540,6 +555,11 @@ async fn translate_failure_keeps_source_only_then_backfills_when_online() {
     assert!(wait_until(5, || rig.sink.finals().len() == 1).await);
     let f = &rig.sink.finals()[0];
     assert!(f.translated.is_none(), "译文待补：只出原文");
+    assert!(
+        !f.translation_pending,
+        "明确失败（重试耗尽）不得标 translation_pending：{:?}",
+        f
+    );
     assert!(banners(&rig).contains(&"E_TR_AUTH".to_string()));
     // 已落库、译文待补
     let sid = i64::try_from(rig.state.snapshot().session_id.unwrap()).unwrap();

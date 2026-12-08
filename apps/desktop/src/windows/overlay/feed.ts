@@ -152,6 +152,9 @@ export function createSubtitleFeed(src: FeedSource, opts: FeedOptions = {}): Sub
             scheme: ext.scheme,
             interrupted: ext.interrupted,
             late: ext.late,
+            // 01c:21 逃生口：无译文但还在路上（等 patch），不是失败。
+            // 与线上口径一致：只有逃生口为 true；非逃逸路径不带这个键（缺省 = 明确失败）。
+            ...(d.translation_pending === true ? { translationPending: true } : {}),
           });
         }),
         () => src.subtitlePatch(({ payload: e }) => {

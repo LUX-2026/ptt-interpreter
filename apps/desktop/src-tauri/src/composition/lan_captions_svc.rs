@@ -716,6 +716,7 @@ mod tests {
             ended_ago_ms: 120,
             interrupted: false,
             late: false,
+            translation_pending: false,
             scheme: None,
             origin: None,
             stable_len: None,
