@@ -128,7 +128,16 @@ async fn e2e_wiring_diar_on_does_not_merge_two_sentences() {
     let finals = r.listen_finals();
     assert_eq!(finals.len(), 2, "不得合并成一行");
     assert_ne!(finals[0].utt_id, finals[1].utt_id);
-    assert!(r.patches().is_empty(), "不得发合并 patch");
+    // 不合并 = 不得出现改写文本/译文的 patch；说话人晚到的 speaker patch 是允许的（它不是合并）。
+    let text_patches: Vec<_> = r
+        .patches()
+        .into_iter()
+        .filter(|p| p.field != "speaker")
+        .collect();
+    assert!(
+        text_patches.is_empty(),
+        "不得发合并 patch（文本/译文）：{text_patches:?}"
+    );
     r.shutdown();
 }
 
