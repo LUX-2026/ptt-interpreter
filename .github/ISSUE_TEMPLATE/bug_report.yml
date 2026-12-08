@@ -1,107 +1,107 @@
-name: Bug 报告
-description: 报告可复现的问题（安装、启动、音频、字幕、翻译、打包等）
+name: Bug report
+description: Report a reproducible problem (install, launch, audio, subtitles, translation, packaging)
 title: "[Bug] "
 body:
   - type: markdown
     attributes:
       value: |
-        感谢报告。提交前请先搜索已有 Issue，并阅读 `CONTRIBUTING.md`。
+        Thanks for the report. Search existing issues first, and read `CONTRIBUTING.md` before submitting.
 
-        **请勿粘贴 API Key、识别/翻译原文、会议内容或其他个人信息。** 日志与诊断包请先确认已按白名单导出并移除敏感内容。
+        **Do not paste API keys, recognized or translated text, meeting content, or other personal information.** Export logs and diagnostics through the whitelist and remove sensitive content first.
 
   - type: checkboxes
     id: preflight
     attributes:
-      label: 提交前确认
+      label: Before submitting
       options:
-        - label: 我已搜索现有 Issue，确认不是重复问题
+        - label: I searched existing issues and this is not a duplicate
           required: true
-        - label: 我已阅读 CONTRIBUTING.md 中的测试、诊断与已知坑说明
+        - label: I read the testing, diagnostics, and known-pitfalls sections of CONTRIBUTING.md
           required: true
 
   - type: input
     id: version
     attributes:
-      label: 应用版本
-      description: 应用内「关于」页或 DMG 文件名中的版本号
-      placeholder: "例如 1.0.0"
+      label: App version
+      description: The version on the in-app "About" page or in the DMG file name
+      placeholder: "e.g. 1.0.0"
     validations:
       required: true
 
   - type: input
     id: macos
     attributes:
-      label: macOS 版本
-      placeholder: "例如 15.2 (24C101)"
+      label: macOS version
+      placeholder: "e.g. 15.2 (24C101)"
     validations:
       required: true
 
   - type: dropdown
     id: chip
     attributes:
-      label: 芯片
+      label: Chip
       options:
-        - Apple 芯片（M 系列）
+        - Apple silicon (M series)
         - Intel
-        - 不确定
+        - Not sure
     validations:
       required: true
 
   - type: dropdown
     id: install
     attributes:
-      label: 安装方式
+      label: How it was installed
       options:
-        - DMG（轻量包）
-        - DMG（完整包）
-        - 从源码构建运行
-        - 不确定
+        - DMG (minimal pack)
+        - DMG (recommended pack)
+        - Built and run from source
+        - Not sure
     validations:
       required: true
 
   - type: dropdown
     id: audio_path
     attributes:
-      label: 涉及的音频链路
+      label: Audio path involved
       options:
-        - 旁听（系统声音 → 字幕）
-        - 发言（麦克风 → 译音写入会议）
-        - 两条链路都涉及
-        - 与音频无关
+        - Listening (system audio → subtitles)
+        - Speaking (microphone → translated voice into the meeting)
+        - Both paths
+        - Not audio-related
     validations:
       required: true
 
   - type: textarea
     id: steps
     attributes:
-      label: 复现步骤
-      description: 尽量给出最小、稳定的复现路径
+      label: Steps to reproduce
+      description: Give the smallest reliable path if you can
       placeholder: |
-        1. 打开…
-        2. 选择…
-        3. 观察到…
+        1. Open…
+        2. Select…
+        3. Observe…
     validations:
       required: true
 
   - type: textarea
     id: expected
     attributes:
-      label: 预期结果
+      label: Expected result
     validations:
       required: true
 
   - type: textarea
     id: actual
     attributes:
-      label: 实际结果
+      label: Actual result
     validations:
       required: true
 
   - type: textarea
     id: logs
     attributes:
-      label: 日志或诊断包摘要
-      description: 只粘贴必要片段；请先移除密钥、识别/翻译原文、会议内容、设备名与个人信息
+      label: Log or diagnostic excerpt
+      description: Paste only the relevant lines; remove keys, recognized or translated text, meeting content, device names, and personal information first
       render: text
     validations:
       required: false
@@ -109,7 +109,7 @@ body:
   - type: textarea
     id: screenshots
     attributes:
-      label: 截图（可选）
-      description: 请确认截图不含会议内容、个人信息或密钥
+      label: Screenshots (optional)
+      description: Make sure they show no meeting content, personal information, or keys
     validations:
       required: false
