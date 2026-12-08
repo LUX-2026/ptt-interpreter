@@ -265,11 +265,11 @@ impl Harness {
     /// 16kHz 单声道正弦（幅度 0.3），`ms` 毫秒。
     pub fn tone_frame(ms: u32) -> Input {
         let n = (16 * ms) as usize;
-        let samples = (0..n)
+        let samples: Vec<f32> = (0..n)
             .map(|k| 0.3 * (2.0 * std::f32::consts::PI * 220.0 * k as f32 / 16_000.0).sin())
             .collect();
         Input::MicFrame {
-            samples,
+            samples: samples.into(),
             sample_rate: 16_000,
             channels: 1,
         }

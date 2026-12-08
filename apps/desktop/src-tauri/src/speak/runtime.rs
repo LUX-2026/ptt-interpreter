@@ -471,7 +471,7 @@ mod tests {
         r.mock.hotkey.press(HK_HOLD, 0);
         settle().await;
         r.rt.handle.send(Input::MicFrame {
-            samples: vec![0.3; 16_000],
+            samples: vec![0.3; 16_000].into(),
             sample_rate: 16_000,
             channels: 1,
         });
@@ -923,7 +923,7 @@ mod tests {
         r.mock.hotkey.press(HK_HOLD, 0);
         settle().await;
         r.rt.handle.send(Input::MicFrame {
-            samples: vec![0.3; 16_000],
+            samples: vec![0.3; 16_000].into(),
             sample_rate: 16_000,
             channels: 1,
         });
@@ -1067,7 +1067,7 @@ mod tests {
         r.mock.hotkey.press(HK_HOLD, 0);
         settle().await;
         r.rt.handle.send(Input::MicFrame {
-            samples: vec![0.3; 16_000],
+            samples: vec![0.3; 16_000].into(),
             sample_rate: 16_000,
             channels: 1,
         });
@@ -1347,7 +1347,7 @@ mod tests {
             rt.handle.send(Input::LiveToggle);
             wait_capturing(&events).await;
             rt.handle.send(Input::MicFrame {
-                samples: vec![0.3; 16_000 / 10],
+                samples: vec![0.3; 16_000 / 10].into(),
                 sample_rate: 16_000,
                 channels: 1,
             });
@@ -1397,7 +1397,7 @@ mod tests {
             rt.handle.send(Input::LiveToggle);
             wait_capturing(&events).await;
             rt.handle.send(Input::MicFrame {
-                samples: vec![0.3; 16_000 / 10],
+                samples: vec![0.3; 16_000 / 10].into(),
                 sample_rate: 16_000,
                 channels: 1,
             });

@@ -116,12 +116,12 @@ async fn mode_b_peer_language_sentences_hint_with_swap_only_once_per_cooldown() 
     h.wait_phase(Phase::Capturing).await;
     for _ in 0..2 {
         h.h.send(Input::MicFrame {
-            samples: vec![0.3; 16 * 600],
+            samples: vec![0.3; 16 * 600].into(),
             sample_rate: 16_000,
             channels: 1,
         });
         h.h.send(Input::MicFrame {
-            samples: vec![0.0; 16 * 500],
+            samples: vec![0.0; 16 * 500].into(),
             sample_rate: 16_000,
             channels: 1,
         });

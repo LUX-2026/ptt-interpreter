@@ -116,6 +116,222 @@ pub mod pacing;
 /// 常用语直发/未命中现翻/重播入口（T-0043）。
 pub mod quick_speak;
 #[cfg(test)]
+mod mic_queue_tests {
+    use super::*;
+
+    fn frame(v: f32) -> MicFrame {
+        MicFrame {
+            samples: vec![v].into(),
+            sample_rate: 16_000,
+            channels: 1,
+        }
+    }
+
+    #[test]
+    fn full_queue_drops_oldest_and_counts() {
+        let q = MicFrameQueue::new();
+        for i in 0..(MIC_QUEUE_CAP + 1) {
+            let dropped = q.push(frame(i as f32));
+            assert_eq!(dropped, i >= MIC_QUEUE_CAP, "只在第 cap+1 帧开始丢弃");
+        }
+        assert_eq!(q.dropped(), 1);
+        // 最旧的 0 被丢，留下 1..=cap，且仍按采集顺序。
+        let got: Vec<f32> = std::iter::from_fn(|| q.pop())
+            .map(|f| f.samples[0])
+            .collect();
+        assert_eq!(
+            got,
+            (1..=MIC_QUEUE_CAP).map(|v| v as f32).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn flush_into_keeps_audio_before_control_message() {
+        let q = Arc::new(MicFrameQueue::new());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        q.push(frame(1.0));
+        q.push(frame(2.0));
+        q.flush_into(&tx);
+        // 允许丢弃：test-only 发送端仍在作用域内，接收端未关闭；这里只验证入队顺序。
+        let _ = tx.send(Msg::In(Input::Cancel));
+        match rx.try_recv() {
+            Ok(Msg::In(Input::MicFrame { samples, .. })) => assert_eq!(&*samples, &[1.0]),
+            _ => panic!("expected first mic frame first"),
+        }
+        match rx.try_recv() {
+            Ok(Msg::In(Input::MicFrame { samples, .. })) => assert_eq!(&*samples, &[2.0]),
+            _ => panic!("expected second mic frame second"),
+        }
+        assert!(matches!(rx.try_recv(), Ok(Msg::In(Input::Cancel))));
+    }
+
+    /// 回归（PR #105 M1）：ticker 不得把已排队音频搬进无界控制通道。
+    ///
+    /// actor 停滞（不消费 `rx`）时，音频只能停在有界队列里按「丢最旧」受控；若 ticker 每次 Tick
+    /// 先 `flush_into`，每 250ms 就能搬走 cap 帧进无界通道，停滞越久积压越大，8 帧上界失效。
+    #[tokio::test]
+    async fn ticker_never_moves_stalled_audio_into_the_unbounded_channel() {
+        let q = Arc::new(MicFrameQueue::new());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        // 10ms 一次 Tick（缩短测试时长；关键在「每次 Tick 都会 flush」）。
+        let task = ticker(tx.clone(), Duration::from_millis(10), || 0, || None);
+        // actor 停滞 200ms：持续有新帧到达，跨过约 20 个 Tick。
+        for i in 0..200 {
+            q.push(frame(i as f32));
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        task.abort();
+        drop(tx);
+        let mut moved = 0;
+        while let Ok(msg) = rx.try_recv() {
+            if matches!(msg, Msg::In(Input::MicFrame { .. })) {
+                moved += 1;
+            }
+        }
+        assert_eq!(
+            moved, 0,
+            "actor 停滞时 ticker 把 {moved} 帧搬进了无界控制通道；有界队列不再是积压上限"
+        );
+        assert!(
+            q.frames.lock().map(|q| q.len()).unwrap_or(0) <= MIC_QUEUE_CAP,
+            "有界队列本身不得超过 cap"
+        );
+    }
+
+    /// 构造一个「actor 永不消费」的句柄：`spawn` 把 `rx` 移进 actor 任务，测试拿不到；
+    /// 这里按 `mk_actor_sink` 的既有做法直接组装句柄，保留接收端以断言投递内容。
+    fn stalled_handle() -> (SpeakHandle, mpsc::UnboundedReceiver<Msg>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (_ntx, nrx) = mpsc::unbounded_channel();
+        let preview = Arc::new(super::fakes::WavSink::new(ptt_platform::OutFormat {
+            sample_rate: 48_000,
+            channels: 2,
+        }));
+        let h = SpeakHandle {
+            tx,
+            mic: Arc::new(MicFrameQueue::new()),
+            send_lock: Mutex::new(()),
+            notices: nrx,
+            gate: Arc::new(EchoGate::new(super::gate::GateCfg::default())),
+            replayable: Arc::new(Mutex::new(Vec::new())),
+            retryable: Arc::new(Mutex::new(None)),
+            previewable: Arc::new(Mutex::new(None)),
+            preview: preview as Arc<dyn VirtualMicSink>,
+            probe: Arc::new(super::fakes::FakeSynth::new(24_000, 500)),
+            press_hook: std::sync::OnceLock::new(),
+            task: tokio::spawn(std::future::pending::<()>()),
+        };
+        (h, rx)
+    }
+
+    /// 回归（PR #105 m4）：actor 停滞时，积压不得绕过有界队列——ticker 与控制消息都不得把
+    /// 超过 cap 的音频搬进无界控制通道，控制消息本身不得被丢帧逻辑连坐或换序。
+    #[tokio::test(start_paused = true)]
+    async fn stalled_actor_backlog_never_bypasses_the_bounded_mic_queue() {
+        let (h, mut rx) = stalled_handle();
+        // 真实 ticker 是高频路径：actor 不消费时，它也不得替 actor 搬音频。
+        let ticker = h.spawn_ticker(Duration::from_millis(10), || 0, || None);
+        h.send(Input::Cancel); // 控制 #1：此刻队列为空
+        for i in 0..200u32 {
+            h.send(Input::MicFrame {
+                samples: vec![i as f32].into(),
+                sample_rate: 16_000,
+                channels: 1,
+            });
+            if i % 20 == 19 {
+                tokio::time::advance(Duration::from_millis(10)).await;
+            }
+        }
+        // 控制 #2 会把当时排队的 ≤cap 帧按序送进去；#3 时队列已空。
+        h.send(Input::HotkeyPressed { now_ms: 1 });
+        h.send(Input::HotkeyReleased { now_ms: 2 });
+        ticker.abort();
+
+        let mut frames = 0usize;
+        let mut controls = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                Msg::In(Input::MicFrame { .. }) => frames += 1,
+                Msg::In(Input::Cancel) => controls.push("Cancel"),
+                Msg::In(Input::HotkeyPressed { .. }) => controls.push("HotkeyPressed"),
+                Msg::In(Input::HotkeyReleased { .. }) => controls.push("HotkeyReleased"),
+                _ => {}
+            }
+        }
+        assert!(
+            frames <= MIC_QUEUE_CAP,
+            "actor 停滞时 {frames} 帧绕过了 {MIC_QUEUE_CAP} 帧的有界队列"
+        );
+        assert_eq!(
+            h.mic_frames_dropped(),
+            200 - MIC_QUEUE_CAP as u64,
+            "有界队列应丢最旧、只留 cap 帧"
+        );
+        assert_eq!(
+            controls,
+            ["Cancel", "HotkeyPressed", "HotkeyReleased"],
+            "控制消息不得被丢帧逻辑连坐或换序"
+        );
+    }
+
+    /// 评审批次（并发顺序）：两个生产者并发发控制消息时，「flush + 发控制」必须是一步串行，
+    /// 否则一方的 flush 可能把另一方的帧挤到控制消息之后——帧序被打乱。
+    #[tokio::test]
+    async fn concurrent_control_senders_do_not_reorder_mic_frames() {
+        let (h, mut rx) = stalled_handle();
+        h.mic.push(frame(0.0));
+        h.mic.push(frame(1.0));
+        let first = Arc::new(AtomicBool::new(true));
+        let (popped_tx, popped_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let go_rx = Mutex::new(go_rx);
+        // 让 A 在「已取出第 1 帧、尚未发送」处停住，交给 B 去抢第 2 帧。
+        h.mic.set_flush_hook(Some(Arc::new(move || {
+            if first.swap(false, Ordering::SeqCst) {
+                popped_tx.send(()).expect("signal popped");
+                go_rx.lock().expect("go lock").recv().expect("go signal");
+            }
+        })));
+        let h = Arc::new(h);
+        let a = {
+            let h = Arc::clone(&h);
+            std::thread::spawn(move || h.send(Input::Cancel))
+        };
+        popped_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("A 应取到第一帧");
+        let (b_enter_tx, b_enter_rx) = std::sync::mpsc::channel();
+        let (b_done_tx, b_done_rx) = std::sync::mpsc::channel();
+        let b = {
+            let h = Arc::clone(&h);
+            std::thread::spawn(move || {
+                // 先握手「B 即将进入 send」：主线程据此确认 B 已被调度，超时才真正代表「被锁住」。
+                b_enter_tx.send(()).expect("signal B enter");
+                h.send(Input::HotkeyReleased { now_ms: 1 });
+                b_done_tx.send(()).expect("signal B done");
+            })
+        };
+        b_enter_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("B 应在 5s 内进入 send 前");
+        // 修复前 B 会在 A 停顿期间先送出第 2 帧；修复后 B 被 send_lock 拦在 flush 之前。
+        // 允许丢弃：只给 B 一个抢跑窗口；修复后这里必然超时，超时本身是预期结果。
+        let _ = b_done_rx.recv_timeout(Duration::from_secs(1));
+        go_tx.send(()).expect("release A");
+        a.join().expect("A");
+        b.join().expect("B");
+
+        let mut frames = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            if let Msg::In(Input::MicFrame { samples, .. }) = msg {
+                frames.push(samples[0]);
+            }
+        }
+        assert_eq!(frames, [0.0, 1.0], "并发控制消息不得打乱麦克风帧的采集顺序");
+    }
+}
+
+#[cfg(test)]
 mod tests;
 /// 会中体验粘合（T-0032）：串音窗口、预告语、数字读法归一化。
 pub mod ux;
@@ -126,7 +342,8 @@ pub mod vmic;
 #[cfg(test)]
 mod wiring_tests;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -141,7 +358,7 @@ use ptt_platform::hotkey_logic::{PttConfig, PttSignal, PttTracker};
 use ptt_translate::prompt::{build_request, Hotword, PromptOptions};
 use ptt_translate::{Clock, TranslateError, Translator};
 use ptt_tts::engine::EngineId;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tokio_util::sync::CancellationToken;
 
 use gate::{EchoGate, GatePath};
@@ -391,7 +608,9 @@ pub enum Input {
         token: u64,
     },
     MicFrame {
-        samples: Vec<f32>,
+        /// 平台采集帧本身就是 `Arc<[f32]>`（`ptt_platform::AudioFrame`）：这里只克隆引用，
+        /// 少一次整段复制；actor 每帧仍会在 `audio::downmix_mono` 复制一次。
+        samples: Arc<[f32]>,
         sample_rate: u32,
         channels: u16,
     },
@@ -1016,9 +1235,155 @@ impl Clock for MonotonicClock {
     }
 }
 
+/// 麦克风帧进入 actor 前的有界缓冲（帧数；20ms/帧 → 160ms）。
+///
+/// 音频可以丢最旧的一帧——控制消息（按键、取消、子任务结果）仍走无界控制队列，绝不丢。
+/// 队列满只说明 actor 没跟上采集节奏；保留最旧的音频反而让“正在说的话”延迟变大，所以丢最旧。
+const MIC_QUEUE_CAP: usize = 8;
+
+struct MicFrame {
+    samples: Arc<[f32]>,
+    sample_rate: u32,
+    channels: u16,
+}
+
+/// 有界麦克风帧队列（生产端是采集泵线程，消费端是 actor）。
+///
+/// 用 `Mutex<VecDeque>` + `Notify` 而不是 tokio 有界 mpsc：后者满了只能丢“新到”的帧，
+/// 这里要的是明确的“丢最旧”。锁只保护一次入队/出队，不做跨 `await` 持有。
+struct MicFrameQueue {
+    frames: Mutex<VecDeque<MicFrame>>,
+    notify: Notify,
+    dropped: AtomicU64,
+    /// 测试注入：`flush_into` 取出一帧、发送前调用，用于稳定复现并发生产者的乱序窗口。
+    #[cfg(test)]
+    flush_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl MicFrameQueue {
+    fn new() -> Self {
+        Self {
+            frames: Mutex::new(VecDeque::with_capacity(MIC_QUEUE_CAP)),
+            notify: Notify::new(),
+            dropped: AtomicU64::new(0),
+            #[cfg(test)]
+            flush_hook: Mutex::new(None),
+        }
+    }
+
+    #[cfg(test)]
+    fn set_flush_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        *self
+            .flush_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
+    }
+
+    /// 入队一帧；队列已满时先丢最旧的一帧。返回本次是否发生了丢弃。
+    fn push(&self, frame: MicFrame) -> bool {
+        let dropped = {
+            let mut q = self
+                .frames
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let dropped = if q.len() >= MIC_QUEUE_CAP {
+                q.pop_front();
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+                true
+            } else {
+                false
+            };
+            q.push_back(frame);
+            dropped
+        };
+        self.notify.notify_one();
+        dropped
+    }
+
+    /// 等到至少有一帧可取。`Notified::enable` 先注册再检查，避免“检查为空后才入队”丢唤醒。
+    async fn wait(&self) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.has_frames() {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    fn has_frames(&self) -> bool {
+        !self
+            .frames
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    }
+
+    /// 取最旧的一帧（保持采集顺序；N-050 的前导环语义由 actor 的 `on_mic_frame` 维持）。
+    fn pop(&self) -> Option<MicFrame> {
+        self.frames
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop_front()
+    }
+
+    fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// 把当前已排队的帧按顺序转进控制通道。
+    ///
+    /// 控制消息入队前调用：保证“先到 actor 的音频”不会被同一条生产者路径上后发的控制消息插队
+    /// （例如按下 → 帧 → 松键必须仍按这个顺序处理）。新到的帧继续进有界队列。
+    fn flush_into(&self, tx: &mpsc::UnboundedSender<Msg>) {
+        loop {
+            let frame = self
+                .frames
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pop_front();
+            match frame {
+                Some(f) => {
+                    #[cfg(test)]
+                    {
+                        let hook = self
+                            .flush_hook
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .clone();
+                        if let Some(hook) = hook {
+                            hook();
+                        }
+                    }
+                    if tx
+                        .send(Msg::In(Input::MicFrame {
+                            samples: f.samples,
+                            sample_rate: f.sample_rate,
+                            channels: f.channels,
+                        }))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                None => break,
+            }
+        }
+    }
+}
+
 /// 调用方持有的句柄。
 pub struct SpeakHandle {
     tx: mpsc::UnboundedSender<Msg>,
+    /// 麦克风帧专用有界队列（控制消息仍走 `tx`，见 [`MicFrameQueue`]）。
+    mic: Arc<MicFrameQueue>,
+    /// 只串行化 `send` 的「flush 已排队帧 + 发控制消息」这一段，不是整条 `send`：
+    /// `press_hook` 在拿锁**之前**执行（`HotkeyPressed` 先调 hook，再进下面的 `other` 分支）。
+    /// 专用锁，不复用帧队列的锁（避免与采集线程 `push` 争用同一把锁放大延迟）；
+    /// Tick 不参与（它不碰音频）。
+    send_lock: Mutex<()>,
     pub notices: mpsc::UnboundedReceiver<Notice>,
     gate: Arc<EchoGate>,
     /// 当前可重播的句 id（最近 `replay_n` 句已出声的译音；actor 维护）。
@@ -1088,13 +1453,56 @@ impl SpeakHandle {
     }
 
     /// 投递输入；链路已退出时静默丢弃。
+    ///
+    /// 麦克风帧走有界音频队列（满了丢最旧并计数），其余输入走无界控制队列：控制消息绝不因音频积压被丢。
     pub fn send(&self, input: Input) {
         if matches!(input, Input::HotkeyPressed { .. }) {
             if let Some(h) = self.press_hook.get() {
                 h();
             }
         }
-        let _ = self.tx.send(Msg::In(input));
+        match input {
+            Input::MicFrame {
+                samples,
+                sample_rate,
+                channels,
+            } => {
+                let dropped = self.mic.push(MicFrame {
+                    samples,
+                    sample_rate,
+                    channels,
+                });
+                if dropped {
+                    let total = self.mic.dropped();
+                    // 只报首次与每 100 帧一次，避免持续过载时刷屏。
+                    if total == 1 || total.is_multiple_of(100) {
+                        tracing::warn!(
+                            target: "ptt::speak",
+                            dropped = total,
+                            cap = MIC_QUEUE_CAP,
+                            "mic frame queue full; dropping oldest audio frame"
+                        );
+                    }
+                }
+            }
+            other => {
+                // 只锁「flush + 控制消息」这一段（`press_hook` 已在锁外执行完）：多个生产者
+                // 并发调用时，不能让 A 的 flush 与 B 的控制消息交错，把帧挤到控制消息之后
+                // （打乱采集顺序）。
+                let _guard = self
+                    .send_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // 先把已排队的音频按序送进控制通道，再发控制消息（保持“按下 → 帧 → 松键”的原有顺序）。
+                self.mic.flush_into(&self.tx);
+                let _ = self.tx.send(Msg::In(other));
+            }
+        }
+    }
+
+    /// 本链路启动以来因音频队列满而丢弃的麦克风帧数（诊断/测试）。
+    pub fn mic_frames_dropped(&self) -> u64 {
+        self.mic.dropped()
     }
     /// 回声门控：系统声音采集路径也须经它过滤（`gate_samples(GatePath::System, ..)`）。
     pub fn gate(&self) -> Arc<EchoGate> {
@@ -1124,6 +1532,8 @@ fn ticker(
         iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             iv.tick().await;
+            // Tick 只驱动长按兜底与按住态重同步，不依赖音频位置：绝不把已排队的麦克风帧搬进
+            // 无界控制通道，否则 actor 停滞时积压会绕过 `MicFrameQueue` 的 8 帧上界。
             if tx
                 .send(Msg::In(Input::Tick {
                     now_ms: now(),
@@ -1146,11 +1556,13 @@ pub fn spawn(deps: SpeakDeps, cfg: SpeakCfg) -> SpeakHandle {
     let preview = Arc::clone(&deps.preview);
     let retryable = Arc::new(Mutex::new(None));
     let previewable = Arc::new(Mutex::new(None));
+    let mic = Arc::new(MicFrameQueue::new());
     let actor = Actor::new(
         deps,
         cfg,
         tx.clone(),
         ntx,
+        Arc::clone(&mic),
         Arc::clone(&retryable),
         Arc::clone(&previewable),
     );
@@ -1158,6 +1570,8 @@ pub fn spawn(deps: SpeakDeps, cfg: SpeakCfg) -> SpeakHandle {
     let task = tokio::spawn(actor.run(rx));
     SpeakHandle {
         tx,
+        mic,
+        send_lock: Mutex::new(()),
         notices: nrx,
         gate,
         replayable,
@@ -1194,6 +1608,11 @@ struct Actor {
     st: ChainState,
     ptt: PttTracker,
     tx: mpsc::UnboundedSender<Msg>,
+    /// 有界麦克风帧队列：`run` 在控制消息之外单独取它，保证音频积压有上限。
+    mic_frames: Arc<MicFrameQueue>,
+    /// 测试计数：`on_mic_frame` 累计处理的帧数（断言释放前的排队帧没有被丢）。
+    #[cfg(test)]
+    mic_frames_seen: usize,
     notices: mpsc::UnboundedSender<Notice>,
     /// 运行关着时按热键自动开运行的唯一出口（`hotkeys.auto_open_run=true` 时才调用；票 10）。
     events: Option<Arc<dyn events::SpeakEvents>>,
@@ -1343,6 +1762,7 @@ impl Actor {
         cfg: SpeakCfg,
         tx: mpsc::UnboundedSender<Msg>,
         notices: mpsc::UnboundedSender<Notice>,
+        mic_frames: Arc<MicFrameQueue>,
         retryable: Arc<Mutex<Option<RetryCtx>>>,
         previewable: Arc<Mutex<Option<PreviewCtx>>>,
     ) -> Self {
@@ -1376,6 +1796,9 @@ impl Actor {
             cfg,
             st: ChainState::new(Chain::Speak),
             tx,
+            mic_frames,
+            #[cfg(test)]
+            mic_frames_seen: 0,
             notices,
             events: None,
             capturing: false,
@@ -1437,9 +1860,25 @@ impl Actor {
     }
 
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Msg>) {
-        while let Some(msg) = rx.recv().await {
-            if !self.handle(msg) {
-                break;
+        let mic_frames = Arc::clone(&self.mic_frames);
+        loop {
+            // 控制消息优先（`biased`）：取消/全停/子任务结果不必排在音频后面；
+            // 麦克风帧来自有界队列，一次取一帧、按采集顺序处理，积压由 `MicFrameQueue` 的丢最旧兜底。
+            tokio::select! {
+                biased;
+                m = rx.recv() => match m {
+                    Some(msg) => {
+                        if !self.handle(msg) {
+                            break;
+                        }
+                    }
+                    None => break,
+                },
+                _ = mic_frames.wait() => {
+                    if let Some(f) = mic_frames.pop() {
+                        self.on_mic_frame(&f.samples, f.sample_rate, f.channels);
+                    }
+                }
             }
         }
         self.job.cancel();
@@ -1641,7 +2080,16 @@ impl Actor {
     fn handle(&mut self, msg: Msg) -> bool {
         match msg {
             Msg::In(Input::Shutdown) => return false,
-            Msg::In(i) => self.on_input(i),
+            Msg::In(i) => {
+                // 释放/收尾类输入会结束本次采集：先消化已排队的尾音，再走释放逻辑。
+                if matches!(
+                    i,
+                    Input::HotkeyReleased { .. } | Input::ReleaseDue { .. } | Input::SessionEnd
+                ) {
+                    self.drain_queued_mic_frames();
+                }
+                self.on_input(i)
+            }
             Msg::AsrDone { tag, res } => {
                 if self.stale(tag) {
                     return true;
@@ -3163,7 +3611,19 @@ impl Actor {
         }
     }
 
+    /// 释放/收尾类输入会结束本次采集：先把已排队的麦克风帧按采集顺序交给 `on_mic_frame`，
+    /// 避免 `rx` 的 `biased` 优先级让释放越过尾音（main 上两者同一条通道，天然有序）。
+    fn drain_queued_mic_frames(&mut self) {
+        while let Some(f) = self.mic_frames.pop() {
+            self.on_mic_frame(&f.samples, f.sample_rate, f.channels);
+        }
+    }
+
     fn on_mic_frame(&mut self, samples: &[f32], sample_rate: u32, channels: u16) {
+        #[cfg(test)]
+        {
+            self.mic_frames_seen += 1;
+        }
         // 运行关着：麦克风采样一律不进链路（票 10，关运行 = 不采集，不是采集后丢弃）。
         if !self.cfg.run_enabled {
             return;

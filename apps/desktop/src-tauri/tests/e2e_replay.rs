@@ -432,7 +432,7 @@ fn speak_harness(clip_text: &str, tr: Vec<Step>) -> Harness {
 fn speak_clip(h: &mut Harness, clip: &Clip, held_ms: u64) {
     h.press();
     h.h.send(Input::MicFrame {
-        samples: clip.samples.clone(),
+        samples: clip.samples.clone().into(),
         sample_rate: ASR_RATE,
         channels: 1,
     });

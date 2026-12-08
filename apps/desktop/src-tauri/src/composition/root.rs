@@ -269,7 +269,8 @@ impl MicSink for SpeakMicSink {
         // 不能在这里按“actor 正在采集”丢帧，否则直通常开时按键前的帧到不了前导环。
         if let Some(rt) = &self.rt {
             rt.handle.send(Input::MicFrame {
-                samples: f.samples.to_vec(),
+                // 采集帧已是 `Arc<[f32]>`：只克隆引用，少一次整段复制（actor 每帧仍要 downmix）。
+                samples: Arc::clone(&f.samples),
                 sample_rate: f.sample_rate,
                 channels: f.channels,
             });

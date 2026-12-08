@@ -89,6 +89,7 @@ fn mk_actor_sink(
             c,
             tx,
             ntx,
+            Arc::new(super::MicFrameQueue::new()),
             Arc::new(Mutex::new(None)),
             Arc::new(Mutex::new(None)),
         ),

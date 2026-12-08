@@ -25,7 +25,7 @@ fn live_cfg(queue_max: usize) -> SpeakCfg {
 
 fn tone(ms: u32) -> Input {
     Input::MicFrame {
-        samples: vec![0.3; (16 * ms) as usize],
+        samples: vec![0.3; (16 * ms) as usize].into(),
         sample_rate: 16_000,
         channels: 1,
     }
@@ -33,7 +33,7 @@ fn tone(ms: u32) -> Input {
 
 fn quiet(ms: u32) -> Input {
     Input::MicFrame {
-        samples: vec![0.0; (16 * ms) as usize],
+        samples: vec![0.0; (16 * ms) as usize].into(),
         sample_rate: 16_000,
         channels: 1,
     }
@@ -58,7 +58,7 @@ fn say(h: &Harness) {
 /// 带指定幅度的语音帧（幅度参与 fake 识别的内容绑定，见 `FakeAsr::with_signal_script`）。
 fn tone_amp(ms: u32, amp: f32) -> Input {
     Input::MicFrame {
-        samples: vec![amp; (16 * ms) as usize],
+        samples: vec![amp; (16 * ms) as usize].into(),
         sample_rate: 16_000,
         channels: 1,
     }

@@ -50,6 +50,8 @@ cfg-noreader perf.accelerator # 2026-11-05 脚本包 N-500：新启发式发现�
 cfg-noreader meeting_detect.mode # 2026-11-30 fix-findings/08：mode 只有 notify（schema enum 唯一值、spec/ipc/12），代码不按值分支；仅 tests/e2e_wiring_preflight.rs 断言默认值（tests/ 不算读者）。加自动/静音模式时接线并移除本行
 ev-nolistener confirm_backtranslation # 票 17（2026-11-15）：原监听在确认窗，确认窗退役后暂无前端承载；回译核对后续接到 L1 或删事件时移除本行
 cfg-noreader speak.confirm_timeout_s # 票 06（2026-11-26）：待确认改为固定 5 秒到点丢弃（强制确认与被前置门拦下的确认不倒计时），`StepCfg.confirm_timeout_s` 已删除、代码不读；键保留仅为旧配置文件兼容（schema 默认 null 仍会写入），删键需迁移时一并移除本行
+cfg-noreader ?speak.max_record_s # 票 48 / LA-2（2026-11-11）：录音无时长上限，本键不再触发自动结束（schema 描述同此），代码不读；保留仅为旧配置文件兼容。此前只有 R5 同文件共现（speak/mod.rs 注释）把它算成读者，本批把测试钩子放进该文件后共现消失才暴露；接线或删键时移除本行
+cfg-noreader ?hotkeys.discard # 确认面板「放弃」走 hotkeys.confirm_discard，Esc 在窗内硬编码；本键（默认 Escape）全仓无读取，保留仅为既有配置文件兼容。此前只有 R5 同文件共现把 speak/mod.rs 的自身字段访问算成读者；接线或改 schema（需迁移）时移除本行
 
 # ---- N-1126（2026-11-20）：可替换出声来源，契约/设计先行；读者由 N-1153 接线，接线后移除本组
 
