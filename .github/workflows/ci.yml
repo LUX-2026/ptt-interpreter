@@ -209,7 +209,9 @@ jobs:
       # "exceeded the maximum execution time"). The step gets its own budget so that case fails this
       # step, by name, instead of killing the job and leaving only "cancelled" behind.
       - name: Install Chromium
-        timeout-minutes: 10
+        # 12 minutes, not 10: the measured pass was 8m40s, and a 10-minute cap would have failed
+        # installs that used to fit inside the old 15-minute job. 12 + 4 + setup stays under the job's 20.
+        timeout-minutes: 12
         run: pnpm -C apps/desktop exec playwright install --with-deps chromium
       - name: Smoke
         timeout-minutes: 4
@@ -422,5 +424,5 @@ jobs:
                   | "\(.name) (started \(.started_at), ended \(.completed_at))"' \
             | while IFS= read -r job; do
                 [ -n "$job" ] || continue
-                echo "::error title=Job cancelled mid-run::$job was cancelled after it started. Check the steps of that job: a step or the job exceeded its time budget, or a newer run replaced this one. This is not a test failure. Recover with: gh run rerun $RUN_ID --failed"
+                echo "::error title=Job cancelled mid-run::$job was cancelled after it started. Check the steps of that job: a step or the job exceeded its time budget. This is not a test failure. Recover with: gh run rerun $RUN_ID --failed"
               done
