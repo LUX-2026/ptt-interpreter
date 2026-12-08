@@ -58,7 +58,23 @@ jobs:
           # A merge_group run is classified the same way, against `merge_group.base_sha..HEAD`: without this,
           # every queued group — a docs-only batch included — started the full Rust job. The base commit also
           # supplies the config and the script, so a queued PR cannot classify away its own checks.
-          # Tag pushes and dispatch still run everything.
+          # A push to `main` carries a merge the queue already validated: under HEADGREEN with the
+          # ruleset's `min_entries_to_merge: 1` the group commit that passed is the commit this push
+          # carries, so its macOS run would repeat the same job on the same tree. The account's macOS
+          # concurrency is as low as 2, and a duplicate push build was measured holding a queued PR's
+          # job for ten minutes, so the macOS job is dropped here; the ubuntu jobs stay as a cheap
+          # post-merge sentinel. This rests on that one ruleset value, which is not in git (read it
+          # with `gh api repos/{owner}/{repo}/rulesets/<id>`): with `min_entries_to_merge` above 1 the
+          # group head is a different tree from the individual squash commits, and this branch must be
+          # removed in the same change that restores batching. See docs/pitfalls.md #28.
+          # Tag pushes (release's `workflow_call`) and dispatch still run everything.
+          if [ "$EVENT" = "push" ] && [ "${GITHUB_REF#refs/heads/}" != "$GITHUB_REF" ]; then
+            {
+              echo "rust=false"
+              echo "frontend=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$EVENT" != "pull_request" ] && [ "$EVENT" != "merge_group" ]; then
             {
               echo "rust=true"
@@ -255,9 +271,9 @@ jobs:
   # and a PR asks for one macOS runner instead of two. That number is what decides whether a PR is
   # validated at all: the account's macOS concurrency is as low as 2, and a job queued more than
   # ~15 minutes is cancelled without ever getting a runner.
-  # The real-time step does not run on `main`: the merged tree is the tree the PR already gated, and
-  # repeating it there only adds demand to a merge that lands while another run is in flight. Tag
-  # pushes (the release workflow calls this file) and `workflow_dispatch` still run everything.
+  # A push to `main` runs no Rust job at all: the merge queue already gated that tree (see the
+  # `changes` step), and repeating it would only take a macOS slot from a PR still waiting. Tag
+  # pushes (the release workflow calls this file) and `workflow_dispatch` run both profiles.
   rust:
     name: Rust checks and tests (macOS)
     needs: changes
@@ -300,7 +316,8 @@ jobs:
           retention-days: 7
       - name: Tests (real-time bounds, run alone)
         id: realtime
-        # A PR gate, not repeated on main, for the same reason the job's second step is separate.
+        # Belt and braces: `changes` already skips this job on a main-branch push, so this only has
+        # to keep a tag push (event `push` with a non-main ref) running the real-time step.
         if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         # See the `realtime` profile in .config/nextest.toml: single-threaded, retried, and the
         # timing/rate-sensitive tests that the `ci` profile excludes. It runs after the `ci` step on
@@ -318,8 +335,9 @@ jobs:
 
   # The only consumer of the evidence produced above. It runs on Ubuntu, reads the three artifacts,
   # and recomputes the verdict with `ptt_e2e.gate --ci`; a missing, short or red artifact fails it.
-  # Runs wherever the Rust job runs (PRs, merge queue, tag pushes, dispatch), so a main push — which
-  # runs only the `ci` profile — skips it rather than failing on absent real-time evidence.
+  # Runs wherever the Rust job runs (PRs, merge queue, tag pushes, dispatch). A main push carries the
+  # tree the queue already gated and runs no Rust job, so it skips this rather than failing on absent
+  # evidence.
   e2e-gate:
     name: E2E evidence gate
     needs: [changes, e2e-l1, rust]
