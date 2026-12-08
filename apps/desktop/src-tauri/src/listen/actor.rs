@@ -357,6 +357,9 @@ struct Utt {
     forced: bool,
     /// 这一句在被打断时收尾（卡 20）：新语音起点已到来、本句尚在识别；已识别部分照常定稿，不丢弃。
     interrupted: bool,
+    /// 翻译前等标注的 200ms 已超时：提示词按**无标签**发起（决定固定在超时那一刻）。
+    /// 之后标签再到只上屏/补 patch，不回头改提示词（spec 08b）。
+    diar_prompt_timeout: bool,
 }
 
 /// 草稿通道状态（只在草稿启用且流式模型加载成功时存在）。
@@ -3199,6 +3202,7 @@ impl Actor {
                 merge_count: 1,
                 forced: s.forced,
                 interrupted: false,
+                diar_prompt_timeout: false,
             },
         );
         // 延迟分段计时（只有时间戳/时长，不含文本）：`ms` = 这一句的语音时长；“说完”= VAD 判句尾（已含句尾静音阈值）。
@@ -3853,6 +3857,7 @@ impl Actor {
                     merge_count: 1,
                     forced: false,
                     interrupted: false,
+                    diar_prompt_timeout: false,
                 },
             );
             self.d.sink.subtitle_draft(SubtitleDraft {
@@ -4651,11 +4656,15 @@ impl Actor {
             });
             return;
         }
-        let Some((raw, speaker)) = self
-            .utts
-            .get(&utt)
-            .map(|u| (u.raw.clone(), u.speaker.clone()))
-        else {
+        let Some((raw, speaker)) = self.utts.get(&utt).map(|u| {
+            // 等标注超时的句子：提示词按无标签发起（之后到的标签只上屏/补 patch）。
+            let speaker = if u.diar_prompt_timeout {
+                String::new()
+            } else {
+                u.speaker.clone()
+            };
+            (u.raw.clone(), speaker)
+        }) else {
             return;
         };
         // 每句定稿翻译前刷新标题/会中纪要（票 10）：纪要条目会中持续增长。
@@ -4706,6 +4715,11 @@ impl Actor {
             return;
         }
         if timed_out && self.diar.get(&utt).and_then(|d| d.tag.as_ref()).is_none() {
+            // 提示词决定固定在超时这一刻（无标签）。即使这句随后因名额不足排队、
+            // 标签在排队期间到达，发起时也不得把标签补进提示词（spec 08b：「不回头补」）。
+            if let Some(u) = self.utts.get_mut(&utt) {
+                u.diar_prompt_timeout = true;
+            }
             let waited_ms = u32::try_from(t0.elapsed().as_millis()).unwrap_or(u32::MAX);
             tracing::info!(
                 target: "ptt::listen",
@@ -5843,6 +5857,7 @@ mod helper_tests {
             merge_count: 1,
             forced: false,
             interrupted: false,
+            diar_prompt_timeout: false,
         }
     }
 

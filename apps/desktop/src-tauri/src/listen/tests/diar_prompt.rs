@@ -172,3 +172,133 @@ async fn translation_proceeds_without_label_after_the_window() {
     assert_eq!(h.rig.sink.finals().len(), 1, "不得再出第二条定稿");
     h.rig.state.session_end();
 }
+
+// ───────────── 超时决定固定：排队期间到的标签不进提示词 ─────────────
+
+/// 阻塞式标注：放行前所有调用都停在 `tag`，放行后一律给 `label`。
+struct GateTagger {
+    label: &'static str,
+    gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl SpeakerTagger for GateTagger {
+    fn tag(&self, _: u64, _: &[f32]) -> Option<String> {
+        let (m, cv) = &*self.gate;
+        let mut open = m.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !*open {
+            open = cv
+                .wait(open)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        drop(open);
+        Some(self.label.to_string())
+    }
+}
+
+fn release_gate(gate: &Arc<(Mutex<bool>, std::sync::Condvar)>) {
+    let (m, cv) = &**gate;
+    *m.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+    cv.notify_all();
+}
+
+/// 闸住的记账翻译：发起时先记下 `speaker`，再等名额放行后交给假翻译。
+struct GatedRecorder {
+    inner: Arc<FakeTranslator>,
+    speakers: Mutex<Vec<Option<String>>>,
+    permits: tokio::sync::Semaphore,
+}
+
+impl GatedRecorder {
+    fn new(inner: Arc<FakeTranslator>) -> Self {
+        Self {
+            inner,
+            speakers: Mutex::new(Vec::new()),
+            permits: tokio::sync::Semaphore::new(0),
+        }
+    }
+    fn speakers(&self) -> Vec<Option<String>> {
+        self.speakers.lock().map(|v| v.clone()).unwrap_or_default()
+    }
+    fn release_all(&self) {
+        self.permits.add_permits(8);
+    }
+}
+
+impl Translator for GatedRecorder {
+    fn translate<'a>(
+        &'a self,
+        req: &'a TranslateRequest,
+    ) -> BoxFuture<'a, Result<TranslateResponse, TranslateError>> {
+        if let Ok(mut v) = self.speakers.lock() {
+            v.push(req.speaker.clone());
+        }
+        Box::pin(async move {
+            let _permit = self
+                .permits
+                .acquire()
+                .await
+                .map_err(|_| TranslateError::new(ptt_translate::TrKind::Timeout))?;
+            self.inner.translate(req).await
+        })
+    }
+}
+
+/// spec 08b：等标注超时后「提示词与译文不回头补」。即使这句因名额不足排队、
+/// 标签在排队期间才到，发起时也必须按无标签的提示词——标签只上屏/补 patch。
+#[tokio::test]
+async fn label_arriving_after_timeout_never_reaches_the_prompt() {
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let rec = Arc::new(GatedRecorder::new(Arc::new(FakeTranslator::new(ok_steps(3)))));
+    let mut o = RigOpts::new(
+        Box::new(OnceAsrFactory::scripted(vec![
+            Ok("aa aa aa"),
+            Ok("bb bb bb"),
+            Ok("cc cc cc"),
+        ])),
+        vec![],
+    );
+    o.tagger = Some(Arc::new(GateTagger {
+        label: "spkA",
+        gate: Arc::clone(&gate),
+    }));
+    o.translator = Some(Arc::clone(&rec) as Arc<dyn Translator>);
+    o.config_patch = Some(serde_json::json!({
+        "pipeline": {"translate_queue_max": 2},
+        "subtitle": {"trans_stream": false}
+    }));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&tone_stream(3, 600, 1_000)).await;
+
+    // 三句都在等标注；200ms 后超时，前两句占满名额，第三句排队等名额。
+    assert!(
+        wait_until(3, || rec.speakers().len() == 2).await,
+        "超时后前两句应先发起（第三句被名额挡住）：{:?}",
+        rec.speakers()
+    );
+    assert!(
+        rec.speakers().iter().all(Option::is_none),
+        "超时发起时都还没有标签：{:?}",
+        rec.speakers()
+    );
+    // 标签在第三句排队期间到达。
+    release_gate(&gate);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    rec.release_all();
+    assert!(
+        wait_until(5, || rec.speakers().len() == 3).await,
+        "排队的第三句应补发起：{:?}",
+        rec.speakers()
+    );
+    assert!(
+        rec.speakers().iter().all(Option::is_none),
+        "提示词不得回头带上超时后才到的标签：{:?}",
+        rec.speakers()
+    );
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 3).await,
+        "三句都应定稿：{:?}",
+        rig.sink.finals()
+    );
+    rig.state.session_end();
+}
