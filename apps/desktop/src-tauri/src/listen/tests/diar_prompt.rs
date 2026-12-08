@@ -248,7 +248,9 @@ impl Translator for GatedRecorder {
 #[tokio::test]
 async fn label_arriving_after_timeout_never_reaches_the_prompt() {
     let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-    let rec = Arc::new(GatedRecorder::new(Arc::new(FakeTranslator::new(ok_steps(3)))));
+    let rec = Arc::new(GatedRecorder::new(Arc::new(FakeTranslator::new(ok_steps(
+        3,
+    )))));
     let mut o = RigOpts::new(
         Box::new(OnceAsrFactory::scripted(vec![
             Ok("aa aa aa"),
