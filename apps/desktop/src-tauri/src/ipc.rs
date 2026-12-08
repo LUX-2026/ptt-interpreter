@@ -3595,6 +3595,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::ipc_history::minutes_item_edit,
             crate::ipc_history::minutes_item_pin,
             crate::ipc_history::minutes_item_delete,
+            crate::ipc_history::minutes_topic_rename,
+            crate::ipc_history::minutes_topic_delete,
             crate::ipc_history::minutes_export,
             crate::ipc_history::minutes_copy,
             crate::ipc_history::speakers_view,

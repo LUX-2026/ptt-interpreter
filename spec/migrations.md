@@ -84,8 +84,9 @@
 
 ### 3d. 会中话题写进既有 `minutes.topics`（不升库版本）
 
-- SPEC-MT-01 复用 `minutes.topics TEXT NOT NULL DEFAULT '[]'`：**无新表、新列、新索引**，`PRAGMA user_version` 保持 12，不需要迁移步骤与 fixture。
-- 值是该场话题的 JSON 数组（`[{id,title,status,summary,item_ids,started_at,user_edited}]`，P0a 至多一条 `status:"current"`）。旧行 `[]` 与解析失败都按“没有话题”读，不报错、不回填。
+- SPEC-MT-01/MT-02 复用 `minutes.topics TEXT NOT NULL DEFAULT '[]'`：**无新表、新列、新索引**，`PRAGMA user_version` 保持 12，不需要迁移步骤与 fixture。
+- 值是该场话题的 JSON 数组（`[{id,title,status,summary,item_ids,started_at,user_edited}]`）。P0b 起可有多个话题：`status` 为 `"current"` 或 `"closed"`，当前话题恒在 `topics[0]`，其余按最近关闭在前排列；`item_ids` 指向 `minutes_items.id`，`id` 由代码分配且稳定（重载后从已有 `max(id)+1` 继续）。旧行 `[]`、P0a 只有一条 `current` 的数据、解析失败都按现有内容读，不报错、不回填、不迁移。
+- 会议标题复用既有 `sessions.title`，不改表；话题上限 12 由引擎执行，超出时合并最早两个（复用较旧的 `id`、并集 `item_ids`、标题取「前面的话题」）。
 - 提交与游标同一原子操作：`MinutesCommit.topics` 为 `None` 时保留库内旧值（引擎还没有话题时不把已有话题清掉）。
 
 ## 4. 版本记录

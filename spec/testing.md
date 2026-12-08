@@ -161,13 +161,21 @@ H-CAL-1 聚类阈值（prompts §4）；H-CAL-2 回声阈值 0.6/0.4 与漏判�
 8. 纪要：召回（人工标注决策/待办）≥90%；重复率（3-gram Jaccard≥0.6 的相邻条目）≤5%；closed 条目 3 周期后冻结；解析失败不推进游标；单场 token 不超 `minutes.session_token_cap`。
 9. 路由：本地后端故障 + `never_cloud_fallback` 时无任何云请求（`get_network_peers` 断言）；预算 80% 预警、到上限按 `on_cap` 行为；纪要/背景故障不影响翻译延迟。
 10. 诊断包：白名单字段，grep 不得出现任何识别/翻译文本与密钥。
-11. 会中话题（SPEC-MT-01，L2 `e2e_wiring_minutes_topic`，固定时钟注入、无真实等待）：
-   - **MT-1** 合法 `topic` 落库后 `minutes_get.topics[0].title` 非空且与模型输出逐字一致（含 14 字素/组合 emoji 不截断）；
-   - **MT-2** 重启（重开库）后同场话题仍在、只有一个，`db` 与 `minutes_get` 同一份真值；重启后的下一轮只改标题，`started_at` 保持首次出现的时刻；
-   - **MT-3** 缺省/非字符串/空串/去空白后为空/超 14 字素 → 保留上一轮标题，整轮仍 `Applied`、无错误事件、`fail_streak` 不变；
+11. 会中话题（SPEC-MT-01/02；P0a 用例 `e2e_wiring_minutes_topic`、P0b 用例 `e2e_wiring_minutes_topics`，均 L2、固定时钟注入、无真实等待）：
+   - **MT-1** 合法 `open` 落库后 `minutes_get.topics[0].title` 非空且与模型输出逐字一致（含 14 字素/组合 emoji 不截断）；
+   - **MT-2** 重启（重开库）后同场话题仍在、只有一个，`db` 与 `minutes_get` 同一份真值；重启后的下一轮 `update` 只改标题，`started_at` 保持首次出现的时刻；
+   - **MT-3** 缺省/非数组/元素非对象/非法 `open` 标题（非字符串、空串、去空白后为空、超 14 字素）→ 保留上一轮标题，整轮仍 `Applied`、无错误事件、`fail_streak` 不变；
    - **MT-4** 纪要关闭时不调模型、不写话题；打开后从下一轮开始写；
-   - **MT-5** P0a 不挂条目（`item_ids=[]`），条目与 Markdown 导出逐字不变；
-   - **MT-6** 真实装配：经配置打开纪要后由 `compose` 起会话，`minutes_get` 能读到 live 场次与话题，两轮不同标题只改同一条话题的标题与 `id`；摘掉组合根里的 `MinutesLifecycle` 时本项必须变红（`e2e_wiring_minutes_topic` 的 `mt_p0a_compose_wires_topics_into_minutes_get`）。
+   - **MT-5** 归属：本轮新建条目挂到当前话题（`item_ids` 含该条目）；无话题时导出仍走扁平分组，旧导出测试作回归护栏；
+   - **MT-6** 真实装配：经配置打开纪要后由 `compose` 起会话，`minutes_get` 能读到 live 场次与话题，先 `open` 再 `update` 只改同一条话题的标题与 `id`；摘掉组合根里的 `MinutesLifecycle` 时本项必须变红（`e2e_wiring_minutes_topic` 的 `mt_p0a_compose_wires_topics_into_minutes_get`）；
+   - **MT-7** 一场多话题：纪要页按话题分卡，条目落在所属话题下，未归属条目单独成组；
+   - **MT-8** 用户改名：后续 3 轮模型不覆盖；重启后仍在；`user_edited=true`；`summary` 仍可更新；`update.target="recent_closed"` 能改到刚关闭的话题；
+   - **MT-9** 删除话题：确认后条目变未归类、不丢条目；删除条目后所有话题的 `item_ids` 无悬空 id；
+   - **MT-10** 会议标题：16 字符接受、17 字符被 UI 拒绝、空标题恢复默认；历史行与导出使用它；`rename_session` 100 字上限不变；
+   - **MT-11** 导出 md/txt：Rust 与 TS 从共享 fixture `crates/minutes/tests/fixtures/minutes_export_topics.json` 输出逐字一致；未归属组排最后；
+   - **MT-12** 13 个话题：最旧两个已关闭话题合并，条目数不变；合并后的 id 不再被模型改动；
+   - **MT-13** 只读/纪要关闭：动作禁用、总结带不出现；`minutes_get.enabled=false` 且不写库；
+   - **附加**：`mt_p0b_open_invalid_title_keeps_current`（非法 `open` 标题保留当前话题）；重启用例（current + ≥1 closed 全量一致，current 仍第一）；模型同时返回 `topic` 与 `topics` 的解析测试（`topics` 优先，`topic` 静默忽略）。
 
 ## 红线验收承载（V-F，7 项；每项必须可判红绿）
 

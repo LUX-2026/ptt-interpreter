@@ -22,21 +22,21 @@ export interface MinutesItem {
   user_edited?: boolean;
 }
 
-/** 会中话题（SPEC-MT-01）：P0a 只有一条 `current`，标题由模型给、id 与时刻由后端给。 */
-export type TopicStatus = 'current';
+/** 会中话题（SPEC-MT-02）：`current` 恒在 `topics[0]`，其余为已结束话题（最近关闭在前）。 */
+export type TopicStatus = 'current' | 'closed';
 
 export interface MinuteTopic {
   id: number;
-  /** 当前话题标题（≤14 字素）；界面单行省略号，完整标题进可访问名。 */
+  /** 话题标题（≤14 字素，用户改名 ≤20 字）；界面单行省略号，完整标题进可访问名。 */
   title: string;
   status: TopicStatus;
-  /** 话题摘要；P0a 恒为空串。 */
+  /** 话题摘要（模型可写；用户改过标题后仍可更新）。 */
   summary: string;
-  /** 归属条目；P0a 恒为空。 */
+  /** 归属条目（库条目 id）；未归属任何话题的条目在界面单独成组。 */
   item_ids: number[];
   /** 首次出现的时刻（毫秒）。 */
   started_at: number;
-  /** 用户改过标题（P0b）；P0a 恒为 false。 */
+  /** 用户改过标题：之后模型只可更新摘要，不再覆盖标题。 */
   user_edited: boolean;
 }
 
@@ -55,3 +55,6 @@ export type Mark = 'new' | 'updated' | 'done';
 
 /** 分组顺序，同 Rust `to_markdown`。 */
 export const KIND_ORDER: readonly MinutesKind[] = ['decision', 'todo', 'point', 'question'];
+
+/** 未归属任何话题的条目的分组名（与 Rust 导出 `未归类` 一致）。 */
+export const UNTAGGED_TOPIC = 'minutes.topic.untagged';

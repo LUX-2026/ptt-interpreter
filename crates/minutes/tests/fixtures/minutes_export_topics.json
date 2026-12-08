@@ -1,0 +1,14 @@
+{
+  "title": "周会",
+  "topics": [
+    {"id": 2, "title": "发布计划", "status": "current", "summary": "", "item_ids": [2], "started_at": 70, "user_edited": false},
+    {"id": 1, "title": "预算评审", "status": "closed", "summary": "", "item_ids": [1], "started_at": 10, "user_edited": false}
+  ],
+  "items": [
+    {"id": 1, "kind": "decision", "text": "采用方案 B", "state": "open"},
+    {"id": 2, "kind": "todo", "text": "写文档", "state": "open"},
+    {"id": 3, "kind": "point", "text": "散落要点", "state": "open"}
+  ],
+  "expected_md": "# 周会\n\n## 发布计划\n\n### 待办\n\n- [ ] 写文档\n\n## 预算评审\n\n### 决定\n\n- 采用方案 B\n\n## 未归类\n\n### 要点\n\n- 散落要点\n",
+  "expected_txt": "周会\n\n【发布计划】\n\n〔待办〕\n- [ ] 写文档\n\n【预算评审】\n\n〔决定〕\n- 采用方案 B\n\n【未归类】\n\n〔要点〕\n- 散落要点\n"
+}

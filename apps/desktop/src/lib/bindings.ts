@@ -499,6 +499,10 @@ export const commands = {
 	minutesItemEdit: (itemId: number, text: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("minutes_item_edit", { itemId, text })),
 	minutesItemPin: (itemId: number, pinned: boolean) => typedError<null, AppErrorDto>(__TAURI_INVOKE("minutes_item_pin", { itemId, pinned })),
 	minutesItemDelete: (itemId: number) => typedError<null, AppErrorDto>(__TAURI_INVOKE("minutes_item_delete", { itemId })),
+	/**  话题改名（MT-8）：trim 后 1–20 字，置 `user_edited`（之后模型不再覆盖标题）。 */
+	minutesTopicRename: (sessionId: number, topicId: number, title: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("minutes_topic_rename", { sessionId, topicId, title })),
+	/**  删除话题（MT-9）：话题下的条目保留，变为未归类。 */
+	minutesTopicDelete: (sessionId: number, topicId: number) => typedError<null, AppErrorDto>(__TAURI_INVOKE("minutes_topic_delete", { sessionId, topicId })),
 	/**  导出纪要文本（Markdown / 纯文本），由界面写文件或复制。 */
 	minutesExport: (sessionId: number, format: MinutesFormat) => typedError<string, AppErrorDto>(__TAURI_INVOKE("minutes_export", { sessionId, format })),
 	/**
@@ -1662,20 +1666,20 @@ export type MicVoicedEvent = {
 	data: MicVoicedData,
 };
 
-/**  会中当前话题（SPEC-MT-01）。P0a 只有一条、`status:"current"`；`summary`/`item_ids`/改名留给 P0b。 */
+/**  会中话题（SPEC-MT-01/02）。`status` 为 `current` 或 `closed`，当前话题恒在 `topics[0]`。 */
 export type MinuteTopicDto = {
 	id: number,
-	/**  模型给出的当前话题标题（≤14 字素）；界面单行省略号显示、完整标题进可访问名。 */
+	/**  模型给出或用户改过的话题标题（≤14 字素）；界面单行省略号显示、完整标题进可访问名。 */
 	title: string,
-	/**  `current`（P0b 起出现已结束话题）。 */
+	/**  `current` 或 `closed`（P0b 起出现已结束话题）。 */
 	status: string,
-	/**  话题摘要；P0a 恒为空串。 */
+	/**  话题摘要（模型可更新）。 */
 	summary: string,
-	/**  归属条目；P0a 恒为空数组（不挂条目）。 */
+	/**  归属条目 id（本轮新建条目挂到当前话题；一篇条目至多属于一个话题）。 */
 	item_ids: number[],
-	/**  当前话题首次出现的时刻（毫秒）。 */
+	/**  话题首次出现的时刻（毫秒）。 */
 	started_at: number,
-	/**  用户改过标题（P0b）；P0a 恒为 false。 */
+	/**  用户改过标题（P0b 起）；此后再有模型标题也不覆盖。 */
 	user_edited: boolean,
 };
 

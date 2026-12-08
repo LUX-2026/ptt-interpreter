@@ -78,7 +78,7 @@ fn copy_writes_html_rtfd_and_markdown_from_current_minutes() {
 
     // HTML：结构来自同一份条目（h1 标题、h2 分组、待办 ☐ 与转义后的条目文本）。
     let html = rb.html.clone().expect("剪贴板应有 public.html");
-    assert!(html.contains("<h1>会议纪要</h1>"), "HTML 缺标题：{html}");
+    assert!(html.contains("<h1>周会</h1>"), "HTML 缺标题：{html}");
     assert!(html.contains("<h2>要点</h2>"), "HTML 缺要点分组：{html}");
     assert!(html.contains("<h2>待办</h2>"), "HTML 缺待办分组：{html}");
     assert!(
@@ -109,7 +109,7 @@ fn copy_writes_html_rtfd_and_markdown_from_current_minutes() {
     // Markdown 纯文本：与 minutes_export{format:"md"} 逐字一致（同一条目源、同一渲染）。
     let md = rb.text.clone().expect("剪贴板应有 public.utf8-plain-text");
     assert_eq!(md, h::export_minutes(&s, sid, MinutesFormat::Md).unwrap());
-    assert!(md.starts_with("# 会议纪要\n"), "纯文本应是 Markdown：{md}");
+    assert!(md.starts_with("# 周会\n"), "纯文本应是 Markdown：{md}");
     assert!(
         md.contains("## 要点\n\n- 路线图与排期下月定\n"),
         "缺要点行：{md}"

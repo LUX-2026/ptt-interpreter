@@ -7,14 +7,17 @@
   import { minutesToMarkdown, minutesToText } from '$lib/export/minutes';
   import { isNotReady } from '$lib/ipc';
   import { friendlyMessage } from '$lib/privacy/logic';
-  import { ackAll, ackMark, applyLocal, applySnapshot, badgeCount, emptyView, groupItems, isDone, resolveSources, type MinutesView } from './logic';
-  import type { Mark, MinutesItem, SourceLine } from './types';
+  import { ackAll, ackMark, applyLocal, applySnapshot, badgeCount, deleteTopicLocal, emptyView, groupByTopic, groupItems, isDone, renameTopicLocal, resolveSources, type MinutesView } from './logic';
+  import type { Mark, MinuteTopic, MinutesItem, SourceLine } from './types';
 
   // 纪要页（UI设计 §8.6a）：分组展示，新增/更新/完成条目高亮并带文字标记，点“出处”看来源句；
   // 会后可置顶/改文字/删除并导出（T-0058）。数据由上层从 minutes_get 喂入（items+round）；本组件不调用 IPC，
   // 动作经回调交给上层，成功后才改本地视图，失败给一句白话。
   let {
     items = [],
+    topics = [],
+    title = null,
+    titleDisplay = '',
     round = 0,
     lines = [],
     enabled = true,
@@ -22,16 +25,34 @@
     emptyMode,
     live = false,
     failStreak = 0,
+    readOnly = false,
     onRefresh,
     onEdit,
     onPin,
     onDelete,
+    onRenameTitle,
+    onTopicRename,
+    onTopicDelete,
     onExport,
     onViewLine,
     intervalMin = 5,
     recording,
     onStartRecord,
   }: {
+    /** 会中话题（SPEC-MT-02）：当前在前，其余为已结束话题；空数组 = 旧数据的扁平列表。 */
+    topics?: MinuteTopic[];
+    /** 会议标题；`null` 表示还没有标题（界面显示默认名，编辑后写回 `sessions.title`）。 */
+    title?: string | null;
+    /** 展示用标题（没有标题时是默认名 `MM月DD日 HH:MM 的会议`）。 */
+    titleDisplay?: string;
+    /** 只读（数据来自更新版本 / 迁移失败）：隐藏改名、话题维护与条目操作。 */
+    readOnly?: boolean;
+    /** 改名会议标题；`null` = 清空，恢复默认名。 */
+    onRenameTitle?: (title: string | null) => Promise<void> | void;
+    /** 话题改名（trim 后 1–20 字）；成功后置 `user_edited`。 */
+    onTopicRename?: (id: number, title: string) => Promise<void> | void;
+    /** 删除话题；话题下的条目保留，变为未归类。 */
+    onTopicDelete?: (id: number) => Promise<void> | void;
     /** 来源句「在对话中查看」：切到对话标签并定位到该句。 */
     onViewLine?: (uttId: number) => void;
     /** 整理间隔（分钟），只用于空态文案。 */
@@ -63,17 +84,23 @@
   } = $props();
 
   let view = $state<MinutesView>(emptyView());
+  /** 话题与会议标题来自上层快照；用户改过之后本地先更新，下一次快照以库里为准。 */
+  let topicList = $state<MinuteTopic[]>([]);
   let lastSession: string | number | null | undefined = undefined;
   $effect(() => {
     const sid = sessionId;
     const its = items;
     const r = round;
+    const ts = topics;
     untrack(() => {
       if (lastSession !== undefined && sid !== lastSession) {
         view = emptyView();
         focusedId = null;
+        topicEditingId = null;
+        deletingTopicId = null;
       }
       lastSession = sid;
+      topicList = [...ts];
       // 基线 = 空视图（round=0 且无条目）收到的第一份快照：载入已有纪要不算“新增”。
       const baseline = view.round === 0 && view.items.length === 0;
       view = applySnapshot(view, its, r, { baseline });
@@ -83,7 +110,8 @@
   let focusedId = $state<number | null>(null);
   let notice = $state<string | null>(null);
 
-  const groups = $derived(groupItems(view.items));
+  const sections = $derived(groupByTopic(view.items, topicList));
+  const shownTitle = $derived(title?.trim() ? title : titleDisplay || t('export.title.minutes'));
   const badge = $derived(badgeCount(view));
   const focused = $derived(view.items.find((i) => i.id === focusedId) ?? null);
   const sources = $derived(focused ? resolveSources(focused, lines) : { found: [], missing: 0 });
@@ -101,7 +129,8 @@
 
   async function exportText(format: 'md' | 'txt'): Promise<string> {
     if (onExport) return await onExport(format);
-    return format === 'md' ? minutesToMarkdown(view.items) : minutesToText(view.items);
+    const opts = { title, topics: topicList };
+    return format === 'md' ? minutesToMarkdown(view.items, opts) : minutesToText(view.items, opts);
   }
 
   async function doCopy() {
@@ -179,6 +208,52 @@
     }
   }
 
+  // ── 会议标题 / 话题维护（SPEC-MT-02） ──
+  let titleEditing = $state(false);
+  let titleDraft = $state('');
+  let topicEditingId = $state<number | null>(null);
+  let topicDraft = $state('');
+  let deletingTopicId = $state<number | null>(null);
+
+  function startTitleEdit() {
+    titleEditing = true;
+    titleDraft = title ?? '';
+  }
+
+  async function saveTitle() {
+    const text = titleDraft.trim();
+    if ([...text].length > 16) {
+      actionError = t('minutes.action_failed');
+      return;
+    }
+    if (await guarded(() => onRenameTitle?.(text === '' ? null : text))) titleEditing = false;
+  }
+
+  function startTopicEdit(id: number, current: string) {
+    topicEditingId = id;
+    topicDraft = current;
+    deletingTopicId = null;
+  }
+
+  async function saveTopic(id: number) {
+    const text = topicDraft.replace(/\s+/g, ' ').trim();
+    if (text === '' || [...text].length > 20) {
+      actionError = t('minutes.action_failed');
+      return;
+    }
+    if (await guarded(() => onTopicRename?.(id, text))) {
+      topicList = renameTopicLocal(topicList, id, text);
+      topicEditingId = null;
+    }
+  }
+
+  async function confirmDeleteTopic(id: number) {
+    if (await guarded(() => onTopicDelete?.(id))) {
+      topicList = deleteTopicLocal(topicList, id);
+      deletingTopicId = null;
+    }
+  }
+
   let refreshNote = $state('');
   async function refreshNow() {
     refreshNote = '';
@@ -235,94 +310,167 @@
       <p class="m-0 text-body text-[var(--ink-2)]" data-testid="minutes-off-note">{t('minutes.off_note')}</p>
     {/if}
 
-    {#each groups as g (g.kind)}
-      <section aria-labelledby={`min-g-${g.kind}`}>
-        <h3 id={`min-g-${g.kind}`} class="m-0 mb-1 text-body font-semibold text-[var(--ink-2)]">{t(`minutes.kind.${g.kind}` as const)}</h3>
-        <ul class="m-0 flex list-none flex-col gap-1 p-0">
-          {#each g.items as it (it.id)}
-            {@const mark = view.marks[it.id]}
-            <li
-              class="min-row rounded-[var(--radius)] border bg-[var(--surface)] px-3 py-2"
-              style:border-color={mark ? 'var(--accent)' : 'var(--line)'}
-              data-testid="minutes-item"
-              data-id={it.id}
-              data-mark={mark ?? ''}
-            >
-              <div class="flex flex-wrap items-center gap-2">
-                <span aria-hidden="true">{it.kind === 'todo' ? (isDone(it) ? '☑' : '☐') : '•'}</span>
-                {#if editingId === it.id}
-                  <Input
-                    class="h-8 min-w-0 flex-1 border-[var(--accent)] bg-[var(--surface)] text-body md:text-body"
-                    aria-label={t('minutes.edit.label')}
-                    data-testid="minutes-edit-input"
-                    maxlength={200}
-                    bind:value={draft}
-                    onkeydown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void saveEdit();
-                      } else if (e.key === 'Escape') editingId = null;
-                    }}
-                  />
-                  <Button size="sm" variant="primary" data-testid="minutes-edit-save" onclick={saveEdit}>{t('minutes.edit.save')}</Button>
-                  <Button size="sm" data-testid="minutes-edit-cancel" onclick={() => (editingId = null)}>{t('common.cancel')}</Button>
-                {:else}
-                  <span class="min-w-0 flex-1 text-body" style:text-decoration={isDone(it) ? 'line-through' : 'none'}>{it.text}</span>
-                  <span class="text-small text-[var(--ink-2)]" data-testid="minutes-state">· {isDone(it) ? t('minutes.state.done') : t('minutes.state.open')}</span>
-                {/if}
-                {#if mark}
-                  <span class="inline-flex items-center gap-1 text-small font-semibold" style="color: var(--accent)" data-testid="minutes-mark"
-                    ><span class="inline-block h-1.5 w-1.5 rounded-full" style="background: var(--accent)" aria-hidden="true"></span>{t(MARK_KEY[mark])}</span
-                  >
-                {/if}
-                {#if it.pinned}<span class="text-small text-[var(--ink-2)]" data-testid="minutes-pinned">{t('minutes.pinned')}</span>{/if}
-                {#if it.user_edited}<span class="text-small text-[var(--ink-2)]" data-testid="minutes-edited">{t('minutes.mark.frozen')}</span>{/if}
-              </div>
-              <!-- 操作：hover / 聚焦时显示（键盘可达） -->
-              <div class="min-actions mt-1 flex flex-wrap items-center gap-1.5">
-                <button type="button" class="mini" data-testid="minutes-source" aria-pressed={focusedId === it.id} onclick={() => openSource(it)}>{tf('minutes.source', { n: String(it.src_seg_ids.length) })}</button>
-                {#if onPin}
-                  <button type="button" class="mini" aria-pressed={!!it.pinned} data-testid="minutes-pin" onclick={() => togglePin(it)}>{it.pinned ? t('minutes.unpin') : t('minutes.pin')}</button>
-                {/if}
-                {#if onEdit && editingId !== it.id}
-                  <button type="button" class="mini" data-testid="minutes-edit" onclick={() => startEdit(it)}>{t('minutes.edit')}</button>
-                {/if}
-                {#if onDelete}
-                  {#if deletingId === it.id}
-                    <span role="alert" class="text-small" style="color: var(--bad)" data-testid="minutes-delete-text">{t('minutes.delete.prompt')}</span>
-                    <button type="button" class="mini danger" data-testid="minutes-delete-yes" onclick={() => confirmDelete(it.id)}>{t('minutes.delete.yes')}</button>
-                    <button type="button" class="mini" data-testid="minutes-delete-no" onclick={() => (deletingId = null)}>{t('common.cancel')}</button>
-                  {:else}
-                    <button type="button" class="mini" data-testid="minutes-delete" onclick={() => (deletingId = it.id)}>{t('minutes.delete')}</button>
-                  {/if}
-                {/if}
-              </div>
-              {#if focusedId === it.id}
-                <div class="mt-2 rounded-[var(--radius)] bg-[var(--surface-2)] px-3 py-2" data-testid="minutes-sources">
-                  <h4 id="min-src-title" class="m-0 mb-1 text-small font-semibold text-[var(--ink-2)]">{t('minutes.source.title')}</h4>
-                  {#if sources.found.length === 0}
-                    <p class="m-0 text-body text-[var(--ink-2)]" data-testid="minutes-source-none">{t('minutes.source.none')}</p>
-                  {:else}
-                    <ul class="m-0 flex list-none flex-col gap-1 p-0">
-                      {#each sources.found.slice(0, 3) as l (l.id)}
-                        <li id={`seg-${l.id}`} class="text-body" data-testid="minutes-source-line">
-                          <span class="font-semibold">{l.speaker}</span>：{l.translated ?? l.raw}
-                          {#if l.translated}<span class="block text-small text-[var(--ink-2)]">{l.raw}</span>{/if}
-                        </li>
-                      {/each}
-                    </ul>
-                    {#if sources.missing > 0}
-                      <p class="m-0 mt-1 text-small text-[var(--ink-2)]" data-testid="minutes-source-missing">{tf('minutes.source.missing', { n: String(sources.missing) })}</p>
-                    {/if}
-                    {#if onViewLine && sources.found[0]}
-                      <button type="button" class="mini mt-1" data-testid="minutes-view-in-talk" onclick={() => onViewLine?.(sources.found[0]!.id)}>{t('minutes.view_in_talk')}</button>
-                    {/if}
-                  {/if}
-                </div>
+    <!-- 会议标题（SPEC-MT-02）：改的是 `sessions.title`，清空恢复默认名 -->
+    <div class="flex flex-wrap items-center gap-2" data-testid="minutes-title">
+      {#if titleEditing}
+        <Input
+          class="h-8 min-w-0 flex-1 border-[var(--accent)] bg-[var(--surface)] text-body md:text-body"
+          aria-label={t('minutes.title.edit_label')}
+          data-testid="minutes-title-input"
+          maxlength={16}
+          bind:value={titleDraft}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void saveTitle();
+            } else if (e.key === 'Escape') titleEditing = false;
+          }}
+        />
+        <Button size="sm" variant="primary" data-testid="minutes-title-save" onclick={saveTitle}>{t('minutes.edit.save')}</Button>
+        <Button size="sm" data-testid="minutes-title-cancel" onclick={() => (titleEditing = false)}>{t('common.cancel')}</Button>
+      {:else}
+        <h3 class="m-0 min-w-0 flex-1 truncate text-body font-semibold" data-testid="minutes-title-text">{shownTitle}</h3>
+        {#if !readOnly && onRenameTitle}
+          <button type="button" class="mini" data-testid="minutes-title-edit" onclick={startTitleEdit}>{t('minutes.title.edit')}</button>
+        {/if}
+      {/if}
+    </div>
+
+    {#each sections as sec (sec.id ?? 'untagged')}
+      <section
+        aria-labelledby={sec.id === null ? 'min-untagged' : `min-topic-${sec.id}`}
+        data-testid={sec.id === null ? 'minutes-topic-untagged' : 'minutes-topic'}
+        data-topic-id={sec.id ?? ''}
+      >
+        {#if sec.id !== null}
+          <div class="mb-1 flex flex-wrap items-center gap-2" data-testid="minutes-topic-head">
+            {#if topicEditingId === sec.id}
+              <Input
+                class="h-8 min-w-0 flex-1 border-[var(--accent)] bg-[var(--surface)] text-body md:text-body"
+                aria-label={t('minutes.topic.edit_label')}
+                data-testid="minutes-topic-input"
+                maxlength={20}
+                bind:value={topicDraft}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void saveTopic(sec.id as number);
+                  } else if (e.key === 'Escape') topicEditingId = null;
+                }}
+              />
+              <Button size="sm" variant="primary" data-testid="minutes-topic-save" onclick={() => void saveTopic(sec.id as number)}>{t('minutes.edit.save')}</Button>
+              <Button size="sm" data-testid="minutes-topic-cancel" onclick={() => (topicEditingId = null)}>{t('common.cancel')}</Button>
+            {:else}
+              <h3 id={`min-topic-${sec.id}`} class="m-0 min-w-0 text-body font-semibold" title={sec.title} data-testid="minutes-topic-title">{sec.title}</h3>
+              <span class="text-small text-[var(--ink-2)]" data-testid="minutes-topic-status">{sec.status === 'current' ? t('minutes.topic.current') : t('minutes.topic.closed')}</span>
+              {#if !readOnly && onTopicRename}
+                <button type="button" class="mini" data-testid="minutes-topic-edit" onclick={() => startTopicEdit(sec.id as number, sec.title)}>{t('minutes.edit')}</button>
               {/if}
-            </li>
-          {/each}
-        </ul>
+              {#if !readOnly && onTopicDelete}
+                {#if deletingTopicId === sec.id}
+                  <span role="alert" class="text-small" style="color: var(--bad)" data-testid="minutes-topic-delete-text">{t('minutes.topic.delete.prompt')}</span>
+                  <button type="button" class="mini danger" data-testid="minutes-topic-delete-yes" onclick={() => confirmDeleteTopic(sec.id as number)}>{t('minutes.delete.yes')}</button>
+                  <button type="button" class="mini" data-testid="minutes-topic-delete-no" onclick={() => (deletingTopicId = null)}>{t('common.cancel')}</button>
+                {:else}
+                  <button type="button" class="mini" data-testid="minutes-topic-delete" onclick={() => (deletingTopicId = sec.id)}>{t('minutes.delete')}</button>
+                {/if}
+              {/if}
+            {/if}
+          </div>
+        {:else if topicList.length > 0}
+          <h3 id="min-untagged" class="m-0 mb-1 text-body font-semibold text-[var(--ink-2)]" data-testid="minutes-untagged-title">{t('minutes.topic.untagged')}</h3>
+        {/if}
+
+        {#each groupItems(sec.items) as g (g.kind)}
+          <section aria-labelledby={`min-g-${sec.id ?? 'loose'}-${g.kind}`}>
+            <h4 id={`min-g-${sec.id ?? 'loose'}-${g.kind}`} class="m-0 mb-1 text-body font-semibold text-[var(--ink-2)]">{t(`minutes.kind.${g.kind}` as const)}</h4>
+            <ul class="m-0 flex list-none flex-col gap-1 p-0">
+              {#each g.items as it (it.id)}
+                {@const mark = view.marks[it.id]}
+                <li
+                  class="min-row rounded-[var(--radius)] border bg-[var(--surface)] px-3 py-2"
+                  style:border-color={mark ? 'var(--accent)' : 'var(--line)'}
+                  data-testid="minutes-item"
+                  data-id={it.id}
+                  data-mark={mark ?? ''}
+                >
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span aria-hidden="true">{it.kind === 'todo' ? (isDone(it) ? '☑' : '☐') : '•'}</span>
+                    {#if editingId === it.id}
+                      <Input
+                        class="h-8 min-w-0 flex-1 border-[var(--accent)] bg-[var(--surface)] text-body md:text-body"
+                        aria-label={t('minutes.edit.label')}
+                        data-testid="minutes-edit-input"
+                        maxlength={200}
+                        bind:value={draft}
+                        onkeydown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void saveEdit();
+                          } else if (e.key === 'Escape') editingId = null;
+                        }}
+                      />
+                      <Button size="sm" variant="primary" data-testid="minutes-edit-save" onclick={saveEdit}>{t('minutes.edit.save')}</Button>
+                      <Button size="sm" data-testid="minutes-edit-cancel" onclick={() => (editingId = null)}>{t('common.cancel')}</Button>
+                    {:else}
+                      <span class="min-w-0 flex-1 text-body" style:text-decoration={isDone(it) ? 'line-through' : 'none'}>{it.text}</span>
+                      <span class="text-small text-[var(--ink-2)]" data-testid="minutes-state">· {isDone(it) ? t('minutes.state.done') : t('minutes.state.open')}</span>
+                    {/if}
+                    {#if mark}
+                      <span class="inline-flex items-center gap-1 text-small font-semibold" style="color: var(--accent)" data-testid="minutes-mark"
+                        ><span class="inline-block h-1.5 w-1.5 rounded-full" style="background: var(--accent)" aria-hidden="true"></span>{t(MARK_KEY[mark])}</span
+                      >
+                    {/if}
+                    {#if it.pinned}<span class="text-small text-[var(--ink-2)]" data-testid="minutes-pinned">{t('minutes.pinned')}</span>{/if}
+                    {#if it.user_edited}<span class="text-small text-[var(--ink-2)]" data-testid="minutes-edited">{t('minutes.mark.frozen')}</span>{/if}
+                  </div>
+                  <!-- 操作：hover / 聚焦时显示（键盘可达） -->
+                  <div class="min-actions mt-1 flex flex-wrap items-center gap-1.5">
+                    <button type="button" class="mini" data-testid="minutes-source" aria-pressed={focusedId === it.id} onclick={() => openSource(it)}>{tf('minutes.source', { n: String(it.src_seg_ids.length) })}</button>
+                    {#if !readOnly && onPin}
+                      <button type="button" class="mini" aria-pressed={!!it.pinned} data-testid="minutes-pin" onclick={() => togglePin(it)}>{it.pinned ? t('minutes.unpin') : t('minutes.pin')}</button>
+                    {/if}
+                    {#if !readOnly && onEdit && editingId !== it.id}
+                      <button type="button" class="mini" data-testid="minutes-edit" onclick={() => startEdit(it)}>{t('minutes.edit')}</button>
+                    {/if}
+                    {#if !readOnly && onDelete}
+                      {#if deletingId === it.id}
+                        <span role="alert" class="text-small" style="color: var(--bad)" data-testid="minutes-delete-text">{t('minutes.delete.prompt')}</span>
+                        <button type="button" class="mini danger" data-testid="minutes-delete-yes" onclick={() => confirmDelete(it.id)}>{t('minutes.delete.yes')}</button>
+                        <button type="button" class="mini" data-testid="minutes-delete-no" onclick={() => (deletingId = null)}>{t('common.cancel')}</button>
+                      {:else}
+                        <button type="button" class="mini" data-testid="minutes-delete" onclick={() => (deletingId = it.id)}>{t('minutes.delete')}</button>
+                      {/if}
+                    {/if}
+                  </div>
+                  {#if focusedId === it.id}
+                    <div class="mt-2 rounded-[var(--radius)] bg-[var(--surface-2)] px-3 py-2" data-testid="minutes-sources">
+                      <h4 id="min-src-title" class="m-0 mb-1 text-small font-semibold text-[var(--ink-2)]">{t('minutes.source.title')}</h4>
+                      {#if sources.found.length === 0}
+                        <p class="m-0 text-body text-[var(--ink-2)]" data-testid="minutes-source-none">{t('minutes.source.none')}</p>
+                      {:else}
+                        <ul class="m-0 flex list-none flex-col gap-1 p-0">
+                          {#each sources.found.slice(0, 3) as l (l.id)}
+                            <li id={`seg-${l.id}`} class="text-body" data-testid="minutes-source-line">
+                              <span class="font-semibold">{l.speaker}</span>：{l.translated ?? l.raw}
+                              {#if l.translated}<span class="block text-small text-[var(--ink-2)]">{l.raw}</span>{/if}
+                            </li>
+                          {/each}
+                        </ul>
+                        {#if sources.missing > 0}
+                          <p class="m-0 mt-1 text-small text-[var(--ink-2)]" data-testid="minutes-source-missing">{tf('minutes.source.missing', { n: String(sources.missing) })}</p>
+                        {/if}
+                        {#if onViewLine && sources.found[0]}
+                          <button type="button" class="mini mt-1" data-testid="minutes-view-in-talk" onclick={() => onViewLine?.(sources.found[0]!.id)}>{t('minutes.view_in_talk')}</button>
+                        {/if}
+                      {/if}
+                    </div>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          </section>
+        {/each}
       </section>
     {/each}
 

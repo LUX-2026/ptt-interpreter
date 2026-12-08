@@ -23,11 +23,19 @@ L2 = {
     "metrics-parity": ("e2e_metrics_parity", "Rust/Python 度量口径对拍"),
     "speak-chain": ("e2e_speak", "发言链路整句 wav 内容/时长（已有）"),
     "closed-loop": ("e2e_closed_loop", "无设备闭环自测（已有）"),
-    "MT-1": ("e2e_wiring_minutes_topic", "MT-1 合法 topic 落库，minutes_get.topics[0].title 非空且逐字一致"),
-    "MT-2": ("e2e_wiring_minutes_topic", "MT-2 重启后同场话题仍在且只有一个，下一轮不改写 started_at"),
-    "MT-3": ("e2e_wiring_minutes_topic", "MT-3 非法 topic 保留上一轮，不报错、不加 fail_streak"),
+    "MT-1": ("e2e_wiring_minutes_topic", "MT-1 合法 open 落库，minutes_get.topics[0].title 非空且逐字一致"),
+    "MT-2": ("e2e_wiring_minutes_topic", "MT-2 重启后同场话题仍在且只有一个，下一轮 update 不改写 started_at"),
+    "MT-3": ("e2e_wiring_minutes_topic", "MT-3 非法 topics/open 标题保留上一轮，不报错、不加 fail_streak"),
     "MT-4": ("e2e_wiring_minutes_topic", "MT-4 纪要关闭时不写话题，打开后从下一轮开始"),
-    "MT-5": ("e2e_wiring_minutes_topic", "MT-5 P0a 不挂条目，条目与导出不变"),
+    "MT-5": ("e2e_wiring_minutes_topic", "MT-5 本轮新建条目挂到当前话题；无话题导出仍走扁平分组"),
+    "MT-6": ("e2e_wiring_minutes_topic", "MT-6 真实装配 compose 接线，先 open 再 update 只改同一条话题"),
+    "MT-7": ("e2e_wiring_minutes_topics", "MT-7 多话题分组：条目挂在所属话题下，未归属单独成组"),
+    "MT-8": ("e2e_wiring_minutes_topics", "MT-8 用户改名：3 轮不覆盖、重启仍在、user_edited=true、summary 可更新"),
+    "MT-9": ("e2e_wiring_minutes_topics", "MT-9 删除话题条目变未归类；删条目后话题无悬空 id"),
+    "MT-10": ("e2e_wiring_minutes_topics", "MT-10 会议标题：16 字接受、17 字拒绝、空恢复默认、导出使用"),
+    "MT-11": ("e2e_wiring_minutes_topics", "MT-11 导出 md/txt 与共享 fixture 逐字一致，未归属排最后"),
+    "MT-12": ("e2e_wiring_minutes_topics", "MT-12 13 个话题合并最旧两个，条目数不变"),
+    "MT-13": ("e2e_wiring_minutes_topics", "MT-13 纪要关闭：enabled=false 且不写库"),
 }
 # 默认 L2 跑仓库里**全部** `e2e_*.rs`（E-01：不再维护白名单，新增测试文件自动纳入）。
 L2_GLOB = "apps/desktop/src-tauri/tests/e2e_*.rs"

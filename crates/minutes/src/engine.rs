@@ -15,11 +15,16 @@ use crate::config::{
 use crate::export::to_markdown;
 use crate::lang::{LangGuard, LangTally};
 use crate::model::{Item, ItemKind, ItemState, Segment, Topic, TopicStatus};
-use crate::ops::{parse_round, Op, RoundParse};
+use crate::ops::{parse_round, Op, RoundParse, TopicOp, TopicTarget};
 use crate::prompt::{background_prompt, minutes_prompt};
 use crate::similarity::jaccard3;
 use crate::trigger::{backoff_ms, decide, throttled, TickCtx, TriggerDecision, TriggerState};
 use crate::{estimate_tokens, LlmErrorKind, LlmRequest, LlmTask, MinutesLlm};
+
+/// 话题硬上限（SPEC-MT-02）：超出时把最旧两个已结束话题合并，当前话题永不参与。
+const TOPIC_CAP: usize = 12;
+/// 合并后的话题标题（固定文案）。
+const MERGED_TOPIC_TITLE: &str = "前面的话题";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RoundStats {
@@ -77,8 +82,12 @@ pub struct MinutesEngine {
     /// 会话术语（票 18）：纪要轮次产出的专名原词，按首见顺序、大小写不敏感去重、≤[`TERMS_MAX`]。
     /// 仅内存、仅本场；解析失败时保持上一版。
     terms: Vec<String>,
-    /// 会中话题（SPEC-MT-01）：P0a 只有一条当前话题；解析失败/非法标题保留上一轮。
+    /// 会中话题（SPEC-MT-01/02）：有当前话题时 `topics[0]` 恒为当前，其余为已结束话题（最近关闭在前）。
     topics: Vec<Topic>,
+    /// 下一个话题 id（代码分配，模型从不创建 id）；重启后从 `max(id)+1` 继续。
+    next_topic_id: u64,
+    /// 会议标题草稿（模型每轮可给 ≤16 字）；仅当场次标题为空且用户未改过时由驱动落库。
+    title_draft: Option<String>,
     next_id: u64,
     /// 已处理到的转写 id（游标，仅成功解析后前进）。
     cursor: u64,
@@ -236,6 +245,8 @@ impl MinutesEngine {
             items: Vec::new(),
             terms: Vec::new(),
             topics: Vec::new(),
+            next_topic_id: 1,
+            title_draft: None,
             next_id: 1,
             cursor: 0,
             round: 0,
@@ -287,18 +298,50 @@ impl MinutesEngine {
     pub fn terms(&self) -> &[String] {
         &self.terms
     }
-    /// 会中话题（SPEC-MT-01）：P0a 至多一条；由 `persist` 写进 `minutes.topics`。
+    /// 会中话题（SPEC-MT-01/02）：有当前话题时 `topics[0]` 恒为当前；由 `persist` 写进 `minutes.topics`。
     pub fn topics(&self) -> &[Topic] {
         &self.topics
     }
-    /// 重启恢复（M1）：把库里已有的当前话题装回引擎。之后 `apply_topic` 只改标题，
-    /// `started_at` 保持首次出现的时刻，不按重启后的 `now` 重置。
+    /// 会议标题草稿（≤16 字，已校验）；缺省为 `None`，由驱动决定是否写进 `sessions.title`。
+    pub fn title_draft(&self) -> Option<&str> {
+        self.title_draft.as_deref()
+    }
+    /// 取走标题草稿（驱动落库后调用，避免用户清空标题后又被旧草稿写回）。
+    pub fn take_title_draft(&mut self) -> Option<String> {
+        self.title_draft.take()
+    }
+    /// 重启恢复（M1/SPEC-MT-02）：整张表按库里原顺序装回（closed 也保留），`id`/`started_at`/
+    /// `user_edited` 原样；`next_topic_id` 从 `max(id)+1` 继续，模型不会撞 id。
     pub fn restore_topics(&mut self, topics: Vec<Topic>) {
-        self.topics = topics
-            .into_iter()
-            .filter(|t| t.status == TopicStatus::Current)
-            .take(1)
-            .collect();
+        self.next_topic_id = topics
+            .iter()
+            .map(|t| t.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        self.topics = topics;
+    }
+    /// 用户改名（命令层已 trim/校验 1–20 字）：置 `user_edited=true`，之后模型只可更新 `summary`。
+    /// 话题不存在返回 `false`（不报错、不改数据）。
+    pub fn rename_topic(&mut self, topic_id: u64, title: &str) -> bool {
+        let Some(t) = self.topics.iter_mut().find(|t| t.id == topic_id) else {
+            return false;
+        };
+        t.title = title.to_string();
+        t.user_edited = true;
+        true
+    }
+    /// 用户删除话题：条目留在引擎里，只是不再归属任何话题（变未归类）。
+    pub fn delete_topic(&mut self, topic_id: u64) -> bool {
+        let before = self.topics.len();
+        self.topics.retain(|t| t.id != topic_id);
+        self.topics.len() != before
+    }
+    /// 用户删除条目：从每个话题的 `item_ids` 移除，不留悬空 id。
+    pub fn forget_item(&mut self, item_id: u64) {
+        for t in &mut self.topics {
+            t.item_ids.retain(|id| *id != item_id);
+        }
     }
     pub fn cursor(&self) -> u64 {
         self.cursor
@@ -468,26 +511,108 @@ impl MinutesEngine {
         }
     }
 
-    /// 应用本轮话题（SPEC-MT-01）：有合法标题就更新当前话题标题；没有（缺省/非法已在解析层滤掉）
-    /// 保留上一轮。P0a 只有一条当前话题，`id` 由代码分配为 1、`started_at` 取首次出现的时刻；
-    /// 用户改过名的（P0b）不再被模型覆盖。
-    fn apply_topic(&mut self, title: Option<String>, now_ms: u64) {
-        let Some(title) = title else { return };
-        if let Some(t) = self.topics.first_mut() {
-            if !t.user_edited {
-                t.title = title;
+    /// 应用本轮至多一个话题操作（SPEC-MT-02），在条目提交后、挂载本轮新条目前执行。
+    /// `topics[0]` 恒为当前话题；关闭后仍留在原位（最近关闭的排最前）。`user_edited` 的话题只收
+    /// `summary`，模型给的标题被忽略；目标不存在时整条忽略。
+    fn apply_topic_op(&mut self, op: Option<TopicOp>, now_ms: u64) {
+        match op {
+            None => {}
+            Some(TopicOp::Open { title }) => {
+                if let Some(t) = self.topics.first_mut() {
+                    if t.status == TopicStatus::Current {
+                        t.status = TopicStatus::Closed;
+                    }
+                }
+                let id = self.next_topic_id;
+                self.next_topic_id = self.next_topic_id.saturating_add(1);
+                self.topics.insert(
+                    0,
+                    Topic {
+                        id,
+                        title,
+                        status: TopicStatus::Current,
+                        summary: String::new(),
+                        item_ids: Vec::new(),
+                        started_at: now_ms,
+                        user_edited: false,
+                    },
+                );
             }
+            Some(TopicOp::Close) => {
+                if let Some(t) = self.topics.first_mut() {
+                    if t.status == TopicStatus::Current {
+                        t.status = TopicStatus::Closed;
+                    }
+                }
+            }
+            Some(TopicOp::Update {
+                target,
+                title,
+                summary,
+            }) => {
+                let idx = match target {
+                    TopicTarget::Current => self
+                        .topics
+                        .iter()
+                        .position(|t| t.status == TopicStatus::Current),
+                    TopicTarget::RecentClosed => self
+                        .topics
+                        .iter()
+                        .position(|t| t.status == TopicStatus::Closed),
+                };
+                let Some(t) = idx.and_then(|i| self.topics.get_mut(i)) else {
+                    return;
+                };
+                if let Some(s) = summary {
+                    t.summary = s;
+                }
+                if !t.user_edited {
+                    if let Some(title) = title {
+                        t.title = title;
+                    }
+                }
+            }
+        }
+    }
+
+    /// 上一轮新分配的条目 id 区间 `[first, next_id)` 归属本轮结束时的当前话题；
+    /// 关闭后再没有当前话题时保持未归类。已有条目的 update 不改变归属。
+    fn attach_created(&mut self, created: &[u64]) {
+        if created.is_empty() {
             return;
         }
-        self.topics.push(Topic {
-            id: 1,
-            title,
-            status: TopicStatus::Current,
-            summary: String::new(),
-            item_ids: Vec::new(),
-            started_at: now_ms,
-            user_edited: false,
-        });
+        if let Some(t) = self.topics.first_mut() {
+            if t.status == TopicStatus::Current {
+                t.item_ids.extend(created.iter().copied());
+            }
+        }
+    }
+
+    /// 超出 [`TOPIC_CAP`] 时把 `topics[1..]` 里最旧的两个合并成一条（当前话题永不参与）：
+    /// 复用较旧一条的 id 与 `started_at`，条目并集去重，`summary` 取先出现的非空，标题固定。
+    fn enforce_topic_cap(&mut self) {
+        while self.topics.len() > TOPIC_CAP {
+            let len = self.topics.len();
+            if len < 3 {
+                break;
+            }
+            let mut newer = self.topics.remove(len - 2);
+            let Some(mut older) = self.topics.pop() else {
+                break;
+            };
+            for id in newer.item_ids.drain(..) {
+                if !older.item_ids.contains(&id) {
+                    older.item_ids.push(id);
+                }
+            }
+            if !newer.summary.is_empty() {
+                older.summary = newer.summary;
+            }
+            older.title = MERGED_TOPIC_TITLE.to_string();
+            older.status = TopicStatus::Closed;
+            older.user_edited = false;
+            self.topics.push(older);
+        }
     }
 
     /// 跑一轮增量纪要。任何失败只体现在返回值与退避状态，不 panic、不动条目/游标。
@@ -552,13 +677,19 @@ impl MinutesEngine {
                 cursor: self.cursor,
             };
         };
-        let RoundParse { ops, terms, topic } = parsed;
+        let RoundParse {
+            ops,
+            terms,
+            topic_op,
+            title,
+        } = parsed;
 
         // 提交：副本上应用 → 冻结 → 一次性替换。
         let mut src: Vec<u64> = batch.iter().map(|s| s.id).collect();
         src.dedup();
         let mut items = self.items.clone();
         let mut next_id = self.next_id;
+        let first_new_id = next_id;
         let mut stats = apply_ops(
             &mut items,
             &mut next_id,
@@ -577,9 +708,15 @@ impl MinutesEngine {
         }
         self.items = items;
         self.next_id = next_id;
-        // 术语与话题只在整轮成功提交后并入（票 18 / SPEC-MT-01）：失败保留上一版。
+        // 术语与话题只在整轮成功提交后并入（票 18 / SPEC-MT-02）：失败保留上一版。
         self.merge_terms(terms);
-        self.apply_topic(topic, now_ms);
+        self.apply_topic_op(topic_op, now_ms);
+        let created: Vec<u64> = (first_new_id..self.next_id).collect();
+        self.attach_created(&created);
+        self.enforce_topic_cap();
+        if title.is_some() {
+            self.title_draft = title;
+        }
         self.cursor = new_cursor;
         self.round = round;
         for _ in 0..batch.len() {
@@ -865,23 +1002,25 @@ mod tests {
     fn topic_created_updated_kept_on_invalid_and_not_in_debug() {
         let mut e = eng();
         let m = Mock::with(vec![
-            // 没有 topic → 不建话题。
+            // 没有 topics → 不建话题。
             Ok(r#"{"ops":[],"terms":[]}"#),
-            // 合法 topic → 建一条当前话题，started_at 取本轮时刻。
-            Ok(r#"{"ops":[],"terms":[],"topic":"预算评审"}"#),
-            // 非法 topic（超 14 字素）→ 保留上一轮标题，整轮仍成功。
-            Ok(r#"{"ops":[],"terms":[],"topic":"字字字字字字字字字字字字字字字"}"#),
-            // 合法 topic → 更新同一条话题的标题，不重复建。
-            Ok(r#"{"ops":[],"terms":[],"topic":"下周发布计划"}"#),
+            // 合法 open → 建一条当前话题，started_at 取本轮时刻。
+            Ok(r#"{"ops":[],"terms":[],"topics":[{"op":"open","title":"预算评审"}]}"#),
+            // 非法 open（超 14 字素）→ 保留上一轮标题，整轮仍成功。
+            Ok(
+                r#"{"ops":[],"terms":[],"topics":[{"op":"open","title":"字字字字字字字字字字字字字字字"}]}"#,
+            ),
+            // 合法 update（缺省 target=current）→ 更新同一条话题的标题，不重复建。
+            Ok(r#"{"ops":[],"terms":[],"topics":[{"op":"update","title":"下周发布计划"}]}"#),
         ]);
         e.push_segment(seg(1, "第一轮"));
         block_on(e.run_round(&m, 1_000));
-        assert!(e.topics().is_empty(), "没有 topic 不建话题");
+        assert!(e.topics().is_empty(), "没有 topics 不建话题");
 
         e.push_segment(seg(2, "第二轮"));
         block_on(e.run_round(&m, 70_000));
         assert_eq!(e.topics().len(), 1);
-        assert_eq!(e.topics()[0].id, 1, "P0a 代码分配固定 id=1");
+        assert_eq!(e.topics()[0].id, 1, "代码分配 id，模型从不给 id");
         assert_eq!(e.topics()[0].title, "预算评审");
         assert_eq!(e.topics()[0].status, TopicStatus::Current);
         assert_eq!(
@@ -927,7 +1066,9 @@ mod tests {
             started_at: 70_000,
             user_edited: false,
         }]);
-        let m = Mock::with(vec![Ok(r#"{"ops":[],"terms":[],"topic":"下周发布计划"}"#)]);
+        let m = Mock::with(vec![Ok(
+            r#"{"ops":[],"terms":[],"topics":[{"op":"update","title":"下周发布计划"}]}"#,
+        )]);
         e.push_segment(seg(1, "重启后的第一轮"));
         block_on(e.run_round(&m, 190_000));
         assert_eq!(e.topics().len(), 1, "不重复建话题");
@@ -940,10 +1081,48 @@ mod tests {
     }
 
     #[test]
+    fn restore_keeps_whole_table_and_next_id_continues() {
+        let mut e = eng();
+        e.restore_topics(vec![
+            Topic {
+                id: 7,
+                title: "当前".into(),
+                status: TopicStatus::Current,
+                summary: "现摘要".into(),
+                item_ids: vec![3],
+                started_at: 200,
+                user_edited: false,
+            },
+            Topic {
+                id: 4,
+                title: "已结束".into(),
+                status: TopicStatus::Closed,
+                summary: "旧摘要".into(),
+                item_ids: vec![1, 2],
+                started_at: 10,
+                user_edited: true,
+            },
+        ]);
+        assert_eq!(e.topics().len(), 2, "closed 话题也必须恢复");
+        assert_eq!(e.topics()[0].title, "当前", "原顺序不变");
+        assert_eq!(e.topics()[1].title, "已结束");
+        let m = Mock::with(vec![Ok(
+            r#"{"ops":[],"terms":[],"topics":[{"op":"open","title":"新一轮"}]}"#,
+        )]);
+        e.push_segment(seg(1, "重启后的第一轮"));
+        block_on(e.run_round(&m, 1_000));
+        assert_eq!(e.topics()[0].title, "新一轮");
+        assert_eq!(e.topics()[0].id, 8, "新 id 从 max(id)+1 继续");
+        assert_eq!(e.topics()[1].title, "当前", "原当前话题被关闭保留");
+        assert_eq!(e.topics()[1].status, TopicStatus::Closed);
+        assert_eq!(e.topics()[2].title, "已结束");
+    }
+
+    #[test]
     fn failed_round_keeps_previous_topic() {
         let mut e = eng();
         let m = Mock::with(vec![
-            Ok(r#"{"ops":[],"terms":[],"topic":"预算评审"}"#),
+            Ok(r#"{"ops":[],"terms":[],"topics":[{"op":"open","title":"预算评审"}]}"#),
             Ok("not json"),
             Ok("still not json"),
         ]);

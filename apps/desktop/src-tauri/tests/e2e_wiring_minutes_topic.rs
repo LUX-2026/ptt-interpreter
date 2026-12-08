@@ -59,11 +59,12 @@ impl MinutesLlm for Scripted {
     }
 }
 
-/// 一轮合法输出：`ops` + 可选的 `topic`（缺省时整轮不出现 topic 字段）。
-fn reply(ops: Value, topic: Option<Value>) -> String {
-    match topic {
+/// 一轮合法输出：`ops` + 可选的 `topics` 操作数组（缺省时整轮不出现 `topics` 字段）。
+/// P0b 起单个 `topic` 字段已被 `topics` 取代（`topic` 静默忽略）。
+fn reply(ops: Value, topics: Option<Value>) -> String {
+    match topics {
         None => json!({ "ops": ops, "terms": [] }).to_string(),
-        Some(t) => json!({ "ops": ops, "terms": [], "topic": t }).to_string(),
+        Some(t) => json!({ "ops": ops, "terms": [], "topics": t }).to_string(),
     }
 }
 
@@ -131,16 +132,16 @@ fn mt_p0a_current_topic_persisted() {
 
     let llm = Scripted::new(vec![
         reply(json!([]), None),
-        reply(json!([]), Some(json!(R2))),
+        reply(json!([]), Some(json!([{"op":"open","title":R2}]))),
         reply(
             json!([{"op":"add","kind":"point","text":"先砍差旅"}]),
-            Some(json!(R3)),
+            Some(json!([{"op":"update","title":R3}])),
         ),
-        reply(json!([]), Some(json!(R4))),
+        reply(json!([]), Some(json!([{"op":"update","title":R4}]))),
     ]);
     let rt = rt();
 
-    // 第 1 轮：模型没给 topic → 不建话题；`minutes_get.topics` 为空。
+    // 第 1 轮：模型没给 topics 操作 → 不建话题；`minutes_get.topics` 为空。
     feed(&mut s, sid, 10_000, "预算先过一遍");
     d.ingest(&s, 10_000);
     assert!(matches!(
@@ -151,7 +152,7 @@ fn mt_p0a_current_topic_persisted() {
     assert_eq!(stored_topics(&s, sid), json!([]), "没有 topic 时不建话题");
     assert_eq!(view_topics(&s, sid), json!([]));
 
-    // 第 2 轮：合法 topic → `minutes_get.topics[0].title` 非空，字段按 P0a 固定值。
+    // 第 2 轮：合法 open → `minutes_get.topics[0].title` 非空，字段按 P0b 固定值。
     feed(&mut s, sid, 70_000, "预算评审开始");
     d.ingest(&s, 70_000);
     assert!(matches!(
@@ -161,7 +162,7 @@ fn mt_p0a_current_topic_persisted() {
     d.persist(&mut s, 70_000).unwrap();
     let stored = stored_topics(&s, sid);
     let t = &stored[0];
-    assert_eq!(t["id"], json!(1), "P0a 代码分配固定 id=1");
+    assert_eq!(t["id"], json!(1), "代码分配首个 id=1");
     assert_eq!(t["title"], json!(R2), "标题与模型输出逐字一致");
     assert_eq!(t["status"], json!("current"));
     assert_eq!(t["summary"], json!(""));
@@ -179,7 +180,7 @@ fn mt_p0a_current_topic_persisted() {
         "minutes_get.topics[0].title 非空"
     );
 
-    // 第 3 轮：合法 topic 更新标题，仍是同一个话题（不重复建）。
+    // 第 3 轮：合法 update 更新当前话题标题，仍是同一个话题（不重复建）。
     feed(&mut s, sid, 130_000, "发布计划对齐");
     d.ingest(&s, 130_000);
     assert!(matches!(
@@ -209,7 +210,7 @@ fn mt_p0a_current_topic_persisted() {
         "4 轮都真的调用了模型（固定时钟，无真实等待）"
     );
 
-    // MT-5：P0a 不挂条目；条目数据照旧。
+    // MT-5/SPEC-MT-02 归属：本轮新建条目挂到当前话题；条目数据本身照旧。
     let v = h::minutes_view(&s, sid, true, true, 0).unwrap();
     assert_eq!(v.items.len(), 1);
     assert_eq!(v.items[0].kind, "point");
@@ -218,10 +219,10 @@ fn mt_p0a_current_topic_persisted() {
     assert!(!v.items[0].src_seg_ids.is_empty());
     assert_eq!(
         h::export_minutes(&s, sid, MinutesFormat::Md).unwrap(),
-        "# 会议纪要\n\n## 要点\n\n- 先砍差旅\n",
-        "导出逐字不变"
+        format!("# 周会\n\n## {R4}\n\n### 要点\n\n- 先砍差旅\n"),
+        "有话题时按话题分组导出"
     );
-    assert_eq!(view_topics(&s, sid)[0]["item_ids"], json!([]));
+    assert_eq!(view_topics(&s, sid)[0]["item_ids"], json!([1]));
 
     // MT-2：重启应用（重开库）后同场 topics 仍在、只有一个。
     drop(d);
@@ -249,7 +250,10 @@ fn mt_p0a_restart_keeps_started_at() {
 
     // 第一次运行：第 1 轮建立话题，started_at = 70_000。
     let mut d = MinutesDriver::new(&s, sid, cfg(true), 0);
-    let llm = Scripted::new(vec![reply(json!([]), Some(json!("预算评审")))]);
+    let llm = Scripted::new(vec![reply(
+        json!([]),
+        Some(json!([{"op":"open","title":"预算评审"}])),
+    )]);
     feed(&mut s, sid, 70_000, "预算评审开始");
     d.ingest(&s, 70_000);
     assert!(matches!(
@@ -264,7 +268,10 @@ fn mt_p0a_restart_keeps_started_at() {
     // 重启：仅靠构造路径（`MinutesDriver::new`）就必须装回已有话题，没有额外的装配步骤可漏。
     let mut s = SqliteStore::open(&path).unwrap();
     let mut d = MinutesDriver::new(&s, sid, cfg(true), 190_000);
-    let llm = Scripted::new(vec![reply(json!([]), Some(json!("下周发布计划")))]);
+    let llm = Scripted::new(vec![reply(
+        json!([]),
+        Some(json!([{"op":"update","title":"下周发布计划"}])),
+    )]);
     feed(&mut s, sid, 190_000, "发布计划对齐");
     d.ingest(&s, 190_000);
     assert!(matches!(
@@ -284,7 +291,7 @@ fn mt_p0a_restart_keeps_started_at() {
     );
 }
 
-/// MT-3：缺省 / 非字符串 / 空串 / 去空白后为空 / 超 14 字素 → 保留上一轮，不报错、不加 fail_streak。
+/// MT-3：缺省 / 非法 `topics` / 非法 open 标题 → 保留上一轮，不报错、不加 fail_streak。
 #[test]
 fn mt_p0a_invalid_topic_keeps_previous() {
     let dir = tempfile::tempdir().unwrap();
@@ -296,19 +303,26 @@ fn mt_p0a_invalid_topic_keeps_previous() {
 
     const KEEP: &str = "预算评审";
     let llm = Scripted::new(vec![
-        reply(json!([]), Some(json!(KEEP))),
-        // 缺省整个 topic 字段。
+        reply(json!([]), Some(json!([{"op":"open","title":KEEP}]))),
+        // 缺省整个 topics 字段。
         reply(json!([]), None),
-        // 非字符串（对象）。
+        // 非数组。
         reply(json!([]), Some(json!({}))),
+        // 元素不是对象。
+        reply(json!([]), Some(json!(["不是对象"]))),
+        // 非字符串（对象）标题。
+        reply(json!([]), Some(json!([{"op":"open","title":{}}]))),
         // 空串。
-        reply(json!([]), Some(json!(""))),
+        reply(json!([]), Some(json!([{"op":"open","title":""}]))),
         // 去首尾空白后为空。
-        reply(json!([]), Some(json!("   "))),
+        reply(json!([]), Some(json!([{"op":"open","title":"   "}]))),
         // 超 14 字素（一见就知道是长的；不截断，整条视为非法）。
-        reply(json!([]), Some(json!("长".repeat(200)))),
+        reply(
+            json!([]),
+            Some(json!([{"op":"open","title":"长".repeat(200)}])),
+        ),
         // 非字符串（数字）。
-        reply(json!([]), Some(json!(42))),
+        reply(json!([]), Some(json!([{"op":"open","title":42}]))),
     ]);
 
     // 先建立上一轮标题。
@@ -321,19 +335,23 @@ fn mt_p0a_invalid_topic_keeps_previous() {
     d.persist(&mut s, 10_000).unwrap();
     assert_eq!(view_topics(&s, sid)[0]["title"], json!(KEEP));
 
-    for i in 0..6u64 {
+    for i in 0..8u64 {
         let now = 70_000 + i as i64 * 60_000;
         feed(&mut s, sid, now, &format!("第{}轮新增内容", i + 2));
         d.ingest(&s, now);
         let out = rt.block_on(d.run(&llm, now, true));
         assert!(
             matches!(out, Some(RoundOutcome::Applied { .. })),
-            "非法 topic 不得让整轮失败（无错误事件）：{out:?}"
+            "非法 topics 不得让整轮失败（无错误事件）：{out:?}"
         );
-        assert_eq!(d.fail_streak(), 0, "非法 topic 不加 fail_streak");
+        assert_eq!(d.fail_streak(), 0, "非法 topics 不加 fail_streak");
         d.persist(&mut s, now).unwrap();
         let v = view_topics(&s, sid);
-        assert_eq!(v.as_array().unwrap().len(), 1, "不重复建话题");
+        assert_eq!(
+            v.as_array().unwrap().len(),
+            1,
+            "不重复建话题、不建无标题话题"
+        );
         assert_eq!(v[0]["title"], json!(KEEP), "保留上一轮标题");
     }
 }
@@ -350,7 +368,10 @@ fn mt_p0a_disabled_writes_nothing_until_next_round() {
 
     feed(&mut s, sid, 10_000, "关闭期间的转写");
     d.ingest(&s, 10_000);
-    let llm = Scripted::new(vec![reply(json!([]), Some(json!("不该出现")))]);
+    let llm = Scripted::new(vec![reply(
+        json!([]),
+        Some(json!([{"op":"open","title":"不该出现"}])),
+    )]);
     assert!(rt.block_on(d.run(&llm, 10 * 60_000, false)).is_none());
     assert_eq!(llm.calls(), 0, "关闭时不发模型请求");
     assert!(
@@ -367,7 +388,10 @@ fn mt_p0a_disabled_writes_nothing_until_next_round() {
 
     // 打开后：从下一轮开始出现标题。
     d.set_config_enabled(true);
-    let llm2 = Scripted::new(vec![reply(json!([]), Some(json!("预算评审")))]);
+    let llm2 = Scripted::new(vec![reply(
+        json!([]),
+        Some(json!([{"op":"open","title":"预算评审"}])),
+    )]);
     assert!(matches!(
         rt.block_on(d.run(&llm2, 10 * 60_000 + 1, true)),
         Some(RoundOutcome::Applied { .. })
@@ -382,9 +406,9 @@ fn mt_p0a_disabled_writes_nothing_until_next_round() {
     );
 }
 
-/// 真实装配的 P0a 端到端（CodeRabbit Major）：`compose` → 配置打开纪要 → 会话开始 → 假 LLM 两轮
-/// 不同 topic → 真实 `minutes_get` 命令读到 `topics`。此前本文件直接 `MinutesDriver::new` 并手填
-/// `enabled/live/fail_streak`，`compose` 漏挂 `MinutesLifecycle` 也照样绿。
+/// 真实装配的 P0a/P0b 端到端（CodeRabbit Major）：`compose` → 配置打开纪要 → 会话开始 → 假 LLM
+/// 先 `open` 再 `update` → 真实 `minutes_get` 命令读到 `topics`。此前本文件直接 `MinutesDriver::new`
+/// 并手填 `enabled/live/fail_streak`，`compose` 漏挂 `MinutesLifecycle` 也照样绿。
 ///
 /// 能变红的点：`compose` 漏挂 `MinutesLifecycle` → 会话开始不启纪要线程（`live_session` 空）；
 /// 漏 `services.minutes.set` → 命令层读不到 hub（`live=false`、永远不会跑轮次）。
@@ -400,7 +424,9 @@ async fn mt_p0a_compose_wires_topics_into_minutes_get() {
         .and(path("/v1/chat/completions"))
         .and(body_string_contains("<transcript>"))
         .and(body_string_contains("预算评审开始"))
-        .respond_with(ok_json_reply(r#"{"ops":[],"terms":[],"topic":"预算评审"}"#))
+        .respond_with(ok_json_reply(
+            r#"{"ops":[],"terms":[],"topics":[{"op":"open","title":"预算评审"}]}"#,
+        ))
         .with_priority(1)
         .mount(&r.srv)
         .await;
@@ -459,7 +485,7 @@ async fn mt_p0a_compose_wires_topics_into_minutes_get() {
         .and(path("/v1/chat/completions"))
         .and(body_string_contains("<transcript>"))
         .respond_with(ok_json_reply(
-            r#"{"ops":[],"terms":[],"topic":"下周发布计划"}"#,
+            r#"{"ops":[],"terms":[],"topics":[{"op":"update","title":"下周发布计划"}]}"#,
         ))
         .with_priority(1)
         .mount(&r.srv)

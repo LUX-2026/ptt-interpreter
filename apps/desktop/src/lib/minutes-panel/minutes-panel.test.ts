@@ -252,3 +252,121 @@ describe('minutes-panel 组件：基线与会话切换', () => {
     expect(screen.queryAllByTestId('minutes-mark')).toHaveLength(0);
   });
 });
+
+describe('minutes-panel 组件：话题结构（SPEC-MT-02）', () => {
+  const topic = (id: number, title: string, status: 'current' | 'closed', item_ids: number[]) => ({
+    id,
+    title,
+    status,
+    summary: '',
+    item_ids,
+    started_at: id * 10,
+    user_edited: false,
+  });
+
+  it('按话题分组：当前在前、空话题不显示、未归类最后；没有话题时保持扁平', () => {
+    const items = [it1(1, { text: '预算先过' }), it1(2, { text: '周五发版', kind: 'todo' }), it1(3, { text: '散落', kind: 'point' })];
+    const { rerender } = render(MinutesPanel, {
+      props: { items, round: 1, topics: [topic(2, '发布计划', 'current', [2]), topic(1, '预算评审', 'closed', [1])] },
+    });
+    const sections = screen.getAllByTestId('minutes-topic');
+    expect(sections).toHaveLength(2);
+    expect(sections[0]).toHaveTextContent('发布计划');
+    expect(sections[0]).toHaveTextContent('进行中');
+    expect(sections[0]).toHaveTextContent('周五发版');
+    expect(sections[1]).toHaveTextContent('预算评审');
+    expect(sections[1]).toHaveTextContent('已结束');
+    expect(screen.getByTestId('minutes-untagged-title')).toHaveTextContent('未归类');
+    expect(screen.getByTestId('minutes-topic-untagged')).toHaveTextContent('散落');
+
+    // 没有话题：不显示话题标题与未归类标题（P0a 旧数据）。
+    rerender({ items, round: 2, topics: [] });
+    expect(screen.queryAllByTestId('minutes-topic')).toHaveLength(0);
+    expect(screen.queryByTestId('minutes-untagged-title')).toBeNull();
+  });
+
+  it('改话题名：trim 后回调，本地立即更新标题并置 user_edited', async () => {
+    const onTopicRename = vi.fn().mockResolvedValue(undefined);
+    render(MinutesPanel, {
+      props: { items: [it1(2)], round: 1, topics: [topic(2, '发布计划', 'current', [2])], onTopicRename },
+    });
+    await fireEvent.click(screen.getByTestId('minutes-topic-edit'));
+    await fireEvent.input(screen.getByTestId('minutes-topic-input'), { target: { value: '  发布节奏  ' } });
+    await fireEvent.click(screen.getByTestId('minutes-topic-save'));
+    expect(onTopicRename).toHaveBeenCalledWith(2, '发布节奏');
+    expect(screen.getByTestId('minutes-topic-title')).toHaveTextContent('发布节奏');
+  });
+
+  it('空话题名不提交；用户点取消恢复显示', async () => {
+    const onTopicRename = vi.fn();
+    render(MinutesPanel, {
+      props: { items: [it1(2)], round: 1, topics: [topic(2, '发布计划', 'current', [2])], onTopicRename },
+    });
+    await fireEvent.click(screen.getByTestId('minutes-topic-edit'));
+    await fireEvent.input(screen.getByTestId('minutes-topic-input'), { target: { value: '   ' } });
+    await fireEvent.click(screen.getByTestId('minutes-topic-save'));
+    expect(onTopicRename).not.toHaveBeenCalled();
+    expect(screen.getByTestId('minutes-action-error')).toBeInTheDocument();
+    await fireEvent.click(screen.getByTestId('minutes-topic-cancel'));
+    expect(screen.getByTestId('minutes-topic-title')).toHaveTextContent('发布计划');
+  });
+
+  it('删话题需二次确认；删除后话题消失、条目落到未归类', async () => {
+    const onTopicDelete = vi.fn().mockResolvedValue(undefined);
+    render(MinutesPanel, {
+      props: { items: [it1(2, { text: '周五发版' })], round: 1, topics: [topic(1, '发布计划', 'current', [2])], onTopicDelete },
+    });
+    await fireEvent.click(screen.getByTestId('minutes-topic-delete'));
+    expect(onTopicDelete).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByTestId('minutes-topic-delete-yes'));
+    expect(onTopicDelete).toHaveBeenCalledWith(1);
+    expect(screen.queryByTestId('minutes-topic')).toBeNull();
+    expect(screen.getByTestId('minutes-topic-untagged')).toHaveTextContent('周五发版');
+  });
+
+  it('会议标题：显示默认名；改名回调 trim；清空提交 null（恢复默认）', async () => {
+    const onRenameTitle = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(MinutesPanel, {
+      props: { items: [it1(1)], round: 1, title: null, titleDisplay: '11月6日 10:02 的会议', onRenameTitle },
+    });
+    expect(screen.getByTestId('minutes-title-text')).toHaveTextContent('11月6日 10:02 的会议');
+    await fireEvent.click(screen.getByTestId('minutes-title-edit'));
+    await fireEvent.input(screen.getByTestId('minutes-title-input'), { target: { value: '  客户周会  ' } });
+    await fireEvent.click(screen.getByTestId('minutes-title-save'));
+    expect(onRenameTitle).toHaveBeenCalledWith('客户周会');
+    await rerender({ items: [it1(1)], round: 1, title: '客户周会', titleDisplay: '客户周会', onRenameTitle });
+    expect(screen.getByTestId('minutes-title-text')).toHaveTextContent('客户周会');
+    await fireEvent.click(screen.getByTestId('minutes-title-edit'));
+    await fireEvent.input(screen.getByTestId('minutes-title-input'), { target: { value: '' } });
+    await fireEvent.click(screen.getByTestId('minutes-title-save'));
+    expect(onRenameTitle).toHaveBeenLastCalledWith(null);
+  });
+
+  it('只读：隐藏会议改名、话题维护与条目操作，但仍能看内容与导出', () => {
+    const topics = [topic(1, '发布计划', 'current', [1])];
+    render(MinutesPanel, {
+      props: {
+        items: [it1(1)],
+        round: 1,
+        topics,
+        title: '客户周会',
+        titleDisplay: '客户周会',
+        readOnly: true,
+        onRenameTitle: vi.fn(),
+        onTopicRename: vi.fn(),
+        onTopicDelete: vi.fn(),
+        onEdit: vi.fn(),
+        onPin: vi.fn(),
+        onDelete: vi.fn(),
+      },
+    });
+    expect(screen.queryByTestId('minutes-title-edit')).toBeNull();
+    expect(screen.queryByTestId('minutes-topic-edit')).toBeNull();
+    expect(screen.queryByTestId('minutes-topic-delete')).toBeNull();
+    expect(screen.queryByTestId('minutes-edit')).toBeNull();
+    expect(screen.queryByTestId('minutes-pin')).toBeNull();
+    expect(screen.queryByTestId('minutes-delete')).toBeNull();
+    expect(screen.getByTestId('minutes-export-md')).toBeInTheDocument();
+    expect(screen.getAllByTestId('minutes-item')).toHaveLength(1);
+  });
+});
