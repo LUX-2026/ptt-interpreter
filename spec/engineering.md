@@ -86,7 +86,7 @@ crate 职责见 [docs/architecture.md](../docs/architecture.md)。
 
 ## 8. 文档、许可与隐私
 
-- 根文档与公开文档清单以 `docs/manifest.json` 的 `policy.allowed_root_files` 与 `documents` 为准；文档准入、预算（`policy`）与过程产物禁令由 `scripts/check-docs-manifest.py` 校验，流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)「文档准入与预算」。
+- 根文档与公开文档清单以 `docs/manifest.json` 的 `policy.allowed_root_files` 与 `documents` 为准；文档准入、预算（`policy`）、文档内相对链接与图片目标是否存在、过程产物禁令由 `scripts/check-docs-manifest.py` 校验（行内代码与围栏代码块里的示例链接不计），流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)「文档准入与预算」。
 - 契约：`spec/`，改契约先改 spec。
 - 许可：PolyForm Noncommercial 1.0.0（源码公开，仅限非商业使用）；第三方组件、模型、音频与工具登记在 `THIRD_PARTY_LICENSES.md`，许可正文在 `assets/licenses/`。
 - 隐私：音频边界以 [docs/constraints.md](../docs/constraints.md) C2、C3 为准；密钥只存本地 `0600` 配置文件。

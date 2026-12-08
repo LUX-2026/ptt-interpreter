@@ -2,7 +2,8 @@
 """产品文档唯一清单门禁。
 
 默认扫描「已跟踪 + 未跟踪但未被忽略」的文件，对照 docs/manifest.json：
-清单外文档、条目缺失、pending 提前出现、重复 topic、链接不可达、预算越界、
+清单外文档、条目缺失、pending 提前出现、重复 topic、链接不可达、
+相对链接指向不存在的文件、预算越界、
 过程路径/文件名、顶层结构越界、适配器缺失或超限、spec 顶层索引缺 purpose、
 历史/流水账标题，均为红。
 
@@ -60,8 +61,12 @@ HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.*)$")
 LINK_RE = re.compile(
     r"(?<!!)\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'][^)]*[\"'])?\s*\)"
 )
+IMAGE_RE = re.compile(
+    r"!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'][^)]*[\"'])?\s*\)"
+)
 REF_DEF_RE = re.compile(r"^\s{0,3}\[([^\]]+)\]:\s*<?([^\s>]+)>?")
 REF_USE_RE = re.compile(r"(?<!!)\[[^\]]*\]\[([^\]]+)\]")
+IMAGE_REF_USE_RE = re.compile(r"!\[[^\]]*\]\[([^\]]+)\]")
 
 
 class UsageError(Exception):
@@ -142,21 +147,30 @@ def line_count(text: str) -> int:
 
 
 def strip_fences(text: str) -> list[tuple[int, str]]:
-    """去掉围栏代码块，返回 (原始行号, 内容)。"""
+    """去掉围栏代码块，返回 (原始行号, 内容)。
+
+    开围栏记录字符与长度；只有同字符、长度不短于开围栏的行才关闭（CommonMark）：
+    ```` 块里的 ``` 只是代码内容，不是结束符。
+    """
     kept: list[tuple[int, str]] = []
-    fence: str | None = None
+    fence: tuple[str, int] | None = None
     for line_no, line in enumerate(text.splitlines(), 1):
-        m = re.match(r"^\s*(```+|~~~+)", line)
+        m = re.match(r"^\s*(`{3,}|~{3,})", line)
         if m:
-            marker = m.group(1)[0]
+            marker = m.group(1)
             if fence is None:
-                fence = marker
-            elif fence == marker:
+                fence = (marker[0], len(marker))
+            elif marker[0] == fence[0] and len(marker) >= fence[1]:
                 fence = None
             continue
         if fence is None:
             kept.append((line_no, line))
     return kept
+
+
+def strip_inline_code(line: str) -> str:
+    """把行内代码（等长反引号包起来的片段）替换成空格：其中的 `[x](y)` 是示例，不是链接。"""
+    return re.sub(r"(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)", " ", line)
 
 
 def resolve_target(src: str, target: str) -> str | None:
@@ -179,7 +193,7 @@ def resolve_target(src: str, target: str) -> str | None:
 
 
 def extract_links(source: str, text: str) -> set[str]:
-    lines = strip_fences(text)
+    lines = [(no, strip_inline_code(line)) for no, line in strip_fences(text)]
     refs: dict[str, str] = {}
     for _, line in lines:
         m = REF_DEF_RE.match(line)
@@ -191,7 +205,17 @@ def extract_links(source: str, text: str) -> set[str]:
             resolved = resolve_target(source, m.group(1))
             if resolved:
                 found.add(resolved)
+        for m in IMAGE_RE.finditer(line):
+            resolved = resolve_target(source, m.group(1))
+            if resolved:
+                found.add(resolved)
         for m in REF_USE_RE.finditer(line):
+            label = m.group(1).strip().lower()
+            if label in refs:
+                resolved = resolve_target(source, refs[label])
+                if resolved:
+                    found.add(resolved)
+        for m in IMAGE_REF_USE_RE.finditer(line):
             label = m.group(1).strip().lower()
             if label in refs:
                 resolved = resolve_target(source, refs[label])
@@ -548,6 +572,7 @@ class Checker:
         self.check_documents()
         self.check_release_footer()
         self.check_spec()
+        self.check_broken_links()
         if self.args.history:
             self.check_history()
         if self.args.base:
@@ -720,6 +745,23 @@ class Checker:
 
         self.collect_links()
         self.check_links_and_topics()
+
+    def check_broken_links(self) -> None:
+        """相对链接必须落在仓库的已跟踪路径上；目录链接要求目录里有已跟踪文件。"""
+        for source in sorted(self.links_by_source):
+            for target in sorted(self.links_by_source[source]):
+                if target in self.file_set:
+                    continue
+                prefix = target.rstrip("/") + "/"
+                if (self.root / target).is_dir() and any(
+                    path.startswith(prefix) for path in self.file_set
+                ):
+                    continue
+                self.problems.add(
+                    f"相对链接指向不存在的路径：{source} → {target}",
+                    "改成真实存在的相对路径（可带 #锚点），或改用完整 https 链接；"
+                    "示例请放进行内代码或围栏代码块，不要写成真链接。",
+                )
 
     def collect_links(self) -> None:
         doc_set = self.doc_paths
@@ -1217,6 +1259,50 @@ def run_self_test() -> int:
         _st_build(root)
         _st_write(root, "README.md", "# Fixture\n\n[agents](AGENTS.md)\n")
         results.append(_st_check("非根文档无链接红", _st_run(root), 1, "链接"))
+
+        # 4b. 相对链接指向不存在的文件红
+        root = parent / "broken-link"
+        _st_build(root)
+        _st_write(root, "docs/one.md", "# One\n\n内容。\n\n[missing](missing.md)\n")
+        results.append(_st_check("相对链接失效红", _st_run(root), 1, "不存在的路径"))
+
+        # 4c. 图片目标不存在同样红
+        root = parent / "broken-image"
+        _st_build(root)
+        _st_write(root, "README.md", "# Fixture\n\n[one](docs/one.md)\n\n![pic](missing.png)\n")
+        results.append(_st_check("图片目标不存在红", _st_run(root), 1, "不存在的路径"))
+
+        # 4d. 行内代码里的示例链接不算链接
+        root = parent / "inline-code"
+        _st_build(root)
+        _st_write(root, "CONTRIBUTING.md", "# CONTRIBUTING\n\n写 `![页面名](…)` 占位。\n")
+        results.append(_st_check("行内代码示例链接不算失效", _st_run(root), 0, "检查通过"))
+
+        # 4e. 多反引号行内代码同样不算链接
+        root = parent / "multi-backtick"
+        _st_build(root)
+        _st_write(root, "CONTRIBUTING.md", "# CONTRIBUTING\n\n示例：``[x](missing.md)`` 占位。\n")
+        results.append(_st_check("多反引号示例链接不算失效", _st_run(root), 0, "检查通过"))
+
+        # 4f. 更短的围栏不能关闭更长的围栏
+        root = parent / "fence-length"
+        _st_build(root)
+        _st_write(
+            root,
+            "CONTRIBUTING.md",
+            "# CONTRIBUTING\n\n````\n```\n[x](missing.md)\n```\n````\n",
+        )
+        results.append(_st_check("四反引号块内的三反引号不提前闭合", _st_run(root), 0, "检查通过"))
+
+        # 4g. 引用式图片目标同样受检
+        root = parent / "image-ref"
+        _st_build(root)
+        _st_write(
+            root,
+            "README.md",
+            "# Fixture\n\n[one](docs/one.md)\n\n![pic][asset]\n\n[asset]: missing.png\n",
+        )
+        results.append(_st_check("引用式图片目标不存在红", _st_run(root), 1, "不存在的路径"))
 
         # 5. 非根文档 linked_from 为空红（即使有实际入链）
         root = parent / "isolated"
