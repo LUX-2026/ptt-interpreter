@@ -93,7 +93,7 @@
       "audience": "contributors",
       "topics": ["known-pitfalls", "macos-permissions", "audio-loopback"],
       "linked_from": ["README.md", "CONTRIBUTING.md"],
-      "max_lines": 205
+      "max_lines": 212
     },
     {
       "path": "docs/design/DESIGN.md",

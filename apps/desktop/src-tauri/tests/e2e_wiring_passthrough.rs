@@ -317,9 +317,14 @@ async fn e2e_wiring_passthrough_without_mic_permission_is_off_with_reason_and_do
         r.root.config().get_bool("onboarding.done"),
         r.mock.mic.start_count()
     );
+    // 同一次开麦失败分两条事件上报：`SpeakMicSink::failed` 先 `set_mic_ok(false)`（同步发出上面的状态事件），
+    // 再经 `SpeakEvents::error` 发出 `E_PERM_MIC`。两者之间要取配置/状态锁并构造事件，CI 并行跑测试时这段
+    // 间隔会被调度放大到毫秒级（run 48071190577 的偶发红），所以错误事件必须像本文件其它错误断言一样单独等，
+    // 不能紧跟状态事件的出现立刻断言。
     assert!(
-        r.has_error(from, "E_PERM_MIC"),
-        "给出权限错误（限流后至少一次）"
+        wait_until(5, || r.has_error(from, "E_PERM_MIC")).await,
+        "给出权限错误（限流后至少一次）：5s 后已见事件：{:?}",
+        r.errors_since(from)
     );
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert!(

@@ -203,3 +203,10 @@
 - **原因与正确做法**：本组织的**公开仓**不启动 `pull_request_target`：同一批 workflow 在私有仓全绿，翻转可见性后 3 分钟内全红，最小裸 `on: pull_request_target` 也复现（2026-12-07 实测，两个一次性仓库；API 读不到组织策略）。别改 YAML。改用 `pull_request`，检查器仍从 **base 提交**取，再设为必需：检查不出现同样禁止合入，PR 删掉 workflow 也过不去；改 workflow 或检查器本身要 `docs-approved`。
 - **自动检查**：`docs-manifest` 的 `SENSITIVE_PATHS`（含 `pr-check.yml` 与 `pr-body-check.py`）要求 `docs-approved`；检查缺失由必需检查拦住。
 
+## 30. 同一次失败的两条事件不是同时可见
+
+- **症状**：e2e 偶发红，断言「给出权限错误」失败；出错现场的状态事件（如 `passthrough_state off/no_mic`）已经在列表里，错误事件还不在。本机单跑必绿，只在 CI 并行（`ci` profile，`retries = 0`）时出现（run 48071190577）。
+- **原因**：一次失败分两条事件上报：先同步发状态事件（`SpeakMicSink::failed` 里的 `set_mic_ok(false)`），再取配置/状态锁构造并发错误事件；这段间隔平时几十微秒，被调度放大到毫秒级时测试的 5ms 轮询正好落在中间。
+- **正确做法**：错误事件一律用 `wait_until(…, || r.has_error(…))` 等，不紧跟另一个事件的等待立即断言；同一错误受 5s 同因限流，状态与错误本就不一一对应，别把两者的先后当契约。
+- **自动检查**：无机械检查；评审新增 e2e 断言时按本条核对。
+
