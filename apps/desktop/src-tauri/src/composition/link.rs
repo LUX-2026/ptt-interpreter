@@ -161,6 +161,10 @@ impl ListenSink for LocalListenSink {
     fn diar_degraded(&self, reason: &'static str) {
         self.inner.diar_degraded(reason);
     }
+
+    fn aec_degraded(&self) {
+        self.inner.aec_degraded();
+    }
 }
 
 /// 发言草稿（`Notice::SpeakSrc`）：原文先出。
@@ -271,5 +275,47 @@ impl crate::listen::ports::SchemeSource for LinkSchemeSource {
             return source_tag_of(&ls);
         }
         source_tag_of(&self.local.link_state())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::listen::ports::SinkSlot;
+
+    /// 只数 `aec_degraded`；其余事件不需要（空实现足够）。
+    #[derive(Default)]
+    struct CountAec(AtomicUsize);
+
+    impl ListenSink for CountAec {
+        fn subtitle_draft(&self, _: SubtitleDraft) {}
+        fn subtitle_final(&self, _: SubtitleFinal) {}
+        fn subtitle_patch(&self, _: SubtitlePatch) {}
+        fn backlog_level(&self, _: BacklogEvent) {}
+        fn lang_hint(&self, _: LangHintEvent) {}
+        fn listen_health(&self, _: ListenHealthEvent) {}
+        fn aec_degraded(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// 装配回归（AC-02）：生产链是 `SinkSlot → LocalListenSink → AppSink`，两层装饰器都必须转出
+    /// `aec_degraded`；漏一层就被 trait 默认空实现静默吞掉，VPIO 起不来时用户看不到任何提示。
+    #[test]
+    fn aec_degraded_reaches_the_inner_sink_through_the_real_wrappers() {
+        let count = Arc::new(CountAec::default());
+        let slot = SinkSlot::default();
+        slot.bind(Arc::new(LocalListenSink::new(
+            Arc::clone(&count) as Arc<dyn ListenSink>,
+            LocalInterpreter::new(Direction::Listen),
+        )));
+        slot.aec_degraded();
+        assert_eq!(
+            count.0.load(Ordering::SeqCst),
+            1,
+            "aec_degraded 必须穿过 SinkSlot 与 LocalListenSink"
+        );
     }
 }

@@ -254,6 +254,9 @@ impl ListenSink for SinkSlot {
     fn diar_degraded(&self, reason: &'static str) {
         self.with(|s| s.diar_degraded(reason));
     }
+    fn aec_degraded(&self) {
+        self.with(|s| s.aec_degraded());
+    }
 }
 
 // ───────────── 云腿音频上行（ADR-0020 卡 04b） ─────────────
