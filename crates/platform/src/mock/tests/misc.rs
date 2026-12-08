@@ -162,11 +162,10 @@ fn mock_mic_routing_is_settable_and_counts_calls() {
     assert_eq!(h.mic_routing.calls(), 3);
 }
 
-/// AC2-a：假 AEC 的固定行为——参考帧到达、开关值到达平台、参考成分被衰减 `MOCK_AEC_ATTEN_DB`。
+/// AC2-a：假 AEC 的固定行为——参考帧到达、开关值到达平台、参考成分整帧被衰减 12 dB。
 /// 只证明接线与开关传播；真实回声衰减由 AC2-b/AC2-c 与 L3 真机记录证明。
 #[test]
 fn aec_reference_is_attenuated_and_mode_reaches_platform() {
-    use crate::mock::MOCK_AEC_ATTEN_DB;
     let (_s, h) = build();
     let mic = &h.room_mic;
     let handle = mic
@@ -177,7 +176,8 @@ fn aec_reference_is_attenuated_and_mode_reaches_platform() {
         .unwrap();
     assert!(mic.aec_mode(), "开关值必须到达平台（AC2-a 第 2 条）");
 
-    // 24k 参考 0.4（常量；假实现 3:1 取均值后仍是 0.4）；麦克风帧 = 语音 0.1 + 回声 0.4。
+    // 20ms 的 24k 参考（480 样本）降到 16k 是 320 样本，正好覆盖一帧 20ms 麦克风（320 样本）。
+    // 麦克风帧 = 语音 0.1 + 回声 0.4；衰减后残差 = 0.1 + 0.4·gain。
     let reference = vec![0.4_f32; 480];
     mic.push_reference(&reference);
     assert!(
@@ -186,17 +186,18 @@ fn aec_reference_is_attenuated_and_mode_reaches_platform() {
     );
 
     let mut rx = mic.frames();
-    assert!(mic.push_samples(vec![0.5_f32; 160]));
+    assert!(mic.push_samples(vec![0.5_f32; 320]));
     let out = rx.try_recv().unwrap();
     let speech = 0.1_f32;
-    let residual = out.samples[80] - speech;
-    let gain = 10.0_f32.powf(MOCK_AEC_ATTEN_DB / 20.0);
+    let gain = 10.0_f32.powf(crate::mock::MOCK_AEC_ATTEN_DB / 20.0);
     let want = 0.4 * gain;
-    let got_db = 20.0 * (residual / 0.4).log10();
-    assert!(
-        (residual - want).abs() / want < 0.06,
-        "参考成分 {residual} 应≈{want}（{got_db:.2} dB，允许 ±0.5 dB）"
-    );
+    for i in [0usize, 160, 319] {
+        let residual = out.samples[i] - speech;
+        assert!(
+            (residual - want).abs() / want < 0.06,
+            "第 {i} 个样本的参考成分 {residual} 应≈{want}：参考要覆盖整帧，不能只消开头"
+        );
+    }
     mic.stop(handle).unwrap();
 
     // 关着时不收参考、不衰减（旧行为不变）。
@@ -209,7 +210,11 @@ fn aec_reference_is_attenuated_and_mode_reaches_platform() {
     mic.push_reference(&reference);
     assert_eq!(mic.reference_frames(), 0, "AEC 关：参考被忽略");
     let mut rx = mic.frames();
-    assert!(mic.push_samples(vec![0.5_f32; 160]));
-    assert!((rx.try_recv().unwrap().samples[80] - 0.5).abs() < 1e-6);
+    assert!(mic.push_samples(vec![0.5_f32; 320]));
+    let off = rx.try_recv().unwrap();
+    assert!(
+        (off.samples[319] - 0.5).abs() < 1e-6,
+        "AEC 关时整帧原样（含帧尾）"
+    );
     mic.stop(handle).unwrap();
 }

@@ -455,8 +455,9 @@ impl MicCapture for MockMic {
             effective_exclude_self: false,
         })
     }
-    /// 参考信号是播放端实际格式 24kHz 单声道 f32；假实现按 3:1 取均值降到 16k
-    /// （测试替身，不参与生产重采样；生产 24k→16k 用 platform-macos 的 `PcmResampler`）。
+    /// 参考信号是播放端实际格式 24kHz 单声道 f32；假实现按 **3 进 2 出**（24k→16k）降到 16k：
+    /// 一帧 20ms 参考（480 样本）正好覆盖一帧 20ms 麦克风（320 样本），整帧都有回声可减。
+    /// 测试替身，不参与生产重采样；生产 24k→16k 用 platform-macos 的 `PcmResampler`。
     fn push_reference(&self, samples: &[f32]) {
         let mut s = lock(&self.state);
         if s.active.is_none() || !s.aec {
@@ -464,10 +465,11 @@ impl MicCapture for MockMic {
         }
         s.reference_frames += 1;
         s.reference_16k.clear();
-        s.reference_16k.extend(samples.chunks(3).map(|c| {
-            let sum: f32 = c.iter().sum();
-            sum / c.len() as f32
-        }));
+        s.reference_16k.reserve(samples.len() * 2 / 3);
+        for c in samples.chunks_exact(3) {
+            s.reference_16k.push((c[0] + c[1]) / 2.0);
+            s.reference_16k.push((c[1] + c[2]) / 2.0);
+        }
     }
     fn stop(&self, h: CaptureHandle) -> PResult<()> {
         let mut s = lock(&self.state);
