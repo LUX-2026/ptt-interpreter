@@ -212,7 +212,6 @@ async fn ticker_emits_ticks_at_interval_and_stops_with_receiver() {
     let start = tokio::time::Instant::now();
     let task = ticker(
         tx,
-        std::sync::Arc::new(super::super::MicFrameQueue::new()),
         Duration::from_millis(100),
         move || u64::try_from(start.elapsed().as_millis()).unwrap_or(0),
         || None,

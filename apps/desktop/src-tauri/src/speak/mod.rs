@@ -164,6 +164,39 @@ mod mic_queue_tests {
         }
         assert!(matches!(rx.try_recv(), Ok(Msg::In(Input::Cancel))));
     }
+
+    /// 回归（PR #105 M1）：ticker 不得把已排队音频搬进无界控制通道。
+    ///
+    /// actor 停滞（不消费 `rx`）时，音频只能停在有界队列里按「丢最旧」受控；若 ticker 每次 Tick
+    /// 先 `flush_into`，每 250ms 就能搬走 cap 帧进无界通道，停滞越久积压越大，8 帧上界失效。
+    #[tokio::test]
+    async fn ticker_never_moves_stalled_audio_into_the_unbounded_channel() {
+        let q = Arc::new(MicFrameQueue::new());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        // 10ms 一次 Tick（缩短测试时长；关键在「每次 Tick 都会 flush」）。
+        let task = ticker(tx.clone(), Duration::from_millis(10), || 0, || None);
+        // actor 停滞 200ms：持续有新帧到达，跨过约 20 个 Tick。
+        for i in 0..200 {
+            q.push(frame(i as f32));
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        task.abort();
+        drop(tx);
+        let mut moved = 0;
+        while let Ok(msg) = rx.try_recv() {
+            if matches!(msg, Msg::In(Input::MicFrame { .. })) {
+                moved += 1;
+            }
+        }
+        assert_eq!(
+            moved, 0,
+            "actor 停滞时 ticker 把 {moved} 帧搬进了无界控制通道；有界队列不再是积压上限"
+        );
+        assert!(
+            q.frames.lock().map(|q| q.len()).unwrap_or(0) <= MIC_QUEUE_CAP,
+            "有界队列本身不得超过 cap"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -443,8 +476,8 @@ pub enum Input {
         token: u64,
     },
     MicFrame {
-        /// 平台采集帧本身就是 `Arc<[f32]>`（`ptt_platform::AudioFrame`）：这里整块克隆，
-        /// 不再每 20ms 把样本复制一份进 actor 队列。
+        /// 平台采集帧本身就是 `Arc<[f32]>`（`ptt_platform::AudioFrame`）：这里只克隆引用，
+        /// 少一次整段复制；actor 每帧仍会在 `audio::downmix_mono` 复制一次。
         samples: Arc<[f32]>,
         sample_rate: u32,
         channels: u16,
@@ -1316,13 +1349,12 @@ impl SpeakHandle {
         now: impl Fn() -> u64 + Send + 'static,
         held: impl Fn() -> Option<bool> + Send + 'static,
     ) -> tokio::task::JoinHandle<()> {
-        ticker(self.tx.clone(), Arc::clone(&self.mic), every, now, held)
+        ticker(self.tx.clone(), every, now, held)
     }
 }
 
 fn ticker(
     tx: mpsc::UnboundedSender<Msg>,
-    mic: Arc<MicFrameQueue>,
     every: Duration,
     now: impl Fn() -> u64 + Send + 'static,
     held: impl Fn() -> Option<bool> + Send + 'static,
@@ -1332,8 +1364,8 @@ fn ticker(
         iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             iv.tick().await;
-            // Tick 也可能改变采集状态（长按兜底/松键判定）：先把已排队音频按序送进去。
-            mic.flush_into(&tx);
+            // Tick 只驱动长按兜底与按住态重同步，不依赖音频位置：绝不把已排队的麦克风帧搬进
+            // 无界控制通道，否则 actor 停滞时积压会绕过 `MicFrameQueue` 的 8 帧上界。
             if tx
                 .send(Msg::In(Input::Tick {
                     now_ms: now(),
