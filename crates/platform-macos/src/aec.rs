@@ -73,12 +73,24 @@ impl AecShared {
     }
 }
 
+/// 回调可渲染的帧数：超过 `scratch` 容量时拒绝整块（不渲染、不半填），并计数。
+fn render_frames(frames: u32, overflow: &AtomicU64) -> Option<u32> {
+    if frames as usize > MAX_FRAMES {
+        overflow.fetch_add(1, Ordering::Relaxed);
+        None
+    } else {
+        Some(frames)
+    }
+}
+
 /// 回调上下文：地址必须稳定（`Box` 后取裸指针交给 AudioUnit）。
 struct Ctx {
     unit: std::sync::atomic::AtomicPtr<c_void>,
     mic_tx: Mutex<RingProducer>,
     ref_rx: Mutex<RingConsumer>,
     scratch: Mutex<Vec<f32>>,
+    /// 超过 `MAX_FRAMES` 被整块丢掉的输入回调次数（只计数，停止时汇总一条 warn）。
+    render_overflow: AtomicU64,
 }
 
 unsafe extern "C-unwind" fn render_cb(
@@ -122,14 +134,16 @@ unsafe extern "C-unwind" fn input_cb(
     _data: *mut objc2_core_audio_types::AudioBufferList,
 ) -> i32 {
     let ctx = unsafe { &*(ref_con.as_ptr() as *const Ctx) };
-    let n = (frames as usize).min(MAX_FRAMES);
+    // 超过 scratch 容量的块整块丢弃：AudioUnit 会按 `frames` 写满，不能只准备半块。
+    let Some(frames) = render_frames(frames, &ctx.render_overflow) else {
+        return 0;
+    };
+    let n = frames as usize;
     let mut scratch = match ctx.scratch.try_lock() {
         Ok(s) => s,
         Err(_) => return 0,
     };
-    if scratch.len() < n {
-        return 0;
-    }
+    debug_assert!(scratch.len() >= n);
     let mut abl = objc2_core_audio_types::AudioBufferList {
         mNumberBuffers: 1,
         mBuffers: [objc2_core_audio_types::AudioBuffer {
@@ -189,6 +203,7 @@ impl Session {
             mic_tx: Mutex::new(mic_tx),
             ref_rx: Mutex::new(rx),
             scratch: Mutex::new(vec![0.0; MAX_FRAMES]),
+            render_overflow: AtomicU64::new(0),
         });
 
         // 1) 找 VoiceProcessingIO 组件。
@@ -374,6 +389,10 @@ impl Session {
     }
 
     fn stop(&mut self) {
+        let overflow = self._ctx.render_overflow.load(Ordering::Relaxed);
+        if overflow > 0 {
+            tracing::warn!("aec input blocks over scratch capacity dropped: {overflow}");
+        }
         self.stop.store(true, Ordering::Release);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -436,5 +455,22 @@ impl AecCapture {
             s.stop();
         }
         self.shared.end();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_frames_rejects_frames_over_scratch_capacity() {
+        let dropped = AtomicU64::new(0);
+        assert_eq!(
+            render_frames(MAX_FRAMES as u32, &dropped),
+            Some(MAX_FRAMES as u32)
+        );
+        assert_eq!(dropped.load(Ordering::Relaxed), 0);
+        assert_eq!(render_frames(MAX_FRAMES as u32 + 1, &dropped), None);
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
     }
 }
