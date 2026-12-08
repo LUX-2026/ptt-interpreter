@@ -19,7 +19,7 @@ use crate::ipc::AppState;
 use crate::ipc_events as ev;
 use crate::listen::glue::{ApplySend, OutSend};
 use crate::listen::ports::{
-    BacklogEvent, PatchField as ListenPatchField, Secret, SubtitlePatch, VadFactory,
+    BacklogEvent, PatchField as ListenPatchField, PatchStatus, Secret, SubtitlePatch, VadFactory,
 };
 use crate::speak::events::{
     phrase_state_str, BacklogLevelEvent, PatchField, PlaybackBacklogEvent, SpeakEvents,
@@ -296,6 +296,7 @@ impl SpeakEvents for AppSpeakEvents {
                 PatchField::Translated => ListenPatchField::Translated,
             },
             text: Secret(e.text.clone()),
+            status: PatchStatus::Done,
             ext: crate::listen::ports::SubtitleExtras::default(),
         };
         self.listen_out(|env| ev::patch_event(env, p));

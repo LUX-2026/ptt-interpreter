@@ -86,12 +86,33 @@ pub enum PatchField {
     Translated,
 }
 
-/// `subtitle_patch`：补识别/补译回填（status 恒 done）。
+/// `subtitle_patch.status`：`done` = 回填成功；`failed` = 逃生口定稿的句子最终没有译文
+/// （回填通道的失败终态，前端把「翻译中」落成「这句没翻成」）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchStatus {
+    Done,
+    Failed,
+}
+
+impl PatchStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// `subtitle_patch`：补识别/补译回填。
+///
+/// `status` 恒为 `done`，唯一例外是 1.5s 逃生口先行定稿的句子最终翻译失败：这时发一条
+/// `status=failed`、`text` 为空的 patch 收尾，不复用 `subtitle_final`。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubtitlePatch {
     pub utt_id: u64,
     pub field: PatchField,
     pub text: Secret,
+    pub status: PatchStatus,
     /// 双同传方案字段（ADR-0020，见 [`SubtitleExtras`]）。
     pub ext: SubtitleExtras,
 }

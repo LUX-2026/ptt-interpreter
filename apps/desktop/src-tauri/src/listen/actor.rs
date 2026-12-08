@@ -37,7 +37,7 @@ use super::lang::detect_by_script;
 use super::noise_gate;
 use super::ports::{
     AsrOut, BacklogEvent, CloudAudioSink, DraftStage, DynVad, LangHintEvent, ListenAsr,
-    ListenHealthEvent, PatchField, Secret, SpeakerTag, SubtitleDraft, SubtitleExtras,
+    ListenHealthEvent, PatchField, PatchStatus, Secret, SpeakerTag, SubtitleDraft, SubtitleExtras,
     SubtitleFinal, SubtitlePatch,
 };
 use super::save_guard::{SaveChange, SaveGuard};
@@ -4942,9 +4942,14 @@ impl Actor {
         // `UiEvent::SubtitleFinal` 先于 `PersistUtterance` 到达，`utts` 里仍有 `dst`。
         if self.final_order.take_escaped(utt) {
             let dst = self.utts.get(&utt).and_then(|u| u.dst.clone());
-            if let Some(text) = dst.filter(|t| !t.trim().is_empty()) {
-                self.emit_patch(utt, text.as_str());
-                self.note_unspoken_text(utt, Some(text.as_str()));
+            match dst.filter(|t| !t.trim().is_empty()) {
+                Some(text) => {
+                    self.emit_patch(utt, text.as_str());
+                    self.note_unspoken_text(utt, Some(text.as_str()));
+                }
+                // 逃生口句最终没有译文（终局失败）：回填通道发 failed 收尾，
+                // 前端把「翻译中」落成「这句没翻成」，不留待补。
+                None => self.emit_patch_failed(utt),
             }
             return;
         }
@@ -5047,6 +5052,21 @@ impl Actor {
             utt_id: utt,
             field: PatchField::Translated,
             text: Secret(text.to_string()),
+            status: PatchStatus::Done,
+            ext: SubtitleExtras::default(),
+        });
+    }
+
+    /// 逃生口句最终没有译文（终局失败）：回填通道的失败终态，不写正文。
+    ///
+    /// 只在 `take_escaped` 且 `dst` 为空时调用；非逃逸失败仍由 `subtitle_final{translated=null}`
+    /// 承载，不走 patch。
+    fn emit_patch_failed(&self, utt: u64) {
+        self.d.sink.subtitle_patch(SubtitlePatch {
+            utt_id: utt,
+            field: PatchField::Translated,
+            text: Secret(String::new()),
+            status: PatchStatus::Failed,
             ext: SubtitleExtras::default(),
         });
     }

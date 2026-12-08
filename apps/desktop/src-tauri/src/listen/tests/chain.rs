@@ -1,7 +1,7 @@
 //! 旁听链路：识别→翻译→字幕、门控、暂停、语言提示、积压。
 
 use super::*;
-use crate::listen::ports::{ListenReplay, PatchField};
+use crate::listen::ports::{ListenReplay, PatchField, PatchStatus};
 use crate::quick::ListenHealth;
 
 /// 仍保留落盘音频、可“重新识别”的句 id（与 `spill.rs` 同口径）。
@@ -295,6 +295,99 @@ async fn late_translation_after_escape_patches_without_second_final() {
         "逃生口定稿必须标 translation_pending：{:?}",
         finals[0]
     );
+    rig.state.session_end();
+}
+
+/// 交叉格（独立评审 major）：逃生口先行定稿的句子最终翻译失败（终局 Auth）——
+/// 回填通道必须发 `subtitle_patch{status:"failed"}` 收尾，不能把前端留在「翻译中」；
+/// 同一句仍只有逃生口那一条 `subtitle_final`。
+#[tokio::test]
+async fn escape_then_translation_fails_ends_with_failed_patch() {
+    struct EscapeThenAuthFail {
+        release: tokio::sync::Notify,
+    }
+    impl Translator for EscapeThenAuthFail {
+        fn translate<'a>(
+            &'a self,
+            req: &'a TranslateRequest,
+        ) -> BoxFuture<'a, Result<TranslateResponse, TranslateError>> {
+            let first = req.id.0 == 1;
+            let text = format!("译{}", req.id.0);
+            Box::pin(async move {
+                if first {
+                    self.release.notified().await;
+                    return Err(TranslateError::new(TrKind::Auth));
+                }
+                Ok(TranslateResponse {
+                    text,
+                    backend: "hold".into(),
+                    model: String::new(),
+                    engine: None,
+                    fixes: Vec::new(),
+                })
+            })
+        }
+    }
+    let fail = Arc::new(EscapeThenAuthFail {
+        release: tokio::sync::Notify::new(),
+    });
+    let mut o = RigOpts::new(
+        Box::new(script(&["first sentence here", "second sentence here"])),
+        vec![],
+    );
+    o.translator = Some(fail.clone());
+    o.config_patch = Some(serde_json::json!({
+        "pipeline": {"translate_concurrency": 2},
+        "subtitle": {"trans_stream": false}
+    }));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&tone_stream(2, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 2).await,
+        "1.5s 逃生口应先把前句按译文待补定稿：{:?}",
+        rig.sink.finals()
+    );
+    let finals_before = rig.sink.finals();
+    assert_eq!(finals_before[0].utt_id, 1);
+    assert!(finals_before[0].translated.is_none());
+    assert!(
+        finals_before[0].translation_pending,
+        "逃生口定稿先标译文待补：{:?}",
+        finals_before[0]
+    );
+    // 2s 后前句翻译以 Auth 终局失败：回填通道必须发 failed patch 收尾。
+    tokio::time::sleep(Duration::from_millis(2_000)).await;
+    fail.release.notify_one();
+    assert!(
+        wait_until(5, || !rig.sink.patches().is_empty()).await,
+        "逃生口句最终无译文必须发收尾 patch（当前停在「翻译中」）：{:?}",
+        rig.sink.finals()
+    );
+    let patches = rig.sink.patches();
+    assert_eq!(patches.len(), 1, "失败收尾只发一条 patch：{:?}", patches);
+    assert_eq!(
+        patches[0].utt_id, 1,
+        "收尾 patch 必须落在前句上：{:?}",
+        patches
+    );
+    assert_eq!(patches[0].field, PatchField::Translated);
+    assert_eq!(
+        patches[0].status,
+        PatchStatus::Failed,
+        "逃生口句最终失败走 patch failed：{:?}",
+        patches
+    );
+    assert!(
+        patches[0].text.0.is_empty(),
+        "失败 patch 不写正文：{:?}",
+        patches
+    );
+    // 同一句仍只有那一条 final，不重发。
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let ids: Vec<u64> = rig.sink.finals().iter().map(|f| f.utt_id).collect();
+    assert_eq!(ids, vec![1, 2], "不得重发 subtitle_final：{ids:?}");
+    assert_eq!(rig.sink.patches().len(), 1, "不得重复发收尾 patch");
     rig.state.session_end();
 }
 

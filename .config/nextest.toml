@@ -24,7 +24,7 @@ default-filter = "kind(test)"
 # worker_is_idle_after_a_timed_out_call 断言 30 ms 预算在模型调用 120 ms 时按原文放行；并行 ci 下
 # 线程被调度出去超过预算，结果已排队，recv_timeout 直接拿到标点文本（PR #78 曾两次
 # left: "hello, world." / right: "hello world"）。同样是调度噪声，断言不变，挪到这里单线程跑。
-# listen/tests/chain.rs 的 8 条顺序/积压用例（T-ORD-1）自己构造竞态：测试钩子把靠前句的识别闸在入口、
+# listen/tests/chain.rs 的 9 条顺序/积压用例（T-ORD-1）自己构造竞态：测试钩子把靠前句的识别闸在入口、
 # 让靠后句先起跑，用每块 sleep 2s 的假草稿把有界队列灌满，把靠前句的翻译一直挂住、让靠后句先译完，
 # 用识别失败 + 重试构造「旧句补录遇到新句待合并」，或让前句译文超过 1.5s 才返回、验证逃生口与 patch 补回。断言是顺序与计数而非延迟，钩子让结果可复现；
 # 但它们刻意制造「靠后句先起跑 / 先译完」和队列溢出，属于对调度最敏感的用例类别，放进单线程 + 重试组，
@@ -33,7 +33,7 @@ default-filter = "kind(test)"
 [profile.ci]
 retries = 0
 fail-fast = false
-default-filter = "not (test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/drop_grace_runs_on_a_multi_thread_runtime/) | test(/e2e_wiring_confirm_send_rate_override_changes_that_sentence_only/) | test(/power::tests::network_poller_emits_only_on_change/) | test(/listen::ports::punct_tests::worker_is_idle_after_a_timed_out_call/) | test(/listen::tests::chain::(asr_admission_delay_does_not_reorder_finals|slow_asr_spills_then_backfills_every_sentence_with_one_warning|cancel_epoch_empties_the_gate_and_later_speech_still_finalizes|draft_frame_drops_are_counted_without_asr_drops|translate_completion_order_does_not_reorder_finals|late_backfill_does_not_merge_into_a_newer_pending_sentence|slow_first_translation_escapes_after_order_wait|late_translation_after_escape_patches_without_second_final)/) | binary(e2e_closed_loop) | binary(e2e_wiring_link))"
+default-filter = "not (test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/drop_grace_runs_on_a_multi_thread_runtime/) | test(/e2e_wiring_confirm_send_rate_override_changes_that_sentence_only/) | test(/power::tests::network_poller_emits_only_on_change/) | test(/listen::ports::punct_tests::worker_is_idle_after_a_timed_out_call/) | test(/listen::tests::chain::(asr_admission_delay_does_not_reorder_finals|slow_asr_spills_then_backfills_every_sentence_with_one_warning|cancel_epoch_empties_the_gate_and_later_speech_still_finalizes|draft_frame_drops_are_counted_without_asr_drops|translate_completion_order_does_not_reorder_finals|late_backfill_does_not_merge_into_a_newer_pending_sentence|slow_first_translation_escapes_after_order_wait|late_translation_after_escape_patches_without_second_final|escape_then_translation_fails_ends_with_failed_patch)/) | binary(e2e_closed_loop) | binary(e2e_wiring_link))"
 
 # CI 的聚合门禁（`ptt_e2e.gate --ci`）读这两个 profile 的 junit 作为 L2 证据：两步各上传一份，
 # 缺一份就无法证明整个工作区都跑过。路径相对 target 目录，落在 target/nextest/<profile>/junit.xml。
@@ -44,7 +44,7 @@ path = "junit.xml"
 retries = 3
 test-threads = 1
 fail-fast = false
-default-filter = "test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link) | test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/e2e_wiring_confirm_send_rate_override_changes_that_sentence_only/) | test(/power::tests::network_poller_emits_only_on_change/) | test(/listen::ports::punct_tests::worker_is_idle_after_a_timed_out_call/) | test(/listen::tests::chain::(asr_admission_delay_does_not_reorder_finals|slow_asr_spills_then_backfills_every_sentence_with_one_warning|cancel_epoch_empties_the_gate_and_later_speech_still_finalizes|draft_frame_drops_are_counted_without_asr_drops|translate_completion_order_does_not_reorder_finals|late_backfill_does_not_merge_into_a_newer_pending_sentence|slow_first_translation_escapes_after_order_wait|late_translation_after_escape_patches_without_second_final)/)"
+default-filter = "test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link) | test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/e2e_wiring_confirm_send_rate_override_changes_that_sentence_only/) | test(/power::tests::network_poller_emits_only_on_change/) | test(/listen::ports::punct_tests::worker_is_idle_after_a_timed_out_call/) | test(/listen::tests::chain::(asr_admission_delay_does_not_reorder_finals|slow_asr_spills_then_backfills_every_sentence_with_one_warning|cancel_epoch_empties_the_gate_and_later_speech_still_finalizes|draft_frame_drops_are_counted_without_asr_drops|translate_completion_order_does_not_reorder_finals|late_backfill_does_not_merge_into_a_newer_pending_sentence|slow_first_translation_escapes_after_order_wait|late_translation_after_escape_patches_without_second_final|escape_then_translation_fails_ends_with_failed_patch)/)"
 
 [profile.realtime.junit]
 path = "junit.xml"

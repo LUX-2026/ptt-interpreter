@@ -108,7 +108,7 @@ pub struct SubtitlePatchData {
     /// `raw` | `translated`
     pub field: String,
     pub text: String,
-    /// 恒 `done`
+    /// `done` | `failed`：`failed` 只用于逃生口先行定稿的句子最终没有译文（回填通道的失败终态）
     pub status: String,
     /// 双同传方案字段（ADR-0020；缺省 = 本地腿旧行为，不序列化）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1118,7 +1118,7 @@ pub fn patch_event(env: Env, p: SubtitlePatch) -> UiOut {
             }
             .into(),
             text: p.text.0,
-            status: "done".into(),
+            status: p.status.as_str().into(),
             origin,
         },
     ))
@@ -1675,6 +1675,44 @@ mod tests {
         // 序列化名是 `type`（serde rename），前端按此分发到 `tts_listen_failed` 监听。
         assert_eq!(v["type"], "tts_listen_failed");
         assert_eq!(v["data"]["utt_id"], 42);
+    }
+
+    #[test]
+    fn patch_event_carries_status_done_and_failed() {
+        use crate::listen::ports::{PatchStatus, Secret, SubtitleExtras};
+        // 逃生口句最终失败的收尾 patch：status=failed、正文为空；其余 patch 仍是 done。
+        let failed = patch_event(
+            env(),
+            SubtitlePatch {
+                utt_id: 7,
+                field: PatchField::Translated,
+                text: Secret(String::new()),
+                status: PatchStatus::Failed,
+                ext: SubtitleExtras::default(),
+            },
+        );
+        let UiOut::SubtitlePatch(e) = failed else {
+            panic!("期望 subtitle_patch");
+        };
+        assert_eq!(e.data.utt_id, 7);
+        assert_eq!(e.data.field, "translated");
+        assert_eq!(e.data.text, "");
+        assert_eq!(e.data.status, "failed");
+        let done = patch_event(
+            env(),
+            SubtitlePatch {
+                utt_id: 8,
+                field: PatchField::Translated,
+                text: Secret("补上".into()),
+                status: PatchStatus::Done,
+                ext: SubtitleExtras::default(),
+            },
+        );
+        let UiOut::SubtitlePatch(e) = done else {
+            panic!("期望 subtitle_patch");
+        };
+        assert_eq!(e.data.status, "done");
+        assert_eq!(e.data.text, "补上");
     }
 
     #[test]

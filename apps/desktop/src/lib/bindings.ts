@@ -3033,7 +3033,7 @@ export type SubtitlePatchData = {
 	/**  `raw` | `translated` */
 	field: string,
 	text: string,
-	/**  恒 `done` */
+	/**  `done` | `failed`：`failed` 只用于逃生口先行定稿的句子最终没有译文（回填通道的失败终态） */
 	status: string,
 	/**  双同传方案字段（ADR-0020；缺省 = 本地腿旧行为，不序列化）。 */
 	origin?: number | null,

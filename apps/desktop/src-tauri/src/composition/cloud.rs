@@ -48,7 +48,8 @@ use crate::ipc_events as ev;
 use crate::listen::glue::OutSend;
 use crate::listen::ports::{
     BacklogEvent, CloudAudioSink, DraftStage, LangHintEvent, ListenHealthEvent, ListenSink,
-    PatchField, Secret, SubtitleDraft, SubtitleExtras, SubtitleFinal, SubtitlePatch, UnreadEvent,
+    PatchField, PatchStatus, Secret, SubtitleDraft, SubtitleExtras, SubtitleFinal, SubtitlePatch,
+    UnreadEvent,
 };
 use crate::speak::audio::StreamResampler;
 use crate::speak::gate::EchoGate;
@@ -740,6 +741,8 @@ fn port_patch(p: &ptt_core::interpreter::SubtitlePatchEvent) -> SubtitlePatch {
             ptt_core::interpreter::PatchField::Translated => PatchField::Translated,
         },
         text: Secret(p.text.as_str().to_owned()),
+        // 云端腿没有本地定稿释放位，不存在逃生口，patch 恒为回填成功。
+        status: PatchStatus::Done,
         ext: SubtitleExtras {
             scheme: Some(p.scheme),
             origin: p.origin,

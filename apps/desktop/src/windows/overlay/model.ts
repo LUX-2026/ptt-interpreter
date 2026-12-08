@@ -328,6 +328,20 @@ export class SubtitleModel {
     this.settle(now);
   }
 
+  /**
+   * 回填通道的失败终态（`subtitle_patch.status="failed"`）：逃生口先行定稿的句子最终没有译文。
+   * 清掉「待补」并落成「这句没翻成」，**不写正文**；未知 id 忽略。
+   */
+  translationFailed(id: string, now: number): void {
+    const u = this.utts.get(id);
+    if (!u) return;
+    u.translated = null;
+    u.translationPending = false;
+    u.updatedAtMs = now;
+    this.touchActivity(now);
+    this.settle(now);
+  }
+
   markUnspoken(id: string, unspoken = true): void {
     const u = this.utts.get(id);
     if (u) u.unspoken = unspoken;

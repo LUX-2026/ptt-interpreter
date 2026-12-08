@@ -349,6 +349,16 @@
     if (d.field !== 'translated') return;
     var rec = rows.get(String(d.utt_id));
     if (!rec) return;
+    // 逃生口句最终没有译文（回填通道的失败终态）：把「翻译中」落成「这句没翻成」，不写正文。
+    if (d.status === 'failed') {
+      var keepFailed = nearBottom();
+      var failedTrans = rec.transEl;
+      failedTrans.textContent = '';
+      failedTrans.className = 'trans failed';
+      failedTrans.textContent = TEXT.failed;
+      if (keepFailed) scrollToLatest();
+      return;
+    }
     var text = typeof d.text === 'string' ? d.text : '';
     if (text.trim() === '') return;
     var keep = nearBottom();
