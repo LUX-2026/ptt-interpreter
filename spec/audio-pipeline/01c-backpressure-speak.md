@@ -4,7 +4,7 @@
 
 ## 3. 识别后处理（翻译不依赖标注，标注可后补）
 `ASR 原文 → 标点/大小写还原 → 热词校正 → 翻译 ⇢ 说话人标注（并行；晚到用 subtitle_patch{field:"speaker"} 补）`
-- **定稿不等待标注（AC-03）**：`subtitle_final` 在识别（含标点/热词）完成时发出；说话人标注在独立任务里跑（超时 5s），先到写进定稿、后到发 `subtitle_patch{field:"speaker"}`，失败/超时/空标签不发。开启说话人区分时**不做定稿前的短句合并/暂缓**（避免跨说话人合并），每句各自成行。
+- **定稿不等待标注（AC-03）**：识别与翻译（或判定待补）完成即定稿发出 `subtitle_final`；说话人标注在独立任务里跑（超时 5s），先到写进定稿、后到发 `subtitle_patch{field:"speaker"}`，失败/超时/空标签不发。开启说话人区分时**不做定稿前的短句合并/暂缓**（避免跨说话人合并），每句各自成行。
 - **SenseVoice 的 `use_itn`**：默认 `listen.use_itn=true`，在识别引擎创建/重建时读取（`SherpaSenseVoice::new_with_opts`）。**已取证（golden 语料）**：`use_itn=true` 下 SenseVoice 原文仍无标点（中文「请在明天会议开始之前把报告发给我」、英文「LEAE SEDE REPORT BEFORE THE MEETING STARTS」），因此 itn 不能替代标点恢复。
   - `listen.punctuation=true`（默认）且标点模型已安装 → 定稿在识别线程内调 `SherpaPunctuator`（ct-transformer zh-en）补标点；原文已含句末标点则**跳过模型**（省一次推理，满足旧文“仅检测不处理”的意图）；模型缺失/推理失败 → 降级原文，不丢句。
   - **标点预算（出处 Sokuji `sentenceCut.ts` `PUNCTUATION_BUDGET_MS`）**：标点模型在独占 worker 线程里跑，调用方最多等 **3000ms**；超时**不取消推理**、只按原文放行，后续句子可继续用同一 worker（若仍忙则在各自预算内等待，不阻塞采集/切句）。失败与超时同一降级路径：原文原样输出。

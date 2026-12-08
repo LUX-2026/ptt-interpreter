@@ -302,7 +302,7 @@ export class SubtitleModel {
     this.settle(now);
   }
 
-  /** 说话人标签晚到（AC-03）：只改称呼与不确定标记，原文/译文/阶段不变；已定稿行标 `late` 短暂高亮。 */
+  /** 说话人标签晚到（AC-03）：按 `utt_id` 原位插入，只改称呼与不确定标记，原文/译文/阶段不变。 */
   speaker(id: string, label: string, uncertain: boolean, now: number): void {
     const u = this.utts.get(id);
     if (!u) return;
