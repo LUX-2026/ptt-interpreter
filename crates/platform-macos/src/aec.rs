@@ -353,8 +353,9 @@ impl Session {
             };
             if st != 0 {
                 // 这里只知道「VPIO 不接受这个设备」，不能确认设备真的被拔了（也可能不被该单元支持、
-                // 被独占等）。已确认的「设备不存在」由调用方（`mic.rs` 解析设备 id 失败）报
-                // `DeviceNotFound`；此处按「AEC 起不来」上报，前端提示才不会误导成设备丢失。
+                // 被独占等）。`mic.rs` 只把 UID 按数字解析，解析本身不会失败，所以设备丢失（被拔/切换）
+                // 也会走到这里：按「AEC 起不来」报 `AecUnavailable`——房间麦本次启动失败并额外发一次
+                // `aec_degraded`，外层横幅仍按 `E_LISTEN_ROOM_LOST` 提示，不把原因说成单纯的设备丢失。
                 unsafe { objc2_audio_toolbox::AudioComponentInstanceDispose(unit) };
                 return Err(PlatformError::AecUnavailable);
             }

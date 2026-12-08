@@ -19,7 +19,7 @@ use crate::ipc::AppState;
 use crate::ipc_events as ev;
 use crate::listen::glue::{ApplySend, OutSend};
 use crate::listen::ports::{
-    BacklogEvent, PatchField as ListenPatchField, Secret, SubtitlePatch, VadFactory,
+    BacklogEvent, PatchField as ListenPatchField, PatchStatus, Secret, SubtitlePatch, VadFactory,
 };
 use crate::speak::events::{
     phrase_state_str, BacklogLevelEvent, PatchField, PlaybackBacklogEvent, SpeakEvents,
@@ -296,6 +296,8 @@ impl SpeakEvents for AppSpeakEvents {
                 PatchField::Translated => ListenPatchField::Translated,
             },
             text: Secret(e.text.clone()),
+            // 发言链不产出说话人补丁；发言定稿没有逃生口，patch 恒为回填成功。
+            status: PatchStatus::Done,
             speaker_uncertain: None,
             ext: crate::listen::ports::SubtitleExtras::default(),
         };

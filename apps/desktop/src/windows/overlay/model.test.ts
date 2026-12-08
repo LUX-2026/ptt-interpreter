@@ -490,3 +490,31 @@ describe('划词浮条钉住被选行（path-review-1201/10）', () => {
     expect(m.idle(10_000)).toBe('cleared');
   });
 });
+
+describe('补录（late final）', () => {
+  it('按 utt_id 原位插入并标 backfill，后面的行下移', () => {
+    const m = new SubtitleModel(cfg({ maxLines: 6 }));
+    m.final(fin('1', '一', '第一句'), 0);
+    m.final(fin('3', '三', '第三句'), 10);
+    // 第 2 句落盘补识别后回填：不是追加到末尾，而是插到第 3 句之前。
+    m.final({ ...fin('2', '二', '第二句'), late: true }, 20);
+    expect(ids(m, 20)).toEqual(['1', '2', '3']);
+    const rows = m.view(20).rows;
+    expect(rows.find((r) => r.id === '2')?.backfill).toBe(true);
+    expect(rows.find((r) => r.id === '1')?.backfill).toBe(false);
+    expect(rows.find((r) => r.id === '3')?.backfill).toBe(false);
+  });
+
+  it('补录行离开屏面后重新上屏时也按 utt_id 插回原位', () => {
+    const m = new SubtitleModel(cfg({ maxLines: 2 }));
+    m.draft({ id: '1', chain: 'listen', speaker: '对方', raw: '第一句' }, 0);
+    m.draft({ id: '2', chain: 'listen', speaker: '对方', raw: '第二句' }, 10);
+    // 跳到最新：第 1 句离开屏面（历史仍保留）。
+    m.jumpToLatest(20);
+    expect(ids(m, 20)).not.toContain('1');
+    // 第 1 句迟到的补录定稿：重新上屏，并按 utt_id 插到第 2 句之前，而不是追加到末尾。
+    m.final({ ...fin('1', '一', '第一句'), late: true }, 30);
+    expect(ids(m, 30)).toEqual(['1', '2']);
+    expect(m.view(30).rows.find((r) => r.id === '1')?.backfill).toBe(true);
+  });
+});

@@ -1,7 +1,20 @@
 //! 旁听链路：识别→翻译→字幕、门控、暂停、语言提示、积压。
 
 use super::*;
+use crate::listen::ports::{ListenReplay, PatchField, PatchStatus};
 use crate::quick::ListenHealth;
+
+/// 仍保留落盘音频、可“重新识别”的句 id（与 `spill.rs` 同口径）。
+fn retryable(rig: &Rig) -> Vec<u64> {
+    rig.pipeline
+        .shared
+        .retryable
+        .lock()
+        .unwrap()
+        .iter()
+        .copied()
+        .collect()
+}
 
 #[tokio::test]
 async fn chain_recognizes_translates_and_emits_final_in_order() {
@@ -54,6 +67,547 @@ async fn chain_recognizes_translates_and_emits_final_in_order() {
     assert!(wait_until(5, || !rig.caps.capture.is_active()).await);
 }
 
+/// ORD-3：识别任务「谁先抢到锁」不得决定定稿顺序。
+/// 钩子把 utt 1 的识别任务闸在入口，让 utt 2 的识别先起跑并先出结果；
+/// 定稿仍必须按 `utt_id` 严格递增（顺序闸门在识别前放行）。
+#[tokio::test]
+async fn asr_admission_delay_does_not_reorder_finals() {
+    use crate::listen::actor::admission;
+    admission::reset();
+    let rig = Rig::new(RigOpts::new(
+        Box::new(script(&["first sentence here", "second sentence here"])),
+        ok_steps(2),
+    ));
+    rig.start_session().await;
+    admission::hold(1);
+    rig.play(&tone_stream(2, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || admission::started(2)).await,
+        "第二句的识别任务应先起跑：{:?}",
+        rig.sink.finals()
+    );
+    // 留足时间让第二句在无闸时先定稿（这正是要消除的行为）。
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    admission::release(1);
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 2).await,
+        "两句都应定稿：{:?}",
+        rig.sink.finals()
+    );
+    let ids: Vec<u64> = rig.sink.finals().iter().map(|f| f.utt_id).collect();
+    assert!(
+        ids.windows(2).all(|w| w[0] < w[1]),
+        "定稿顺序必须按 utt_id 严格递增（识别起跑顺序不得决定顺序）：{ids:?}"
+    );
+    assert_eq!(rig.pipeline.stats().asr_drop_total, 0, "识别不丢句");
+    admission::reset();
+    rig.state.session_end();
+}
+
+/// T-ORD-1 续（CodeRabbit Major 1）：翻译完成先后不得决定定稿顺序。
+/// 翻译并发 2：utt 1 的翻译一直不返回，utt 2 先译完；utt 2 的 `subtitle_final`
+/// 必须等 utt 1 定稿后才发（普通 final 的 `utt_id` 严格递增），`late` final 不进这个序列。
+/// 第一句的翻译一直挂起，其余立即返回；`calls` = 已发起的翻译调用数。
+struct HoldFirst {
+    calls: AtomicUsize,
+    release: tokio::sync::Notify,
+}
+
+impl HoldFirst {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            calls: AtomicUsize::new(0),
+            release: tokio::sync::Notify::new(),
+        })
+    }
+}
+
+impl Translator for HoldFirst {
+    fn translate<'a>(
+        &'a self,
+        req: &'a TranslateRequest,
+    ) -> BoxFuture<'a, Result<TranslateResponse, TranslateError>> {
+        let first = req.id.0 == 1;
+        let text = format!("译{}", req.id.0);
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if first {
+                self.release.notified().await;
+            }
+            Ok(TranslateResponse {
+                text,
+                backend: "hold".into(),
+                model: String::new(),
+                engine: None,
+                fixes: Vec::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn translate_completion_order_does_not_reorder_finals() {
+    let hold = HoldFirst::new();
+    let mut o = RigOpts::new(
+        Box::new(script(&["first sentence here", "second sentence here"])),
+        vec![],
+    );
+    o.translator = Some(hold.clone());
+    o.config_patch = Some(serde_json::json!({
+        "pipeline": {"translate_concurrency": 2},
+        "subtitle": {"trans_stream": false}
+    }));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&tone_stream(2, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || hold.calls.load(Ordering::SeqCst) == 2).await,
+        "并发 2 时两句翻译都应发起：{:?}",
+        rig.sink.finals()
+    );
+    // 不给 utt 1 放行，让 utt 2 先译完；定稿必须保持等待。
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let early: Vec<u64> = rig.sink.finals().iter().map(|f| f.utt_id).collect();
+    assert!(
+        early.is_empty(),
+        "utt 1 未定稿前不得先发 utt 2 的 subtitle_final：{early:?}"
+    );
+    hold.release.notify_one();
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 2).await,
+        "放行后两句都应定稿：{:?}",
+        rig.sink.finals()
+    );
+    let ids: Vec<u64> = rig.sink.finals().iter().map(|f| f.utt_id).collect();
+    assert_eq!(ids, vec![1, 2], "定稿顺序必须按 utt_id 严格递增：{ids:?}");
+    assert_eq!(rig.pipeline.stats().asr_drop_total, 0, "识别不丢句");
+    rig.state.session_end();
+}
+
+/// spec/audio-pipeline/01c:21 的 1.5s 逃生口：前句译文一直不返回时，最多等 `ORDER_WAIT_MS`，
+/// 前句先以「译文待补」（`translated=null`，仅原文）定稿，后句随后上屏；不得无限期压住后句。
+#[tokio::test]
+async fn slow_first_translation_escapes_after_order_wait() {
+    let hold = HoldFirst::new();
+    let mut o = RigOpts::new(
+        Box::new(script(&["first sentence here", "second sentence here"])),
+        vec![],
+    );
+    o.translator = Some(hold.clone());
+    o.config_patch = Some(serde_json::json!({
+        "pipeline": {"translate_concurrency": 2},
+        "subtitle": {"trans_stream": false}
+    }));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&tone_stream(2, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || hold.calls.load(Ordering::SeqCst) == 2).await,
+        "并发 2 时两句翻译都应发起：{:?}",
+        rig.sink.finals()
+    );
+    // 不到 1.5s 不得先发后句（有序释放仍生效）。
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert!(
+        rig.sink.finals().is_empty(),
+        "前句译文未返回且未到 1.5s，不得先发后句：{:?}",
+        rig.sink.finals()
+    );
+    // 1.5s 逃生口：前句先行定稿（译文待补），后句上屏。
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 2).await,
+        "超时后前句应按译文待补定稿、后句上屏：{:?}",
+        rig.sink.finals()
+    );
+    let finals = rig.sink.finals();
+    let ids: Vec<u64> = finals.iter().map(|f| f.utt_id).collect();
+    assert_eq!(ids, vec![1, 2], "逃生口放行后仍按 utt_id 递增：{ids:?}");
+    assert!(
+        finals[0].translated.is_none(),
+        "前句先以译文待补（仅原文）定稿：{:?}",
+        finals[0]
+    );
+    assert!(
+        finals[0].translation_pending,
+        "逃生口定稿必须标 translation_pending（前端据此显示「翻译中」而不是「这句没翻成」）：{:?}",
+        finals[0]
+    );
+    assert!(
+        !finals[1].translation_pending,
+        "正常定稿不得带 translation_pending：{:?}",
+        finals[1]
+    );
+    assert_eq!(finals[1].translated, Some(Secret("译2".into())));
+    rig.state.session_end();
+}
+
+/// 1.5s 逃生口之后前句译文才返回：必须走已有的 `subtitle_patch` 原位补回，
+/// 不得再发第二条 `subtitle_final`（同一句只有一条定稿）。
+#[tokio::test]
+async fn late_translation_after_escape_patches_without_second_final() {
+    let hold = HoldFirst::new();
+    let mut o = RigOpts::new(
+        Box::new(script(&["first sentence here", "second sentence here"])),
+        vec![],
+    );
+    o.translator = Some(hold.clone());
+    o.config_patch = Some(serde_json::json!({
+        "pipeline": {"translate_concurrency": 2},
+        "subtitle": {"trans_stream": false}
+    }));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&tone_stream(2, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || hold.calls.load(Ordering::SeqCst) == 2).await,
+        "并发 2 时两句翻译都应发起：{:?}",
+        rig.sink.finals()
+    );
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 2).await,
+        "1.5s 逃生口应先定稿前句并放行后句：{:?}",
+        rig.sink.finals()
+    );
+    // 译文此时才返回：只补 patch。
+    hold.release.notify_one();
+    assert!(
+        wait_until(5, || !rig.sink.patches().is_empty()).await,
+        "前句译文后到必须走 subtitle_patch：{:?}",
+        rig.sink.finals()
+    );
+    let patches = rig.sink.patches();
+    assert_eq!(patches.len(), 1, "只补一次：{:?}", patches);
+    assert_eq!(patches[0].utt_id, 1);
+    assert_eq!(patches[0].field, PatchField::Translated);
+    assert_eq!(patches[0].text, Secret("译1".into()));
+    // 不再发第二条 final（同一 utt 只有一条 subtitle_final）。
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let finals = rig.sink.finals();
+    let ids: Vec<u64> = finals.iter().map(|f| f.utt_id).collect();
+    assert_eq!(ids, vec![1, 2], "不得再发第二条 subtitle_final：{ids:?}");
+    assert!(
+        finals[0].translated.is_none(),
+        "逃生口定稿保持译文待补，译文靠 patch 补：{:?}",
+        finals[0]
+    );
+    assert!(
+        finals[0].translation_pending,
+        "逃生口定稿必须标 translation_pending：{:?}",
+        finals[0]
+    );
+    rig.state.session_end();
+}
+
+/// 交叉格（独立评审 major）：逃生口先行定稿的句子最终翻译失败（终局 Auth）——
+/// 回填通道必须发 `subtitle_patch{status:"failed"}` 收尾，不能把前端留在「翻译中」；
+/// 同一句仍只有逃生口那一条 `subtitle_final`。
+#[tokio::test]
+async fn escape_then_translation_fails_ends_with_failed_patch() {
+    struct EscapeThenAuthFail {
+        release: tokio::sync::Notify,
+    }
+    impl Translator for EscapeThenAuthFail {
+        fn translate<'a>(
+            &'a self,
+            req: &'a TranslateRequest,
+        ) -> BoxFuture<'a, Result<TranslateResponse, TranslateError>> {
+            let first = req.id.0 == 1;
+            let text = format!("译{}", req.id.0);
+            Box::pin(async move {
+                if first {
+                    self.release.notified().await;
+                    return Err(TranslateError::new(TrKind::Auth));
+                }
+                Ok(TranslateResponse {
+                    text,
+                    backend: "hold".into(),
+                    model: String::new(),
+                    engine: None,
+                    fixes: Vec::new(),
+                })
+            })
+        }
+    }
+    let fail = Arc::new(EscapeThenAuthFail {
+        release: tokio::sync::Notify::new(),
+    });
+    let mut o = RigOpts::new(
+        Box::new(script(&["first sentence here", "second sentence here"])),
+        vec![],
+    );
+    o.translator = Some(fail.clone());
+    o.config_patch = Some(serde_json::json!({
+        "pipeline": {"translate_concurrency": 2},
+        "subtitle": {"trans_stream": false}
+    }));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&tone_stream(2, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 2).await,
+        "1.5s 逃生口应先把前句按译文待补定稿：{:?}",
+        rig.sink.finals()
+    );
+    let finals_before = rig.sink.finals();
+    assert_eq!(finals_before[0].utt_id, 1);
+    assert!(finals_before[0].translated.is_none());
+    assert!(
+        finals_before[0].translation_pending,
+        "逃生口定稿先标译文待补：{:?}",
+        finals_before[0]
+    );
+    // 2s 后前句翻译以 Auth 终局失败：回填通道必须发 failed patch 收尾。
+    tokio::time::sleep(Duration::from_millis(2_000)).await;
+    fail.release.notify_one();
+    assert!(
+        wait_until(5, || !rig.sink.patches().is_empty()).await,
+        "逃生口句最终无译文必须发收尾 patch（当前停在「翻译中」）：{:?}",
+        rig.sink.finals()
+    );
+    let patches = rig.sink.patches();
+    assert_eq!(patches.len(), 1, "失败收尾只发一条 patch：{:?}", patches);
+    assert_eq!(
+        patches[0].utt_id, 1,
+        "收尾 patch 必须落在前句上：{:?}",
+        patches
+    );
+    assert_eq!(patches[0].field, PatchField::Translated);
+    assert_eq!(
+        patches[0].status,
+        PatchStatus::Failed,
+        "逃生口句最终失败走 patch failed：{:?}",
+        patches
+    );
+    assert!(
+        patches[0].text.0.is_empty(),
+        "失败 patch 不写正文：{:?}",
+        patches
+    );
+    // 同一句仍只有那一条 final，不重发。
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let ids: Vec<u64> = rig.sink.finals().iter().map(|f| f.utt_id).collect();
+    assert_eq!(ids, vec![1, 2], "不得重发 subtitle_final：{ids:?}");
+    assert_eq!(rig.sink.patches().len(), 1, "不得重复发收尾 patch");
+    rig.state.session_end();
+}
+
+/// T-ORD-1 续（CodeRabbit Major 2）：旧句的补录结果不得并入更新的句子。
+/// utt 1 识别失败、音频保留；utt 2 是无标点短句，正在 `pending_merge` 等合并；
+/// 此时重试 utt 1 成功（`late:true` 补录）——补录必须保留在原 `utt_id` 上，
+/// 不得反向并入 utt 2（旧行为会连 `late` 一起摘掉，原 id 上就没有补录了）。
+#[tokio::test]
+async fn late_backfill_does_not_merge_into_a_newer_pending_sentence() {
+    let mut o = RigOpts::new(
+        Box::new(OnceAsrFactory::scripted(vec![
+            Err("asr"),
+            Ok("second short"),
+            Ok("first old"),
+        ])),
+        ok_steps(2),
+    );
+    // 打开合并窗口：utt 2 无句末标点，识别完先暂缓等下一段（上限 2000ms）。
+    o.config_patch = Some(serde_json::json!({"listen": {"merge_gap_ms": 2000}}));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&tone_stream(2, 1000, 1000)).await;
+    // 等 utt 1 失败留下可重试音频，且 utt 2 已识别并进入暂缓（草稿带原文）。
+    assert!(
+        wait_until(6, || {
+            !retryable(&rig).is_empty()
+                && rig
+                    .sink
+                    .drafts()
+                    .iter()
+                    .any(|d| d.utt_id == 2 && d.raw.is_some())
+        })
+        .await,
+        "应出现 utt 1 可重试、utt 2 暂缓等合并；finals={:?}",
+        rig.sink.finals()
+    );
+    let old = retryable(&rig)[0];
+    assert!(rig.pipeline.retry_asr(old), "有保留音频 → 受理");
+    assert!(
+        wait_until(8, || rig.sink.finals().iter().any(|f| f.utt_id == old)).await,
+        "补录必须回到原 utt_id：{:?}",
+        rig.sink.finals()
+    );
+    let back = rig
+        .sink
+        .finals()
+        .into_iter()
+        .find(|f| f.utt_id == old)
+        .expect("补录 final");
+    assert!(back.late, "补识别定稿带 late");
+    assert_eq!(
+        back.raw,
+        Secret("first old".into()),
+        "补录不得并入更新的句子"
+    );
+    assert!(back.translated.is_some(), "补录走完翻译");
+    assert!(
+        wait_until(10, || rig.sink.finals().iter().any(|f| f.utt_id == 2)).await,
+        "新句仍应自己定稿：{:?}",
+        rig.sink.finals()
+    );
+    let newer = rig
+        .sink
+        .finals()
+        .into_iter()
+        .find(|f| f.utt_id == 2)
+        .expect("新句 final");
+    assert!(!newer.late, "新句不是补录");
+    assert_eq!(newer.raw, Secret("second short".into()), "新句保持自己一行");
+    rig.state.session_end();
+}
+
+/// ORD-4（积压）：慢识别占满深度 1 的队列 → 后续句子落盘补识别；
+/// 每句都有定稿（补识别的带 `late:true`）、`asr_drop_total` 恒 0、同一积压期只发一次
+/// `perf_warning{kind:"asr_backlog"}`。
+#[tokio::test]
+async fn slow_asr_spills_then_backfills_every_sentence_with_one_warning() {
+    use crate::listen::actor::admission;
+    admission::reset();
+    let mut o = RigOpts::new(
+        Box::new(script(&[
+            "first sentence here",
+            "second sentence here",
+            "third sentence here",
+        ])),
+        ok_steps(3),
+    );
+    o.tick = Duration::from_millis(100);
+    let rig = Rig::new(o);
+    rig.state
+        .services()
+        .config
+        .set_patch(&serde_json::json!({"pipeline": {"asr_queue_max": 1}}))
+        .unwrap();
+    rig.state
+        .config_changed(vec!["pipeline.asr_queue_max".into()]);
+    rig.start_session().await;
+    admission::hold(1);
+    rig.play(&tone_stream(3, 700, 900)).await;
+    assert!(
+        wait_until(5, || rig.sink.asr_backlogs().len() == 1).await,
+        "进入落盘补识别应提示一次：{:?}",
+        rig.sink.asr_backlogs()
+    );
+    assert_eq!(rig.sink.asr_backlogs(), vec![1], "value = 当时队列深度");
+    admission::release(1);
+    assert!(
+        wait_until(10, || rig.sink.finals().len() == 3).await,
+        "三句都必须有定稿（补识别不丢句）：{:?}",
+        rig.sink.finals()
+    );
+    let finals = rig.sink.finals();
+    let ids: Vec<u64> = finals.iter().map(|f| f.utt_id).collect();
+    assert_eq!(ids, vec![1, 2, 3], "补识别按序回填");
+    assert!(!finals[0].late, "正常定稿不是补录");
+    assert!(finals[1].late && finals[2].late, "落盘补识别的句子带 late");
+    assert_eq!(rig.pipeline.stats().asr_drop_total, 0, "识别不丢句");
+    assert_eq!(rig.pipeline.stats().asr_live_depth, 0, "补完队列清空");
+    let warns: Vec<_> = rig
+        .emitted()
+        .into_iter()
+        .filter_map(|o| match o {
+            Outbound::Ui(UiOut::PerfWarning(e)) if e.data.kind == "asr_backlog" => Some(e),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warns.len(), 1, "同一积压期只提示一次");
+    assert_eq!(warns[0].data.value, Some(1.0));
+    assert!(warns[0]
+        .data
+        .hint
+        .as_deref()
+        .is_some_and(|h| h.contains("识别积压")));
+    admission::reset();
+    rig.state.session_end();
+}
+
+/// ORD-4（取消一半）：epoch 失效后等闸门的任务退出、闸门回到**空**（不是前进一格），
+/// 之后的新句子仍能正常定稿。
+#[tokio::test]
+async fn cancel_epoch_empties_the_gate_and_later_speech_still_finalizes() {
+    use crate::listen::actor::admission;
+    admission::reset();
+    let rig = Rig::new(RigOpts::new(
+        Box::new(script(&["after resume line"])),
+        ok_steps(1),
+    ));
+    rig.start_session().await;
+    admission::hold(1);
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || rig.pipeline.gate_head() == Some(1)).await,
+        "第一句应已受理并占住闸门"
+    );
+    rig.state.listen_pause().unwrap();
+    assert!(
+        wait_until(5, || rig.pipeline.gate_head().is_none()).await,
+        "取消后闸门必须回到空，而不是前进一格"
+    );
+    // 放掉还卡在入口的旧任务；它看到 epoch 变化后自行退出，不发 AsrDone。
+    admission::reset();
+    rig.state.listen_resume().unwrap();
+    assert!(wait_until(5, || rig.caps.capture.is_active()).await);
+    rig.play(&tone_stream(1, 1000, 1000)).await;
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 1).await,
+        "恢复后新句子仍要定稿：{:?}",
+        rig.sink.finals()
+    );
+    assert_eq!(rig.sink.finals()[0].utt_id, 2, "被取消的句子不得出定稿");
+    assert!(!rig.sink.finals()[0].late);
+    assert_eq!(rig.pipeline.stats().asr_drop_total, 0);
+    admission::reset();
+    rig.state.session_end();
+}
+
+/// ORD-5：草稿帧被有界队列丢弃时 `draft_drop_total` 增长，识别丢句计数仍是 0。
+#[tokio::test]
+async fn draft_frame_drops_are_counted_without_asr_drops() {
+    struct SlowDraft;
+    impl crate::listen::ports::DraftFactory for SlowDraft {
+        fn enabled(&self) -> bool {
+            true
+        }
+        fn create(&self) -> Result<Box<dyn ptt_asr::StreamingAsr + Send>, ptt_asr::AsrError> {
+            Ok(Box::new(SlowStreaming))
+        }
+    }
+    struct SlowStreaming;
+    impl ptt_asr::StreamingAsr for SlowStreaming {
+        fn accept(&mut self, _: &[f32], _: u32) -> Result<(), ptt_asr::AsrError> {
+            // 远慢于实时（100ms/块 > 2s/块）：草稿队列 64 块很快被填满，后续块按设计丢弃。
+            std::thread::sleep(Duration::from_secs(2));
+            Ok(())
+        }
+        fn partial(&mut self) -> Result<String, ptt_asr::AsrError> {
+            Ok("慢草稿".into())
+        }
+        fn reset(&mut self) {}
+    }
+    let mut o = RigOpts::new(Box::new(script(&["one long sentence here"])), ok_steps(1));
+    o.draft = Some(Arc::new(SlowDraft));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    // 8s 连续语音：远超草稿队列 64 块（6.4s）的容量。
+    rig.play(&tone_stream(1, 8000, 1000)).await;
+    assert!(
+        wait_until(5, || rig.pipeline.stats().draft_drop_total > 0).await,
+        "草稿队列满应丢帧并计数：{:?}",
+        rig.pipeline.stats()
+    );
+    assert_eq!(rig.pipeline.stats().asr_drop_total, 0, "识别不得丢句");
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 1).await,
+        "草稿丢帧不影响定稿：{:?}",
+        rig.sink.finals()
+    );
+    rig.state.session_end();
+}
+
 fn ptt_app_phase_capturing() -> crate::ipc::PhaseDto {
     Phase::Capturing.into()
 }
@@ -94,6 +648,11 @@ async fn translate_failure_keeps_source_only_then_backfills_when_online() {
     assert!(wait_until(5, || rig.sink.finals().len() == 1).await);
     let f = &rig.sink.finals()[0];
     assert!(f.translated.is_none(), "译文待补：只出原文");
+    assert!(
+        !f.translation_pending,
+        "明确失败（重试耗尽）不得标 translation_pending：{:?}",
+        f
+    );
     assert!(banners(&rig).contains(&"E_TR_AUTH".to_string()));
     // 已落库、译文待补
     let sid = i64::try_from(rig.state.snapshot().session_id.unwrap()).unwrap();

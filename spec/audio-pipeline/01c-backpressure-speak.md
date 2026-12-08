@@ -2,9 +2,9 @@
 
 > 主题：识别后处理、背压与说话链路｜条数：5｜最后整理：2026-11-28
 
-## 3. 识别后处理（翻译不依赖标注，标注可后补）
+## 3. 识别后处理（顺序固定；翻译不依赖标注，标注可后补）
 `ASR 原文 → 标点/大小写还原 → 热词校正 → 翻译 ⇢ 说话人标注（并行；晚到用 subtitle_patch{field:"speaker"} 补）`
-- **定稿不等待标注（AC-03）**：识别与翻译（或判定待补）完成即定稿发出 `subtitle_final`；说话人标注在独立任务里跑（超时 5s），翻译发起前最多为标注让路 200ms（超时按无标签发起，之后只补 patch、不回填提示词），先到写进定稿、后到发 `subtitle_patch{field:"speaker"}`，失败/超时/空标签不发。开启说话人区分时**不做定稿前的短句合并/暂缓**（避免跨说话人合并），每句各自成行。
+- **定稿不等待标注（AC-03）**：识别与翻译（或判定待补）完成即定稿发出 `subtitle_final`；说话人标注在独立任务里跑（超时 5s），翻译发起前最多为标注让路 200ms（超时按无标签发起，之后只补 patch、不回填提示词），先到写进定稿、后到发 `subtitle_patch{field:"speaker"}`，失败/超时/空标签不发。**「开启说话人区分」= `perf.diarization != "off"`**（`low`/`mid`/`high` 均算开启；判据即 `listen/actor.rs` 的 `diar_on()`：标注器存在且 `enabled()`）。开启时**不做定稿前的短句合并/暂缓**（避免跨说话人合并），每句各自成行；关档时翻译零等待、短句合并照旧。让路只推迟翻译发起，不绕过定稿顺序（T-ORD-1 的定稿释放位与 1.5s 逃生口照旧）。
 - **SenseVoice 的 `use_itn`**：默认 `listen.use_itn=true`，在识别引擎创建/重建时读取（`SherpaSenseVoice::new_with_opts`）。**已取证（golden 语料）**：`use_itn=true` 下 SenseVoice 原文仍无标点（中文「请在明天会议开始之前把报告发给我」、英文「LEAE SEDE REPORT BEFORE THE MEETING STARTS」），因此 itn 不能替代标点恢复。
   - `listen.punctuation=true`（默认）且标点模型已安装 → 定稿在识别线程内调 `SherpaPunctuator`（ct-transformer zh-en）补标点；原文已含句末标点则**跳过模型**（省一次推理，满足旧文“仅检测不处理”的意图）；模型缺失/推理失败 → 降级原文，不丢句。
   - **标点预算（出处 Sokuji `sentenceCut.ts` `PUNCTUATION_BUDGET_MS`）**：标点模型在独占 worker 线程里跑，调用方最多等 **3000ms**；超时**不取消推理**、只按原文放行，后续句子可继续用同一 worker（若仍忙则在各自预算内等待，不阻塞采集/切句）。失败与超时同一降级路径：原文原样输出。
@@ -18,7 +18,7 @@
 ## 4. 背压与并发（听链路；`pipeline.*`）
 | 环节 | 规则 |
 |---|---|
-| ASR 队列 | 容量 `asr_queue_max=3` 句。满时**不丢音频**：新段先落盘（`utterances.audio_path`，`asr_status=pending`），字幕行显示“补识别中”，记 `perf_warning{kind:"cpu"}`；空闲时后台按 seq 补识别并 `subtitle_patch` 回填（≤3 次，超限标 `failed` 但音频仍保留，用户 `asr_retry` 可重来）。草稿通道的积压先于定稿让路（草稿可丢，定稿不丢）。落盘音频按 `privacy.audio_retention_hours`(24) 清理。 |
+| ASR 队列 | 容量 `asr_queue_max=3` 句。满时**不丢音频**：新段先落盘（`utterances.audio_path`，`asr_status=pending`），字幕行显示“补识别中”，记一次 `perf_warning{kind:"asr_backlog"}`（`value` = 进入落盘那一刻的队列深度；同一积压只报一次，队列与落盘都清空后才允许再报）。空闲时后台按 seq 补识别，结果以 `subtitle_final{late:true}` 回填（**不走 `subtitle_patch`**；补识别失败 ≤3 次后标 `failed`，音频仍保留，用户 `asr_retry` 可重来）。落盘音频按 `privacy.audio_retention_hours`(24) 清理。<br>**定稿顺序（T-ORD-1）**：旁听句进入识别的先后由**顺序闸门**决定——闸门值 = 受理集合 `AsrSpill.live` 的最小 `utt_id`，与线程数、谁先抢到识别器无关；未轮到本轮次的句子等闸门放行，不越过前句先定稿。识别按序不等于定稿按序（翻译并发 >1，靠后句可能先译完）：actor 对每个受理句登记**定稿释放位**，定稿事件只在所有更小 `utt_id` 已释放或进入终态后才发；前句译文在途时这个等待最多 **1.5s**（`ORDER_WAIT_MS`），超时按「译文待补」先定稿放行后句，译文后到只走 `subtitle_patch` 原位补回。非补录定稿的 `utt_id` 严格递增；`late:true` 的补录句不进入释放位、不参与严格递增（它本来就晚到，按 `utt_id` 原位插入并标「补录」，也不并入更新的句子）。`asr_drop_total` 恒为 0（定稿句不丢）；草稿通道有界队列满时丢草稿并计入 `draft_drop_total`——草稿先于定稿让路（草稿可丢，定稿不丢）。 |
 | 翻译并发 | `translate_concurrency=2`，按 `utt_id` 顺序上屏：后一句先完成则最多等前一句 1.5s，超时前一句显示"译文待补"，后一句先上屏；前一句完成后原位补回。 |
 | 翻译队列 | 容量 `translate_queue_max=6`：翻译调度同时最多发起 `translate_queue_max` 句（在途执行 + 等并发许可），超出的句子先按原文上屏、进入 FIFO 待发起队列，**不丢句、不阻塞采集**；每有一句完成（成功/失败）就按序补发起下一句。队列深度（`q_t`）同时喂给 state-machine「积压阶梯」：L3 合并短句→L4 切 `translate.backlog.fast_model`（解除后回主模型）。翻译优先于纪要/背景（纪要为低优先级任务，积压时先暂停）。 |
 | 朗读队列 | `tts_queue_max=3`，规则见 state-machine.md 的"朗读堆积"（加速到 `voice.catchup.max_rate`，仍堆积 `skip_to_latest`）。丢弃只作用于朗读，不作用于字幕。 |

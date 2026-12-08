@@ -67,13 +67,16 @@
   /** AC-01：tap 声道探测。null = 还没读到；`probe_ok=false` 时隐藏开关并说明不支持检测。 */
   let tapCaps = $state<TapCapsDto | null>(null);
   const trimAvailable = $derived(tapCaps?.probe_ok === true);
+  /** 读命令的在途序号：`tap_caps` 事件到达即 +1，作废旧读取，慢响应不会盖掉后到的事件。 */
+  let tapCapsSeq = 0;
 
   async function refreshTapCaps(): Promise<void> {
+    const seq = ++tapCapsSeq;
     try {
       const r = await commands.getTapCaps();
-      tapCaps = r.status === 'ok' ? r.data : null;
+      if (seq === tapCapsSeq) tapCaps = r.status === 'ok' ? r.data : null;
     } catch {
-      tapCaps = null;
+      if (seq === tapCapsSeq) tapCaps = null;
     }
   }
 
@@ -96,6 +99,8 @@
     bind(events.deviceChanged.listen(() => void refreshTapCaps()));
     bind(
       events.tapCaps.listen((e) => {
+        // 事件是更新的探测结论：作废在途的命令读取，避免它的慢响应把结果改回去。
+        tapCapsSeq += 1;
         tapCaps = e.payload.data;
       }),
     );

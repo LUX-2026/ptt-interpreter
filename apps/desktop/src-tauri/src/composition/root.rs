@@ -1618,13 +1618,19 @@ pub fn compose(deps: RootDeps<'_>) -> Root {
     // 普通运行不付这份 CPU（任务根本不启动）。e2e 性能快照据此切回 `source=sys_stats`。
     if crate::perf_stats::stats_wanted() {
         let (st, out) = (state.clone(), Arc::clone(&emit.out));
+        let stats_src = Arc::clone(&listen);
         rt.spawn(async move {
             let mut sampler = crate::perf_stats::SysStatsSampler::new();
             let mut tick = tokio::time::interval(crate::perf_stats::TICK_INTERVAL);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tick.tick().await;
-                let d = sampler.sample();
+                let mut d = sampler.sample();
+                // 旁听识别/草稿计数（ORD-4/ORD-5）：只在 e2e 钩子下随 `sys_stats` 外发。
+                let s = stats_src.stats();
+                d.asr_live_depth = s.asr_live_depth;
+                d.asr_drop_total = s.asr_drop_total;
+                d.draft_drop_total = s.draft_drop_total;
                 out(&st.global_out(|env| ev::sys_stats_event(env, d)));
             }
         });

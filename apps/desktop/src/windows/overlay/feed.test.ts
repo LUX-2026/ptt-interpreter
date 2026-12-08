@@ -55,6 +55,7 @@ function handlers() {
     onFinal: vi.fn(),
     onTranslation: vi.fn(),
     onSpeaker: vi.fn(),
+    onTranslationFailed: vi.fn(),
     onBacklog: vi.fn(),
     onUnspoken: vi.fn(),
     onLangHint: vi.fn(),
@@ -131,6 +132,19 @@ describe('overlay feed：后端事件 → SubtitleModel 输入', () => {
     });
   });
 
+  it('逃生口定稿：translation_pending=true 透传为 translationPending，translated 保持 null', async () => {
+    const { src, fire } = source();
+    const h = handlers();
+    await createSubtitleFeed(src, { now: () => 0 }).subscribe(h);
+    fire<SubtitleFinalEvent>('subtitleFinal', {
+      ...env(1),
+      type: 'subtitle_final',
+      data: { utt_id: 11, chain: 'listen', speaker: 'spk1', speaker_uncertain: false, raw: 'hi', translated: null, same_lang: false, ts: 0, ended_ago_ms: 0, translation_pending: true },
+    });
+    expect(h.onFinal.mock.calls[0]?.[0].translationPending).toBe(true);
+    expect(h.onFinal.mock.calls[0]?.[0].translated).toBe(null);
+  });
+
   it('逐句引擎：定稿带 engine=system_mt 时原样交给字幕模型（发言链也适用）', async () => {
     const { src, fire } = source();
     const h = handlers();
@@ -154,6 +168,26 @@ describe('overlay feed：后端事件 → SubtitleModel 输入', () => {
       data: { utt_id: 6, chain: 'listen', speaker: 'spk1', speaker_uncertain: false, raw: '好的', translated: '好的', same_lang: true, ts: 0, ended_ago_ms: 0 },
     });
     expect(h.onFinal.mock.calls[0]?.[0].sameLang).toBe(true);
+  });
+
+  it('patch status=failed 走失败收尾通道（不写正文）；done 仍走 onTranslation', async () => {
+    const { src, fire } = source();
+    const h = handlers();
+    await createSubtitleFeed(src, { now: () => 0 }).subscribe(h);
+    fire<SubtitlePatchEvent>('subtitlePatch', {
+      ...env(1),
+      type: 'subtitle_patch',
+      data: { utt_id: 9, field: 'translated', text: '', status: 'failed' },
+    });
+    expect(h.onTranslationFailed).toHaveBeenCalledWith('9');
+    expect(h.onTranslation).not.toHaveBeenCalled();
+    fire<SubtitlePatchEvent>('subtitlePatch', {
+      ...env(1),
+      type: 'subtitle_patch',
+      data: { utt_id: 10, field: 'translated', text: '补上的译文', status: 'done' },
+    });
+    expect(h.onTranslation).toHaveBeenCalledWith('10', '补上的译文');
+    expect(h.onTranslationFailed).toHaveBeenCalledTimes(1);
   });
 
   it('译文待补的定稿 translated=null；补译回填走 onTranslation，补识别忽略', async () => {

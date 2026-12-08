@@ -177,6 +177,10 @@
             >{/if}<span class="sr-only">{whoSpoken}</span></span
         >
       {/if}
+      {#if row.backfill}
+        <!-- 落盘补识别后回填的句子：标一次「补录」，普通句不标。 -->
+        <span class="engine-mark backfill-mark" data-testid="backfill-mark">{t('overlay.backfill')}</span>
+      {/if}
       {#if sent}
         <!-- 已送出：一个小对勾，不单独占行、不写「已送出」文字（§5.1） -->
         <span class="sent-check" data-testid="sent-check" role="img" aria-label={t('overlay.mine.sent')}>✓</span>
@@ -495,6 +499,12 @@
     vertical-align: baseline;
     user-select: none;
     white-space: nowrap;
+  }
+
+  /* 「补录」沿用 `.engine-mark` 的徽章样式，只把间距翻到右侧（在说话人标记之后）。 */
+  .backfill-mark {
+    margin-right: 0;
+    margin-left: 6px;
   }
   /* 灰显的“未念 ▶”：--hud-ink-2 在 0.7 档仍 ≥4.5:1；点击补读，键盘可聚焦 */
   .unspoken {

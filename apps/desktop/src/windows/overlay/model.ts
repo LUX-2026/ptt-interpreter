@@ -40,6 +40,10 @@ export interface Utt {
   unspoken: boolean;
   /** 译文晚于定稿到达。 */
   late: boolean;
+  /** 逃生口定稿：译文待补（等 `subtitle_patch`），不是失败。 */
+  translationPending: boolean;
+  /** 落盘补识别后回填的句子（后端 `late:true`）：按 `utt_id` 原位插入并标「补录」。 */
+  backfill: boolean;
   /** 预留的译文行数（单调不减）：译文晚到时不改行高。 */
   reserved: number;
   endedAtMs: number | null;
@@ -106,9 +110,19 @@ export interface FinalEvent {
   scheme?: 'local' | 'cloud';
   /** 这一句是在被打断时收尾的（已识别部分照常定稿，不是整句丢弃）。 */
   interrupted?: boolean;
+  /**
+   * 落盘补识别后回填的句子（后端 `late:true`）：按 `utt_id` 原位插入、标「补录」，
+   * 不参与普通定稿「`utt_id` 严格递增」的顺序规则。
+   */
+  late?: boolean;
+  /**
+   * 译文待补（01c:21 逃生口）：`translated=null` 且本字段为 `true` = 译文还在路上（等 `subtitle_patch`），
+   * 不是失败；缺省且 `translated=null` = 管道明确判定这句没翻成。
+   */
+  translationPending?: boolean;
 }
 
-/** `pending` = 译文还在路上（不设超时，永远等到到达）；`failed` = 管道明确判定这一句没翻成。 */
+/** `pending` = 译文还在路上（逃生口定稿或草稿，等 patch/定稿）；`failed` = 管道明确判定这一句没翻成。 */
 export type TransState = 'text' | 'pending' | 'failed';
 /** 识别排队阶段：`none` = 已有原文/定稿；`wait` 识别中…；`slow` 识别较慢…；`failed` （未识别）[重新识别]。 */
 export type AsrState = 'none' | 'wait' | 'slow' | 'failed';
@@ -140,6 +154,8 @@ export interface RowView {
   edited: boolean;
   unspoken: boolean;
   late: boolean;
+  /** 落盘补识别后回填的句子：行上标「补录」。 */
+  backfill: boolean;
   asr: AsrState;
   /** WB-3：这一句没听清（一行只读事实）。 */
   unrecognized: boolean;
@@ -256,6 +272,8 @@ export class SubtitleModel {
     u.uncertain = e.uncertain ?? false;
     u.raw = e.raw;
     if (e.translated !== null) u.translated = e.translated;
+    // 逃生口定稿：无译文但“还在路上”（等 patch），与明确失败区分。
+    u.translationPending = e.translationPending === true;
     // 这里维持原语义：定稿事件缺省 `same_lang`/`engine` 就按 false/null 落库；
     // 「缺省 = 保留旧值」只属于幂等判定（`sameFinalSnapshot`），不扩散到状态更新。
     u.sameLang = e.sameLang === true;
@@ -268,6 +286,11 @@ export class SubtitleModel {
     u.updatedAtMs = now;
     // 整句模式：草稿从没上过屏，定稿到达时才入队整行出现（同一 `id`）。
     this.ensureQueued(u);
+    if (e.late === true) {
+      // 补录：按 utt_id 原位插入，后面的行下移（不参与普通定稿的严格递增规则）。
+      u.backfill = true;
+      this.repositionLate(u);
+    }
     if (this.reviewing && !this.counted.has(u.id)) this.reviewNew += 1;
     this.counted.add(u.id);
     this.touchActivity(now);
@@ -286,6 +309,7 @@ export class SubtitleModel {
       u.sameLang === nextSameLang &&
       u.engine === nextEngine &&
       u.origin === nextOrigin &&
+      u.translationPending === (e.translationPending === true) &&
       u.uncertain === (e.uncertain ?? false) &&
       u.speaker === e.speaker
     );
@@ -296,6 +320,8 @@ export class SubtitleModel {
     const u = this.utts.get(id);
     if (!u) return;
     u.translated = text;
+    // patch 到达即不再待补：行切正文（逃生口定稿的收尾）。
+    u.translationPending = false;
     if (u.stage === 'final') u.late = true;
     u.updatedAtMs = now;
     this.touchActivity(now);
@@ -309,6 +335,20 @@ export class SubtitleModel {
     u.speaker = label;
     u.uncertain = uncertain;
     if (u.stage === 'final') u.late = true;
+    u.updatedAtMs = now;
+    this.touchActivity(now);
+    this.settle(now);
+  }
+
+  /**
+   * 回填通道的失败终态（`subtitle_patch.status="failed"`）：逃生口先行定稿的句子最终没有译文。
+   * 清掉「待补」并落成「这句没翻成」，**不写正文**；未知 id 忽略。
+   */
+  translationFailed(id: string, now: number): void {
+    const u = this.utts.get(id);
+    if (!u) return;
+    u.translated = null;
+    u.translationPending = false;
     u.updatedAtMs = now;
     this.touchActivity(now);
     this.settle(now);
@@ -552,6 +592,42 @@ export class SubtitleModel {
     if (!this.screen.includes(u.id) && !this.waiting.includes(u.id)) this.waiting.push(u.id);
   }
 
+  private seqOf(id: string): number {
+    const n = Number(id);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  /**
+   * 补录（后端 `late:true`）：按 `utt_id` 放到同一 chain 的正确位置。
+   * `order` 决定历史/回看，`waiting` 决定上屏顺序，`screen` 是当前屏；后面的行自然下移。
+   */
+  private repositionLate(u: Utt): void {
+    const seq = this.seqOf(u.id);
+    const isLater = (id: string): boolean => {
+      const o = this.utts.get(id);
+      return o !== undefined && o.chain === u.chain && this.seqOf(o.id) > seq;
+    };
+    for (const list of [this.order, this.waiting, this.screen]) {
+      const i = list.indexOf(u.id);
+      if (i < 0) continue;
+      list.splice(i, 1);
+      const at = list.findIndex(isLater);
+      if (at < 0) list.push(u.id);
+      else list.splice(at, 0, u.id);
+    }
+  }
+
+  /** 补录行首次上屏：按 `utt_id` 插入（普通定稿仍追加到末尾）。 */
+  private insertScreenInOrder(u: Utt): void {
+    const seq = this.seqOf(u.id);
+    const at = this.screen.findIndex((id) => {
+      const o = this.utts.get(id);
+      return o !== undefined && o.chain === u.chain && this.seqOf(o.id) > seq;
+    });
+    if (at < 0) this.screen.push(u.id);
+    else this.screen.splice(at, 0, u.id);
+  }
+
   private upsert(id: string, chain: Chain, speaker: string, now: number, reserve: boolean): Utt {
     let u = this.utts.get(id);
     if (!u) {
@@ -566,6 +642,8 @@ export class SubtitleModel {
         edited: false,
         unspoken: false,
         late: false,
+        translationPending: false,
+        backfill: false,
         // 译文尚未到：先预留 1 行，之后按原文长度估算（见 slotLines）；译文到达时行高尽量不变
         reserved: reserve ? 1 : 0,
         endedAtMs: null,
@@ -699,7 +777,8 @@ export class SubtitleModel {
         }
       }
       this.waiting.shift();
-      this.screen.push(id);
+      if (u.backfill) this.insertScreenInOrder(u);
+      else this.screen.push(id);
       this.shownAt.set(id, now);
       // 首次上屏记时刻（新条目一次性淡入的起点；回看不重现）。
       if (u.admittedAtMs === null) u.admittedAtMs = now;
@@ -740,9 +819,10 @@ export class SubtitleModel {
     // 仅含空白的译文视为“还没有译文”（否则会一直显示“···”）
     if (u.translated?.trim()) return 'text';
     if (u.stage === 'final') {
-      // 旁听定稿但无译文 = 管道明确失败（重试耗尽）→「这句没翻成」；等待中仍是草稿，不设超时。
-      // 发言侧定稿无译文只可能是“不翻译”模式（我方失败句由说话条承载，不进字幕）。
-      return u.chain === 'listen' ? 'failed' : 'pending';
+      // 旁听定稿但无译文：逃生口定稿（`translationPending`）= 译文待补，等 patch；
+      // 否则 = 管道明确失败（重试耗尽）→「这句没翻成」。发言侧定稿无译文只可能是“不翻译”模式。
+      if (u.chain !== 'listen') return 'pending';
+      return u.translationPending ? 'pending' : 'failed';
     }
     return 'pending';
   }
@@ -789,6 +869,7 @@ export class SubtitleModel {
       edited: u.edited,
       unspoken: u.unspoken,
       late: u.late,
+      backfill: u.backfill,
       asr: u.unrecognized ? 'none' : this.asrState(u, now),
       unrecognized: u.unrecognized,
       sameLang: u.sameLang,

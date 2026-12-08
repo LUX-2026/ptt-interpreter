@@ -31,6 +31,8 @@ export interface FeedHandlers {
   onTranslation(id: string, text: string): void;
   /** 说话人标签晚到（`subtitle_patch{field:"speaker"}`）：只更新称呼，文本/译文不变。 */
   onSpeaker?(id: string, label: string, uncertain: boolean): void;
+  /** 回填通道的失败终态（逃生口句最终没有译文）：清待补、落「这句没翻成」，不写正文。 */
+  onTranslationFailed?(id: string): void;
   onBacklog(level: string, lagSubS: number): void;
   onUnspoken(id: string): void;
   /** `subtitle_unread`：N / 最早未念句 / 暂停原因 / 本次播放成功句（后端唯一持有 N）。 */
@@ -231,6 +233,7 @@ export class OverlayStore {
       onFinal: (e) => this.final(e),
       onTranslation: (id, t) => this.translation(id, t),
       onSpeaker: (id, label, uncertain) => this.speaker(id, label, uncertain),
+      onTranslationFailed: (id) => this.translationFailed(id),
       onBacklog: (l, s) => this.backlog(l, s),
       onUnspoken: (id) => this.unspoken(id),
       onUnread: (e) => this.setUnread(e),
@@ -339,6 +342,10 @@ export class OverlayStore {
   }
   speaker(id: string, label: string, uncertain: boolean): void {
     this.model.speaker(id, label, uncertain, this.clock());
+    this.bump();
+  }
+  translationFailed(id: string): void {
+    this.model.translationFailed(id, this.clock());
     this.bump();
   }
   backlog(level: string, lagSubS: number): void {

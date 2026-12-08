@@ -123,6 +123,21 @@ impl ListenSink for AppSink {
         });
         (self.send)(&out);
     }
+    fn asr_backlog(&self, depth: u32) {
+        // 只报不挡（ORD-4）：识别积压自动落盘补识别，字幕和翻译不丢；本票不做界面。
+        let out = self.state.global_out(|env| {
+            ev::UiOut::PerfWarning(ev::PerfWarningEvent::new(
+                env,
+                ev::PerfWarningData {
+                    kind: "asr_backlog".into(),
+                    value: Some(f64::from(depth)),
+                    threshold: None,
+                    hint: Some("识别积压，自动落盘补识别".into()),
+                },
+            ))
+        });
+        (self.send)(&out);
+    }
     fn tap_caps(&self, c: ptt_platform::TapCaps) {
         // AC-01：探测完成即公布（成功与失败都发），设置页据此刷新裁剪开关；平台事实，走 global 链。
         let out = self.state.global_out(|env| ev::tap_caps_event(env, c));

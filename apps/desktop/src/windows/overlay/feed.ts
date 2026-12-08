@@ -84,6 +84,8 @@ type SnapshotExtras = {
   stable_len?: number;
   scheme?: 'local' | 'cloud';
   interrupted?: boolean;
+  /** 落盘补识别后回填的定稿：原位插入并标「补录」（后端 `late:true`）。 */
+  late?: boolean;
 };
 
 const snapshotExtras = (d: unknown): SnapshotExtras => d as SnapshotExtras;
@@ -149,6 +151,10 @@ export function createSubtitleFeed(src: FeedSource, opts: FeedOptions = {}): Sub
             // spec/ipc/19：方案与「被打断收尾」是逐句字段，原样透传（缺省 = 本地旧行为）。
             scheme: ext.scheme,
             interrupted: ext.interrupted,
+            late: ext.late,
+            // 01c:21 逃生口：无译文但还在路上（等 patch），不是失败。
+            // 与线上口径一致：只有逃生口为 true；非逃逸路径不带这个键（缺省 = 明确失败）。
+            ...(d.translation_pending === true ? { translationPending: true } : {}),
           });
         }),
         () => src.subtitlePatch(({ payload: e }) => {
@@ -159,7 +165,11 @@ export function createSubtitleFeed(src: FeedSource, opts: FeedOptions = {}): Sub
             h.onSpeaker?.(String(e.data.utt_id), e.data.text, e.data.speaker_uncertain === true);
             return;
           }
-          if (e.data.field === 'translated') h.onTranslation(String(e.data.utt_id), e.data.text);
+          // status=failed = 逃生口句最终没有译文（回填通道的失败终态）：走失败收尾，不写正文。
+          if (e.data.field === 'translated') {
+            if (e.data.status === 'failed') h.onTranslationFailed?.(String(e.data.utt_id));
+            else h.onTranslation(String(e.data.utt_id), e.data.text);
+          }
         }),
         () => src.backlogLevel(({ payload: e }) => {
           if (!fresh(e)) return;

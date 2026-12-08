@@ -38,6 +38,7 @@ const row = (over: Partial<RowView> = {}): RowView => ({
   edited: false,
   unspoken: true,
   late: false,
+  backfill: false,
   asr: 'none',
   unrecognized: false,
   sameLang: false,

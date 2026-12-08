@@ -137,6 +137,51 @@ describe('手机页面（随包静态资源）', () => {
     expect(row('1')?.textContent).toContain('你好呀');
   });
 
+  it('逃生口定稿（translation_pending）显示「翻译中」；补译 patch 到达后切正文、不再待补', () => {
+    const { es, rows, row } = load();
+    es().open();
+    es().emit(
+      'subtitle_final',
+      final({ utt_id: '1', raw: 'Hello there', translated: null, translation_pending: true }),
+    );
+    expect(row('1')?.textContent).toContain('对方');
+    expect(row('1')?.textContent).toContain('Hello there');
+    expect(row('1')?.textContent).toContain('翻译中');
+    expect(row('1')?.textContent).not.toContain('这句没翻成');
+
+    es().emit('subtitle_patch', { utt_id: '1', field: 'translated', text: '你好', status: 'done' });
+    expect(rows()).toHaveLength(1);
+    expect(row('1')?.textContent).toContain('你好');
+    expect(row('1')?.textContent).not.toContain('翻译中');
+    expect(row('1')?.textContent).not.toContain('这句没翻成');
+  });
+
+  it('逃生口句最终失败（patch status=failed）→「这句没翻成」、不再待补', () => {
+    const { es, rows, row } = load();
+    es().open();
+    es().emit(
+      'subtitle_final',
+      final({ utt_id: '1', raw: 'Hello there', translated: null, translation_pending: true }),
+    );
+    expect(row('1')?.textContent).toContain('翻译中');
+
+    es().emit('subtitle_patch', { utt_id: '1', field: 'translated', text: '', status: 'failed' });
+    expect(rows()).toHaveLength(1);
+    expect(row('1')?.textContent).toContain('这句没翻成');
+    expect(row('1')?.textContent).not.toContain('翻译中');
+  });
+
+  it('明确失败（translation_pending=false）仍是「这句没翻成」', () => {
+    const { es, row } = load();
+    es().open();
+    es().emit(
+      'subtitle_final',
+      final({ utt_id: '1', raw: 'Hello there', translated: null, translation_pending: false }),
+    );
+    expect(row('1')?.textContent).toContain('这句没翻成');
+    expect(row('1')?.textContent).not.toContain('翻译中');
+  });
+
   it('未知 utt 的 patch 忽略（不补造历史）', () => {
     const { es, rows } = load();
     es().open();

@@ -43,6 +43,7 @@ pub mod voice;
 
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -127,6 +128,111 @@ pub(crate) struct Shared {
     pub(crate) retryable: Mutex<BTreeSet<u64>>,
     /// 未念快照（`listen_unread_count` 与 `subtitle_unread` 同源；actor 写、命令读）。
     pub(crate) unread: Mutex<UnreadSnapshot>,
+    /// 识别队列实时深度（`AsrSpill.live` 的大小；e2e 计数，经 `sys_stats` 上报）。
+    pub(crate) asr_live_depth: AtomicU32,
+    /// 识别丢句累计：当前实现从不丢音频（队列满即落盘补识别），恒为 0；e2e 用它证明没丢。
+    pub(crate) asr_drop_total: AtomicU64,
+    /// 草稿帧因有界队列满被丢的累计（草稿可丢、定稿不丢）。
+    pub(crate) draft_drop_total: Arc<AtomicU64>,
+    /// 已消费的采集帧数：测试台按容量喂帧（`Rig::play`）用，不靠 `yield_now` 的运气。
+    pub(crate) frames_in: AtomicU64,
+    /// 识别顺序闸门（值 = `AsrSpill.live` 的最小 seq，一个事实一个家）。
+    pub(crate) gate: Arc<AsrGate>,
+}
+
+/// 识别顺序闸门（ORD-3）：进入识别的先后不再由「谁先抢到锁」决定。
+///
+/// 闸门值只有一个来源：`AsrSpill.live` 的最小 seq。actor 在每次 `live` 变化后把新值写进来
+/// （受理 → 可能下调；`live_done` → 前进到新最小值；`clear_spill` → 清空并换代）；识别任务
+/// 只在 `head == 自己的 utt` 时进入识别，否则等 [`tokio::sync::Notify`]。被闸住的只是
+/// 「进入识别的顺序」，真正的识别仍在 `spawn_blocking` 里跑。
+pub(crate) struct AsrGate {
+    state: Mutex<GateState>,
+    notify: tokio::sync::Notify,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct GateState {
+    head: Option<u64>,
+    epoch: u64,
+}
+
+impl AsrGate {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(GateState::default()),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// 用 `live` 的当前最小值更新闸门（actor 在每次 `live` 变化后调用）。
+    pub(crate) fn set_head(&self, head: Option<u64>) {
+        let changed = {
+            let mut g = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changed = g.head != head;
+            g.head = head;
+            changed
+        };
+        if changed {
+            self.notify.notify_waiters();
+        }
+    }
+
+    /// epoch 失效（`clear_spill`）：闸门回到空，并**显式唤醒**等待者——它们看到 epoch 变化后退出，
+    /// 否则永远等不到自己的 seq。
+    pub(crate) fn reset(&self, epoch: u64) {
+        {
+            let mut g = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            g.head = None;
+            g.epoch = epoch;
+        }
+        self.notify.notify_waiters();
+    }
+
+    /// 等到轮到 `utt`（闸门值等于它）返回 `true`；epoch 已变返回 `false`（任务应直接退出）。
+    pub(crate) async fn wait_turn(&self, utt: u64, epoch: u64) -> bool {
+        loop {
+            let n = self.notify.notified();
+            tokio::pin!(n);
+            n.as_mut().enable();
+            {
+                let g = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if g.epoch != epoch {
+                    return false;
+                }
+                if g.head == Some(utt) {
+                    return true;
+                }
+            }
+            n.await;
+        }
+    }
+
+    /// 当前闸门值（测试断言“回到空”用）。
+    #[cfg(test)]
+    pub(crate) fn head(&self) -> Option<u64> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .head
+    }
+}
+
+/// 旁听识别/草稿计数（只经 `sys_stats` 在 `PTT_E2E=1` 下外发，不是线上指标）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ListenStats {
+    pub asr_live_depth: u32,
+    pub asr_drop_total: u64,
+    pub draft_drop_total: u64,
 }
 
 /// 未念缓冲快照（载荷不含文本）。
@@ -162,6 +268,11 @@ impl ListenPipeline {
             raws: Mutex::new(VecDeque::new()),
             retryable: Mutex::new(BTreeSet::new()),
             unread: Mutex::new(UnreadSnapshot::default()),
+            asr_live_depth: AtomicU32::new(0),
+            asr_drop_total: AtomicU64::new(0),
+            draft_drop_total: Arc::new(AtomicU64::new(0)),
+            frames_in: AtomicU64::new(0),
+            gate: Arc::new(AsrGate::new()),
         });
         let feedback = Arc::clone(&deps.feedback);
         let actor = Actor::new(deps, Arc::clone(&shared), tx.clone());
@@ -190,6 +301,26 @@ impl ListenPipeline {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// 识别/草稿计数（`sys_stats` 的三个字段；只在 `PTT_E2E=1` 下被读取并外发）。
+    pub fn stats(&self) -> ListenStats {
+        ListenStats {
+            asr_live_depth: self.shared.asr_live_depth.load(Ordering::Relaxed),
+            asr_drop_total: self.shared.asr_drop_total.load(Ordering::Relaxed),
+            draft_drop_total: self.shared.draft_drop_total.load(Ordering::Relaxed),
+        }
+    }
+
+    /// actor 已消费的采集帧数（测试台按容量喂帧用）。
+    pub fn frames_received(&self) -> u64 {
+        self.shared.frames_in.load(Ordering::Relaxed)
+    }
+
+    /// 当前顺序闸门值（ORD-4 取消用例断言“回到空”）。
+    #[cfg(test)]
+    pub fn gate_head(&self) -> Option<u64> {
+        self.shared.gate.head()
     }
 
     /// 字幕行内「听」已起播：该句不再算「未念」（成功起播才调用，失败保留标记）。

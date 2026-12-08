@@ -1005,6 +1005,7 @@
   "overlay.trans_pending": "翻译中",
   "overlay.trans_failed": "这句没翻成",
   "overlay.unrecognized": "没听清",
+  "overlay.backfill": "补录",
   "overlay.same_lang": "这句话和你说的是同一种语言，不需要翻译",
   "overlay.collapsed.undo_line": "字幕已收起 · 撤销",
   "overlay.restricted.fact": "听不到系统声音",

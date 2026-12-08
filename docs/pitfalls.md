@@ -194,7 +194,7 @@
 ## 28. 排队超时被取消，不是测试失败
 
 - **症状**：macOS job 在 PR 上红叉，点进去 `conclusion` 是 `cancelled`、`runner_name` 为空、日志 404；同一提交本地全绿，重跑就过。
-- **原因与正确做法**：macOS runner 容量争用：账号可用并发实测 2–5（官方未写明上限），排队久未分到 runner 就会被取消（实测 13m26s 与 15m02s 各一次，`runner_name` 为 `null`）。一个 Rust PR 占 1 个 macOS job（lint、`ci`、`realtime` 在同一步骤序列里顺序跑，`realtime` 不再有干净 VM：它开始偶发红时先怀疑上一步留下的后台进程或 `target/` 状态，别加 `retries` 盖过去），`main` push 也占 1 个，演练的 DMG 构建与探针串行；仍可能与别的 run 叠加。要同时验证多个 PR 就用合并队列：PR 不必反复补 main，必需检查在组提交上再验一次。别当测试失败改代码：`CI OK` 会输出 `::error title=Runner capacity::` 点名 job，按提示 `gh run rerun <id> --failed`。
+- **原因与正确做法**：macOS runner 容量争用：账号可用并发实测 2–5（官方未写明上限），排队久未分到 runner 就会被取消（实测 13m26s 与 15m02s 各一次，`runner_name` 为 `null`）。一个 Rust PR 占 1 个 macOS job（lint、`ci`、`realtime` 在同一步骤序列里顺序跑，`realtime` 不再有干净 VM：它开始偶发红时先怀疑上一步留下的后台进程或 `target/` 状态，别加 `retries` 盖过去），`main` push 不占 macOS 名额：main 的规则集要求必须走合并队列，HEADGREEN 验的是组的合并结果、也就是 push tip 那棵树，重跑只会和仍在排队的 PR 抢名额，所以 `changes` 在 push 上判 `rust=false`；若取消队列要求或允许直推，必须同批删掉这条分支（直推的树没经过门禁）。演练的 DMG 构建与探针串行；仍可能与别的 run 叠加。要同时验证多个 PR 就用合并队列：PR 不必反复补 main，必需检查在组提交上再验一次。别当测试失败改代码：`CI OK` 会输出 `::error title=Runner capacity::` 点名 job，按提示 `gh run rerun <id> --failed`。
 - **自动检查**：`ci-ok` 的 capacity 分支（`runner_name` 为空且结论为 `cancelled`/`failure`/`abandoned`）。容量本身不可控，这条只保证红叉可解释、可恢复。
 
 ## 29. 公开仓里 `pull_request_target` 起不来
