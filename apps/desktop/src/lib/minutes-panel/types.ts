@@ -22,6 +22,24 @@ export interface MinutesItem {
   user_edited?: boolean;
 }
 
+/** 会中话题（SPEC-MT-01）：P0a 只有一条 `current`，标题由模型给、id 与时刻由后端给。 */
+export type TopicStatus = 'current';
+
+export interface MinuteTopic {
+  id: number;
+  /** 当前话题标题（≤14 字素）；界面单行省略号，完整标题进可访问名。 */
+  title: string;
+  status: TopicStatus;
+  /** 话题摘要；P0a 恒为空串。 */
+  summary: string;
+  /** 归属条目；P0a 恒为空。 */
+  item_ids: number[];
+  /** 首次出现的时刻（毫秒）。 */
+  started_at: number;
+  /** 用户改过标题（P0b）；P0a 恒为 false。 */
+  user_edited: boolean;
+}
+
 /** 来源句：字幕历史里的一句（只需展示用字段）。 */
 export interface SourceLine {
   id: number;

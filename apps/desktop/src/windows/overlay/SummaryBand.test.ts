@@ -2,7 +2,7 @@
 // 2026-11-25 起是内容区上方的一条带（默认三行、超出滚动、可整体收起），不再是整窗模式。
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import type { MinutesItem, SourceLine } from '$lib/minutes-panel/types';
+import type { MinutesItem, MinuteTopic, SourceLine } from '$lib/minutes-panel/types';
 import SummaryBand from './SummaryBand.svelte';
 import type { OverlayMinutesApi, OverlayMinutesSnapshot } from './minutes';
 import { atBottom, bandScrollable, BAND_ROWS, formatHm, shouldRefresh, sourceLineOf } from './minutes-logic';
@@ -31,8 +31,8 @@ const lines: SourceLine[] = [
   { id: 3, speaker: '发言人 ?', raw: 'raw3', translated: null },
 ];
 
-function fakeApi(items: MinutesItem[] = [item(1)], overrides: Partial<OverlayMinutesApi> = {}) {
-  const snap: OverlayMinutesSnapshot = { items, round: 1, live: true, failStreak: 0, enabled: true, sessionId: 7 };
+function fakeApi(items: MinutesItem[] = [item(1)], overrides: Partial<OverlayMinutesApi> = {}, topics: MinuteTopic[] = []) {
+  const snap: OverlayMinutesSnapshot = { items, topics, round: 1, live: true, failStreak: 0, enabled: true, sessionId: 7 };
   const api: OverlayMinutesApi = {
     get: vi.fn(async () => ({ ...snap, items: [...items] })),
     sourceLines: vi.fn(async () => lines),
@@ -190,6 +190,7 @@ function metrics(el: HTMLElement, m: { scrollHeight: number; clientHeight: numbe
 
 const snapOf = (n: number): OverlayMinutesSnapshot => ({
   items: Array.from({ length: n }, (_, i) => item(i + 1)),
+  topics: [],
   round: 1,
   live: true,
   failStreak: 0,
@@ -270,6 +271,72 @@ describe('总结带 · 三行 / 滚动 / 收起（字幕窗 §6.2）', () => {
     await fireEvent.scroll(list);
     expect(screen.getByTestId('summary-band')).toHaveAttribute('data-follow', 'true');
     expect(screen.queryByTestId('summary-fade')).toBeNull();
+  });
+});
+
+describe('总结带 · 当前话题（SPEC-MT-01）', () => {
+  const topicOf = (over: Partial<MinuteTopic> = {}): MinuteTopic => ({
+    id: 1,
+    title: '预算评审',
+    status: 'current',
+    summary: '',
+    item_ids: [],
+    started_at: 70_000,
+    user_edited: false,
+    ...over,
+  });
+
+  it('顶行 = 状态点 + 「当前话题 · 标题」，标题原样显示', async () => {
+    const api = fakeApi([], {}, [topicOf()]);
+    render(SummaryBand, { props: { api, ...slow } });
+    const text = await screen.findByTestId('summary-topic-text');
+    expect(text).toHaveTextContent('当前话题 · 预算评审');
+    expect(screen.getByTestId('summary-topic')).toHaveAttribute('data-status', 'current');
+    // 话题行是常驻播报区：标题变化（含「整理中」→ 标题）由读屏整行播一次。
+    expect(screen.getByTestId('summary-topic')).toHaveAttribute('aria-live', 'polite');
+    expect(screen.getByTestId('summary-topic')).toHaveAttribute('aria-atomic', 'true');
+    // 状态点永远与文字成对出现，不做只显示点的状态。
+    expect(screen.getByTestId('summary-topic-dot')).toBeTruthy();
+  });
+
+  it('长标题不截断数据：完整标题进可访问名与文本，单行省略交给 CSS', async () => {
+    const long = '👨‍👩‍👧‍👦一二三四五六七八九十一二三';
+    const api = fakeApi([], {}, [topicOf({ title: long })]);
+    render(SummaryBand, { props: { api, ...slow } });
+    const text = await screen.findByTestId('summary-topic-text');
+    expect(text).toHaveAttribute('aria-label', `当前话题 · ${long}`);
+    expect(text.textContent).toBe(`当前话题 · ${long}`);
+  });
+
+  it('标题出现前显示「正在整理话题…」，同样带状态点', async () => {
+    const api = fakeApi([], {}, []);
+    render(SummaryBand, { props: { api, ...slow } });
+    expect(await screen.findByTestId('summary-topic-pending')).toHaveTextContent('正在整理话题…');
+    expect(screen.getByTestId('summary-topic')).toHaveAttribute('data-status', 'pending');
+    expect(screen.getByTestId('summary-topic')).toHaveAttribute('aria-live', 'polite');
+    expect(screen.getByTestId('summary-topic')).toHaveAttribute('aria-atomic', 'true');
+    expect(screen.getByTestId('summary-topic-dot')).toBeTruthy();
+  });
+
+  it('总结没在跑（未 live）时不出现话题行', async () => {
+    const api = fakeApi([], {
+      get: vi.fn(async () => ({ items: [], topics: [], round: 0, live: false, failStreak: 0, enabled: true, sessionId: 7 })),
+    });
+    render(SummaryBand, { props: { api, ...slow } });
+    await waitFor(() => expect(api.get).toHaveBeenCalled());
+    expect(screen.queryByTestId('summary-topic')).toBeNull();
+    expect(screen.queryByTestId('summary-topic-pending')).toBeNull();
+  });
+
+  it('样式：单行省略号、命中区 ≥28、减少动效时不淡入', () => {
+    const src = import.meta.glob('./SummaryBand.svelte', { query: '?raw', import: 'default', eager: true })[
+      './SummaryBand.svelte'
+    ] as string;
+    expect(src).toContain('text-overflow: ellipsis');
+    expect(src).toContain('white-space: nowrap');
+    expect(src).toContain('min-height: 28px');
+    expect(src).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(src).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{[^@]*\.topic-text\s*\{[^}]*animation: none/s);
   });
 });
 

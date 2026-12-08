@@ -161,6 +161,13 @@ H-CAL-1 聚类阈值（prompts §4）；H-CAL-2 回声阈值 0.6/0.4 与漏判�
 8. 纪要：召回（人工标注决策/待办）≥90%；重复率（3-gram Jaccard≥0.6 的相邻条目）≤5%；closed 条目 3 周期后冻结；解析失败不推进游标；单场 token 不超 `minutes.session_token_cap`。
 9. 路由：本地后端故障 + `never_cloud_fallback` 时无任何云请求（`get_network_peers` 断言）；预算 80% 预警、到上限按 `on_cap` 行为；纪要/背景故障不影响翻译延迟。
 10. 诊断包：白名单字段，grep 不得出现任何识别/翻译文本与密钥。
+11. 会中话题（SPEC-MT-01，L2 `e2e_wiring_minutes_topic`，固定时钟注入、无真实等待）：
+   - **MT-1** 合法 `topic` 落库后 `minutes_get.topics[0].title` 非空且与模型输出逐字一致（含 14 字素/组合 emoji 不截断）；
+   - **MT-2** 重启（重开库）后同场话题仍在、只有一个，`db` 与 `minutes_get` 同一份真值；重启后的下一轮只改标题，`started_at` 保持首次出现的时刻；
+   - **MT-3** 缺省/非字符串/空串/去空白后为空/超 14 字素 → 保留上一轮标题，整轮仍 `Applied`、无错误事件、`fail_streak` 不变；
+   - **MT-4** 纪要关闭时不调模型、不写话题；打开后从下一轮开始写；
+   - **MT-5** P0a 不挂条目（`item_ids=[]`），条目与 Markdown 导出逐字不变；
+   - **MT-6** 真实装配：经配置打开纪要后由 `compose` 起会话，`minutes_get` 能读到 live 场次与话题，两轮不同标题只改同一条话题的标题与 `id`；摘掉组合根里的 `MinutesLifecycle` 时本项必须变红（`e2e_wiring_minutes_topic` 的 `mt_p0a_compose_wires_topics_into_minutes_get`）。
 
 ## 红线验收承载（V-F，7 项；每项必须可判红绿）
 

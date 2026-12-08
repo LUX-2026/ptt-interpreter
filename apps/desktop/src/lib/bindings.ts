@@ -1662,6 +1662,23 @@ export type MicVoicedEvent = {
 	data: MicVoicedData,
 };
 
+/**  会中当前话题（SPEC-MT-01）。P0a 只有一条、`status:"current"`；`summary`/`item_ids`/改名留给 P0b。 */
+export type MinuteTopicDto = {
+	id: number,
+	/**  模型给出的当前话题标题（≤14 字素）；界面单行省略号显示、完整标题进可访问名。 */
+	title: string,
+	/**  `current`（P0b 起出现已结束话题）。 */
+	status: string,
+	/**  话题摘要；P0a 恒为空串。 */
+	summary: string,
+	/**  归属条目；P0a 恒为空数组（不挂条目）。 */
+	item_ids: number[],
+	/**  当前话题首次出现的时刻（毫秒）。 */
+	started_at: number,
+	/**  用户改过标题（P0b）；P0a 恒为 false。 */
+	user_edited: boolean,
+};
+
 /**
  *  一次「复制及时总结」的回执（票 15 / C5）：**实际写入成功**的剪贴板表示。
  *  RTFD 生成/写入失败但 HTML/纯文本成功时 `rtfd=false`，整体仍算成功。
@@ -1696,6 +1713,8 @@ export type MinutesDto = {
 	/**  已落库的条目数变化时递增（前端据此丢弃过期快照）：取 `updated_at`。 */
 	round: number,
 	items: MinutesItemDto[],
+	/**  会中话题（SPEC-MT-01）：P0a 至多一条当前话题；没有话题时为空数组。 */
+	topics: MinuteTopicDto[],
 	/**  配置里纪要总开关（`llm.tasks.minutes.enabled`）。 */
 	enabled: boolean,
 	/**  该场正在生成（会议进行中且纪要线程在跑）。 */
