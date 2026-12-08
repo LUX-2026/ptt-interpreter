@@ -21,7 +21,10 @@ concurrency:
   # A merge-queue build groups by its base branch, not by its own ref: every queue entry has a
   # different `gh-readonly-queue/...` ref, and a per-entry group would let several group builds run
   # at once and take every macOS runner. One group per base branch serializes them instead.
-  group: ci-${{ github.workflow }}-${{ github.event.merge_group.base_ref || github.ref }}
+  # The event category is part of the group because a new run in a group also replaces a *pending*
+  # run there (independent of `cancel-in-progress`): without it, a main push and a queue build —
+  # both on `refs/heads/main` — would cancel each other while waiting.
+  group: ci-${{ github.workflow }}-${{ github.event.merge_group.base_ref || github.ref }}-${{ github.event_name == 'merge_group' && 'queue' || 'branch' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
