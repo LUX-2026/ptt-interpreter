@@ -113,6 +113,7 @@ mod merge;
 mod queue;
 mod room;
 mod selfheal;
+mod speaker;
 mod spill;
 mod storage;
 mod translate_queue;
