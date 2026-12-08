@@ -904,7 +904,16 @@ pub fn compose(deps: RootDeps<'_>) -> Root {
     let pump_slot = Arc::new(PumpSinkSlot::default());
 
     // 0) TTS 装配（旁听朗读与发言链路共用同一条引擎降级链：Kokoro → 系统朗读）
-    let tts_hub = TtsHub::build(tts, Arc::clone(&platform.speech), &cfg, speak_slot.clone());
+    // 线程数与 ASR 同源：装配时取一次 `tune_snapshot`，`TtsLayout` 不再携带线程数，
+    // 装配调用方无法另填一个值（spec/audio-pipeline/01b §2b）。
+    let tts_threads = tune_snapshot(&services, &hardware).tts_threads;
+    let tts_hub = TtsHub::build(
+        tts,
+        tts_threads,
+        Arc::clone(&platform.speech),
+        &cfg,
+        speak_slot.clone(),
+    );
     // 旁听朗读：测试可经 `Engines::listen_voice` 注入替身；生产 = 固定音色降级链 → 自己耳机（系统默认输出，不进虚拟麦）。
     // 旁听朗读恒不经虚拟麦，所以演练（只约束发往会议的出口）不会把它误静音（见 listen::voice 模块文档）。
     let listen_voice: Arc<dyn ListenVoice> = engines.listen_voice.clone().unwrap_or_else(|| {
@@ -1955,7 +1964,7 @@ mod tune_tests {
         assert_eq!(z.idle_unload_min, 0);
     }
 
-    /// TPB-1：TTS 线程进入 `Tune`，唯一来源是 `tune_snapshot`（`TtsLayout.threads` 只是通道）。
+    /// TPB-1：TTS 线程进入 `Tune`，唯一来源是 `tune_snapshot`（`compose` 装配时把它交给 `TtsHub`）。
     #[test]
     fn tts_threads_are_exposed_in_the_tune_snapshot() {
         let t = snap(serde_json::json!({}), &hw(Chip::AppleSilicon, 32));

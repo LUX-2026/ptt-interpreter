@@ -143,7 +143,7 @@ pub struct Tune {
     /// 发言整段识别推理线程：A/B 档 `clamp(核数/2,2,4)`，C 档 2；预算不足时收缩、下限 2（`perf.threads` 为整数时取它）。
     pub speak_asr_threads: i32,
     /// 本地 TTS 推理线程：初始 `clamp(核数,2,8)`，总预算不足时让到 4（下限，不再更低）；
-    /// 显式 `perf.threads` 不参与预算。唯一消费方是 `TtsLayout.threads`（spec/audio-pipeline/01b §2b）。
+    /// 显式 `perf.threads` 不参与预算。唯一消费方是装配时传给 `TtsHub` 的本地引擎构建（spec/audio-pipeline/01b §2b）。
     pub tts_threads: i32,
     /// 旁听识别固定语种（对方语言；`None` = auto：按句判语种/多语言/不支持的语言）。
     pub listen_lang: Option<&'static str>,

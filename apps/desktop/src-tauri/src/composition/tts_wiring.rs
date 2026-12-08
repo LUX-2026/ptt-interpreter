@@ -53,10 +53,6 @@ pub struct TtsLayout {
     pub data_dir: Option<PathBuf>,
     /// 模型根（组合根构造一次并注入；见 [`ModelRoots::resolve`]）。
     pub model_roots: ModelRoots,
-    /// 本地 TTS 推理线程：唯一来源是 [`crate::composition::root::tune_snapshot`] 的
-    /// `Tune.tts_threads`（spec/audio-pipeline/01b §2b「推理总预算与让位」）。此处只是传参通道，
-    /// 不再有第二处 clamp/让位计算，也不要从硬件重新推导。
-    pub threads: i32,
 }
 
 /// 本地（sherpa-onnx）引擎：中文槽 Melo、英文槽 VCTK、可选 Kokoro。
@@ -81,11 +77,10 @@ impl Locals {
 }
 
 #[cfg(feature = "sherpa")]
-fn build_locals(layout: &TtsLayout) -> Locals {
+fn build_locals(layout: &TtsLayout, threads: i32) -> Locals {
     use ptt_tts::engine::{
         KokoroEngine, KokoroPaths, MeloEngine, MeloPaths, VctkEngine, VctkPaths,
     };
-    let threads = layout.threads;
 
     // 三个来源都只做文件校验，真正加载在首次合成/预热。
     let mut engines: Vec<Arc<dyn TtsEngine>> = Vec::new();
@@ -170,7 +165,7 @@ fn build_locals(layout: &TtsLayout) -> Locals {
 }
 
 #[cfg(not(feature = "sherpa"))]
-fn build_locals(_: &TtsLayout) -> Locals {
+fn build_locals(_: &TtsLayout, _: i32) -> Locals {
     Locals::empty()
 }
 
@@ -350,6 +345,10 @@ impl SpeechSynth for SwappableSynth {
 pub struct TtsHub {
     /// 构建所需资源布局（`refresh_sources` 重扫模型目录用）。
     layout: TtsLayout,
+    /// 本地 TTS 推理线程：唯一来源是 [`crate::composition::root::tune_snapshot`] 的
+    /// `Tune.tts_threads`（spec/audio-pipeline/01b §2b「推理总预算与让位」），由组合根在装配时传入。
+    /// 建引擎与重扫都用这一份，不再有第二处 clamp/让位计算，也不要从硬件重新推导。
+    threads: i32,
     speech: Arc<dyn SystemSpeech>,
     /// 本地引擎（melo/vctk/kokoro），惰性加载、空闲卸载；运行期装好模型后整体替换。
     locals: RwLock<Locals>,
@@ -370,17 +369,19 @@ impl TtsHub {
     /// 装配。必须在 tokio 运行时内调用（保存运行时句柄给后台任务用）。
     pub fn build(
         layout: TtsLayout,
+        threads: i32,
         speech: Arc<dyn SystemSpeech>,
         cfg: &Config,
         events: Arc<dyn SpeakEvents>,
     ) -> Arc<Self> {
-        let locals = build_locals(&layout);
+        let locals = build_locals(&layout, threads);
         let lazy = Self::lazy_registry(&locals);
         let hub_synth = Self::engine_synth(&locals, &speech, cfg);
         let idle_unload = Mutex::new(Self::idle_unload_of(cfg));
         let rt = tokio::runtime::Handle::current();
         let hub = Arc::new(Self {
             layout,
+            threads,
             speech,
             locals: RwLock::new(locals),
             synth: Arc::new(SwappableSynth::new(
@@ -397,6 +398,11 @@ impl TtsHub {
         });
         hub.spawn_monitor();
         hub
+    }
+
+    /// 本地 TTS 推理线程（装配时由 `Tune.tts_threads` 决定；诊断与装配断言用）。
+    pub fn threads(&self) -> i32 {
+        self.threads
     }
 
     /// `Locals.lazy` → 注册表（按方向预热用）。
@@ -472,7 +478,7 @@ impl TtsHub {
     /// 并发安全：`locals` 整体替换；在途合成仍持有旧 `EngineSynth`（`Arc`）按原链完成，
     /// 下一句走新链。空闲卸载/预热在替换前后各取一次快照，不会跨代混淆。
     pub fn refresh_sources(self: &Arc<Self>) {
-        let fresh = build_locals(&self.layout);
+        let fresh = build_locals(&self.layout, self.threads);
         let has_lazy = !fresh.lazy.is_empty();
         let lazy = Self::lazy_registry(&fresh);
         *self.locals.write().unwrap_or_else(PoisonError::into_inner) = fresh;
@@ -702,7 +708,6 @@ mod tests {
             resource_dir: res,
             data_dir: data,
             model_roots: ModelRoots::new(model),
-            threads: 4,
         }
     }
 
@@ -786,6 +791,7 @@ mod tests {
         let cfg = Config::default();
         let hub = TtsHub::build(
             layout(None, None, PathBuf::from("/nope")),
+            4,
             Arc::new(MockSystemSpeech::new()),
             &cfg,
             Arc::new(RecordingEvents::default()),
@@ -810,6 +816,7 @@ mod tests {
         let _g = rt.enter();
         let hub = TtsHub::build(
             layout(None, None, PathBuf::from("/nope")),
+            4,
             Arc::new(MockSystemSpeech::new()),
             &Config::default(),
             Arc::new(RecordingEvents::default()),
@@ -842,6 +849,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let hub = TtsHub::build(
             layout(None, None, dir.path().to_path_buf()),
+            4,
             Arc::new(MockSystemSpeech::new()),
             &Config::default(),
             Arc::new(RecordingEvents::default()),
