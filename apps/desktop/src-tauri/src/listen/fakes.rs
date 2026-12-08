@@ -208,6 +208,8 @@ pub struct CollectSink {
     pub rates: Mutex<Vec<f32>>,
     /// `diar_degraded` 的每次调用（V2-07）。
     pub diar_degrades: Mutex<Vec<&'static str>>,
+    /// `tap_caps` 的每次调用（AC-01 声道探测完成）。
+    pub caps: Mutex<Vec<ptt_platform::TapCaps>>,
 }
 
 /// 手动推进的毫秒时钟（健康检测的 3 秒/10 秒阈值测试用，不真等）。
@@ -261,6 +263,9 @@ impl CollectSink {
     pub fn playback(&self) -> Vec<(usize, Vec<u64>)> {
         snap(&self.playback)
     }
+    pub fn tap_caps_events(&self) -> Vec<ptt_platform::TapCaps> {
+        snap(&self.caps)
+    }
 }
 
 fn push<T>(m: &Mutex<Vec<T>>, v: T) {
@@ -303,6 +308,9 @@ impl ListenSink for CollectSink {
     }
     fn diar_degraded(&self, reason: &'static str) {
         push(&self.diar_degrades, reason);
+    }
+    fn tap_caps(&self, caps: ptt_platform::TapCaps) {
+        push(&self.caps, caps);
     }
 }
 
@@ -734,6 +742,10 @@ impl Rig {
             fn diar_degraded(&self, reason: &'static str) {
                 self.collect.diar_degraded(reason);
                 self.inner.diar_degraded(reason);
+            }
+            fn tap_caps(&self, caps: ptt_platform::TapCaps) {
+                self.collect.tap_caps(caps.clone());
+                self.inner.tap_caps(caps);
             }
         }
         let e = Arc::clone(&emitted);

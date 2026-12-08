@@ -14,6 +14,7 @@
 | sys_stats | {cpu_pct:number,mem_mb:number} | `chain:"global"`（gen 恒 0）；1Hz。**仅在 e2e 钩子开启（`PTT_E2E=1`，spec/ipc/18）时采集并发送**，普通运行不发（不为常驻指标付 CPU）。`cpu_pct`=本进程 CPU 占用百分比（采样间隔内 CPU 时间/墙钟，多核可 >100，与 `tests/e2e/ptt_e2e/perf.py` 的 `ps` 退化路径同口径）；`mem_mb`=本进程 RSS |
 | perm_changed | {kind:"microphone"/"system_audio"/"input_monitoring"/"accessibility",state:"granted"/"denied"/"unknown"/"silent"} | 权限变更，silent=已授权但无数据 |
 | device_changed | {added[],removed[],default_in,default_out} | 热插拔 |
+| tap_caps | {tap_channels:u16,mic_channels:u16,probe_ok:bool} | AC-01：每次打开系统声音 tap 后发一次（探测成功与失败都发），载荷与 `get_tap_caps` 同形同源。`probe_ok=false` = 未探测/读取失败，设置页隐藏裁剪开关并写「当前设备不支持检测」；设备变更时先按 `device_changed` 读一次，重建完成以本事件为准（那次读取可能落在重建中途） |
 | download_progress | {model,file,done_bytes,total_bytes,mirror,state:"queued"/"copying"/"running"/"verifying"/"done"/"failed"/"cancelled"} | global（gen 恒 0）；`model`=清单 id，`file`=落盘文件/目录名，`mirror`=当前镜像白话名（复制/未开始为空串）；同一模型最多每 200ms 一条，状态变化必发；失败原因不在事件里，取 `models_status` 的 `job.failure` |
 | bench_step | {step:"asr"/"embed"/"tts"/"cpu",index:u32,total:u32}（一步开始发一次，≤2Hz，不含数值/内容；`chain=global`） | 向导末步/设置·高级重测的进度 |
 | perf_warning | {kind:"latency"/"cpu"/"mem"/"llm_slow"/"synth_slow"/"diar_degraded"/"aec_degraded"/"self_exclude_unavailable",feature?,avg3?,threshold?,value?,hint?} | 卡顿只提示，不改用户设置；synth_slow=合成连续 3 次偏慢；llm_slow=LLM 首 token>800ms；`diar_degraded` / `aec_degraded` 没有数值，`value` 省略或为 null，**NaN 绝不出现在 JSON 里**（AC-02） |

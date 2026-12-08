@@ -167,7 +167,13 @@ async fn forward_events(
                 tracing::info!(target: "ptt::app", "mic capture recovered");
             }
             // Idle 只由系统混音来源发出；麦克风侧无数据仍按 DATA_TIMEOUT 重建。
-            Ok(CaptureEvent::DeviceChanged | CaptureEvent::Silence | CaptureEvent::Idle) => {}
+            // TapCaps 只由系统声音 tap 的探测完成发出，与这里（发言/常开麦）无关。
+            Ok(
+                CaptureEvent::DeviceChanged
+                | CaptureEvent::Silence
+                | CaptureEvent::Idle
+                | CaptureEvent::TapCaps(_),
+            ) => {}
             Err(RecvError::Lagged(n)) => {
                 note_lagged(&drops, "events", n);
             }

@@ -79,20 +79,29 @@
 
   onMount(() => {
     void refreshTapCaps();
-    let unlisten: (() => void) | null = null;
+    const unlisteners: (() => void)[] = [];
     let disposed = false;
-    void events.deviceChanged
-      .listen(() => void refreshTapCaps())
-      .then((un) => {
-        if (disposed) un();
-        else unlisten = un;
-      })
-      .catch(() => {
-        // 事件通道不可用（例如浏览器测试）：保留首读结果。
-      });
+    const bind = (p: Promise<() => void>) => {
+      void p
+        .then((un) => {
+          if (disposed) un();
+          else unlisteners.push(un);
+        })
+        .catch(() => {
+          // 事件通道不可用（例如浏览器测试）：保留首读结果。
+        });
+    };
+    // 设备变更先读一次（重建中会读到 `probe_ok=false`）；探测完成再由 `tap_caps` 事件给出最终结果，
+    // 否则那次读取落在重建中途后，成功的探测结果要等重挂页面才看得到（AC-01）。
+    bind(events.deviceChanged.listen(() => void refreshTapCaps()));
+    bind(
+      events.tapCaps.listen((e) => {
+        tapCaps = e.payload.data;
+      }),
+    );
     return () => {
       disposed = true;
-      unlisten?.();
+      for (const un of unlisteners) un();
     };
   });
 

@@ -11,7 +11,7 @@ use ptt_asr::AsrError;
 use ptt_audio::{VadEngine, VadError};
 use ptt_core::backlog::BacklogLevel;
 use ptt_core::{AppError, Event, Lang};
-use ptt_platform::BoxFuture;
+use ptt_platform::{BoxFuture, TapCaps};
 use tokio_util::sync::CancellationToken;
 
 /// 包装文本：`Debug` 只显示字符数。
@@ -186,6 +186,9 @@ pub trait ListenSink: Send + Sync {
     fn diar_degraded(&self, _reason: &'static str) {}
     /// 房间麦 AEC 起不来（AC-02；只调一次）。生产 = `perf_warning{kind:"aec_degraded", hint}`。默认忽略。
     fn aec_degraded(&self) {}
+    /// 系统声音 tap 的声道探测已完成（AC-01；每次打开 tap 后一次，成功与失败都调）。
+    /// 生产 = `tap_caps` 事件，设置页据此刷新裁剪开关。默认忽略。
+    fn tap_caps(&self, _caps: TapCaps) {}
 }
 
 /// 丢弃所有事件的出口（骨架/测试默认）。
@@ -256,6 +259,9 @@ impl ListenSink for SinkSlot {
     }
     fn aec_degraded(&self) {
         self.with(|s| s.aec_degraded());
+    }
+    fn tap_caps(&self, caps: TapCaps) {
+        self.with(|s| s.tap_caps(caps));
     }
 }
 

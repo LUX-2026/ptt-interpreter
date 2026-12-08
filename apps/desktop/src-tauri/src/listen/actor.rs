@@ -2386,7 +2386,8 @@ impl Actor {
             | CaptureEvent::Idle
             | CaptureEvent::Silence
             | CaptureEvent::Snapshot
-            | CaptureEvent::Recovered => {}
+            | CaptureEvent::Recovered
+            | CaptureEvent::TapCaps(_) => {}
         }
     }
 
@@ -2789,6 +2790,9 @@ impl Actor {
                 let c = self.health.on_capture_recovered(self.d.clock.now_ms());
                 self.emit_health(c);
             }
+            // 一次声道探测完成（成功或失败）：转给前端刷新裁剪开关，不必再看 `device_changed`
+            // 时那次可能落在重建中途的读取（AC-01）。
+            CaptureEvent::TapCaps(caps) => self.d.sink.tap_caps(caps.clone()),
         }
     }
 
@@ -2796,7 +2800,8 @@ impl Actor {
     fn on_room_capture_event(&mut self, e: &CaptureEvent) {
         match e {
             // 房间麦后端不监听默认输入变化（设备由配置 UID 固定，ADR-0023）；拔出由 5s 无数据 + 重建兜底。
-            CaptureEvent::DeviceChanged | CaptureEvent::Idle => {}
+            // TapCaps 只由系统声音 tap 的探测发出，房间麦没有这条事件。
+            CaptureEvent::DeviceChanged | CaptureEvent::Idle | CaptureEvent::TapCaps(_) => {}
             // 看着像全零且从未有过声音：**疑似**失权，回读权限事实二次确认后才报（T-0035：无声≠未授权）。
             CaptureEvent::PermissionLost => {
                 let denied = matches!(

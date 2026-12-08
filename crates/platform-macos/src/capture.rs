@@ -477,13 +477,17 @@ impl<B: TapBackend> Worker<B> {
         let _ = self.backend.take_device_changed();
         let tap = self.backend.open(&self.opts)?;
         // 探测结果如实落盘：`probe_ok=false`（读不到 N）时设置页隐藏裁剪开关。
+        let caps = TapCaps {
+            tap_channels: tap.tap_channels,
+            mic_channels: tap.mic_channels,
+            probe_ok: tap.probe_ok,
+        };
         if let Ok(mut g) = self.tap_caps.lock() {
-            *g = TapCaps {
-                tap_channels: tap.tap_channels,
-                mic_channels: tap.mic_channels,
-                probe_ok: tap.probe_ok,
-            };
+            *g = caps.clone();
         }
+        // 探测完成即公布（成功与失败都发）：设备变更后在设置页发起的那次 `get_tap_caps` 可能落在
+        // 重建中途读到 `probe_ok=false`，没有这条事件，成功的探测结果要等重挂页面才看得到（AC-01）。
+        let _ = self.events.send(CaptureEvent::TapCaps(caps));
         let keep = if self.opts.trim_output_mic_channels
             && tap.probe_ok
             && tap.tap_channels > tap.mic_channels
@@ -1343,6 +1347,37 @@ mod tests {
             }
         );
         cap.stop(h).unwrap();
+    }
+
+    /// AC-01：每次打开 tap 后都公布一次探测结果（成功与失败都发）；设置页靠这条事件刷新
+    /// 裁剪开关，而不是只看 `device_changed` 时那次可能落在重建中途的读取。
+    #[test]
+    fn probe_completion_is_published_on_open() {
+        for probe in [(4, 1, true), (2, 0, false)] {
+            let sh = Arc::new(Shared::default());
+            *sh.probe.lock().unwrap() = probe;
+            let cap = make(&sh);
+            let mut ev = cap.events();
+            let h = start_with_trim(&cap, true);
+            // open 在 `start` 返回前完成，事件已进广播缓冲。
+            let mut got = None;
+            wait_until("tap_caps event", || {
+                while let Ok(e) = ev.try_recv() {
+                    if let CaptureEvent::TapCaps(c) = e {
+                        got = Some(c);
+                        return true;
+                    }
+                }
+                false
+            });
+            let c = got.expect("open 后必须公布探测结果");
+            assert_eq!(
+                (c.tap_channels, c.mic_channels, c.probe_ok),
+                probe,
+                "公布的就是本次实测结果（失败也如实公布）"
+            );
+            cap.stop(h).unwrap();
+        }
     }
 
     /// AC1-a：C == N 与 N == 0 时即便开关打开也不裁剪。

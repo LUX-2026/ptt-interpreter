@@ -165,6 +165,10 @@ impl ListenSink for LocalListenSink {
     fn aec_degraded(&self) {
         self.inner.aec_degraded();
     }
+
+    fn tap_caps(&self, caps: ptt_platform::TapCaps) {
+        self.inner.tap_caps(caps);
+    }
 }
 
 /// 发言草稿（`Notice::SpeakSrc`）：原文先出。

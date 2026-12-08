@@ -604,6 +604,7 @@ export const events = {
 	subtitlePatch: makeEvent<SubtitlePatchEvent, SubtitlePatchEvent>("subtitle_patch"),
 	subtitleUnread: makeEvent<SubtitleUnreadEvent, SubtitleUnreadEvent>("subtitle_unread"),
 	sysStats: makeEvent<SysStatsEvent, SysStatsEvent>("sys_stats"),
+	tapCaps: makeEvent<TapCapsEvent, TapCapsEvent>("tap_caps"),
 	trayState: makeEvent<TrayStateEvent, TrayStateEvent>("tray_state"),
 	ttsListenFailed: makeEvent<TtsListenFailedEvent, TtsListenFailedEvent>("tts_listen_failed"),
 	ttsSkipped: makeEvent<TtsSkippedEvent, TtsSkippedEvent>("tts_skipped"),
@@ -3132,6 +3133,15 @@ export type TapCapsDto = {
 	mic_channels: number,
 	/**  两项都读到了；false = 未探测/读取失败，设置页隐藏裁剪开关。 */
 	probe_ok: boolean,
+};
+
+export type TapCapsEvent = {
+	seq: number,
+	chain: ChainTag,
+	gen: number,
+	ts: number,
+	type: string,
+	data: TapCapsDto,
 };
 
 export type TaskFlow = {

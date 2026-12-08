@@ -750,6 +750,9 @@ event_struct!(MicVoicedEvent, "mic_voiced", MicVoicedData);
 event_struct!(SysStatsEvent, "sys_stats", SysStatsData);
 event_struct!(PermChangedEvent, "perm_changed", PermChangedData);
 event_struct!(DeviceChangedEvent, "device_changed", DeviceChangedData);
+// 系统声音 tap 的声道探测完成（AC-01）：载荷与 `get_tap_caps` 同形。每次打开 tap 后发一次，
+// 成功与失败都发（失败即 `probe_ok=false`，设置页保持“当前设备不支持检测”）。
+event_struct!(TapCapsEvent, "tap_caps", crate::ipc_auto::TapCapsDto);
 event_struct!(
     DownloadProgressEvent,
     "download_progress",
@@ -799,6 +802,7 @@ pub fn pending_wizard_route() -> &'static PendingOpenRoute {
 pub enum UiOut {
     PermChanged(PermChangedEvent),
     DeviceChanged(DeviceChangedEvent),
+    TapCaps(TapCapsEvent),
     DownloadProgress(DownloadProgressEvent),
     BenchStep(BenchStepEvent),
     PhraseCache(PhraseCacheEvent),
@@ -860,6 +864,7 @@ impl UiOut {
         match self {
             UiOut::PermChanged(e) => e.emit(app),
             UiOut::DeviceChanged(e) => e.emit(app),
+            UiOut::TapCaps(e) => e.emit(app),
             UiOut::DownloadProgress(e) => e.emit(app),
             UiOut::BenchStep(e) => e.emit(app),
             UiOut::PhraseCache(e) => e.emit(app),
@@ -1369,6 +1374,17 @@ pub fn device_changed_event(
             removed,
             default_in,
             default_out,
+        },
+    ))
+}
+
+pub fn tap_caps_event(env: Env, c: ptt_platform::TapCaps) -> UiOut {
+    UiOut::TapCaps(TapCapsEvent::new(
+        env,
+        crate::ipc_auto::TapCapsDto {
+            tap_channels: c.tap_channels,
+            mic_channels: c.mic_channels,
+            probe_ok: c.probe_ok,
         },
     ))
 }

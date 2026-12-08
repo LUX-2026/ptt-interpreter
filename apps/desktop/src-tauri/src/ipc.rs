@@ -3661,6 +3661,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             ipc_events::SysStatsEvent,
             ipc_events::PermChangedEvent,
             ipc_events::DeviceChangedEvent,
+            ipc_events::TapCapsEvent,
             ipc_events::DownloadProgressEvent,
             ipc_events::BenchStepEvent,
             ipc_events::TrayStateEvent,

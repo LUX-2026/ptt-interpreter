@@ -117,4 +117,5 @@ mod selfheal;
 mod speaker;
 mod spill;
 mod storage;
+mod tap_caps;
 mod translate_queue;

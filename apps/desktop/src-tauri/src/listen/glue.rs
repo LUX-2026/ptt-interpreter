@@ -123,6 +123,11 @@ impl ListenSink for AppSink {
         });
         (self.send)(&out);
     }
+    fn tap_caps(&self, c: ptt_platform::TapCaps) {
+        // AC-01：探测完成即公布（成功与失败都发），设置页据此刷新裁剪开关；平台事实，走 global 链。
+        let out = self.state.global_out(|env| ev::tap_caps_event(env, c));
+        (self.send)(&out);
+    }
     fn save_paused(&self, paused: bool) {
         // 经 `tray_state.banner` 对外（变化时服务会触发发布）；恢复时撤下。
         let banner = paused.then(|| {
