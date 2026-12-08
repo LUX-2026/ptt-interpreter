@@ -1304,6 +1304,7 @@ impl Actor {
             Msg::VadRebuilt(r) => self.on_vad_rebuilt(r),
             #[cfg(test)]
             Msg::QueryDiar { utt, reply } => {
+                // 允许丢弃：测试查询通道，接收方（用例）可能已退出；查询结果本身不影响 actor。
                 let _ = reply.send(self.diar.contains_key(&utt));
             }
             Msg::RoomSubscribed {
