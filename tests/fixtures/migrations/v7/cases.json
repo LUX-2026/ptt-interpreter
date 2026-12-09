@@ -1,0 +1,110 @@
+{
+  "_note": "config v6 → v7 迁移夹具（spec/migrations.md §4；config.schema.json v7）。输入是 v6 配置片段，期望值按迁移后真实加载结果断言。规则：存储值等于旧默认（轮数 4 / 字符 400）才改；按 device.detected_tier 取档位默认（A/B 8 轮 / C 5 轮），字符预算 = derive(轮数)=轮数×150 钳到 100–4000；迁移自己解析别名键，权威键优先。",
+  "cases": [
+    {
+      "name": "A 档（auto 视为 A）：旧默认 4/400 → 8/1200",
+      "input": { "schema_version": 6, "device": { "detected_tier": "auto" } },
+      "expect": {
+        "llm.tasks.translate.ctx_turns": 8,
+        "llm.tasks.translate.ctx_max_chars": 1200
+      }
+    },
+    {
+      "name": "B 档：旧默认 4/400 → 8/1200",
+      "input": { "schema_version": 6, "device": { "detected_tier": "B" } },
+      "expect": {
+        "llm.tasks.translate.ctx_turns": 8,
+        "llm.tasks.translate.ctx_max_chars": 1200
+      }
+    },
+    {
+      "name": "C 档：旧默认 4/400 → 5/750",
+      "input": { "schema_version": 6, "device": { "detected_tier": "C" } },
+      "expect": {
+        "llm.tasks.translate.ctx_turns": 5,
+        "llm.tasks.translate.ctx_max_chars": 750
+      }
+    },
+    {
+      "name": "缺 detected_tier：按 A 档处理",
+      "input": { "schema_version": 6 },
+      "expect": {
+        "llm.tasks.translate.ctx_turns": 8,
+        "llm.tasks.translate.ctx_max_chars": 1200
+      }
+    },
+    {
+      "name": "用户显式轮数与字符：都不动",
+      "input": {
+        "schema_version": 6,
+        "device": { "detected_tier": "C" },
+        "llm": { "tasks": { "translate": { "ctx_turns": 10, "ctx_max_chars": 900 } } }
+      },
+      "expect": {
+        "llm.tasks.translate.ctx_turns": 10,
+        "llm.tasks.translate.ctx_max_chars": 900
+      }
+    },
+    {
+      "name": "旧默认轮数 + 用户显式字符：只改轮数，字符保留",
+      "input": {
+        "schema_version": 6,
+        "device": { "detected_tier": "C" },
+        "llm": { "tasks": { "translate": { "ctx_turns": 4, "ctx_max_chars": 900 } } }
+      },
+      "expect": {
+        "llm.tasks.translate.ctx_turns": 5,
+        "llm.tasks.translate.ctx_max_chars": 900
+      }
+    },
+    {
+      "name": "用户显式轮数 + 缺字符：字符按 derive(12)=1800 补齐",
+      "input": {
+        "schema_version": 6,
+        "device": { "detected_tier": "A" },
+        "llm": { "tasks": { "translate": { "ctx_turns": 12 } } }
+      },
+      "expect": {
+        "llm.tasks.translate.ctx_turns": 12,
+        "llm.tasks.translate.ctx_max_chars": 1800
+      }
+    },
+    {
+      "name": "别名-only（listen）旧默认 4：迁移自己解析别名并按 C 档取 5/750",
+      "input": {
+        "schema_version": 6,
+        "device": { "detected_tier": "C" },
+        "listen": { "context_turns": 4 }
+      },
+      "expect": {
+        "llm.tasks.translate.ctx_turns": 5,
+        "llm.tasks.translate.ctx_max_chars": 750
+      }
+    },
+    {
+      "name": "别名-only（speak）用户值 6：折入权威键，字符按 derive(6)=900",
+      "input": {
+        "schema_version": 6,
+        "device": { "detected_tier": "A" },
+        "speak": { "context_turns": 6 }
+      },
+      "expect": {
+        "llm.tasks.translate.ctx_turns": 6,
+        "llm.tasks.translate.ctx_max_chars": 900
+      }
+    },
+    {
+      "name": "权威键与别名冲突：权威键优先（2），字符按 derive(2)=300",
+      "input": {
+        "schema_version": 6,
+        "device": { "detected_tier": "A" },
+        "listen": { "context_turns": 9 },
+        "llm": { "tasks": { "translate": { "ctx_turns": 2, "ctx_max_chars": 400 } } }
+      },
+      "expect": {
+        "llm.tasks.translate.ctx_turns": 2,
+        "llm.tasks.translate.ctx_max_chars": 300
+      }
+    }
+  ]
+}

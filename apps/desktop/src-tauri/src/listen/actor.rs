@@ -942,7 +942,10 @@ impl Cfg {
             peer: lang("lang.peer", "en"),
             mine: lang("lang.mine", "zh"),
             // 权威键 `llm.tasks.translate.ctx_turns`（ADR-0012；`listen.context_turns` 是别名，加载时已迁移）。
-            context_turns: n("llm.tasks.translate.ctx_turns", 4),
+            context_turns: n(
+                "llm.tasks.translate.ctx_turns",
+                ptt_translate::prompt::CONTEXT_TURNS_DEFAULT as i64,
+            ),
             context_max_chars: ptt_translate::prompt::clamp_context_chars(
                 c.get_i64("llm.tasks.translate.ctx_max_chars")
                     .and_then(|v| usize::try_from(v.max(0)).ok()),
