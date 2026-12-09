@@ -157,7 +157,7 @@ impl LocalInterpreter {
 }
 ```
 
-**范围**：端口只承载**事件**（`LinkState` / `SubtitleDraft` / `SubtitleFinal` / `SubtitlePatch` / `Degraded` / `VoiceFrame`），本地腿把 listen `ListenSink`、speak `Notice` 的既有事件原样映射进来（`scheme=local`，`origin/stable_len/heard/person=None`）。`start/stop/feed_audio/tick` 以**默认 no-op** 加入端口；`LocalInterpreter` 覆写 `stop` 委托既有相位迁移（`stopped`），经 `dyn Interpreter` 调用同样生效（其余三个保持 no-op）。云端腿的运行时内核在 `crates/link/src/runtime.rs`（`CloudRuntime`，由 `composition/` 装配成第二个 `Interpreter` 实现）。本地腿的 `Phase` 仍由既有状态机驱动，端口不映射、不改写。
+**范围**：端口只承载**事件**（`LinkState` / `SubtitleDraft` / `SubtitleFinal` / `SubtitlePatch` / `Degraded` / `VoiceFrame`），本地腿把 listen `ListenSink`、speak `Notice` 的既有事件原样映射进来（`scheme=local`，`origin/stable_len/heard/person=None`）。`SubtitlePatchEvent` 携带 `status: Option<PatchStatus>`：缺省（`None`）= 回填成功，`Some(Failed)` = 逃生口先行定稿的句子最终无译文的失败终态（`text` 为空）——与既有 `subtitle_patch.status` 同义，端口不把空文本失败读成「翻译成功但文本为空」。`start/stop/feed_audio/tick` 以**默认 no-op** 加入端口；`LocalInterpreter` 覆写 `stop` 委托既有相位迁移（`stopped`），经 `dyn Interpreter` 调用同样生效（其余三个保持 no-op）。云端腿的运行时内核在 `crates/link/src/runtime.rs`（`CloudRuntime`，由 `composition/` 装配成第二个 `Interpreter` 实现）。本地腿的 `Phase` 仍由既有状态机驱动，端口不映射、不改写。
 
 已知边界（不改变用户可见行为）：
 - speak 的取消/丢弃走 `UiEvent::Discarded → subtitle_draft{stage:"cancel"}`，不经过 `AppSpeakEvents`，端口暂不承载；待接入统一出口时补齐。

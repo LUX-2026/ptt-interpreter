@@ -8,9 +8,14 @@ use tokio::sync::broadcast;
 
 pub trait SystemAudioCapture: Send + Sync {
     fn capabilities(&self) -> CaptureCaps;
-    /// 最近一次探测到的 tap 声道事实（AC-01）；未探测/读取失败时 `probe_ok=false`。默认未探测。
+    /// 最近一次探测到的 tap 声道事实（AC-01；三态，默认 `Unprobed`）。
     fn tap_caps(&self) -> TapCaps {
-        TapCaps::default()
+        TapCaps::Unprobed
+    }
+    /// 轻量探测一次 tap 声道事实（设置页打开时触发）：不启动采集。
+    /// 默认直接返回现状；支持的平台用不开聚合设备/IOProc 的临时探测实现。
+    fn probe_tap_caps(&self) -> TapCaps {
+        self.tap_caps()
     }
     /// blocking
     fn start(&self, opts: CaptureOpts) -> PResult<CaptureHandle>;

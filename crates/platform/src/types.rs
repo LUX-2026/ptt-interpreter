@@ -169,15 +169,21 @@ pub struct CaptureCaps {
     pub per_app: bool,
     pub sample_rates: Vec<u32>,
 }
-/// 系统声音 tap 的声道探测结果（AC-01）。
+/// 系统声音 tap 的声道探测结果（AC-01，三态）。
 ///
-/// `tap_channels` = tap 自报的 `mChannelsPerFrame`（C）；`mic_channels` = 默认输出设备输入域的声道数（N）；
-/// `probe_ok` = 两项都读到了。未探测/读取失败时 `probe_ok=false`，设置页据此隐藏裁剪开关。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TapCaps {
-    pub tap_channels: u16,
-    pub mic_channels: u16,
-    pub probe_ok: bool,
+/// `Probed` 的 `tap_channels` = tap 自报的 `mChannelsPerFrame`（C），`mic_channels` = 默认输出设备
+/// 输入域的声道数（N）。`Unprobed` = 还没探测过（冷启动 / 设备变更后旧结论作废），设置页显示
+/// 「检测中」并触发一次轻量探测；`ProbeFailed` = 探测过但读不到 C 或 N，设置页隐藏裁剪开关并说明
+/// 「当前设备不支持检测」。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum TapCaps {
+    #[default]
+    Unprobed,
+    ProbeFailed,
+    Probed {
+        tap_channels: u16,
+        mic_channels: u16,
+    },
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaptureOpts {
@@ -219,7 +225,7 @@ pub enum CaptureEvent {
     /// 降级慢轮询重新打开成功：采集已恢复（订阅者清除“正在自动重试”提示）。
     Recovered,
     /// 一次声道探测已完成（每次打开 tap 后发一次，成功与失败都发）：设置页据此刷新裁剪开关。
-    /// 失败时载荷仍是 `probe_ok=false`（保持“当前设备不支持检测”），不是“未知/加载中”。
+    /// 失败时载荷是 `ProbeFailed`（保持“当前设备不支持检测”），不是“未知/加载中”。
     TapCaps(TapCaps),
 }
 #[derive(Debug, Clone, PartialEq, Eq)]

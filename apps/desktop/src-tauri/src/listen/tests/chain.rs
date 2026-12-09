@@ -340,6 +340,11 @@ async fn escape_then_translation_fails_ends_with_failed_patch() {
         "pipeline": {"translate_concurrency": 2},
         "subtitle": {"trans_stream": false}
     }));
+    // #123：走生产同款端口装饰器，端到端断言逃生口失败终态在端口上的形状。
+    let port =
+        ptt_core::interpreter::LocalInterpreter::new(ptt_core::interpreter::Direction::Listen);
+    let port_rx = ptt_core::interpreter::Interpreter::subscribe(&*port);
+    o.link = Some(Arc::clone(&port));
     let rig = Rig::new(o);
     rig.start_session().await;
     rig.play(&tone_stream(2, 1000, 1000)).await;
@@ -388,6 +393,32 @@ async fn escape_then_translation_fails_ends_with_failed_patch() {
     let ids: Vec<u64> = rig.sink.finals().iter().map(|f| f.utt_id).collect();
     assert_eq!(ids, vec![1, 2], "不得重发 subtitle_final：{ids:?}");
     assert_eq!(rig.sink.patches().len(), 1, "不得重复发收尾 patch");
+
+    // #123（123-1）：端口对失败句恰好一条补丁，status=failed 且文本为空；
+    // 不得出现空文本 done 补丁（端口消费者会把它读成「翻译成功但文本为空」）。
+    let port_patches: Vec<_> = std::iter::from_fn(|| port_rx.try_recv().ok())
+        .filter_map(|e| match e {
+            ptt_core::interpreter::InterpreterEvent::SubtitlePatch(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    let for_first: Vec<_> = port_patches.iter().filter(|p| p.utt_id == 1).collect();
+    assert_eq!(
+        for_first.len(),
+        1,
+        "端口对失败句只发一条补丁：{for_first:?}"
+    );
+    assert_eq!(
+        for_first[0].status,
+        Some(ptt_core::interpreter::PatchStatus::Failed),
+        "失败终态必须以 status=failed 到端口"
+    );
+    assert_eq!(for_first[0].text.as_str(), "", "失败终态文本为空");
+    assert!(
+        port_patches.iter().all(|p| !(p.text.as_str().is_empty()
+            && p.status != Some(ptt_core::interpreter::PatchStatus::Failed))),
+        "不得有空文本 done 补丁：{port_patches:?}"
+    );
     rig.state.session_end();
 }
 

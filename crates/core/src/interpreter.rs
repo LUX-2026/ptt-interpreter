@@ -288,6 +288,25 @@ impl PatchField {
     }
 }
 
+/// 补译回填状态（与 IPC 的 `subtitle_patch.status` 同义）。
+///
+/// 端口事件上用 `Option`：`None` = `Done`（缺省语义，旧生产者/黄金样例保持有效），
+/// `Some(Failed)` = 逃生口先行定稿的句子最终没有译文，`text` 为空。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchStatus {
+    Done,
+    Failed,
+}
+
+impl PatchStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 /// 补译回填事件（本地腿 = 既有 `subtitle_patch`）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubtitlePatchEvent {
@@ -296,6 +315,8 @@ pub struct SubtitlePatchEvent {
     pub scheme: Scheme,
     pub field: PatchField,
     pub text: Text,
+    /// 缺省（`None`）= 回填成功；`Some(Failed)` = 失败终态（`text` 为空）。
+    pub status: Option<PatchStatus>,
     pub origin: Option<u32>,
 }
 

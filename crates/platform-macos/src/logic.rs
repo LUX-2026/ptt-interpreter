@@ -185,6 +185,9 @@ pub struct Chunker {
     keep: std::ops::Range<usize>,
     chunk_len: usize,
     pending: Vec<f32>,
+    /// 上次 push 末尾不足一个源帧的输入样本（裁剪路径专用）：留到下次 push 拼在前面，
+    /// 否则 `chunks_exact` 会静默丢掉这段尾帧（非对齐回调会丢音频）。
+    tail: Vec<f32>,
 }
 
 impl Chunker {
@@ -206,6 +209,7 @@ impl Chunker {
             keep,
             chunk_len: frames.max(1) * out,
             pending: Vec::new(),
+            tail: Vec::new(),
         }
     }
 
@@ -225,9 +229,15 @@ impl Chunker {
             self.pending.extend_from_slice(data);
         } else {
             let src = usize::from(self.src_channels.max(1));
-            for fr in data.chunks_exact(src) {
+            // 回调不保证按源帧对齐（例如未来的后端）：把上次的尾帧拼到本次前面，凑满源帧才裁剪。
+            let joined = (!self.tail.is_empty()).then(|| [self.tail.as_slice(), data].concat());
+            let data = joined.as_deref().map_or(data, |j| j);
+            let mut frames = data.chunks_exact(src);
+            for fr in &mut frames {
                 self.pending.extend_from_slice(&fr[self.keep.clone()]);
             }
+            self.tail.clear();
+            self.tail.extend_from_slice(frames.remainder());
         }
         let mut start = 0;
         while self.pending.len() - start >= self.chunk_len {
@@ -239,6 +249,7 @@ impl Chunker {
 
     pub fn clear(&mut self) {
         self.pending.clear();
+        self.tail.clear();
     }
 }
 
@@ -355,6 +366,39 @@ mod tests {
     fn chunker_44100_mono() {
         let c = Chunker::new(44_100, 1);
         assert_eq!(c.chunk_len(), 882);
+    }
+
+    /// AC-01 裁剪路径：回调块不按源帧对齐时，尾帧留到下次拼接；总帧数进 = 出（不丢、不重）。
+    #[test]
+    fn chunker_keeps_partial_source_frame_across_pushes() {
+        let mut c = Chunker::with_keep(48_000, 4, 1..3);
+        let src = 4usize;
+        let chunk_len = c.chunk_len();
+        assert_eq!(chunk_len, 960 * 2, "20ms × 保留的 2 声道");
+        let frames = 960 * 2; // 正好两块 20ms，末尾没有半块
+        let data: Vec<f32> = (0..frames * src).map(|i| i as f32).collect();
+        // 期望输出：每源帧保留第 1、2 声道（keep = 1..3）。
+        let expected: Vec<f32> = (0..frames)
+            .flat_map(|f| [data[f * src + 1], data[f * src + 2]])
+            .collect();
+
+        let mut emitted: Vec<f32> = Vec::new();
+        let mut lens: Vec<usize> = Vec::new();
+        let sizes = [1usize, 3, 7, 1021, 13, 2003, 5, 401];
+        let mut at = 0usize;
+        let mut k = 0usize;
+        while at < data.len() {
+            let n = sizes[k % sizes.len()].min(data.len() - at);
+            c.push(&data[at..at + n], |ch| {
+                lens.push(ch.len());
+                emitted.extend_from_slice(ch);
+            });
+            at += n;
+            k += 1;
+        }
+
+        assert_eq!(lens, vec![chunk_len, chunk_len], "只输出整块，尾帧留下");
+        assert_eq!(emitted, expected, "总帧数进 = 出：不丢样本、不重复");
     }
 }
 

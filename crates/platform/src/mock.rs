@@ -224,10 +224,9 @@ impl MockCapture {
             events: chan(EVENT_CHANNEL_CAP),
             state: Mutex::new(CaptureState {
                 exclude_supported: true,
-                tap_caps: TapCaps {
+                tap_caps: TapCaps::Probed {
                     tap_channels: 2,
                     mic_channels: 2,
-                    probe_ok: true,
                 },
                 ..Default::default()
             }),
@@ -253,7 +252,7 @@ impl MockCapture {
     pub fn set_exclude_supported(&self, on: bool) {
         lock(&self.state).exclude_supported = on;
     }
-    /// 预置 AC-01 的声道探测结果（`probe_ok=false` = 读不到），并按真实平台的行为发一次
+    /// 预置 AC-01 的声道探测结果（`ProbeFailed` = 读不到），并按真实平台的行为发一次
     /// `CaptureEvent::TapCaps`（探测完成，成功与失败都发）。
     pub fn set_tap_caps(&self, caps: TapCaps) {
         lock(&self.state).tap_caps = caps.clone();

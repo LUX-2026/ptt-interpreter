@@ -3501,6 +3501,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::ipc_auto::mic_routing_facts,
             crate::ipc_auto::system_audio_apps,
             crate::ipc_auto::get_tap_caps,
+            crate::ipc_auto::probe_tap_caps,
             crate::ipc_auto::translate_route_status,
             crate::ipc_auto::translate_route_reset,
             crate::ipc_sysmt::system_mt_status,

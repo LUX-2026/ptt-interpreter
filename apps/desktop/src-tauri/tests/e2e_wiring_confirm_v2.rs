@@ -136,11 +136,17 @@ async fn e2e_wiring_confirm_rerecord_discards_and_reopens_a_hands_free_capture()
 
 #[tokio::test]
 async fn e2e_wiring_confirm_send_rate_override_changes_that_sentence_only() {
-    let r = rig(Opts::default()).await;
+    // #145：基线取配置下限 0.7、覆盖取上限 1.5（两端都合法，差 2.14×）。
+    // 1.0 vs 1.5 的样本数分布会重叠（见下），拉开合法区间才让「这句更快 / 下句恢复」稳定可分。
+    let opts = Opts {
+        patch: serde_json::json!({"voice": {"speed": 0.7}}),
+        ..Opts::default()
+    };
+    let r = rig(opts).await;
     let rt = r.root.speak.as_ref().expect("发言运行时应已启动").clone();
     let written = || r.writer.samples.load(Ordering::SeqCst);
 
-    // 第一句：按设置（语速 1.0）
+    // 第一句：按设置（语速 0.7）
     r.hold_and_speak(600).await;
     assert!(wait_until(8, || !r.confirm_requests().is_empty()).await);
     cmds::confirm_send(&rt, None, None);
@@ -164,12 +170,24 @@ async fn e2e_wiring_confirm_send_rate_override_changes_that_sentence_only() {
     assert!(wait_until(15, || written() > normal).await);
     r.settle_idle().await;
     let fast = written() - normal;
+
+    // #145：语速 1.5 的音频必须显著短于按设置（0.7）的一句；第三句恢复后必须回到基线。
+    //
+    // 阈值由实测分布定：旧断言用 0.8 把「覆盖句 / 基线句」分开。1.0 vs 1.5 的 48+ 轮同机测量
+    // 里 fast/normal 最大到 0.864242、third/normal 最小 0.866863——两个分布几乎相接，
+    // 取中点 0.862 仍在 20 轮验证里红过一次（fast=30156 normal=34893 = 0.864242），
+    // 说明 1.0 vs 1.5 无法稳定分界。`UttOverride::parse_rate` 只接受 0.7–1.5（不能再拉大覆盖），
+    // 因此把基线放到配置下限 0.7、覆盖仍取上限 1.5（差 2.14×）。
+    // 24 轮同机测量：fast/normal ∈ [0.526875, 0.651078]（p95 = 0.631150），
+    // third/normal ∈ [0.906726, 1.133242]（p95 = 1.090248）。间隙中点 0.778902，取 0.78：
+    // 高于 fast 最大值 12.89pp，低于 third 最小值 12.67pp。
     assert!(
-        fast * 10 < normal * 8,
-        "语速 1.5 的一句应明显短于 1.0 的一句：{fast} vs {normal}"
+        fast * 50 < normal * 39, // fast / normal < 0.78
+        "本句语速 1.5 的音频必须明显短于按设置的一句：fast={fast} normal={normal} ratio={:.6}",
+        fast as f64 / normal as f64
     );
 
-    // 第三句：覆盖已清除，恢复按设置
+    // 第三句：覆盖已清除，恢复按设置（语速 0.7）
     r.hold_and_speak(600).await;
     assert!(wait_until(8, || r.confirm_requests().len() >= 3).await);
     let before = written();
@@ -178,8 +196,9 @@ async fn e2e_wiring_confirm_send_rate_override_changes_that_sentence_only() {
     r.settle_idle().await;
     let third = written() - before;
     assert!(
-        third * 10 > normal * 8,
-        "覆盖只管一句，第三句应恢复正常时长：{third} vs {normal}"
+        third * 50 > normal * 39, // third / normal > 0.78
+        "覆盖清除后必须回到设置语速：third={third} normal={normal} ratio={:.6}",
+        third as f64 / normal as f64
     );
     r.shutdown();
 }
