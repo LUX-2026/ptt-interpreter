@@ -228,6 +228,12 @@ mod tests {
             NotDetermined,
             "row 4"
         );
+        // 行 4 的例外：NotDetermined 叠「本进程见过非零样本」→ granted（预检陈旧）。
+        assert_eq!(
+            derive_permission(TccPreflight::NotDetermined, None, true),
+            Granted,
+            "row 4 with live signal"
+        );
         // 行 5：Unavailable + 实时信号；包括 tap 失败（非拒绝）。
         assert_eq!(
             derive_permission(TccPreflight::Unavailable, None, true),
