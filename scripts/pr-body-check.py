@@ -491,11 +491,47 @@ def test_changes_stated(body: str) -> bool:
     return False
 
 
-# A `Docs touched:` line written by hand drifts; see docs_touched_findings.
-DOCS_TOUCHED = re.compile(r"(?im)^[ \t>*\-]*\*\*?docs[ \t]+touched\b[*]*[ \t]*[:：]?")
+# `Docs touched:` is hand-written and drifts; see docs_touched_findings. Accept the shapes a
+# template-driven body actually uses: bold or plain, `##` heading or inline, items on the label
+# line (comma separated) or as a list underneath.
+DOCS_TOUCHED_LABEL = re.compile(
+    r"(?im)^[ \t>]*(?:#{1,6}[ \t]*)?(?:[-*+][ \t]+)?\*{0,2}[ \t]*docs[ \t]+touched"
+    r"[ \t]*\*{0,2}[ \t]*[:：]?[ \t]*\*{0,2}[ \t]*(.*)$"
+)
+DOCS_TOUCHED_ITEM = re.compile(r"^`([^`\n]+)`[ \t]*(?:[（(].*)?[。.]?$")
+DOCS_TOUCHED_LIST = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+`([^`\n]+)`[ \t]*[。.]?$")
+DOCS_TOUCHED_BARE = re.compile(r"^[ \t]*`([^`\n]+)`[ \t]*[。.]?$")
+DOCS_TOUCHED_HEADING = re.compile(r"^[ \t]*#{1,6}[ \t]")
+DOCS_TOUCHED_EMPTY = {"", "无", "none", "n/a", "不涉及", "没有"}
 
 
-def docs_touched_findings(body: str, changes: Changes) -> list[str]:
+def _docs_touched_items(lines: list[str], rest: str) -> tuple[list[str], bool]:
+    """Items on the label line, else the plain list directly under it.
+
+    A path followed by a parenthesised note keeps the path and drops the note, so a body may
+    write `` `docs/a.md`（`spec/x.md` 未动） `` without the note becoming a phantom entry.
+    Anything else on the line is prose, not a path — that is what a false blocker looked like
+    before this rule.
+
+    The second value says the label was followed by something we could not read (a table, say).
+    The caller turns that into a warning: an unreadable list must not look like a clean pass.
+    """
+    items = [m.group(1) for m in (DOCS_TOUCHED_ITEM.match(s.strip()) for s in re.split(r"[,，、]", rest)) if m]
+    if items:
+        return items, False
+    for line in lines:
+        if DOCS_TOUCHED_HEADING.match(line):
+            break
+        match = DOCS_TOUCHED_LIST.match(line) or DOCS_TOUCHED_BARE.match(line)
+        if match:
+            items.append(match.group(1))
+            continue
+        if line.strip():
+            return items, True
+    return items, False
+
+
+def docs_touched_findings(body: str, changes: Changes) -> tuple[list[str], list[str]]:
     """A `Docs touched:` list may only name files this diff actually changes.
 
     The list is written by hand, so it drifts: a two-dot diff — or a branch that has not
@@ -504,24 +540,34 @@ def docs_touched_findings(body: str, changes: Changes) -> list[str]:
     the three-dot diff", catches exactly that. Completeness is deliberately not checked:
     `docs-manifest` already gates the paths that matter, and demanding equality would flap
     after every rebase as the base moves.
+
+    A label whose list cannot be read at all warns instead of passing silently: a parse that
+    quietly matches nothing would turn this gate off for whoever writes the list differently.
     """
-    match = DOCS_TOUCHED.search(body)
-    if not match:
-        return []
-    # The list is one paragraph: label line plus any wrapped continuation.
-    block = body[match.end():].split("\n\n", 1)[0]
-    listed = [token.strip() for token in re.findall(r"`([^`\n]+)`", block)]
+    listed: list[str] = []
+    unparsed = False
+    for match in DOCS_TOUCHED_LABEL.finditer(body):
+        rest = match.group(1)
+        items, blocked = _docs_touched_items(body[match.end():].splitlines(), rest)
+        if not items and (blocked or rest.strip().lower() not in DOCS_TOUCHED_EMPTY):
+            unparsed = True
+        listed.extend(items)
     if not listed:
-        return []
+        if not unparsed:
+            return [], []
+        return [], [
+            "`Docs touched` 解析不出路径：写成行内逗号分隔（`a.md`, `b.md`）或以 `- ` 开头的列表，"
+            "否则这条清单不会被校验"
+        ]
     known = set(changes.paths()) | set(changes.origin.values())
-    stray = [path for path in listed if path not in known]
+    stray = [path for path in dict.fromkeys(listed) if path not in known]
     if not stray:
-        return []
+        return [], []
     return [
         "`Docs touched` 列了本次 diff 之外的文件："
         + "、".join(f"`{path}`" for path in stray)
         + "。清单按 merge-base 的三点 diff 生成，不要手抄；多出的通常是主干后来新增的文件"
-    ]
+    ], []
 
 
 def gate_findings(changes: Changes, body: str) -> tuple[list[str], list[str]]:
@@ -655,8 +701,11 @@ def analyze(body: str, changes: Changes) -> Report:
     for problem in gate_warnings:
         report.warn(problem)
 
-    for problem in docs_touched_findings(body, changes):
+    docs_errors, docs_warnings = docs_touched_findings(body, changes)
+    for problem in docs_errors:
         report.error(problem)
+    for problem in docs_warnings:
+        report.warn(problem)
 
     if not report.errors:
         report.note("正文与 diff 符合模板契约")
@@ -785,6 +834,34 @@ def selftest() -> int:
         "docs touched: a path outside the diff blocks",
         GOOD_BODY + "\n**Docs touched:** `docs/a.md`, `docs/from-main.md`\n",
         docs_change,
+        1,
+    )
+    # The shapes a template-driven body really uses must all be read, not silently skipped.
+    for name, body in (
+        ("plain label", GOOD_BODY + "\nDocs touched: `docs/a.md`, `docs/from-main.md`\n"),
+        ("## heading", GOOD_BODY + "\n## Docs touched\n\n- `docs/a.md`\n- `docs/from-main.md`\n"),
+        ("loose list", GOOD_BODY + "\n**Docs touched:**\n\n- `docs/a.md`\n- `docs/from-main.md`\n"),
+        ("blockquote", GOOD_BODY + "\n> **Docs touched:** `docs/a.md`, `docs/from-main.md`\n"),
+    ):
+        case(f"docs touched: {name} is parsed", body, docs_change, 1)
+    case(
+        "docs touched: prose in parentheses is not an item",
+        GOOD_BODY + "\n**Docs touched:** `docs/a.md`（`spec/engineering.md` 未动）\n",
+        docs_change,
+        0,
+    )
+    case(
+        "docs touched: an unreadable list warns instead of passing",
+        GOOD_BODY + "\n**Docs touched:** 见下\n",
+        docs_change,
+        0,
+        1,
+    )
+    case(
+        "docs touched: a table is not silently skipped",
+        GOOD_BODY + "\n**Docs touched:**\n\n| 文件 |\n| --- |\n| `docs/from-main.md` |\n",
+        docs_change,
+        0,
         1,
     )
     renamed = Changes(status={"docs/new.md": "R"}, origin={"docs/new.md": "docs/old.md"})
