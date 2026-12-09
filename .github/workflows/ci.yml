@@ -359,9 +359,11 @@ jobs:
   # validated at all: the account's macOS concurrency is as low as 2, and a job queued more than
   # ~15 minutes is cancelled without ever getting a runner.
   # A push to `main` runs no Rust job by default: the pull request already ran it on the same tree,
-  # and repeating it would only take a macOS slot from a PR still waiting. The exception is a PR that
-  # carried `SKIP_MAC` — scripts/ci_policy.py then pulls a full round back in on the push. Tag
-  # pushes (the release workflow calls this file) and `workflow_dispatch` run both profiles.
+  # and repeating it would only take a macOS slot from a PR still waiting. That also means a later
+  # merge is never re-tested against an earlier one, so two PRs that each pass can combine into a
+  # tree no macOS run has seen. A merge that skipped mac is covered by
+  # `.github/workflows/ci-backfill.yml`. Tag pushes (the release workflow calls this file) and
+  # `workflow_dispatch` run both profiles.
   rust:
     name: Rust checks and tests (macOS)
     needs: changes
