@@ -21,7 +21,7 @@
       "audience": "contributors",
       "topics": ["contributing", "dev-environment", "dev-commands", "contract-first", "pull-requests"],
       "linked_from": ["AGENTS.md", "README.md"],
-      "max_lines": 378
+      "max_lines": 396
     },
     {
       "path": "SECURITY.md",
