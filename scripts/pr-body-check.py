@@ -313,14 +313,14 @@ def issue_reason(body: str, sections: dict[str, str]) -> str | None:
 
 
 def outside_fences(text: str) -> str:
-    kept, in_fence = [], False
-    for line in text.splitlines():
-        if re.match(r"^\s*(?:```|~~~)", line):
-            in_fence = not in_fence
-            continue
-        if not in_fence:
-            kept.append(line)
-    return "\n".join(kept)
+    """Text with fenced blocks removed: an example in a fence is not the real content."""
+    kept: list[str] = []
+    last = 0
+    for start, end in _fenced_spans(text):
+        kept.append(text[last:start])
+        last = end
+    kept.append(text[last:])
+    return "".join(kept)
 
 
 def screenshot_findings(sections: dict[str, str]) -> tuple[list[str], list[str]]:
@@ -510,16 +510,25 @@ DOCS_TOUCHED_EMPTY = {"", "无", "none", "n/a", "不涉及", "没有"}
 
 
 def _fenced_spans(body: str) -> list[tuple[int, int]]:
-    """Character ranges inside ``` fences: an example in a fence is not the real label."""
+    """Character ranges inside a fenced block: an example in a fence is not the real label.
+
+    A closing fence repeats the opening character and is at least as long, with nothing after
+    it but whitespace (CommonMark). Toggling on any fence line instead would end a ```` block
+    at the first ``` example inside it, and that example would then be read as the real list.
+    """
     spans: list[tuple[int, int]] = []
     start: int | None = None
+    marker = ""
     for line_match in re.finditer(r"(?im)^.*$", body):
-        if line_match.group(0).strip().startswith("```"):
-            if start is None:
-                start = line_match.start()
-            else:
-                spans.append((start, line_match.end()))
-                start = None
+        fence = re.match(r"^[ \t]*(`{3,}|~{3,})(.*)$", line_match.group(0))
+        if not fence:
+            continue
+        run, rest = fence.group(1), fence.group(2)
+        if start is None:
+            start, marker = line_match.start(), run
+        elif run[0] == marker[0] and len(run) >= len(marker) and not rest.strip():
+            spans.append((start, line_match.end()))
+            start, marker = None, ""
     if start is not None:
         spans.append((start, len(body)))
     return spans
@@ -527,6 +536,33 @@ def _fenced_spans(body: str) -> list[tuple[int, int]]:
 
 def _in_fence(pos: int, spans: list[tuple[int, int]]) -> bool:
     return any(start <= pos < end for start, end in spans)
+
+
+def _split_items(rest: str) -> list[str]:
+    """Split on ``,`` / ``，`` / ``、`` that are outside backticks and parentheses.
+
+    ``Docs touched: `docs/a.md`（未动：`docs/b.md`, `docs/c.md`）`` names one file; splitting
+    inside the note would make `docs/c.md` a declaration and block a body that is correct.
+    """
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    in_tick = False
+    for ch in rest:
+        if ch == "`":
+            in_tick = not in_tick
+        elif not in_tick:
+            if ch in "（(":
+                depth += 1
+            elif ch in "）)" and depth:
+                depth -= 1
+            elif ch in ",，、" and depth == 0:
+                parts.append("".join(buf))
+                buf = []
+                continue
+        buf.append(ch)
+    parts.append("".join(buf))
+    return parts
 
 
 def _docs_touched_none(rest: str) -> bool:
@@ -541,13 +577,14 @@ def _looks_like_path(token: str, known: set[str]) -> bool:
     Only the fallback scanner needs this — items written on the label line are declarations and
     are taken as given. A hard-coded extension list was tried first and missed the extensions
     this repository actually uses (`.wav`, `.jsonl`, `.plist`, `.swift`), so the test is the
-    shape instead: an alphabetic extension, a name that appears in this diff, a bare file name
+    shape instead: a short extension ending in a letter (`v1.2` and `Utt.translatable_at` are
+    neither), a name that appears in this diff, a bare file name
     matching a path in the diff, or an all-caps file name such as LICENSE.
     """
     return (
         token in known
         or any(path.endswith("/" + token) for path in known)
-        or bool(re.search(r"\.\w*[A-Za-z]\w*$", token))
+        or bool(re.search(r"\.[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]{0,7}$", token))
         or bool(re.fullmatch(r"[A-Z][A-Z0-9_-]*", token))
     )
 
@@ -569,7 +606,7 @@ def _docs_touched_items(lines: list[str], rest: str, known: set[str]) -> tuple[l
         return [], False
     items: list[str] = []
     unreadable = False
-    for segment in re.split(r"[,，、]", rest):
+    for segment in _split_items(rest):
         segment = segment.strip()
         if not segment:
             continue
@@ -1018,6 +1055,38 @@ def selftest() -> int:
     case(
         "docs touched: a path inside prose warns",
         GOOD_BODY + "\n**Docs touched:** `docs/a.md`, 以及 `docs/from-main.md` 也改了\n",
+        docs_change,
+        0,
+        1,
+    )
+    # A fence closes only on its own marker and length: a ``` example inside a ```` block is
+    # still an example, and a ~~~ block is a fence as much as a ``` one.
+    case(
+        "docs touched: a ``` example inside a ```` block is still an example",
+        GOOD_BODY + "\n````text\n```\nDocs touched: `docs/from-main.md`\n```\n````\n",
+        docs_change,
+        0,
+        0,
+    )
+    case(
+        "docs touched: a ~~~ block is a fence",
+        GOOD_BODY + "\n~~~\nDocs touched: `docs/from-main.md`\n~~~\n",
+        docs_change,
+        0,
+        0,
+    )
+    # Separators inside a parenthesised note do not start a new entry.
+    case(
+        "docs touched: commas inside a parenthesised note are not separators",
+        GOOD_BODY + "\n**Docs touched:** `docs/a.md`（未动：`docs/b.md`, `docs/c.md`）\n",
+        docs_change,
+        0,
+        0,
+    )
+    # A dotted identifier is not a file name: it warns instead of blocking.
+    case(
+        "docs touched: a dotted identifier is not a file",
+        GOOD_BODY + "\n**Docs touched:**\n\n`Utt.translatable_at`\n",
         docs_change,
         0,
         1,
