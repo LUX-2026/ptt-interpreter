@@ -2683,7 +2683,10 @@ fn listen(s: &mut ChainState, a: &mut Vec<Action>, ev: &Event, cfg: &StepCfg) ->
             granted,
         } => {
             s.perm_ok = *granted;
-            if !granted && ph == Capturing {
+            // `both` 下系统腿失权不等于整场失聪：房间影子腿可能仍在收（麦克风兜底），
+            // 停采集会把兜底一起切掉；权限缺失改由听状态快照与受限行表达。
+            let keep_fallback = cfg.listen_source == ListenSource::Both;
+            if !granted && ph == Capturing && !keep_fallback {
                 // 立刻停止采集；在途句继续完成。
                 a.extend([
                     Action::StopCapture,

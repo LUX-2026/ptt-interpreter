@@ -4,8 +4,8 @@
 //! 受限文案与互斥由前端组件测试覆盖）。每个测试顶部标注对应验收条目。
 
 use super::*;
-use crate::quick::{ListenSourceActual, SystemAudioPermission, TrayState};
-use ptt_platform::{PlatformError, TapProbe, TccPreflight};
+use crate::quick::{ListenSourceActual, ListenState, SystemAudioPermission, TrayState};
+use ptt_platform::{CaptureEvent, PlatformError, TapProbe, TccPreflight};
 
 fn both_patch() -> serde_json::Value {
     serde_json::json!({"link": {"listen": {"source": "both", "room_mic": "uid-both"}}})
@@ -234,6 +234,52 @@ async fn aud4_room_source_is_not_applicable_and_never_touches_the_probe() {
         rig.caps.system_audio_perm.tap_calls(),
         0,
         "room 听源不进入系统音频权限映射表"
+    );
+    rig.state.session_end();
+}
+
+/// AUD-3：系统腿报 `PermissionLost` 不得切断麦克风兜底：意图不变、来源仍是房间麦、
+/// 兜底腿继续采，快照继续给出在收事实。
+#[tokio::test]
+async fn aud3_permission_lost_does_not_cut_the_microphone_fallback() {
+    let rig = rig_with(Some(both_patch()));
+    rig.caps
+        .system_audio_perm
+        .set_preflight(TccPreflight::Denied);
+    rig.state.session_start().expect("session_start");
+    assert!(rig.wait_room_ready().await, "both 的房间影子腿应就绪");
+
+    rig.play_room(&tone_stream(1, 1000, 500)).await;
+    assert!(
+        wait_until(5, || {
+            rig.state.tray_state().source == Some(ListenSourceActual::Microphone)
+        })
+        .await,
+        "系统腿没授权时来源先落到房间麦"
+    );
+
+    rig.caps.capture.emit(CaptureEvent::PermissionLost);
+    assert!(rig.caps.room_mic.is_active(), "失权事件后兜底腿不得被停");
+
+    let st = wait_tray(&rig).await;
+    assert_eq!(st.listen, ListenState::On, "失权事件不改写在听意图");
+    assert_eq!(
+        st.source,
+        Some(ListenSourceActual::Microphone),
+        "系统腿失权后仍收房间麦"
+    );
+    assert!(rig.caps.room_mic.is_active(), "兜底腿不得被停");
+
+    rig.play_room(&tone_stream(2, 1000, 300)).await;
+    assert!(
+        wait_until(5, || {
+            rig.state
+                .tray_state()
+                .stream
+                .is_some_and(|s| s.frames_1s > 0)
+        })
+        .await,
+        "失权后兜底腿的新帧必须继续进入快照"
     );
     rig.state.session_end();
 }

@@ -104,6 +104,24 @@ describe('#153 S1 / S2：麦克风兜底（both）', () => {
     expect(screen.getByTestId('subtitle-restricted-action')).toHaveTextContent('去授权');
   });
 
+  // AUD-3：系统声音权限掉线（perm_lost）不得改写兜底：仍是在听 + 只收麦克风，不置受限。
+  it('AUD-3：perm_lost + 兜底腿在收 → 仍是「只收麦克风」，不出现「受限」', async () => {
+    await setup({
+      health: 'perm_lost',
+      permission: { system_audio: 'denied' },
+      source: 'microphone',
+      stream: { frames_1s: 5, silent_ms: 500, silent_frames_after_ms: 60_000, last_frame_at: 4, nonzero_rms_1s: 0.2 },
+    });
+
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.listening']);
+    const fact = screen.getByTestId('topbar-fact');
+    expect(fact).toHaveTextContent('只收麦克风');
+    expect(fact).toHaveAttribute('data-kind', 'mic_only');
+    expect(screen.queryByText(zh['overlay.status.restricted'])).toBeNull();
+    expect(screen.getByTestId('subtitle-restricted-fact')).toHaveTextContent('系统声音没在录，现在只收麦克风');
+    expect(screen.getByTestId('subtitle-restricted-action')).toHaveTextContent('去授权');
+  });
+
   it('AUD-4：兜底时来源腿自己静音超阈值 → 回到「没在听 + 受限」，兜底行让位给受限', async () => {
     await setup({
       health: 'silent_frames',

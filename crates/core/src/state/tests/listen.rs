@@ -592,6 +592,32 @@ fn sysaudio_regranted_restarts_capture_without_app_restart() {
     assert_eq!(s.phase, Phase::Idle);
 }
 
+/// `both` 下系统腿失权不得切断房间影子腿（麦克风兜底）：只记权限，不停采集；
+/// 权限缺失由听状态快照与受限行表达。
+#[test]
+fn sysaudio_loss_keeps_both_mic_fallback_running() {
+    let h = cfg_with(|c| c.listen_source = ListenSource::Both);
+    let off = Event::PermChanged {
+        kind: PermKind::SysAudio,
+        granted: false,
+    };
+    let (s, acts) = drive(&lst(Phase::Capturing, 0), vec![off], &h);
+    assert_eq!(s.phase, Phase::Capturing);
+    assert!(!acts.contains(&Action::StopCapture));
+    assert!(!s.perm_ok);
+    // 从未停过采集，恢复事件不需要也不再触发重建。
+    let (s, acts) = drive(
+        &s,
+        vec![Event::PermChanged {
+            kind: PermKind::SysAudio,
+            granted: true,
+        }],
+        &h,
+    );
+    assert_eq!(s.phase, Phase::Capturing);
+    assert!(acts.is_empty());
+}
+
 /// 票 11（NEW-B4）：旁听链路的 `OutputUnlock` 也必须发 `UiEvent::OutputUnlocked`——
 /// listen actor 的 `gate_closed` 与云腿 `voice_muted` 都只靠这个 UI 事件清除；没有发言运行时没人替旁听宣告。
 #[test]
