@@ -8,6 +8,7 @@ use crate::tier::{
     classify, expected_tier, over, BenchState, Chip, Metric, OsVersion, Reason, Tier, TierOverride,
     TierRules,
 };
+use ptt_core::config::CONTEXT_TURNS_DEFAULT;
 use ptt_core::Config;
 use ptt_platform::{PermKind, PermState};
 
@@ -66,7 +67,7 @@ pub enum DiarLevel {
 pub struct PerfSettings {
     pub diarization: DiarLevel,
     pub draft_asr: bool,
-    /// C 档 3，其余 4
+    /// C 档 5，其余 8（与 `llm.tasks.translate.ctx_turns` 的 schema 默认一致）
     pub context_turns: u8,
     /// C 档字幕刷新降为 low
     pub subtitle_refresh_low: bool,
@@ -78,13 +79,13 @@ pub fn tier_perf_defaults(tier: Tier, kokoro_slow: bool) -> PerfSettings {
         Tier::A => PerfSettings {
             diarization: DiarLevel::High,
             draft_asr: true,
-            context_turns: 4,
+            context_turns: CONTEXT_TURNS_DEFAULT as u8,
             subtitle_refresh_low: false,
         },
         Tier::B => PerfSettings {
             diarization: DiarLevel::Mid,
             draft_asr: true,
-            context_turns: 4,
+            context_turns: CONTEXT_TURNS_DEFAULT as u8,
             subtitle_refresh_low: false,
         },
         Tier::C => PerfSettings {
@@ -94,7 +95,7 @@ pub fn tier_perf_defaults(tier: Tier, kokoro_slow: bool) -> PerfSettings {
                 DiarLevel::Low
             },
             draft_asr: false,
-            context_turns: 3,
+            context_turns: ptt_core::config::CONTEXT_TURNS_TIER_C as u8,
             subtitle_refresh_low: true,
         },
     }

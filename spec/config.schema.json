@@ -24,7 +24,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": 6
+      "const": 7
     },
     "preset": {
       "enum": [
@@ -78,8 +78,8 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 20,
-          "default": 4,
-          "description": "别名：权威为 llm.tasks.translate.ctx_turns，冲突时 llm 优先。默认 4（C 档 3）"
+          "default": 8,
+          "description": "别名：权威为 llm.tasks.translate.ctx_turns，冲突时 llm 优先。默认 8（C 档 5）"
         },
         "draft_asr": {
           "enum": [
@@ -431,8 +431,8 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 20,
-          "default": 4,
-          "description": "别名：权威为 llm.tasks.translate.ctx_turns，冲突时 llm 优先。默认 4（C 档 3）；上限 20，LLM 首 token 预算见 prompts-and-clustering；v1 无独立界面入口，兼容保留"
+          "default": 8,
+          "description": "别名：权威为 llm.tasks.translate.ctx_turns，冲突时 llm 优先。默认 8（C 档 5）；上限 20，LLM 首 token 预算见 prompts-and-clustering；v1 无独立界面入口，兼容保留"
         },
         "self_monitor": {
           "type": "boolean",
@@ -1869,14 +1869,14 @@
                 },
                 "ctx_turns": {
                   "type": "integer",
-                  "default": 4,
+                  "default": 8,
                   "minimum": 0,
                   "maximum": 20,
                   "description": "上下文=最近 N 句（权威键）；listen.context_turns / speak.context_turns 为其别名，冲突时此处优先"
                 },
                 "ctx_max_chars": {
                   "type": "integer",
-                  "default": 400,
+                  "default": 1200,
                   "minimum": 100,
                   "maximum": 4000,
                   "description": "上下文总字符第二道闸（对齐 whisper_streaming 200 字符思路）：按轮数截断后从最旧一轮开始丢，直到上下文原文+译文总字符 ≤N；始终保留最近一轮"

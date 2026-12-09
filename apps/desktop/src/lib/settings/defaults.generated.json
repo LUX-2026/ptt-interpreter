@@ -129,7 +129,7 @@
     }
   },
   "listen": {
-    "context_turns": 4,
+    "context_turns": 8,
     "draft_asr": "auto",
     "early_split": true,
     "enabled": false,
@@ -187,8 +187,8 @@
         "timeout_s": 30
       },
       "translate": {
-        "ctx_max_chars": 400,
-        "ctx_turns": 4,
+        "ctx_max_chars": 1200,
+        "ctx_turns": 8,
         "fallback": null,
         "mode": "cloud",
         "primary": "deepseek",
@@ -265,7 +265,7 @@
     "chunked_send": true,
     "confirm": true,
     "confirm_timeout_s": null,
-    "context_turns": 4,
+    "context_turns": 8,
     "correction_prefix": true,
     "cue_sound": false,
     "disclosure": "ask",

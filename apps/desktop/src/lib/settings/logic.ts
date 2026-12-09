@@ -1,6 +1,6 @@
 import { t, tOr, tf } from '$lib/i18n';
 import { hotkeyRows } from '$lib/quick/hotkeys';
-import { SUBTITLE_RANGES } from './ranges';
+import { SUBTITLE_RANGES, TRANSLATE_RANGES } from './ranges';
 import type {
   ConfigView,
   ImportOutcome,
@@ -76,6 +76,16 @@ export function coreKeyRows(config: ConfigView | null | undefined, display?: Rec
 export function clampFontSize(n: number): number {
   if (!Number.isFinite(n)) return FONT_SIZE_MIN;
   return Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(n)));
+}
+
+/**
+ * 自动上下文字符预算：每轮约 150 字，钳到 schema 的 100–4000。
+ * 与 Rust `ptt_core::config::derive_context_chars` 同一条规则；存储值等于它即「自动」。
+ */
+export function deriveContextChars(turns: number): number {
+  const n = Number.isFinite(turns) ? Math.round(turns) : 0;
+  const { minimum, maximum } = TRANSLATE_RANGES.ctxMaxChars;
+  return Math.min(maximum, Math.max(minimum, n * 150));
 }
 
 /** 取值的白话标签（找不到文案则原样显示）。 */

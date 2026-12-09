@@ -572,7 +572,10 @@ mod tests {
         if h.corrupt.is_none() {
             assert_eq!(h.migrated_from, Some(1));
             assert_eq!(fs::read(h.backup.unwrap()).unwrap(), text);
-            assert_eq!(h.config.get_i64("schema_version"), Some(6));
+            assert_eq!(
+                h.config.get_i64("schema_version"),
+                Some(i64::from(ptt_core::config::SCHEMA_VERSION))
+            );
         } else {
             // 极简 v1 若被 core 判为不合法，则走损坏流程，同样须保留备份。
             assert_eq!(fs::read(h.backup.unwrap()).unwrap(), text);
@@ -593,7 +596,10 @@ mod tests {
             text,
             "迁移前备份原文件"
         );
-        assert_eq!(h.config.get_i64("schema_version"), Some(6));
+        assert_eq!(
+            h.config.get_i64("schema_version"),
+            Some(i64::from(ptt_core::config::SCHEMA_VERSION))
+        );
         assert_eq!(
             h.config.get_str("speak.mode"),
             Some("auto"),
@@ -606,10 +612,13 @@ mod tests {
                 .is_none(),
             "球键已删除"
         );
-        // 落盘的是当前版本文件（迁移链一路到 v6）
+        // 落盘的是当前版本文件（迁移链一路到 SCHEMA_VERSION）
         let on_disk: serde_json::Value =
             serde_json::from_slice(&fs::read(d.path().join(CONFIG_FILE)).unwrap()).unwrap();
-        assert_eq!(on_disk["schema_version"], 6);
+        assert_eq!(
+            on_disk["schema_version"],
+            serde_json::json!(ptt_core::config::SCHEMA_VERSION)
+        );
         assert_eq!(on_disk["speak"]["mode"], "auto");
         // 重复加载：不再迁移、内容不变
         let again = ConfigHandle::load(d.path()).unwrap();
