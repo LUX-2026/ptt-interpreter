@@ -42,7 +42,11 @@ fn v2_files_upgrade_to_v3_with_expected_values_and_unchanged_effective_mode() {
             panic!("{name}: 应成功加载");
         };
         assert_eq!(migrated_from, Some(2), "{name}");
-        assert_eq!(config.get_i64("schema_version"), Some(7), "{name}");
+        assert_eq!(
+            config.get_i64("schema_version"),
+            Some(i64::from(ptt_core::config::SCHEMA_VERSION)),
+            "{name}"
+        );
         for (path, want) in c["expect"].as_object().unwrap() {
             assert_eq!(config.get(path), Some(want), "{name}: {path}");
         }
@@ -72,7 +76,10 @@ fn v2_files_upgrade_to_v3_with_expected_values_and_unchanged_effective_mode() {
 #[test]
 fn fresh_install_defaults_to_off_and_is_not_migrated() {
     let d = Config::default();
-    assert_eq!(d.get_i64("schema_version"), Some(7));
+    assert_eq!(
+        d.get_i64("schema_version"),
+        Some(i64::from(ptt_core::config::SCHEMA_VERSION))
+    );
     assert_eq!(d.speak_mode(), SpeakMode::Off);
     // 2026-11-11 裁定砍掉悬浮球：默认配置里不得再有球键。
     assert!(d.get("subtitle").and_then(|v| v.get("ball")).is_none());

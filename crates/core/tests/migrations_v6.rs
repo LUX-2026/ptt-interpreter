@@ -36,7 +36,11 @@ fn migrate_v5_to_v6_fixture_cases() {
             panic!("{name}: 应成功加载");
         };
         assert_eq!(migrated_from, Some(5), "{name}");
-        assert_eq!(config.get_i64("schema_version"), Some(7), "{name}");
+        assert_eq!(
+            config.get_i64("schema_version"),
+            Some(i64::from(ptt_core::config::SCHEMA_VERSION)),
+            "{name}"
+        );
         for (path, want) in c["expect"].as_object().unwrap() {
             assert_eq!(leaf(&config, path), Some(want), "{name}: {path}");
         }
