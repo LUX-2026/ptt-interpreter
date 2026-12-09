@@ -674,7 +674,68 @@ async fn re_recognition_arms_its_own_window() {
     rig.state.session_end();
 }
 
-/// #128：旧尝试的定时器消息在新尝试开始后不得发起翻译。
+/// #128：上一尝试还在飞的标注任务返回时，不得把新尝试的槽标记为已完成、提前封口新窗口。
+#[tokio::test]
+async fn stale_tagging_task_does_not_close_the_new_window() {
+    let old_gate = new_gate();
+    let new_gate = new_gate();
+    let tagger = ScriptTagger::new({
+        let old = Arc::clone(&old_gate);
+        let new = Arc::clone(&new_gate);
+        move |_, nth| match nth {
+            0 => TagAction::Blocked(None, Arc::clone(&old)),
+            _ => TagAction::Blocked(None, Arc::clone(&new)),
+        }
+    });
+    let tr = LoggedTranslator::new(Arc::new(FakeTranslator::new(ok_steps(2))), 8);
+    let asr = ScriptedAsr::new(vec!["first text", "second text"], Some(1));
+    let rig = Rig::new(diar_prompt_opts(
+        Arc::clone(&asr),
+        tagger,
+        Arc::clone(&tr),
+        6,
+    ));
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 600, 1_000)).await;
+
+    assert!(
+        wait_until(5, || !draft_utts(&rig).is_empty()).await,
+        "应切出一句"
+    );
+    let utt = draft_utts(&rig)[0];
+    assert!(
+        wait_async(5, || rig.pipeline.diar_wait_has(utt)).await,
+        "第一次识别后应开启等标注窗口"
+    );
+
+    rig.pipeline.retry_for_test(utt, vec![0.2; 1_600]);
+    assert!(wait_until(5, || asr.entered()).await, "重新识别应已开始");
+    // 让旧尝试的标注任务跨过新尝试的起点：它返回 None 时新窗口应仍在。
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    asr.release();
+    assert!(
+        wait_until(5, || asr.done().len() >= 2).await,
+        "重新识别应完成"
+    );
+    let t1 = asr.done()[1];
+
+    // 旧尝试的标注任务先返回 None；新尝试的标注任务仍卡在另一道闸门上。
+    release_gate(&old_gate);
+    assert!(
+        wait_until(5, || !tr.reqs().is_empty()).await,
+        "新尝试的窗口到期后应发起翻译"
+    );
+    let req = tr.reqs()[0].clone();
+    let gap = req.at.saturating_duration_since(t1);
+    assert!(
+        gap >= Duration::from_millis(180),
+        "旧标注任务返回 None 不得提前封口新窗口（距新识别完成 {gap:?}）"
+    );
+    assert_eq!(req.speaker, None, "没有标签时应封口为无标签");
+    assert_eq!(req.text, "second text", "提示词原文应来自新尝试");
+    release_gate(&new_gate);
+    rig.state.session_end();
+}
 #[tokio::test]
 async fn stale_attempt_timer_never_translates() {
     let gate = new_gate();
