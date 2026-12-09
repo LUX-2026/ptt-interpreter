@@ -3041,7 +3041,7 @@ export type StreamSnap = {
 	frames_1s: number,
 	/**  最近一秒内非零帧的 RMS（没有非零帧 = 0）。 */
 	nonzero_rms_1s: number | null,
-	silent_ms: number | null,
+	silent_ms?: number | null,
 	/**  现有静音阈值（`SILENT_FRAMES_AFTER_MS`）：前端直接比较 `silent_ms`，不再维护第二份常量。 */
 	silent_frames_after_ms: number,
 };

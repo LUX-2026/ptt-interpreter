@@ -135,7 +135,7 @@ H-CAL-1 聚类阈值（prompts §4）；H-CAL-2 回声阈值 0.6/0.4 与漏判�
 | sm_11 | 熔断 Open | 30s 后首个请求 | Half-Open | 仅放行 1 个探测；成功→Closed 并清零；失败→Open 再 30s |
 | sm_12 | 熔断 Open | translate_test 成功 / 配置变更 | Closed | reset_breaker |
 | sm_16 | listen Capturing | PermChanged{system_audio,granted:false} | Error→Idle | StopCapture（听源 `system`/`room`）；ShowBanner(E_PERM_REVOKED)；speak 不受影响 |
-| sm_16b | listen Capturing（`both`） | PermChanged{system_audio,granted:false} | — | 不停采集、不进 Error→Idle：房间麦克风腿继续；缺失权限由 `tray_state.permission.system_audio` 与「只收麦克风」受限行表达；恢复授权后重建 tap |
+| sm_16b | listen Capturing（`both`） | PermChanged{system_audio,granted:false} | — | 不停采集、不进 Error→Idle：房间麦克风腿继续；缺失权限由 `tray_state.permission.system_audio` 与「只收麦克风」受限行表达；恢复授权后不做重建（采集腿自 `PermChanged{system_audio,granted:false}` 起从未中断）；授权前建立的 tap 在授权后能否自愈尚未真机验证（见跟票） |
 | sm_17 | speak Capturing | PermChanged{microphone,false} | Error→Idle | 丢弃本句；E_PERM_REVOKED |
 | sm_18 | listen 任意 | speak PressStart | listen 不变 | 暂停朗读（队列保留），字幕继续；speak 结束后恢复 |
 | sm_19 | speak Capturing | listen 收到对方语音 | 双方各自状态 | listen 采集/字幕继续，对方内容不丢 |

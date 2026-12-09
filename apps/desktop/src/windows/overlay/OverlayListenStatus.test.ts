@@ -26,6 +26,10 @@ const config = { listen: { enabled: true } };
 const topLine = (subtitleOn: boolean) =>
   `${subtitleOn ? zh['overlay.status.subtitle_on'] : zh['overlay.status.subtitle_off']} · ${zh['status.idle']}`;
 
+// `toHaveTextContent(字符串)` 是子串包含，多追加一个「在听」span 也照样通过；
+// 状态行必须整行相等（jest-dom 会先归一化空白）。
+const exactLine = (line: string) => new RegExp(`^${line.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+
 async function setup(tray: Partial<TrayState>) {
   const f = fakeQuick({ tray: { ...base, ...tray }, config, scenes: sceneListFx as unknown as SceneList });
   const quick = createOverlayQuick(f.api, f.events);
@@ -48,7 +52,7 @@ describe('#153 S1 / S2：系统音频权限缺失', () => {
       stream: { frames_1s: 0, silent_ms: null, silent_frames_after_ms: 60_000, last_frame_at: null, nonzero_rms_1s: 0 },
     });
 
-    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(topLine(false));
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(exactLine(topLine(false)));
     const fact = screen.getByTestId('topbar-fact');
     expect(fact).toHaveTextContent(zh['overlay.status.restricted']);
     expect(fact).toHaveAttribute('data-kind', 'unusable');
@@ -96,7 +100,7 @@ describe('#153 S1 / S2：麦克风兜底（both）', () => {
       stream: { frames_1s: 5, silent_ms: 1_000, silent_frames_after_ms: 60_000, last_frame_at: 2, nonzero_rms_1s: 0.2 },
     });
 
-    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(topLine(true));
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(exactLine(topLine(true)));
     const fact = screen.getByTestId('topbar-fact');
     expect(fact).toHaveTextContent('只收麦克风');
     expect(fact).toHaveAttribute('data-kind', 'mic_only');
@@ -120,7 +124,7 @@ describe('#153 S1 / S2：麦克风兜底（both）', () => {
       stream: { frames_1s: 5, silent_ms: 500, silent_frames_after_ms: 60_000, last_frame_at: 4, nonzero_rms_1s: 0.2 },
     });
 
-    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(topLine(true));
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(exactLine(topLine(true)));
     const fact = screen.getByTestId('topbar-fact');
     expect(fact).toHaveTextContent('只收麦克风');
     expect(fact).toHaveAttribute('data-kind', 'mic_only');
@@ -138,7 +142,7 @@ describe('#153 S1 / S2：麦克风兜底（both）', () => {
       source: 'microphone',
       stream: { frames_1s: 5, silent_ms: 70_000, silent_frames_after_ms: 60_000, last_frame_at: 3, nonzero_rms_1s: 0 },
     });
-    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(topLine(false));
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(exactLine(topLine(false)));
     expect(screen.getByTestId('topbar-fact')).toHaveTextContent(zh['overlay.status.restricted']);
     expect(screen.queryByText('只收麦克风')).toBeNull();
     expect(screen.queryByText(zh['overlay.status.listening'])).toBeNull();
@@ -156,7 +160,7 @@ describe('#153 AUD-4：room 听源', () => {
       stream: { frames_1s: 5, silent_ms: 1_000, silent_frames_after_ms: 60_000, last_frame_at: 2, nonzero_rms_1s: 0.2 },
     });
 
-    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(topLine(true));
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(exactLine(topLine(true)));
     expect(screen.queryByTestId('topbar-fact')).toBeNull();
     expect(screen.queryByTestId('subtitle-restricted-fact')).toBeNull();
     expect(screen.queryByTestId('subtitle-restricted-action')).toBeNull();

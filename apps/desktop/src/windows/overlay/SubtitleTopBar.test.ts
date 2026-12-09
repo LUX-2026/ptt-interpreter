@@ -292,7 +292,9 @@ describe('单顶栏（D2 / 票 05）', () => {
     expect(fact).toHaveAttribute('data-kind', 'mic_only');
     expect(fact.className).not.toContain('bad');
     const status = screen.getByTestId('subtitle-top-status');
-    expect(status).toHaveTextContent(`${zh['overlay.status.subtitle_on']} · ${base.phaseWord}`);
+    // 整行相等：`toHaveTextContent(字符串)` 只是子串包含，追加一个「在听」span 也会通过。
+    const line = `${zh['overlay.status.subtitle_on']} · ${base.phaseWord}`;
+    expect(status).toHaveTextContent(new RegExp(`^${line.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`));
     expect(status.textContent).not.toContain(zh['overlay.status.listening']);
     expect(status.textContent).not.toContain('只收麦克风');
     expect(status.textContent).not.toContain('麦克风');
