@@ -11,7 +11,7 @@
 | 跑 Rust 测试 | `cargo nextest run`（没有 nextest 时用 `cargo test`；全量需先准备模型与 `scripts/gen-fixtures.sh`，CI 会跳过依赖本机环境的用例） |
 | 跑前端测试 / 冒烟 | `pnpm -C apps/desktop test`；冒烟先 `pnpm -C apps/desktop exec playwright install chromium`，再 `pnpm -C apps/desktop exec playwright test --grep @smoke` |
 | 提交前检查 | `bash scripts/check.sh --full` |
-| 少跑一组 CI（mac / 前端 / E2E） | PR 上贴 `SKIP_MAC` / `SKIP_FRONTEND` / `SKIP_E2E`；见下文「CI 开关」 |
+| 少跑一组 CI（mac / 前端 / E2E） | PR 上贴 `SKIP_CI_MAC_TEST` / `SKIP_CI_FRONTEND_TEST` / `SKIP_CI_E2E_TEST`；见下文「CI 开关」 |
 | 本地自查 PR 正文 / 截图 / 门禁放宽 | `python3 scripts/pr-body-check.py --body-file <正文文件> --base origin/main --head HEAD` |
 | 检查契约 / 平台隔离 / 配置真值 | `bash scripts/check-contracts.sh`、`bash scripts/check-platform-isolation.sh`、`bash scripts/check-config-truth.sh` |
 | 拉取 / 校验模型 | `bash scripts/fetch-models.sh`、`bash scripts/verify-models.sh` |
@@ -337,7 +337,7 @@ PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模
 
 ### 合并
 
-必需检查在 PR 上全绿后用 squash 合入（规则集只允许 squash）：没有合并队列，也不再重跑一次组提交，PR 自己那一轮就是唯一的门；分支不必手动更新到 main，规则集不要求分支最新。后合入的 PR 不会在先合入的提交上重跑，`main` 的 push 默认也不跑 macOS Rust 作业（带 `SKIP_MAC` 的 PR 除外，合入后另补一轮），所以两个各自通过的 PR 组合起来的 macOS 行为可能没被跑到；这是已知取舍，没必要为凑批等待。
+必需检查在 PR 上全绿后用 squash 合入（规则集只允许 squash）：没有合并队列，也不再重跑一次组提交，PR 自己那一轮就是唯一的门；分支不必手动更新到 main，规则集不要求分支最新。后合入的 PR 不会在先合入的提交上重跑，但合入后 `main` 的 push 跑全量（macOS Rust 作业与 E2E 证据门禁都在内），所以两个 PR 组合起来的 macOS 行为由后一次合入的 push 覆盖；`SKIP_*` 标签只缩小 PR 的运行，不会让合入后的那一轮变少。
 
 `rust` 作业把 `ci` 与 `realtime` 顺序跑在同一个 runner 上，单个 PR 约 24 分钟。遇到容量取消（`runner_name` 为空、`cancelled`）可以重跑一次；同一根因连续两次红就停下，开 issue 写清现场，别反复重试。
 
@@ -349,15 +349,15 @@ PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模
 
 | 标签 | 效果 |
 |---|---|
-| `SKIP_MAC` | 这张 PR 不跑 macOS 的 Rust 作业 |
-| `SKIP_FRONTEND` | 不跑前端与 UI 冒烟 |
-| `SKIP_E2E` | 不跑 E2E 层 |
+| `SKIP_CI_MAC_TEST` | 这张 PR 不跑 macOS 的 Rust 作业 |
+| `SKIP_CI_FRONTEND_TEST` | 不跑前端与 UI 冒烟 |
+| `SKIP_CI_E2E_TEST` | 不跑 E2E 层 |
 
 三个标签已在仓库里建好，标签本身的描述就是上表的效果；贴或摘都会重跑本 PR。
 
-贴或摘标签会重跑本 PR（`labeled` / `unlabeled` 触发），不必推空提交。判定只有一处：`scripts/ci_policy.py`，`changes` 作业调它，其余作业只读它的输出。主分支不受标签影响：`merge_group` 事件永远全量（规则集里已没有合并队列，这段判定留着，队列回来时仍然成立）。
+贴或摘标签会重跑本 PR（`labeled` / `unlabeled` 触发），不必推空提交。判定只有一处：`scripts/ci_policy.py`，`changes` 作业调它，其余作业只读它的输出。标签只作用于 pull request 事件：`main` 的 push 一律跑全量（那一轮是唯一见过 squash 提交的 CI），`merge_group` 事件也永远全量（规则集里已没有合并队列，这段判定留着，队列回来时仍然成立）。
 
-跳过 mac 的 PR 合入后，`push` 触发的那一轮会按合入提交反查 PR，带 `SKIP_MAC` 就补跑一整轮全量：跳过的东西在合入时补回来，没跳过就不多跑一轮。
+跳过 mac 的 PR 合入后不必额外补跑：合入本身触发的 `push` 就是一轮全量，跳过的东西在那里补回来。
 
 标签只对允许名单内的人生效（`ALLOWED_ACTORS`，当前为维护者账号）；名单外的人贴的标签直接忽略并按默认跑——不可信的标签只能让 CI 更严。本仓 bot 与维护者同用一个账号，所以这层挡的是外部协作者，不是权限边界。每次运行实际生效的标签、贴标签的人、跳过了哪几组，都写在 `CI OK` 作业的 step summary 里。
 
