@@ -4,10 +4,10 @@
 单一判定点：`.github/workflows/ci.yml` 的 `changes` 作业调用本模块，其余作业只读它的输出，
 所以「谁能跳过什么」只在这里写一次。
 
-- `pull_request`：mac / frontend / e2e 与改动分类一致，照常运行；`SKIP_MAC`、
-  `SKIP_FRONTEND`、`SKIP_E2E` 各自跳过一组。
-- push 到 main：默认没有 mac（PR 上跑过的那棵树不重复占档期）；但合入的 PR 带过 `SKIP_MAC`
-  时补跑一整轮全量——合并队列已删，跳过就是唯一没有第二道的地方。
+- `pull_request`：mac / frontend / e2e 与改动分类一致，照常运行；`SKIP_CI_MAC_TEST`、
+  `SKIP_CI_FRONTEND_TEST`、`SKIP_CI_E2E_TEST` 各自跳过一组。
+- push：全量（标签只作用于 pull request 事件）。`main` 没有合并队列先验过 squash 提交，
+  那一轮是唯一见过这棵树的 CI；其它分支与 tag 的 push 同样是全量。
 - `merge_group`：全量。规则集里的合并队列已移除，这段判定留着只为将来重启队列时仍成立
   （标签改不了它，`_assert_full` 显式断言）。
 
@@ -17,8 +17,8 @@
 是外部协作者（审计在 `CI OK` 的 step summary）；等 bot 有独立身份，把 owner 的账号写进
 `ALLOWED_ACTORS` 即收紧，判定逻辑不用改。
 
-用法：python3 -I scripts/ci_policy.py --event pull_request --labels SKIP_MAC \
-          --label-actors SKIP_MAC=Lux2026 --github-output <path>
+用法：python3 -I scripts/ci_policy.py --event pull_request --labels SKIP_CI_MAC_TEST \
+          --label-actors SKIP_CI_MAC_TEST=Lux2026 --github-output <path>
 退出码：0 成功；1 自检失败（--selftest）或断言不成立；2 用法错误。
 """
 from __future__ import annotations
@@ -29,16 +29,16 @@ import sys
 # 允许使用标签的人。名单外的标签整体忽略。
 ALLOWED_ACTORS = ("Lux2026",)
 
-LABEL_SKIP_MAC = "SKIP_MAC"
-LABEL_SKIP_FRONTEND = "SKIP_FRONTEND"
-LABEL_SKIP_E2E = "SKIP_E2E"
-KNOWN_LABELS = frozenset({LABEL_SKIP_MAC, LABEL_SKIP_FRONTEND, LABEL_SKIP_E2E})
+LABEL_SKIP_MAC_TEST = "SKIP_CI_MAC_TEST"
+LABEL_SKIP_FRONTEND_TEST = "SKIP_CI_FRONTEND_TEST"
+LABEL_SKIP_E2E_TEST = "SKIP_CI_E2E_TEST"
+KNOWN_LABELS = frozenset({LABEL_SKIP_MAC_TEST, LABEL_SKIP_FRONTEND_TEST, LABEL_SKIP_E2E_TEST})
 
 # 写进 `CI OK` summary 的人话：标签名本身不说明跳掉的是什么，摘要要说清。
 EFFECTS = {
-    LABEL_SKIP_MAC: "macOS Rust job and tests not run this time",
-    LABEL_SKIP_FRONTEND: "frontend check, tests and UI smoke not run this time",
-    LABEL_SKIP_E2E: "E2E layer not run this time",
+    LABEL_SKIP_MAC_TEST: "macOS Rust job and tests not run this time",
+    LABEL_SKIP_FRONTEND_TEST: "frontend check, tests and UI smoke not run this time",
+    LABEL_SKIP_E2E_TEST: "E2E layer not run this time",
 }
 
 
@@ -84,7 +84,7 @@ def split_labels(raw: str | None) -> list[str]:
 
 
 def parse_actors(raw: str | None) -> dict[str, str]:
-    """`SKIP_MAC=Lux2026,SKIP_E2E=alice` -> {标签: 贴的人}。"""
+    """`SKIP_CI_MAC_TEST=Lux2026,SKIP_CI_E2E_TEST=alice` -> {标签: 贴的人}。"""
     actors: dict[str, str] = {}
     for item in (raw or "").split(","):
         name, _, actor = item.strip().partition("=")
@@ -111,17 +111,12 @@ def decide(
         return _assert_full(Decision(True, True, True, ["merge queue: always full"]), "merge_group")
 
     if not event or event == "push":
-        # A push carries the tree a merged PR landed. It runs no mac: the PR already ran it on the
-        # same tree, and repeating it would take a slot from a PR still queued. A PR that skipped
-        # mac is covered by `backfill_needed` in its own workflow, not here — a main run can be
-        # replaced by the next push while it waits, and that would silently drop the backfill.
-        # `rust_changed` is false on a push to main (the diff step says so); keeping it in the
-        # decision keeps a push to any other branch honest if one is ever added.
-        return Decision(
-            rust_changed,
-            True,
-            True,
-            ["push: nothing skipped" + (", no mac" if not rust_changed else "")],
+        # A push is the tree that ships. `main` has no merge queue to have gated it, so this run is
+        # the only one that sees the squash commit: it runs everything. `SKIP_*` labels narrow pull
+        # request runs only — a push carries no pull request, and a label on the merged PR must not
+        # let the shipped tree go untested.
+        return _assert_full(
+            Decision(True, True, True, ["push: full build, labels do not apply"]), "push"
         )
 
     if event != "pull_request":
@@ -154,30 +149,20 @@ def decide(
             )
 
     mac = rust_changed
-    if LABEL_SKIP_MAC in effective:
+    if LABEL_SKIP_MAC_TEST in effective:
         mac = False
     elif not rust_changed:
         reasons.append("macOS Rust job: no matching change")
-    frontend = frontend_changed and LABEL_SKIP_FRONTEND not in effective
+    frontend = frontend_changed and LABEL_SKIP_FRONTEND_TEST not in effective
     if not frontend_changed:
         reasons.append("frontend: no matching change")
-    elif LABEL_SKIP_FRONTEND not in effective:
+    elif LABEL_SKIP_FRONTEND_TEST not in effective:
         reasons.append("frontend: runs")
-    e2e = LABEL_SKIP_E2E not in effective
+    e2e = LABEL_SKIP_E2E_TEST not in effective
     if e2e:
         reasons.append("E2E layer: runs")
 
     return Decision(mac, frontend, e2e, reasons)
-
-
-def backfill_needed(merged_labels: list[str], lookup: str = "ok") -> tuple[bool, str]:
-    """main push 是否要补跑一整轮全量（在 `.github/workflows/ci-backfill.yml` 里用）。"""
-    if lookup != "ok":
-        # 读不出标签就不敢说「没跳过」：补跑是安全的一侧。
-        return True, "could not read the merged pull request's labels"
-    if LABEL_SKIP_MAC in set(merged_labels):
-        return True, f"the merged pull request carried {LABEL_SKIP_MAC}"
-    return False, "the merged pull request skipped nothing"
 
 
 # --- 自检 ---------------------------------------------------------------------
@@ -194,10 +179,10 @@ def _selftest() -> int:
     # 1. 无标签：全跑，与今天一致。
     check("PR 无标签", decide("pull_request", [], {}, "", owner), True, True, True)
 
-    # 2. 贴 SKIP_MAC 重跑：只少 mac。
+    # 2. 贴 SKIP_CI_MAC_TEST 重跑：只少 mac。
     check(
-        "PR + SKIP_MAC",
-        decide("pull_request", [LABEL_SKIP_MAC], {LABEL_SKIP_MAC: owner}, "", owner),
+        "PR + SKIP_CI_MAC_TEST",
+        decide("pull_request", [LABEL_SKIP_MAC_TEST], {LABEL_SKIP_MAC_TEST: owner}, "", owner),
         False,
         True,
         True,
@@ -205,23 +190,23 @@ def _selftest() -> int:
 
     # 3. 名单外的人贴同样的标签：仍全跑。
     check(
-        "PR + 名单外 SKIP_MAC",
-        decide("pull_request", [LABEL_SKIP_MAC], {LABEL_SKIP_MAC: "stranger"}, "", "stranger"),
+        "PR + 名单外 SKIP_CI_MAC_TEST",
+        decide("pull_request", [LABEL_SKIP_MAC_TEST], {LABEL_SKIP_MAC_TEST: "stranger"}, "", "stranger"),
         True,
         True,
         True,
     )
     # 刚贴的那次事件可能还没进 timeline：用事件自带的 sender 补。
     check(
-        "PR + 刚贴 SKIP_MAC",
-        decide("pull_request", [LABEL_SKIP_MAC], {}, LABEL_SKIP_MAC, owner),
+        "PR + 刚贴 SKIP_CI_MAC_TEST",
+        decide("pull_request", [LABEL_SKIP_MAC_TEST], {}, LABEL_SKIP_MAC_TEST, owner),
         False,
         True,
         True,
     )
     check(
         "PR + 刚被名单外的人贴",
-        decide("pull_request", [LABEL_SKIP_MAC], {}, LABEL_SKIP_MAC, "stranger"),
+        decide("pull_request", [LABEL_SKIP_MAC_TEST], {}, LABEL_SKIP_MAC_TEST, "stranger"),
         True,
         True,
         True,
@@ -229,27 +214,27 @@ def _selftest() -> int:
     # 刚被外人重贴时，timeline 里 owner 的旧记录不能把他洗白。
     check(
         "PR + 外人重贴，timeline 是 owner 旧记录",
-        decide("pull_request", [LABEL_SKIP_MAC], {LABEL_SKIP_MAC: owner}, LABEL_SKIP_MAC, "stranger"),
+        decide("pull_request", [LABEL_SKIP_MAC_TEST], {LABEL_SKIP_MAC_TEST: owner}, LABEL_SKIP_MAC_TEST, "stranger"),
         True,
         True,
         True,
     )
 
     # 4. merge_group：无论 payload 里有什么标签都全量。
-    for labels in ([LABEL_SKIP_MAC, LABEL_SKIP_FRONTEND, LABEL_SKIP_E2E], [], ["SKIP_MAC"]):
+    for labels in ([LABEL_SKIP_MAC_TEST, LABEL_SKIP_FRONTEND_TEST, LABEL_SKIP_E2E_TEST], [], ["SKIP_UNKNOWN"]):
         check(f"merge_group {labels or '无标签'}", decide("merge_group", labels, {}, "", owner), True, True, True)
 
     # 其余单项与组合。
     check(
-        "PR + SKIP_FRONTEND",
-        decide("pull_request", [LABEL_SKIP_FRONTEND], {LABEL_SKIP_FRONTEND: owner}, "", owner),
+        "PR + SKIP_CI_FRONTEND_TEST",
+        decide("pull_request", [LABEL_SKIP_FRONTEND_TEST], {LABEL_SKIP_FRONTEND_TEST: owner}, "", owner),
         True,
         False,
         True,
     )
     check(
-        "PR + SKIP_E2E",
-        decide("pull_request", [LABEL_SKIP_E2E], {LABEL_SKIP_E2E: owner}, "", owner),
+        "PR + SKIP_CI_E2E_TEST",
+        decide("pull_request", [LABEL_SKIP_E2E_TEST], {LABEL_SKIP_E2E_TEST: owner}, "", owner),
         True,
         True,
         False,
@@ -258,8 +243,8 @@ def _selftest() -> int:
         "PR + 三个标签",
         decide(
             "pull_request",
-            [LABEL_SKIP_MAC, LABEL_SKIP_FRONTEND, LABEL_SKIP_E2E],
-            {LABEL_SKIP_MAC: owner, LABEL_SKIP_FRONTEND: owner, LABEL_SKIP_E2E: owner},
+            [LABEL_SKIP_MAC_TEST, LABEL_SKIP_FRONTEND_TEST, LABEL_SKIP_E2E_TEST],
+            {LABEL_SKIP_MAC_TEST: owner, LABEL_SKIP_FRONTEND_TEST: owner, LABEL_SKIP_E2E_TEST: owner},
             "",
             owner,
         ),
@@ -275,42 +260,28 @@ def _selftest() -> int:
     # 未知标签不影响判定。
     check("未知标签", decide("pull_request", ["docs-approved", "SKIP_EVERYTHING"], {}, "", owner), True, True, True)
 
-    # 主分支 push（改动分类已判 rust=false）：默认不跑 mac；合入的 PR 跳过过 mac 就补跑全量。
-    check("main push", decide("push", [], {}, "", "", rust_changed=False), False, True, True)
-    # 带 SKIP_MAC 的 main push 由 backfill 另跑一整轮，decide 这里仍是「不跑 mac」。
+    # push 跑全量：合入的树就是要发布的树，标签与改动分类都不能把它缩小（标签只对 PR 生效）。
+    check("main push", decide("push", [], {}, "", "", rust_changed=False), True, True, True)
     check(
-        "main push + 跳过过 mac（补跑另算）",
-        decide("push", [LABEL_SKIP_MAC], {}, "", "", rust_changed=False),
-        False,
+        "main push + 合入的 PR 带过 SKIP_CI_MAC_TEST",
+        decide("push", [LABEL_SKIP_MAC_TEST], {LABEL_SKIP_MAC_TEST: owner}, "", "", rust_changed=False),
+        True,
         True,
         True,
     )
     check(
         "main push + 只跳了 frontend",
-        decide("push", [LABEL_SKIP_FRONTEND], {}, "", "", rust_changed=False),
-        False,
+        decide("push", [LABEL_SKIP_FRONTEND_TEST], {}, "", "", rust_changed=False),
+        True,
         True,
         True,
     )
-    # 其它分支的 push（以后若加）仍由改动分类决定 mac。
-    check("非 main push + rust 有改动", decide("push", [], {}, "", "", rust_changed=True), True, True, True)
     check("workflow_dispatch", decide("workflow_dispatch", [], {}, "", ""), True, True, True)
     check("workflow_call", decide("workflow_call", [], {}, "", ""), True, True, True)
 
-    # 补跑判定：只有「读到了标签且带 SKIP_MAC」才真跳过；读不到一律补跑。
-    for name, labels, lookup, want in (
-        ("补跑：带 SKIP_MAC", [LABEL_SKIP_MAC], "ok", True),
-        ("补跑：只跳了 frontend", [LABEL_SKIP_FRONTEND], "ok", False),
-        ("补跑：没有标签", [], "ok", False),
-        ("补跑：读不到标签", [], "failed", True),
-    ):
-        got, _ = backfill_needed(labels, lookup)
-        if got != want:
-            failures.append(f"{name}: 期望 {want}，实际 {got}")
-
     # 输出格式：布尔值必须是 GitHub Actions 认的 true/false，摘要里要看得到是谁贴的。
     outputs = decide(
-        "pull_request", [LABEL_SKIP_MAC], {LABEL_SKIP_MAC: owner}, "", owner
+        "pull_request", [LABEL_SKIP_MAC_TEST], {LABEL_SKIP_MAC_TEST: owner}, "", owner
     ).as_outputs()
     if outputs["mac"] != "false" or outputs["e2e"] != "true" or owner not in outputs["note"]:
         failures.append(f"as_outputs: {outputs}")
@@ -338,23 +309,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--sender", default="", help="github.event.sender.login")
     parser.add_argument("--rust", default="true", help="改动分类是否命中 Rust（true/false）")
     parser.add_argument("--frontend", default="true", help="改动分类是否命中前端（true/false）")
-    parser.add_argument("--backfill", action="store_true", help="只算 main push 是否需要补跑全量")
-    parser.add_argument("--merged-labels", default="", help="合入的 PR 的标签，逗号分隔")
-    parser.add_argument("--merged-lookup", default="ok", help="反查合入 PR 是否成功（ok/failed）")
     parser.add_argument("--github-output", default="", help="写入 $GITHUB_OUTPUT 的文件")
     parser.add_argument("--selftest", action="store_true", help="跑离线自检")
     args = parser.parse_args(argv)
 
     if args.selftest:
         return _selftest()
-
-    if args.backfill:
-        needed, reason = backfill_needed(split_labels(args.merged_labels), args.merged_lookup)
-        if args.github_output:
-            with open(args.github_output, "a", encoding="utf-8") as handle:
-                handle.write(f"backfill={'true' if needed else 'false'}\nreason={reason}\n")
-        print(f"backfill={needed} :: {reason}")
-        return 0
 
     decision = decide(
         event=args.event,

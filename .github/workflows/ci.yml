@@ -23,23 +23,26 @@ concurrency:
   # Include the workflow name so a release dry run's reusable CI (caller: release, ref: main) does
   # not share a group with the main-push CI; the two used to wait on each other and cancel each
   # other's long macOS jobs. Pull requests still supersede their own previous run.
+  # A push gets its own group per commit: a group holds one running and one pending run, so a
+  # shared group would let the next merge drop the previous pending run and leave that tree
+  # unverified. Each merged tree keeps its own run instead, and the macOS jobs queue behind each
+  # other (docs/pitfalls.md #28).
   # The merge-queue branch keeps its old shape in case the queue comes back: every queue entry has
   # a different `gh-readonly-queue/...` ref, so such a run groups by its base branch and by its own
   # event, and a main push and a queue build never cancel each other while waiting.
-  group: ci-${{ github.workflow }}-${{ github.event.merge_group.base_ref || github.ref }}-${{ github.event_name == 'merge_group' && 'queue' || 'branch' }}
+  group: ci-${{ github.workflow }}-${{ github.event.merge_group.base_ref || github.ref }}-${{ github.event_name == 'merge_group' && 'queue' || 'branch' }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
-    # One job decides what runs; every other job only reads its outputs, so the SKIP_* labels, the
-    # merge-queue rule and the main-push backfill are applied in exactly one place.
+    # One job decides what runs; every other job only reads its outputs, so the SKIP_* labels and
+    # the merge-queue rule are applied in exactly one place.
     timeout-minutes: 5
     permissions:
       contents: read
       # A pull request run reads the issue timeline to find who applied each SKIP_* label.
-      # The post-merge backfill lives in `.github/workflows/ci-backfill.yml` and needs no scope here.
       issues: read
     outputs:
       run_mac: ${{ steps.policy.outputs.mac }}
@@ -71,21 +74,13 @@ jobs:
           # A merge_group run (the queue is no longer enabled, but the branch stays) is classified the same
           # way, against `merge_group.base_sha..HEAD`. The base commit also supplies the config and the
           # script, so a queued PR cannot classify away its own checks.
-          # A push to `main` carries the tree a pull request already ran on, so its macOS run would
-          # only repeat the same job — and the account's macOS concurrency is as low as 2, so a
-          # duplicate push build has been measured holding a waiting PR's Rust job for ten minutes
-          # (see docs/pitfalls.md #28). The macOS job is dropped here; the ubuntu jobs stay as a
-          # cheap post-merge sentinel. `scripts/ci_policy.py` separately pulls a full round back in
-          # when the PR that landed carried `SKIP_MAC`: that tree never saw macOS at all.
+          # A push to `main` runs everything: the squash commit is the tree that ships, and `main`
+          # has no merge queue to have gated it (spec/engineering.md §9), so this run is the only one
+          # that has seen that combination. `SKIP_*` labels narrow pull request runs only — a push
+          # has no pull request to carry one. `concurrency` cancels a superseded push run, so two
+          # merges in a row still hold one macOS slot, not two (docs/pitfalls.md #28).
           # It matches `refs/heads/main` exactly; the `on.push.branches` list keeps other branches
-          # out. Tag pushes (release's `workflow_call`) and dispatch still run everything.
-          if [ "$EVENT" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
-            {
-              echo "rust=false"
-              echo "frontend=true"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          # out. Tag pushes (release's `workflow_call`) and dispatch run everything too.
           if [ "$EVENT" != "pull_request" ] && [ "$EVENT" != "merge_group" ]; then
             {
               echo "rust=true"
@@ -358,12 +353,11 @@ jobs:
   # and a PR asks for one macOS runner instead of two. That number is what decides whether a PR is
   # validated at all: the account's macOS concurrency is as low as 2, and a job queued more than
   # ~15 minutes is cancelled without ever getting a runner.
-  # A push to `main` runs no Rust job by default: the pull request already ran it on the same tree,
-  # and repeating it would only take a macOS slot from a PR still waiting. That also means a later
-  # merge is never re-tested against an earlier one, so two PRs that each pass can combine into a
-  # tree no macOS run has seen. A merge that skipped mac is covered by
-  # `.github/workflows/ci-backfill.yml`. Tag pushes (the release workflow calls this file) and
-  # `workflow_dispatch` run both profiles.
+  # A push to `main` runs the whole job: the squash commit is what ships, no merge queue gated that
+  # tree, and a merge is never re-tested against an earlier one, so this is the only run that has
+  # seen the combination. This is also why a `SKIP_CI_MAC_TEST` pull request still gets its macOS
+  # round: the label narrows the pull request run, and the push that lands it runs everything. Tag
+  # pushes (the release workflow calls this file) and `workflow_dispatch` run both profiles.
   rust:
     name: Rust checks and tests (macOS)
     needs: changes
@@ -406,9 +400,8 @@ jobs:
           retention-days: 7
       - name: Tests (real-time bounds, run alone)
         id: realtime
-        # Belt and braces: `changes` already skips this job on a main-branch push, so this only has
-        # to keep a tag push (event `push` with a non-main ref) running the real-time step.
-        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        # Runs with the job, on `main` included: that push is the only run that sees the squash
+        # commit's tree.
         # See the `realtime` profile in .config/nextest.toml: single-threaded, retried, and the
         # timing/rate-sensitive tests that the `ci` profile excludes. It runs after the `ci` step on
         # the same build, so the workspace is already compiled.
@@ -425,15 +418,14 @@ jobs:
 
   # The only consumer of the evidence produced above. It runs on Ubuntu, reads the three artifacts,
   # and recomputes the verdict with `ptt_e2e.gate --ci`; a missing, short or red artifact fails it.
-  # Runs wherever the Rust job runs (PRs, tag pushes, dispatch) and is skipped when it does not, so a
-  # main push that runs no Rust job skips this rather than failing on absent evidence.
+  # Runs wherever the Rust job runs (pull requests, `main` pushes, tag pushes, dispatch) and is
+  # skipped only when there is no evidence to read.
   e2e-gate:
     name: E2E evidence gate
     needs: [changes, e2e-l1, rust]
     if: >-
       always() && needs.changes.outputs.run_mac == 'true'
       && needs.changes.outputs.run_e2e == 'true'
-      && (github.event_name != 'push' || github.ref != 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
