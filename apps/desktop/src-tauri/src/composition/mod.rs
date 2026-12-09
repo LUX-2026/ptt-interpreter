@@ -149,6 +149,8 @@ pub struct Services {
     pub tts: OnceLock<Arc<tts_wiring::TtsHub>>,
     /// 旁听句补读（`tts_replay` 在发言缓存里找不到该句时转到这里，T-0056）；组合根装配后 `set` 一次，未装配时视为无。
     pub listen_replay: OnceLock<Arc<dyn crate::listen::ports::ListenReplay>>,
+    /// 离线回放（票 #135）：组合根用真实识别/翻译工厂装配一次；未装配（内存装配/降级）时命令返回 `unavailable:replay`。
+    pub replay: OnceLock<Arc<crate::replay::ReplayHub>>,
     /// 说话人账本（票 26）：`speakers_known` 读已确认的名字、`speakers_rename` 把改名同步回内存；
     /// 与旁听 actor 用的是同一个 `DiarTagger`，由 `lib.rs` 在装配前 `set` 一次；未装配（测试/降级）时视为空。
     pub tagger: OnceLock<Arc<dyn crate::listen::ports::SpeakerTagger>>,
@@ -265,6 +267,7 @@ impl Services {
             output: OnceLock::new(),
             tts: OnceLock::new(),
             listen_replay: OnceLock::new(),
+            replay: OnceLock::new(),
             tagger: OnceLock::new(),
             hotkey: OnceLock::new(),
             hotkey_gate: OnceLock::new(),

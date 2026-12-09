@@ -459,6 +459,18 @@ export const commands = {
 	historyDiskUsage: () => typedError<number, AppErrorDto>(__TAURI_INVOKE("history_disk_usage")),
 	/**  删除成功后回收会话库（票 82）：checkpoint + VACUUM 放到阻塞线程池，避免大库卡住窗口。 */
 	historyScrub: () => typedError<null, AppErrorDto>(__TAURI_INVOKE("history_scrub")),
+	/**  判一段录音能否回放（只读）。`mode` 决定是否要求 `transcript`。 */
+	replayProbe: (path: string, mode: string, transcript: string | null) => typedError<ReplayProbeDto, AppErrorDto>(__TAURI_INVOKE("replay_probe", { path, mode, transcript })),
+	/**  启动一次离线回放；后台线程执行，返回运行 id 与输出路径。 */
+	replayStart: (path: string, mode: string, transcript: string | null) => typedError<ReplayRunDto, AppErrorDto>(__TAURI_INVOKE("replay_start", { path, mode, transcript })),
+	/**  回放进度与最近逐句结果。 */
+	replayStatus: (runId: string) => typedError<ReplayStatusDto, AppErrorDto>(__TAURI_INVOKE("replay_status", { runId })),
+	/**  请求在下一句边界停止；已产出的结果保留。 */
+	replayCancel: (runId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("replay_cancel", { runId })),
+	/**  从 `interrupted` 的 `next_index` 续跑。 */
+	replayResume: (runId: string) => typedError<ReplayRunDto, AppErrorDto>(__TAURI_INVOKE("replay_resume", { runId })),
+	/**  丢弃回放产物（不删原录音/原转写）。 */
+	replayDiscard: (runId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("replay_discard", { runId })),
 	/**  一场历史会话的逐句与说话人。 */
 	getSession: (id: number) => typedError<SessionDetail, AppErrorDto>(__TAURI_INVOKE("get_session", { id })),
 	/**
@@ -2520,6 +2532,36 @@ export type ReplaceReceipt = {
 	session_id: number,
 };
 
+/**  一句回放结果（只给界面）。 */
+export type ReplayLineDto = {
+	index: number,
+	start_ms: number,
+	end_ms: number,
+	raw: string,
+	translated: string,
+	speaker: string | null,
+};
+
+/**  `replay_probe` 的返回。 */
+export type ReplayProbeDto = {
+	enabled: boolean,
+	reason: string | null,
+	message: string | null,
+	recorded_at_ms: number,
+	expires_at_ms: number,
+	retention_hours: number,
+	duration_ms: number,
+	sample_rate: number,
+	channels: number,
+};
+
+/**  `replay_start` / `replay_resume` 的返回。 */
+export type ReplayRunDto = {
+	run_id: string,
+	output_jsonl: string,
+	output_meta: string,
+};
+
 /**  `tts_replay` 的处理方。 */
 export type ReplaySource = 
 /**  发言链路缓存里有该句：已投递，走虚拟麦重发（对方会再听到，沿用 T-0043 结论）。 */
@@ -2528,6 +2570,18 @@ export type ReplaySource =
 "listen" | 
 /**  两条链路的缓存里都没有该句（已被淘汰/会话已结束清空），本次未处理。 */
 "none";
+
+/**  `replay_status` 的返回。 */
+export type ReplayStatusDto = {
+	run_id: string,
+	state: string,
+	done: number,
+	next_index: number,
+	output_jsonl: string,
+	output_meta: string,
+	failure: string | null,
+	lines: ReplayLineDto[],
+};
 
 /**  系统/会议软件保留键。 */
 export type ReservedHotkeyDto = {

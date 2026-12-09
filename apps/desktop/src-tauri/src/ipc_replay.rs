@@ -1,0 +1,148 @@
+//! 离线回放命令（票 #135）。薄转发：业务在 `replay/`；返回值含识别/翻译文本，只交给界面，这里不写文本日志。
+
+use ptt_core::{AppError, Config, ErrorCode};
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+use crate::ipc::{AppErrorDto, AppState, Res};
+use crate::replay::{
+    ReplayError, ReplayHub, ReplayMode, ReplayProbe, ReplayRunDto, ReplaySettings, ReplayStatusDto,
+    RETENTION_HOURS_MAX, RETENTION_HOURS_MIN,
+};
+
+/// `replay_probe` 的返回。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct ReplayProbeDto {
+    pub enabled: bool,
+    pub reason: Option<String>,
+    pub message: Option<String>,
+    pub recorded_at_ms: i64,
+    pub expires_at_ms: i64,
+    pub retention_hours: u32,
+    pub duration_ms: u64,
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+impl From<ReplayProbe> for ReplayProbeDto {
+    fn from(p: ReplayProbe) -> Self {
+        Self {
+            enabled: p.enabled,
+            reason: p.reason.map(|r| r.code().to_string()),
+            message: p.message,
+            recorded_at_ms: p.recorded_at_ms,
+            expires_at_ms: p.expires_at_ms,
+            retention_hours: p.retention_hours,
+            duration_ms: p.duration_ms,
+            sample_rate: p.sample_rate,
+            channels: p.channels,
+        }
+    }
+}
+
+fn hub(state: &AppState) -> Result<std::sync::Arc<ReplayHub>, AppErrorDto> {
+    state.services().replay.get().cloned().ok_or_else(|| {
+        AppError::with_detail(ErrorCode::Internal, "unavailable:replay".to_string()).into()
+    })
+}
+
+fn mode_of(s: &str) -> Result<ReplayMode, AppErrorDto> {
+    ReplayMode::parse(s).ok_or_else(|| {
+        AppError::with_detail(ErrorCode::Internal, "invalid:replay_mode".to_string()).into()
+    })
+}
+
+fn fail(e: ReplayError) -> AppErrorDto {
+    let detail = e.detail_code().to_string();
+    let mut dto: AppErrorDto = AppError::with_detail(ErrorCode::Internal, detail.clone()).into();
+    dto.user_message = e.to_string();
+    dto.detail = Some(detail);
+    dto
+}
+
+fn settings_of(cfg: &Config) -> ReplaySettings {
+    let n = |k: &str, d: i64| cfg.get_i64(k).unwrap_or(d);
+    ReplaySettings {
+        retention_hours: n("privacy.audio_retention_hours", 24)
+            .clamp(RETENTION_HOURS_MIN, RETENTION_HOURS_MAX) as u32,
+        src_lang: cfg.get_str("lang.peer").unwrap_or("en").to_string(),
+        dst_lang: cfg.get_str("lang.mine").unwrap_or("zh").to_string(),
+        context_turns: usize::try_from(n("llm.tasks.translate.ctx_turns", 8).max(1))
+            .unwrap_or(8)
+            .clamp(1, 20),
+        context_max_chars: usize::try_from(n("llm.tasks.translate.ctx_max_chars", 1200).max(100))
+            .unwrap_or(1200)
+            .clamp(100, 4000),
+    }
+}
+
+/// 判一段录音能否回放（只读）。`mode` 决定是否要求 `transcript`。
+#[tauri::command]
+#[specta::specta]
+pub fn replay_probe(
+    state: State<'_, AppState>,
+    path: String,
+    mode: String,
+    transcript: Option<String>,
+) -> Res<ReplayProbeDto> {
+    let mode = mode_of(&mode)?;
+    let hub = hub(&state)?;
+    let settings = settings_of(&state.services().config.get());
+    Ok(hub
+        .probe(
+            std::path::PathBuf::from(path),
+            transcript.map(std::path::PathBuf::from),
+            mode,
+            &settings,
+        )
+        .into())
+}
+
+/// 启动一次离线回放；后台线程执行，返回运行 id 与输出路径。
+#[tauri::command]
+#[specta::specta]
+pub fn replay_start(
+    state: State<'_, AppState>,
+    path: String,
+    mode: String,
+    transcript: Option<String>,
+) -> Res<ReplayRunDto> {
+    let mode = mode_of(&mode)?;
+    let hub = hub(&state)?;
+    let settings = settings_of(&state.services().config.get());
+    hub.start(
+        std::path::PathBuf::from(path),
+        mode,
+        transcript.map(std::path::PathBuf::from),
+        settings,
+    )
+    .map_err(fail)
+}
+
+/// 回放进度与最近逐句结果。
+#[tauri::command]
+#[specta::specta]
+pub fn replay_status(state: State<'_, AppState>, run_id: String) -> Res<ReplayStatusDto> {
+    hub(&state)?.status(&run_id).map_err(fail)
+}
+
+/// 请求在下一句边界停止；已产出的结果保留。
+#[tauri::command]
+#[specta::specta]
+pub fn replay_cancel(state: State<'_, AppState>, run_id: String) -> Res<()> {
+    hub(&state)?.cancel(&run_id).map_err(fail)
+}
+
+/// 从 `interrupted` 的 `next_index` 续跑。
+#[tauri::command]
+#[specta::specta]
+pub fn replay_resume(state: State<'_, AppState>, run_id: String) -> Res<ReplayRunDto> {
+    hub(&state)?.resume(&run_id).map_err(fail)
+}
+
+/// 丢弃回放产物（不删原录音/原转写）。
+#[tauri::command]
+#[specta::specta]
+pub fn replay_discard(state: State<'_, AppState>, run_id: String) -> Res<()> {
+    hub(&state)?.discard(&run_id).map_err(fail)
+}

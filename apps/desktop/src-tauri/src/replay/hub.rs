@@ -1,0 +1,506 @@
+//! 回放服务：把真实识别/翻译/标注装配到执行器上，并保存运行状态供 IPC 查询。
+//!
+//! 每次运行用独立识别引擎与 VAD 实例；翻译走当前配置的翻译路由（同步端口内部 `block_on`，
+//! 运行在普通工作线程上）。文本只经状态交给界面与落盘文件，不写日志。
+
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+
+use ptt_audio::VadEngine;
+use ptt_core::{Chain, Lang, UtteranceId};
+use ptt_translate::prompt::{build_request, PromptOptions};
+use ptt_translate::Translator;
+use serde::{Deserialize, Serialize};
+
+use crate::listen::ports::{AsrFactory, AsrRole, ListenAsr, SpeakerTagger, VadFactory};
+
+use super::runner::run_replay;
+use super::{
+    discard_outputs, probe_recording, ReplayControl, ReplayDiarizer, ReplayDisabled, ReplayError,
+    ReplayLine, ReplayMode, ReplayRecognizer, ReplayRunRequest, ReplaySettings, ReplayState,
+    ReplayTranslateInput, ReplayTranslator,
+};
+
+/// 状态里最多保留的逐句结果（界面轮询用；完整结果在 `.jsonl`）。
+const MAX_STATUS_LINES: usize = 200;
+
+/// `replay_start` / `replay_resume` 的返回。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct ReplayRunDto {
+    pub run_id: String,
+    pub output_jsonl: String,
+    pub output_meta: String,
+}
+
+/// `replay_status` 的返回。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct ReplayStatusDto {
+    pub run_id: String,
+    pub state: String,
+    pub done: u64,
+    pub next_index: u64,
+    pub output_jsonl: String,
+    pub output_meta: String,
+    pub failure: Option<String>,
+    pub lines: Vec<ReplayLineDto>,
+}
+
+/// 一句回放结果（只给界面）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct ReplayLineDto {
+    pub index: u64,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub raw: String,
+    pub translated: String,
+    pub speaker: Option<String>,
+}
+
+impl From<&ReplayLine> for ReplayLineDto {
+    fn from(l: &ReplayLine) -> Self {
+        Self {
+            index: l.index,
+            start_ms: l.start_ms,
+            end_ms: l.end_ms,
+            raw: l.raw.clone(),
+            translated: l.translated.clone(),
+            speaker: l.speaker.clone(),
+        }
+    }
+}
+
+/// 一次运行的不可变输入。
+#[derive(Debug, Clone)]
+struct RunSpec {
+    wav: PathBuf,
+    mode: ReplayMode,
+    transcript: Option<PathBuf>,
+    settings: ReplaySettings,
+    vad: ptt_audio::VadConfig,
+    run_id: String,
+    output_jsonl: PathBuf,
+    output_meta: PathBuf,
+}
+
+#[derive(Debug, Default)]
+struct RunState {
+    state: Option<ReplayState>,
+    done: u64,
+    next_index: u64,
+    failure: Option<String>,
+    lines: VecDeque<ReplayLine>,
+}
+
+struct RunEntry {
+    spec: RunSpec,
+    state: Mutex<RunState>,
+    control: Arc<ReplayControl>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl RunEntry {
+    fn new(spec: RunSpec) -> Self {
+        Self {
+            spec,
+            state: Mutex::new(RunState::default()),
+            control: Arc::new(ReplayControl::default()),
+            thread: Mutex::new(None),
+        }
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, RunState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn current_state(&self) -> Option<ReplayState> {
+        self.lock_state().state
+    }
+
+    fn push_line(&self, line: &ReplayLine) {
+        let mut st = self.lock_state();
+        st.done = line.index + 1;
+        st.next_index = line.index + 1;
+        st.lines.push_back(line.clone());
+        if st.lines.len() > MAX_STATUS_LINES {
+            st.lines.pop_front();
+        }
+    }
+
+    fn finish(&self, result: Result<super::ReplayOutcome, ReplayError>) {
+        let mut st = self.lock_state();
+        match result {
+            // `push_line` 已按句维护 done/next_index；这里只落终态。
+            Ok(out) => st.state = Some(out.state),
+            Err(e) => {
+                st.state = Some(ReplayState::Failed);
+                st.failure = Some(e.detail_code().to_string());
+            }
+        }
+    }
+
+    /// `resume = None` 表示新跑（必须新建输出）；`Some(n)` 表示续跑到第 `n` 句（追加已有输出）。
+    fn spec_for(&self, resume: Option<u64>) -> ReplayRunRequest {
+        ReplayRunRequest {
+            run_id: self.spec.run_id.clone(),
+            wav: self.spec.wav.clone(),
+            mode: self.spec.mode,
+            transcript: self.spec.transcript.clone(),
+            vad: self.spec.vad.clone(),
+            settings: self.spec.settings.clone(),
+            now_ms: now_ms(),
+            output_jsonl: self.spec.output_jsonl.clone(),
+            output_meta: self.spec.output_meta.clone(),
+            resume: resume.map(|next_index| super::ReplayResume { next_index }),
+        }
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+fn stamp(now: i64) -> String {
+    // run id 只用于文件名与状态键：unix 毫秒 + 进程内序号，避免同毫秒撞车。
+    format!("{now:013}")
+}
+
+/// 真实识别端口。
+struct AsrAdapter(Box<dyn ListenAsr>);
+
+impl ReplayRecognizer for AsrAdapter {
+    fn recognize(&mut self, samples: &[f32]) -> Result<String, ReplayError> {
+        self.0
+            .transcribe(samples, super::REPLAY_SAMPLE_RATE)
+            .map(|o| o.text)
+            .map_err(|_| ReplayError::Asr)
+    }
+}
+
+/// 真实说话人标注端口。
+struct TaggerAdapter(Arc<dyn SpeakerTagger>);
+
+impl ReplayDiarizer for TaggerAdapter {
+    fn label(&mut self, index: u64, samples: &[f32]) -> Option<String> {
+        self.0.tag(index, samples)
+    }
+}
+
+/// 真实翻译端口：组装与实时旁听同一套提示词，再在当前翻译路由上同步等待。
+struct ChatTranslator {
+    inner: Arc<dyn Translator>,
+    rt: tokio::runtime::Handle,
+    settings: ReplaySettings,
+}
+
+impl ReplayTranslator for ChatTranslator {
+    fn translate(&self, input: &ReplayTranslateInput) -> Result<String, ReplayError> {
+        let speaker = input.speaker.as_deref();
+        let req = build_request(
+            UtteranceId(input.index),
+            Chain::Listen,
+            Lang::new(&self.settings.src_lang),
+            Lang::new(&self.settings.dst_lang),
+            &input.text,
+            speaker,
+            &input.history,
+            &PromptOptions {
+                context_turns: Some(self.settings.context_turns),
+                context_max_chars: Some(self.settings.context_max_chars),
+                speaker_labels: speaker.is_some(),
+                fixes: false,
+                ..PromptOptions::default()
+            },
+        );
+        self.rt
+            .block_on(self.inner.translate(&req))
+            .map(|r| r.text)
+            .map_err(|_| ReplayError::Translate)
+    }
+}
+
+/// 离线回放服务。
+pub struct ReplayHub {
+    asr: Arc<dyn AsrFactory>,
+    vad: Arc<dyn VadFactory>,
+    translator: Arc<dyn Translator>,
+    tagger: Option<Arc<dyn SpeakerTagger>>,
+    rt: tokio::runtime::Handle,
+    runs: Mutex<HashMap<String, Arc<RunEntry>>>,
+    seq: AtomicU64,
+}
+
+impl ReplayHub {
+    pub fn new(
+        asr: Arc<dyn AsrFactory>,
+        vad: Arc<dyn VadFactory>,
+        translator: Arc<dyn Translator>,
+        tagger: Option<Arc<dyn SpeakerTagger>>,
+        rt: tokio::runtime::Handle,
+    ) -> Self {
+        Self {
+            asr,
+            vad,
+            translator,
+            tagger,
+            rt,
+            runs: Mutex::new(HashMap::new()),
+            seq: AtomicU64::new(0),
+        }
+    }
+
+    fn runs(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<RunEntry>>> {
+        self.runs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 探活（只读）。
+    pub fn probe(
+        &self,
+        wav: PathBuf,
+        transcript: Option<PathBuf>,
+        mode: ReplayMode,
+        settings: &ReplaySettings,
+    ) -> super::ReplayProbe {
+        probe_recording(
+            &wav,
+            transcript.as_deref(),
+            mode,
+            settings.retention_hours,
+            now_ms(),
+        )
+    }
+
+    /// 启动一次回放；返回运行 id 与输出路径。
+    pub fn start(
+        &self,
+        wav: PathBuf,
+        mode: ReplayMode,
+        transcript: Option<PathBuf>,
+        settings: ReplaySettings,
+    ) -> Result<ReplayRunDto, ReplayError> {
+        let probe = probe_recording(
+            &wav,
+            transcript.as_deref(),
+            mode,
+            settings.retention_hours,
+            now_ms(),
+        );
+        if !probe.enabled {
+            return Err(match probe.reason.unwrap_or(ReplayDisabled::Missing) {
+                ReplayDisabled::Expired => ReplayError::Expired {
+                    hours: probe.retention_hours,
+                },
+                ReplayDisabled::UnsupportedFormat => ReplayError::UnsupportedFormat(
+                    probe.detail.unwrap_or_else(|| "不是 WAV".to_string()),
+                ),
+                ReplayDisabled::TranscriptMissing => ReplayError::TranscriptMissing,
+                ReplayDisabled::Missing => ReplayError::Missing,
+            });
+        }
+        // 同一场录音只允许一个在跑：检查与登记在同一把锁里，避免并发 start 各自通过检查。
+        let mut runs = self.runs();
+        if runs.values().any(|r| {
+            r.spec.wav == wav && r.current_state().is_some_and(|s| s == ReplayState::Running)
+        }) {
+            return Err(ReplayError::Running);
+        }
+        let run_id = format!(
+            "{}-{:04x}",
+            stamp(now_ms()),
+            self.seq.fetch_add(1, Ordering::SeqCst) & 0xffff
+        );
+        let (output_jsonl, output_meta) = outputs_next_to(&wav, &run_id);
+        let spec = RunSpec {
+            wav,
+            mode,
+            transcript,
+            settings,
+            vad: ptt_audio::VadConfig::default(),
+            run_id: run_id.clone(),
+            output_jsonl,
+            output_meta,
+        };
+        let entry = Arc::new(RunEntry::new(spec));
+        {
+            let mut st = entry.lock_state();
+            st.state = Some(ReplayState::Running);
+        }
+        runs.insert(run_id.clone(), Arc::clone(&entry));
+        drop(runs);
+        self.spawn(entry.clone(), None);
+        Ok(run_dto(&entry))
+    }
+
+    /// 从 `next_index` 续跑（只允许 `interrupted`）。
+    pub fn resume(&self, run_id: &str) -> Result<ReplayRunDto, ReplayError> {
+        let entry = self
+            .runs()
+            .get(run_id)
+            .cloned()
+            .ok_or(ReplayError::NotFound)?;
+        let next = {
+            let mut st = entry.lock_state();
+            if st.state != Some(ReplayState::Interrupted) {
+                return Err(ReplayError::BadState);
+            }
+            st.state = Some(ReplayState::Running);
+            st.failure = None;
+            st.next_index
+        };
+        entry.control.reset();
+        self.spawn(entry.clone(), Some(next));
+        Ok(run_dto(&entry))
+    }
+
+    /// 请求在下一句边界停止。
+    pub fn cancel(&self, run_id: &str) -> Result<(), ReplayError> {
+        let entry = self
+            .runs()
+            .get(run_id)
+            .cloned()
+            .ok_or(ReplayError::NotFound)?;
+        entry.control.cancel();
+        Ok(())
+    }
+
+    pub fn status(&self, run_id: &str) -> Result<ReplayStatusDto, ReplayError> {
+        let entry = self
+            .runs()
+            .get(run_id)
+            .cloned()
+            .ok_or(ReplayError::NotFound)?;
+        let st = entry.lock_state();
+        Ok(ReplayStatusDto {
+            run_id: run_id.to_string(),
+            state: st
+                .state
+                .unwrap_or(ReplayState::Running)
+                .as_str()
+                .to_string(),
+            done: st.done,
+            next_index: st.next_index,
+            output_jsonl: entry.spec.output_jsonl.display().to_string(),
+            output_meta: entry.spec.output_meta.display().to_string(),
+            failure: st.failure.clone(),
+            lines: st.lines.iter().map(ReplayLineDto::from).collect(),
+        })
+    }
+
+    /// 丢弃产物：运行中拒绝；终态删除 `.replay-*` 文件并从状态表移除。
+    pub fn discard(&self, run_id: &str) -> Result<(), ReplayError> {
+        let Some(entry) = self.runs().get(run_id).cloned() else {
+            // 已丢弃/从未存在：幂等成功（界面重复点“丢弃”不该报错）。
+            return Ok(());
+        };
+        {
+            let st = entry.lock_state();
+            if st.state == Some(ReplayState::Running) {
+                return Err(ReplayError::Running);
+            }
+        }
+        discard_outputs(&entry.spec.output_jsonl, &entry.spec.output_meta)?;
+        self.runs().remove(run_id);
+        Ok(())
+    }
+
+    fn spawn(&self, entry: Arc<RunEntry>, resume: Option<u64>) {
+        let worker = Arc::clone(&entry);
+        let asr = Arc::clone(&self.asr);
+        let vad = Arc::clone(&self.vad);
+        let translator = Arc::clone(&self.translator);
+        let tagger = self.tagger.clone();
+        let rt = self.rt.clone();
+        let handle = std::thread::Builder::new()
+            .name("ptt-replay".to_string())
+            .spawn(move || {
+                let mode = worker.spec.mode;
+                let mut recognizer = if mode.needs_asr() {
+                    match asr.create_for(AsrRole::Listen) {
+                        Ok(e) => Some(AsrAdapter(e)),
+                        Err(_) => {
+                            worker.finish(Err(ReplayError::Asr));
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
+                let engine: Option<Box<dyn VadEngine + Send>> = if mode.needs_asr() {
+                    match vad.create() {
+                        Ok(e) => Some(e),
+                        Err(_) => {
+                            worker.finish(Err(ReplayError::Decode));
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
+                let settings = worker.spec.settings.clone();
+                let chat = ChatTranslator {
+                    inner: translator,
+                    rt,
+                    settings,
+                };
+                let mut tagger = tagger.filter(|t| t.enabled()).map(TaggerAdapter);
+                let req = worker.spec_for(resume);
+                let line_entry = Arc::clone(&worker);
+                let mut on_line = move |line: &ReplayLine| line_entry.push_line(line);
+                let rec = recognizer.as_mut().map(|r| r as &mut dyn ReplayRecognizer);
+                let dia = tagger.as_mut().map(|d| d as &mut dyn ReplayDiarizer);
+                let out = run_replay(&req, engine, rec, &chat, dia, &worker.control, &mut on_line);
+                worker.finish(out);
+            });
+        if let Ok(mut slot) = entry.thread.lock() {
+            *slot = handle.ok();
+        }
+    }
+}
+
+fn run_dto(entry: &RunEntry) -> ReplayRunDto {
+    ReplayRunDto {
+        run_id: entry.spec.run_id.clone(),
+        output_jsonl: entry.spec.output_jsonl.display().to_string(),
+        output_meta: entry.spec.output_meta.display().to_string(),
+    }
+}
+
+/// `<原文件名>.replay-<run_id>.jsonl/meta.json`，与原文件同目录。
+fn outputs_next_to(wav: &std::path::Path, run_id: &str) -> (PathBuf, PathBuf) {
+    let dir = wav.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let name = wav
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("recording.wav");
+    let base = format!("{name}.replay-{run_id}");
+    (
+        dir.join(format!("{base}.jsonl")),
+        dir.join(format!("{base}.meta.json")),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outputs_are_next_to_the_source_and_marked() {
+        let (j, m) = outputs_next_to(std::path::Path::new("/x/session.wav"), "r1");
+        assert_eq!(
+            j,
+            std::path::PathBuf::from("/x/session.wav.replay-r1.jsonl")
+        );
+        assert_eq!(
+            m,
+            std::path::PathBuf::from("/x/session.wav.replay-r1.meta.json")
+        );
+        assert_ne!(j, std::path::PathBuf::from("/x/session.wav"));
+    }
+}
