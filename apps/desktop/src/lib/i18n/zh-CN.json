@@ -789,8 +789,6 @@
   "wizard.back_to_list": "回到清单",
   "wizard.error.generic": "出了点问题，请重试。",
   "wizard.block.check_pending": "请先等检查完成。",
-  "wizard.block.os_unsupported": "需要 macOS 15.0 或更高版本。",
-  "wizard.block.close": "关闭向导",
   "wizard.block.perms_missing": "还有授权没打开，打开后才能听到声音。",
   "wizard.block.ai_not_chosen": "请先选一种 AI。",
   "wizard.block.ai_not_tested": "请先点“测试连接”，通过后再继续。",

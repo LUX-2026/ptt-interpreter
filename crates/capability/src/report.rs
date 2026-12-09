@@ -154,13 +154,6 @@ pub enum TierBasis {
     Override,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Blocker {
-    /// 诊断/兼容保留：运行时的版本门禁只有 `LSMinimumSystemVersion`（spec/errors.md），
-    /// 报告路径不再产生该值，也不据此阻断向导或强开。
-    OsTooOld { have: OsVersion, need: OsVersion },
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeatureReport {
     pub id: FeatureId,
@@ -182,7 +175,6 @@ pub struct CapabilityReport {
     /// 实测（或失败兜底）判档，与覆盖无关；`Expected` 时为 None
     pub measured_tier: Option<Tier>,
     pub tier_reasons: Vec<Reason>,
-    pub blocker: Option<Blocker>,
     pub models_ready: bool,
     pub features: Vec<FeatureReport>,
     /// 生效推荐值（含强开）
@@ -210,8 +202,6 @@ impl CapabilityReport {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForceError {
-    /// 历史/兼容保留：系统版本过低不再阻断强开（spec/errors.md），该值不再产生。
-    Blocked,
     /// 该项已是推荐开启，无需强开
     NotNeeded,
     /// 强开被禁用（原因见报告的 `ForceAvailability::Denied`）
@@ -332,10 +322,6 @@ pub fn build_report(env: &Environment, rules: &TierRules, settings: &Settings) -
         });
     }
 
-    // 运行时不再因系统版本阻断（spec/errors.md：版本门禁只靠 LSMinimumSystemVersion）。
-    // 版本过低只在启动时记一条诊断 warn；报告本身不产生 blocking 结果。
-    let blocker = None;
-
     CapabilityReport {
         chip: env.hw.chip,
         cores: env.hw.cores,
@@ -345,7 +331,6 @@ pub fn build_report(env: &Environment, rules: &TierRules, settings: &Settings) -
         basis,
         measured_tier,
         tier_reasons,
-        blocker,
         models_ready: env.models_ready,
         features,
         perf,
@@ -489,9 +474,10 @@ mod tests {
         let mut e = env(BenchState::NotRun);
         e.hw.os = OsVersion::new(14, 5, 0);
         let r = rep(&e);
-        assert!(r.blocker.is_none(), "报告不再产生版本阻断");
+        // 旧系统照常出报告与预计档位，报告结构里已没有“阻断”这一项。
+        assert_eq!(r.tier, Tier::A);
         let mut s = Settings::default();
-        // A 档默认已开，强开返回 NotNeeded；先造一个未开项再验证强开不被 Blocked。
+        // A 档默认已开，强开返回 NotNeeded；先造一个未开项再验证强开不被拒绝。
         e.bench = BenchState::Failed;
         assert_eq!(set(&mut s, &e, FeatureId::DraftAsr, true), Ok(()));
     }
