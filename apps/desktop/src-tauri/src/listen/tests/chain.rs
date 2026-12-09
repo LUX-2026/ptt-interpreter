@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::listen::ports::{ListenReplay, PatchField, PatchStatus};
-use crate::quick::ListenHealth;
+use crate::quick::{HudPhase, ListenHealth};
 
 /// 仍保留落盘音频、可“重新识别”的句 id（与 `spill.rs` 同口径）。
 fn retryable(rig: &Rig) -> Vec<u64> {
@@ -1110,6 +1110,25 @@ async fn stuck_translation_raises_backlog_level_event() {
         .emitted()
         .iter()
         .any(|o| matches!(o, Outbound::Ui(UiOut::BacklogLevel(e)) if e.data.reason == "q_t")));
+}
+
+/// HUD-1：旁听句已送翻译但译文未回（真实 actor）→ `tray_state.phase` 必须是「翻译中」，
+/// 不能因为旁听状态机整场停在 Capturing 就报「旁听中」。
+#[tokio::test]
+async fn pending_translation_reports_translating_phase() {
+    let mut o = RigOpts::new(Box::new(script(&["a pending translation"])), vec![]);
+    o.tick = Duration::from_millis(20);
+    o.translator = Some(Arc::new(Stuck));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    // 还没有在途句：在听但没内容。
+    assert_eq!(rig.state.tray_state().phase, HudPhase::Listening);
+    rig.play(&tone_stream(1, 600, 1_000)).await;
+    assert!(
+        wait_until(8, || rig.state.tray_state().phase == HudPhase::Translating).await,
+        "在途翻译期间应报「翻译中」，实际 {:?}",
+        rig.state.tray_state().phase
+    );
 }
 
 #[tokio::test]

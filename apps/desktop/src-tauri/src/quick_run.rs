@@ -20,7 +20,7 @@ use crate::ipc_events::{SceneChangedEvent, TrayStateEvent, UiOut};
 use crate::quick::{
     Banner, BannerAction, BannerKind, Change, DefaultInputOriginal, DefaultInputRestore,
     DefaultInputSnap, DefaultInputState, DegradedInfo, HudPhase, LangPair, ListenState,
-    OnboardingSnap, PhraseSnap, PillInputsDto, PresetSnap, QuickReceipt, QuickResult,
+    OnboardingSnap, PhraseSnap, PillInputsDto, PillPerm, PresetSnap, QuickReceipt, QuickResult,
     QuickUndoResult, SceneApplied, SceneChangedData, SceneDto, SceneList, SceneRef, SceneSaveArgs,
     SceneSnap, SceneStateDto, SceneUpdateArgs, Skipped, SpeakSnap, StatusDto, Toggles, TrayState,
     UndoSnap,
@@ -439,6 +439,17 @@ fn selftest_blocks_sending(s: Option<&crate::quick::SelftestSnap>) -> bool {
                 .iter()
                 .any(|i| matches!(i.as_str(), "bh_missing" | "bh_restart" | "loop_broken"))
     })
+}
+
+/// 状态胶囊的麦克风权限事实：只读权限本身，不从直通状态推断。
+/// 直通关着（`ConfigOff`）时被拒的麦克风仍必须报 denied；设备缺失/打不开是 `mic_ready` 的独立原因，不冒充“没授权”。
+fn pill_mic_perm(perms: Option<&dyn ptt_platform::PermissionManager>) -> PillPerm {
+    use ptt_platform::{PermKind, PermState};
+    match perms.map(|p| p.state(PermKind::Microphone)) {
+        Some(PermState::Granted | PermState::NotApplicable) => PillPerm::Granted,
+        Some(PermState::Denied) => PillPerm::Denied,
+        _ => PillPerm::Unknown,
+    }
 }
 
 impl AppState {
@@ -1029,7 +1040,13 @@ impl AppState {
             ListenMode::Paused => ListenState::Paused,
         };
         // 票 #134 6.1：四态管线阶段只在这里派生一次（HUD 与托盘 tooltip 都读 `TrayState.phase`）。
-        let phase = HudPhase::of(listen_state, snap.state.listen, snap.state.speak);
+        // 旁听状态机整场停在 Capturing；在途句（识别/翻译未出字幕）必须显示成「翻译中」。
+        let phase = HudPhase::of_with_pending(
+            listen_state,
+            snap.state.listen,
+            snap.state.speak,
+            self.listen_inflight() > 0,
+        );
         TrayState {
             status: StatusDto {
                 id: status.id().into(),
@@ -1148,9 +1165,7 @@ impl AppState {
         selftest: Option<&crate::quick::SelftestSnap>,
     ) -> crate::quick::PillInputsDto {
         use crate::ipc::PhaseDto as P;
-        use crate::quick::{
-            PillDriver, PillLlm, PillPassthrough, PillPerm, PillPhase, PillSpeakMode,
-        };
+        use crate::quick::{PillDriver, PillLlm, PillPassthrough, PillPhase, PillSpeakMode};
         use crate::speak::passthrough::{PassReason, PassState};
         let svc = self.services();
         let pass = self.passthrough_state();
@@ -1160,11 +1175,8 @@ impl AppState {
             muted: inputs.speak_muted,
             // 麦克风就绪：直通在跑 = 已有采样；没有麦克风权限 = 未就绪；其余（配置关闭/静音/全停）不算“没收到声音”。
             mic_ready: !matches!(reason, Some(PassReason::NoMic)),
-            mic_perm: match (pass, reason) {
-                (_, Some(PassReason::NoMic)) => PillPerm::Denied,
-                (PassState::Passing | PassState::Translating, _) => PillPerm::Granted,
-                _ => PillPerm::Unknown,
-            },
+            // 权限只取权限事实：直通关着不掩盖“被拒”，设备缺失也不冒充“没授权”。
+            mic_perm: pill_mic_perm(svc.perms.get().map(|p| p.as_ref())),
             driver: match (pass, reason) {
                 (_, Some(PassReason::NoVmic)) => PillDriver::Missing,
                 // 上次自测②不通过（虚拟声卡没装/需重启/回环断）同步把胶囊置「无法送出」（02 §4.3b，N-304）。

@@ -923,6 +923,11 @@ impl AppState {
         self.lock().speak_mic_failed
     }
 
+    /// 旁听链在途句数（已送识别、尚未出字幕）：`tray_state.phase` 用它把「旁听中」推进到「翻译中」。
+    pub fn listen_inflight(&self) -> u32 {
+        self.lock().session.listen_inflight()
+    }
+
     /// 记录一次链路状态变化并生成待发送的 `state` 事件（seq 全局单调递增）。
     ///
     /// 直接改“已发布相位”的占位入口：会话命令与后续 actor 请走 [`AppState::dispatch`]（经状态机），

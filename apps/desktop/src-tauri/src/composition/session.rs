@@ -123,6 +123,12 @@ impl SessionCore {
             || !self.listen.inflight_ids.is_empty()
     }
 
+    /// 旁听链在途句数（已送识别、尚未出字幕）：HUD 阶段据此区分「在听」与「处理中」
+    /// （旁听状态机的相位整场停在 Capturing，单看它无法知道识别/翻译还在跑）。
+    pub fn listen_inflight(&self) -> u32 {
+        self.listen.inflight
+    }
+
     /// 配置里的运行总闸（旧配置缺键按 `true`，U-12）。
     fn run_of(cfg: &Config) -> bool {
         cfg.get_bool("run.enabled").unwrap_or(true)

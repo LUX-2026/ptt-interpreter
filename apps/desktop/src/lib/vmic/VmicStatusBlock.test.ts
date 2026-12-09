@@ -36,9 +36,11 @@ const rowFocusCalls = (spy: ReturnType<typeof vi.spyOn>, row: HTMLElement): numb
 describe('VmicStatusBlock · 选麦指引只留一处', () => {
   it('默认显示就地选麦指引', () => {
     render(VmicStatusBlock, { status: ready() });
-    expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent(
-      '在会议软件的麦克风设置里选「同传箱麦克风 (BlackHole 2ch)」',
-    );
+    const hint = screen.getByTestId('vmic-pick-hint');
+    // 会议软件里看到的是系统设备名；产品名只出现在标题里。
+    expect(hint).toHaveTextContent('在会议软件的麦克风设置里选「BlackHole 2ch」');
+    expect(hint).not.toHaveTextContent('同传箱麦克风');
+    expect(screen.getByTestId('vmic-state')).toHaveTextContent('同传箱麦克风 (BlackHole 2ch) 已可用');
   });
 
   it('showPickHint=false 时收起指引（确认卡在场时由确认卡讲这一步）', () => {
@@ -46,6 +48,14 @@ describe('VmicStatusBlock · 选麦指引只留一处', () => {
     expect(screen.queryByTestId('vmic-pick-hint')).toBeNull();
     // 状态标题/说明仍在：收起的只是重复的选麦动作。
     expect(screen.getByTestId('vmic-state')).toHaveTextContent('同传箱麦克风 (BlackHole 2ch) 已可用');
+  });
+});
+
+describe('VmicStatusBlock · 就绪态按钮（spec 04a:14）', () => {
+  it('向导 compact 里也保留「重新检查」，不只卡片里有', () => {
+    render(VmicStatusBlock, { status: ready(), compact: true });
+    expect(screen.getByTestId('vmic-open-sound')).toHaveTextContent('打开声音设置');
+    expect(screen.getByTestId('vmic-recheck')).toHaveTextContent('重新检查');
   });
 });
 

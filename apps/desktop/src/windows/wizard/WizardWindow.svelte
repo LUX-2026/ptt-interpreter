@@ -49,7 +49,6 @@
     reachedStep,
     realtimeReady,
     translateReady,
-    usageIncludesSpeak,
     KEY_MIN_LEN,
     type Foundations,
     type LocalProbeView,
@@ -104,8 +103,6 @@
   let onCompletion = $state(false);
   let notice = $state<string | null>(null);
   let perms = $state<PermEntry[]>([]);
-  /** 有效发言模式（后端 `speak_mode_get`，旧值 `speak.trigger=live` 已归一为 auto）：决定这次用途要不要麦克风（票 132）。 */
-  let usageMode = $state<'off' | 'hold' | 'auto' | null>(null);
   /** 首次权限读取还没返回：权限行显示「读取中」，不给动作。 */
   let permsLoading = $state(true);
   /** 系统声音刚在本步授权：行内告知要重启同传箱（WA-5）。 */
@@ -432,12 +429,19 @@
     return currentTranslateName(cfg);
   }
 
+  /**
+   * 这次用途要不要麦克风，只认后端权限快照的 `required`（`required_perms` 按有效发言模式算）。
+   * 快照还没回来时按要求处理（PERM-9）：宁可多要一行，也不让发言用户漏掉麦克风。
+   */
+  const micRequired = $derived(
+    perms.length === 0 || perms.some((p) => p.kind === 'microphone' && p.required),
+  );
   /** 四项地基（虚拟麦不参与）。翻译服务：本机看真实探测结果（ready）、系统翻译看语言包、云端看已验证或已保存 Key。 */
   const foundations = $derived<Foundations>({
     // 系统声音刚授权但还没重启：链路尚未生效，不能算完成；完成页给「重启同传箱」（P2-1）。
     systemAudio: permFoundation(perms, 'system_audio') && !sysAudioRestart,
     // 只听用途不欠麦克风：不该因此挡住完成，也不该在完成页出麦克风缺口行（票 132 PERM-1）。
-    microphone: !usageIncludesSpeak(usageMode) || permFoundation(perms, 'microphone'),
+    microphone: !micRequired || permFoundation(perms, 'microphone'),
     translate:
       trChoice === 'local'
         ? localProbe?.ready === true
@@ -1274,6 +1278,8 @@
     if (mode !== null && mode !== 'hold') {
       try {
         await services.setSpeakMode('hold');
+        // 发言方式变了，后端 `required_perms` 随之变：重读快照，完成页立刻按新要求算缺口。
+        await refreshPerms();
       } catch {
         notice = t('wizard.done.try.mode_failed');
       }
@@ -1405,14 +1411,8 @@
           }
         }
         // 第 3/4 步与完成判定都以真实配置初始化（P1-2 / P1-3 / P1-6）。
+        // 完成页的麦克风地基只看权限快照的 required（随有效发言模式刷新），不再另读一次发言模式。
         await refreshConfig(true);
-        // 票 132 PERM-9：完成页地基按有效发言模式判；读不到按含发言处理（null），不回落成只听。
-        // 权限步的行与「下一步」不依赖这次读取：快照的 required / satisfied 由后端给。
-        try {
-          usageMode = await services.getSpeakMode();
-        } catch {
-          usageMode = null;
-        }
         pending = (await services.openPending?.()) ?? null;
         // 到达过完成页但还没选择出口（guided=false，例如完成页重启同传箱）：重开直接回完成页。
         // 有显式落点（缺项横幅 / 深链）时以落点为准，不抢到完成页。
@@ -1513,7 +1513,7 @@
 
   const progress = $derived(tf('wizard.step.progress', { n: String(reachedStep(maxReached)), total: String(WIZARD_TOTAL_STEPS) }));
   // 票 132：只听态标题不提「说」；快照没回来时按含发言处理（PERM-9）。
-  const speakRequired = $derived(perms.length === 0 || perms.some((p) => p.kind === 'microphone' && p.required));
+  const speakRequired = $derived(micRequired);
   // 票 132：最小窗口下内容仍溢出时，正文底部给渐隐（不加第二条滚动条）；滚到底即撤掉。
   let bodyEl = $state<HTMLElement | null>(null);
   let bodyMore = $state(false);

@@ -194,6 +194,9 @@ impl UiState {
                 "hints_seen" => {
                     let arr = v.as_array().ok_or_else(bad)?;
                     let mut out: Vec<HintSeen> = Vec::with_capacity(arr.len());
+                    // 去重按 `(id, version)`，用 HashSet 保 O(n)；`out` 保留首次出现的顺序。
+                    let mut seen: std::collections::HashSet<(String, Option<String>)> =
+                        std::collections::HashSet::with_capacity(arr.len());
                     for x in arr {
                         // 空 id 是旧数据/调用方的占位：丢弃，不算坏值。
                         let empty_id = x
@@ -207,7 +210,7 @@ impl UiState {
                             }
                             return Err(bad());
                         };
-                        if !out.iter().any(|o| o.id == h.id && o.version == h.version) {
+                        if seen.insert((h.id.clone(), h.version.clone())) {
                             out.push(h);
                         }
                     }
@@ -419,6 +422,26 @@ mod tests {
             s.hints_seen[MAX_HINTS - 1].id,
             format!("n{}", MAX_HINTS + 1),
             "保留最新的条目"
+        );
+    }
+
+    /// 大输入：3 万条 id 必须线性完成（旧实现 O(n²) = 4.5 亿次比较，会在锁内卡住）。
+    /// 断言条数上限与保留最新的 64 条；时间上限取宽裕的 2 秒，区分度远大于机器差异。
+    #[test]
+    fn hints_dedupe_scales_to_thirty_thousand_ids() {
+        let list: Vec<Value> = (0..30_000)
+            .map(|i| json!({"id": format!("hint-{i}"), "version": "1.0.0"}))
+            .collect();
+        let mut s = UiState::default();
+        let started = std::time::Instant::now();
+        s.apply_patch(&json!({"hints_seen": list})).unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(s.hints_seen.len(), MAX_HINTS);
+        assert_eq!(s.hints_seen[0].id, format!("hint-{}", 30_000 - MAX_HINTS));
+        assert_eq!(s.hints_seen[MAX_HINTS - 1].id, "hint-29999");
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "3 万条去重耗时过长：{elapsed:?}"
         );
     }
 

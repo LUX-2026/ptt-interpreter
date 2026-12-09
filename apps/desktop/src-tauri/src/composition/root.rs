@@ -366,6 +366,20 @@ fn refresh_entry_in_background(
     });
 }
 
+/// 有效发言模式变化后的统一收尾：先发 `speak_mode_state`，再按新配置重算入口状态与缺项横幅。
+/// `off` 时麦克风不再是必需项（票 132 PERM-7）：不重算的话完成标记、缺项横幅与托盘角标会停在旧模式。
+fn on_speak_mode_changed(
+    state: &AppState,
+    emit: &Emit,
+    probe: &Arc<crate::quick_banner::SystemBannerProbe>,
+    d: crate::ipc_events::SpeakModeStateData,
+) {
+    (emit.out)(&state.ui_out(ptt_core::Chain::Speak, |env| {
+        ev::speak_mode_state_event(env, d)
+    }));
+    refresh_entry_in_background(state, emit, probe);
+}
+
 impl AppPumpSink {
     fn out(&self, o: &crate::ipc::Outbound) {
         (self.emit.out)(o);
@@ -1647,11 +1661,9 @@ pub fn compose(deps: RootDeps<'_>) -> Root {
         });
     }
     {
-        let (st, out) = (state.clone(), Arc::clone(&emit.out));
+        let (st, out_emit, probe) = (state.clone(), emit.clone(), Arc::clone(&banner_probe));
         mode_life.bind(Arc::new(move |d| {
-            out(&st.ui_out(ptt_core::Chain::Speak, |env| {
-                ev::speak_mode_state_event(env, d.clone())
-            }));
+            on_speak_mode_changed(&st, &out_emit, &probe, d);
         }));
     }
     speak_slot.bind(Arc::clone(&speak_events) as Arc<dyn crate::speak::events::SpeakEvents>);
@@ -1846,6 +1858,94 @@ mod assembly_tests {
         fn listen_tts_paused(&self, _: bool) {}
         fn network(&self, _: &NetworkPath) {}
         fn checkpoint(&self) {}
+    }
+
+    /// PERM-7：有效发言模式从 hold 切到 off 后，入口判定必须按新配置重算 —— 麦克风不再是缺项。
+    /// 回归基线：旧实现只在权限/设备事件后刷新；切模式后 pending 仍带着 microphone。
+    #[test]
+    fn speak_mode_off_refresh_drops_microphone_from_entry_pending() {
+        use crate::quick_banner::SystemBannerProbe;
+        use ptt_platform::{PermKind, PermState, PermissionManager, VirtualMicProvider};
+
+        let (platform, handles) = mock::build();
+        handles
+            .perms
+            .set_state(PermKind::Microphone, PermState::Denied);
+        handles
+            .perms
+            .set_state(PermKind::SystemAudio, PermState::Granted);
+        let svc = crate::composition::Services::in_memory();
+        let perms: Arc<dyn PermissionManager> = platform.perms.clone();
+        let vmic: Arc<dyn VirtualMicProvider> = platform.vmic.clone();
+        svc.perms.set(perms.clone()).ok();
+        svc.vmic.set(vmic.clone()).ok();
+        svc.config
+            .set_patch(
+                &serde_json::json!({"speak": {"mode": "hold"}, "onboarding": {"guided": true}}),
+            )
+            .unwrap();
+        let state = AppState::with_services(svc);
+        crate::refresh_entry_core(state.services());
+        assert!(
+            state
+                .services()
+                .config
+                .onboarding_pending()
+                .iter()
+                .any(|p| p == "microphone"),
+            "hold 且麦克风被拒：麦克风是缺项"
+        );
+
+        state
+            .services()
+            .config
+            .set_patch(&serde_json::json!({"speak": {"mode": "off"}}))
+            .unwrap();
+        let emitted = Arc::new(AtomicU32::new(0));
+        let count = Arc::clone(&emitted);
+        let emit = Emit {
+            applied: Arc::new(|_| {}),
+            out: Arc::new(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+            }),
+        };
+        let probe = Arc::new(SystemBannerProbe {
+            perms,
+            vmic,
+            model_roots: state.services().model_roots.clone(),
+        });
+        on_speak_mode_changed(
+            &state,
+            &emit,
+            &probe,
+            crate::ipc_events::SpeakModeStateData {
+                mode: "off".into(),
+                auto_confirm_s: 0.0,
+            },
+        );
+        for _ in 0..200 {
+            if !state
+                .services()
+                .config
+                .onboarding_pending()
+                .iter()
+                .any(|p| p == "microphone")
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            !state
+                .services()
+                .config
+                .onboarding_pending()
+                .iter()
+                .any(|p| p == "microphone"),
+            "off 后麦克风不再算缺项，实际 {:?}",
+            state.services().config.onboarding_pending()
+        );
+        assert!(emitted.load(Ordering::SeqCst) > 0, "模式事件照常发出");
     }
 
     /// N-1103 回归：生产装配用 `PumpSinkSlot`（不是 Rec sink 直连）。`presence_tick` 必须穿过槽位

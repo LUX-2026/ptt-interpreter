@@ -548,14 +548,16 @@ impl PlatformPump {
     }
 
     /// 票 133「恢复原输入」：与启动恢复同一条路（按记住的原麦 UID 优先、名称回落写回）。
-    /// 原麦不在清单里/没有记录 → 不猜别的设备；写回失败 → 保留记录，下次启动继续尝试。
+    /// 原麦不在清单里/没有记录 → 不猜别的设备；写回失败 → 保留记录与接管状态，下次启动/下一批设备继续尝试。
+    /// **先写设备、成功后才结束接管**：先清状态再写会在失败时把默认输入仍指向虚拟麦的事实藏起来，
+    /// 后续设备批次就会把虚拟麦当成逻辑默认输入。
     pub fn restore_default_input(&self) -> DefaultInputRestore {
         let (port, store, saved, devices) = {
-            let mut g = self.lock();
-            let Some(a) = &mut g.auto else {
+            let g = self.lock();
+            let Some(a) = &g.auto else {
                 return DefaultInputRestore::Unavailable;
             };
-            let saved = a.state.take_for_restore();
+            let saved = a.state.saved().cloned();
             (
                 Arc::clone(&a.port),
                 Arc::clone(&a.store),
@@ -574,7 +576,9 @@ impl PlatformPump {
         };
         match port.set_default_input(&target) {
             Ok(()) => {
-                self.clear_auto_saved();
+                if let Some(a) = &mut self.lock().auto {
+                    a.state.take_for_restore();
+                }
                 store.save(None);
                 let changed = self.lock().default_input.reset();
                 if changed {
@@ -584,7 +588,7 @@ impl PlatformPump {
             }
             Err(e) => {
                 tracing::warn!(target: "ptt::app", err = %e, "auto default input restore failed");
-                self.keep_auto_saved(saved.clone());
+                // 状态与记录保持接管中：系统默认输入仍是虚拟麦，设备批次必须继续按占用处理。
                 store.save(Some(&saved));
                 DefaultInputRestore::Failed
             }
@@ -1952,6 +1956,59 @@ mod tests {
             p.default_input_snap(),
             DefaultInputSnap::default(),
             "还原后横幅与 HUD 行立即消失"
+        );
+    }
+
+    /// 票 133：恢复写回失败必须保留接管状态与记录；后续设备批次仍把虚拟麦映射回原麦，只有成功才清占用。
+    #[test]
+    fn mic_restore_failure_keeps_occupation_for_later_device_batches() {
+        let (p, _rec, port, _probe, store) = auto_rig(true, None);
+        port.set_current(Some(DeviceId("mic".into())));
+        p.auto_enter();
+        assert_eq!(
+            port.current(),
+            Some(DeviceId("vmic".into())),
+            "发言开始切到虚拟麦"
+        );
+        assert_eq!(store.load(), Some(saved_mic()));
+
+        // 写回失败：默认输入仍是虚拟麦、记录还在、仍处于接管中。
+        port.fail_next(true);
+        assert_eq!(p.restore_default_input(), DefaultInputRestore::Failed);
+        assert_eq!(port.current(), Some(DeviceId("vmic".into())));
+        assert_eq!(store.load(), Some(saved_mic()), "失败保留记录");
+        assert!(
+            p.lock().auto.as_ref().is_some_and(|a| a.state.is_engaged()),
+            "失败后仍算接管中，设备批次才按占用处理"
+        );
+
+        // 后续设备批次：系统默认输入读数还是虚拟麦，业务看到的必须是原麦。
+        let inv = p.auto_adjust_inventory(DeviceInventory {
+            default_input: Some(DeviceId("vmic".into())),
+            default_output: Some(DeviceId("spk".into())),
+            devices: vec![
+                dev("mic", true, Transport::BuiltIn),
+                dev("vmic", true, Transport::Virtual),
+                dev("spk", false, Transport::BuiltIn),
+            ],
+        });
+        assert_eq!(
+            inv.default_input,
+            Some(DeviceId("mic".into())),
+            "不得把虚拟麦选成默认输入"
+        );
+        assert_eq!(store.load(), Some(saved_mic()), "记录只在成功时清");
+
+        // 成功路径：写回原麦后才结束接管并清记录。
+        assert_eq!(p.restore_default_input(), DefaultInputRestore::Restored);
+        assert_eq!(port.current(), Some(DeviceId("mic".into())));
+        assert!(store.load().is_none(), "成功后清记录");
+        assert!(
+            p.lock()
+                .auto
+                .as_ref()
+                .is_some_and(|a| !a.state.is_engaged()),
+            "成功后才结束接管"
         );
     }
 

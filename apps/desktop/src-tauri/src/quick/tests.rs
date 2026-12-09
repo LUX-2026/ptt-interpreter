@@ -460,6 +460,29 @@ fn hud_phase_maps_four_states_and_prefers_speak_chain() {
     assert_eq!(H::of(L::Off, P::Idle, P::Holding), H::Translating);
 }
 
+/// HUD-1：旁听状态机整场停在 Capturing；有在途句（等识别/翻译）时必须报「翻译中」而不是「旁听中」。
+/// 没有在途句时仍是「旁听中」；发言链非 idle 时优先级不变。
+#[test]
+fn hud_phase_listen_pending_translation_is_translating() {
+    use crate::ipc::PhaseDto as P;
+    use crate::quick::{HudPhase as H, ListenState as L};
+
+    assert_eq!(
+        H::of_with_pending(L::On, P::Capturing, P::Idle, true),
+        H::Translating
+    );
+    assert_eq!(
+        H::of_with_pending(L::On, P::Capturing, P::Idle, false),
+        H::Listening
+    );
+    assert_eq!(
+        H::of_with_pending(L::On, P::Capturing, P::Capturing, true),
+        H::Listening,
+        "发言链非 idle 时仍以发言为准"
+    );
+    assert_eq!(H::of_with_pending(L::Off, P::Idle, P::Idle, true), H::Idle);
+}
+
 /// HUD-1：翻译一直不返回（夹具停在 translating）时阶段保持 translating，绝不落回 listening。
 #[test]
 fn hud_phase_stalled_translator_stays_translating() {

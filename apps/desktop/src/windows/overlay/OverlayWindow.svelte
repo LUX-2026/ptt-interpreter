@@ -708,6 +708,7 @@
     void store.confirm;
     void store.cloudDegrades;
     void chains.speak;
+    void defaultInput; // 默认输入行出现/消失 → 需要多撑一行
     // 弹层内容在 portal 里，开关当拍还没挂上：等一帧再量
     void svelteTick().then(() => {
       if (!popoverOpen || typeof requestAnimationFrame !== 'function') return void fit.request(neededHeight());

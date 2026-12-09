@@ -24,7 +24,6 @@ import {
   realtimeCredentialProblem,
   realtimeReady,
   translateReady,
-  usageIncludesSpeak,
   WIZARD_STEP_IDS,
   WIZARD_TOTAL_STEPS,
 } from './flow';
@@ -114,14 +113,8 @@ describe('第 2 步：权限', () => {
     ]);
   });
 
-  // PERM-1 / PERM-6：用途判定只认有效发言模式（后端 `speak_mode_get`，旧值 live 已归一为 auto）。
-  it('PERM-1/PERM-6：off = 只听，hold / auto = 含发言（权限行的取舍改由快照 required 给）', () => {
-    expect(usageIncludesSpeak('off')).toBe(false);
-    expect(usageIncludesSpeak('hold')).toBe(true);
-    expect(usageIncludesSpeak('auto')).toBe(true);
-    // 读不到有效模式时按含发言处理：宁可多要一行，也不让发言用户漏掉麦克风。
-    expect(usageIncludesSpeak(null)).toBe(true);
-  });
+  // PERM-1 / PERM-6：要不要麦克风只由权限快照的 required 表达（后端按有效发言模式算），
+  // 窗口里不再另判用途；快照变化后完成页是否重算由 WizardWindow.test.ts 守护。
 });
 
 describe('第 2 步：翻译与 Key', () => {

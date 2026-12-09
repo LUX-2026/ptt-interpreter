@@ -101,7 +101,7 @@ describe('设置二级页的路由与返回（票 32）', () => {
     await waitFor(() => expect(screen.getByTestId('vmic-block')).toHaveAttribute('data-state', 'ready'));
     expect(screen.getByTestId('vmic-state')).toHaveTextContent('同传箱麦克风 (BlackHole 2ch) 已可用');
     expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent(
-      '在会议软件的麦克风设置里选「同传箱麦克风 (BlackHole 2ch)」',
+      '在会议软件的麦克风设置里选「BlackHole 2ch」',
     );
     expect(document.body.textContent).not.toContain('已接通');
   });

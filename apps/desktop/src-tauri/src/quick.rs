@@ -445,8 +445,25 @@ impl HudPhase {
     /// 发言链非 idle 时以它为准；否则看旁听链。旁听开着但当前没有句子（相位 idle）仍算 `Listening`
     /// （“在听、还没有可翻译的内容”），旁听关/暂停才是 `Idle`。
     pub fn of(listen: ListenState, listen_phase: PhaseDto, speak_phase: PhaseDto) -> Self {
+        Self::of_with_pending(listen, listen_phase, speak_phase, false)
+    }
+
+    /// 同 [`Self::of`]，额外带上旁听链的在途处理进度（已送识别、尚未出字幕的句数 > 0）。
+    ///
+    /// 旁听状态机的相位整场只在 `Idle/Capturing` 间切换：等待识别/翻译时 `listen_phase` 仍是
+    /// `Capturing`，只看它会永远显示「旁听中」。有在途句即处理中（`Translating`）；没有在途句时
+    /// 保持采集生命周期原义（`Capturing` → `Listening`）。发言链优先不变。
+    pub fn of_with_pending(
+        listen: ListenState,
+        listen_phase: PhaseDto,
+        speak_phase: PhaseDto,
+        listen_pending: bool,
+    ) -> Self {
         if let Some(p) = Self::bucket(speak_phase) {
             return p;
+        }
+        if listen_pending && listen_phase == PhaseDto::Capturing {
+            return Self::Translating;
         }
         if let Some(p) = Self::bucket(listen_phase) {
             return p;

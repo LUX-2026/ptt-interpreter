@@ -259,16 +259,6 @@ export function permFoundation(perms: readonly PermEntry[], kind: PermKind): boo
   return st === 'granted' || st === 'not_applicable';
 }
 
-/**
- * 这次用途是否含发言（票 #132 PERM-1 / PERM-6）。取值只认**有效发言模式**，
- * 即后端 `speak_mode_get` 给的 `ptt_core::speak_mode::effective_mode`：
- * `off` = 只听；`hold` / `auto` = 含发言（旧值 `speak.trigger=live` 已在后端读作 `auto`）。
- * `null` = 还没读到：按含发言处理，宁可多要一行，也不让发言用户漏掉麦克风。
- */
-export function usageIncludesSpeak(mode: 'off' | 'hold' | 'auto' | null): boolean {
-  return mode !== 'off';
-}
-
 /** 被拒绝（或需去系统设置）的权限，用于显示红底"系统拒绝了…"块；已允许/未请求不算。 */
 export function deniedPerms(perms: readonly PermEntry[]): PermKind[] {
   return perms

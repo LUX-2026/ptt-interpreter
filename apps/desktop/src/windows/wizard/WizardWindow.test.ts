@@ -1020,10 +1020,10 @@ describe('权限步（票 36）', () => {
     const card = await screen.findByTestId('wizard-vmic');
     expect(card).toHaveAttribute('data-state', 'ready');
     expect(screen.getByTestId('vmic-state')).toHaveTextContent('同传箱麦克风 (BlackHole 2ch) 已可用');
-    expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent('在会议软件的麦克风设置里选「同传箱麦克风 (BlackHole 2ch)」');
+    expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent('在会议软件的麦克风设置里选「BlackHole 2ch」');
     expect(screen.getByTestId('vmic-open-sound')).toHaveTextContent('打开声音设置');
-    // 票 132：卡片里不再并列第二个按钮。
-    expect(screen.queryByTestId('vmic-recheck')).toBeNull();
+    // spec 04a:14：就绪态固定「设备选择 + 打开声音设置 + 重新检查」，向导第 2 步也不例外。
+    expect(screen.getByTestId('vmic-recheck')).toHaveTextContent('重新检查');
     expect(screen.queryByTestId('vmic-install')).toBeNull();
     await fireEvent.click(screen.getByTestId('vmic-open-sound'));
     expect(s.openSoundSettings).toHaveBeenCalled();
@@ -1041,7 +1041,7 @@ describe('权限步（票 36）', () => {
     await start();
     await screen.findByTestId('wizard-vmic');
     expect(screen.queryByTestId('vmic-confirm-card')).toBeNull();
-    expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent('在会议软件的麦克风设置里选「同传箱麦克风 (BlackHole 2ch)」');
+    expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent('在会议软件的麦克风设置里选「BlackHole 2ch」');
   });
 
   it('文案不出现虚拟声卡 / 驱动 / pkg，也不写「已接通」', async () => {
@@ -1835,8 +1835,8 @@ describe('完成页试一试与完成互不阻塞（票 22）', () => {
     await fireEvent.click(screen.getByTestId('wizard-try-action'));
     expect(s.openStatusPage).toHaveBeenCalledTimes(1);
     expect(s.openStatusPage).toHaveBeenCalledWith('home?focus=speak');
-    // 进入向导时读一次有效发言模式（用途判定），点「试一试」再读一次。
-    expect(s.getSpeakMode).toHaveBeenCalledTimes(2);
+    // 点「试一试」读一次有效发言模式；完成页的麦克风地基只看权限快照的 required，不再另读。
+    expect(s.getSpeakMode).toHaveBeenCalledTimes(1);
     // 已经是按住说话：不重复写配置。
     expect(s.setSpeakMode).not.toHaveBeenCalled();
     expect(screen.getByTestId('wizard-finish')).toHaveTextContent('完成');
@@ -1852,6 +1852,25 @@ describe('完成页试一试与完成互不阻塞（票 22）', () => {
     await waitFor(() => expect(s.openStatusPage).toHaveBeenCalledTimes(1));
     expect(s.setSpeakMode).toHaveBeenCalledWith('hold');
     expect(s.setSpeakMode.mock.invocationCallOrder[0]!).toBeLessThan(s.openStatusPage.mock.invocationCallOrder[0]!);
+  });
+
+  it('完成页的麦克风地基跟当前 required 走：off 时被拒不算缺口，切 hold 后立刻算', async () => {
+    const { s, setPerms } = fakeServices({ getSpeakMode: vi.fn(async () => 'off' as const) });
+    // 只听用途：麦克风不是必需项，即使被拒也不该挡住完成。
+    setPerms([perm('system_audio', 'granted'), perm('microphone', 'denied', false)]);
+    // 切到按住说话后，后端 required_perms 会把麦克风标回必需：同一份被拒状态立刻成为缺口。
+    s.setSpeakMode.mockImplementation(async () => {
+      setPerms([perm('system_audio', 'granted'), perm('microphone', 'denied', true)]);
+    });
+    mount(s);
+    await toCompletion();
+    expect(screen.getByTestId('wizard-verdict-ready')).toBeInTheDocument();
+    expect(screen.queryByTestId('wizard-missing-microphone')).toBeNull();
+
+    await fireEvent.click(screen.getByTestId('wizard-try-action'));
+    await waitFor(() => expect(s.setSpeakMode).toHaveBeenCalledWith('hold'));
+    expect(await screen.findByTestId('wizard-verdict-todo')).toBeInTheDocument();
+    expect(screen.getByTestId('wizard-missing-microphone')).toBeInTheDocument();
   });
 
   it('切换发言方式失败：仍打开主窗口，并给一句轻提示', async () => {

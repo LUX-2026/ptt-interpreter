@@ -58,10 +58,10 @@
   const selected = $derived(status ? selectedDevice(status) : null);
   const highlighted = $derived(isFocused(focus, status));
   const value = $derived(selected ? deviceValue(selected) : status?.target_uid || '');
+  /** 系统里的真实设备名（如 `BlackHole 2ch`）；只能在引用「会议软件里选哪个」时用。 */
+  const deviceName = $derived(status ? status.device_name || status.display_name : '');
   /** 票 133：统一叫「同传箱麦克风」，系统设备名放在括号里（下拉里的系统设备名照旧）。 */
-  const shownName = $derived(
-    status ? tf('vmic.name_with_device', { name: status.device_name || status.display_name }) : '',
-  );
+  const shownName = $derived(status ? tf('vmic.name_with_device', { name: deviceName }) : '');
 
   function show(err: unknown): string {
     return err instanceof Error ? err.message : t('common.load_failed');
@@ -141,7 +141,8 @@
         {/if}
         {#if status.state === 'ready' && showPickHint}
           <p class="m-0 text-small" data-testid="vmic-pick-hint">
-            {tf('vmic.pick_in_meeting', { name: shownName })}
+            <!-- 引用的是会议软件里的系统设备名，不是产品名。 -->
+            {tf('vmic.pick_in_meeting', { name: deviceName })}
           </p>
         {/if}
       </div>
@@ -192,12 +193,10 @@
         <Button size="sm" variant="secondary" disabled={busy} onclick={onOpenSound} data-testid="vmic-open-sound">
           {t('vmic.open_sound')}
         </Button>
-        {#if !compact}
-          <!-- 票 132：卡片里只留「打开声音设置」一个按钮；设置页仍需要就地重新检查。 -->
-          <Button size="sm" variant="secondary" disabled={busy} onclick={onRecheck} data-testid="vmic-recheck">
-            {t('vmic.recheck')}
-          </Button>
-        {/if}
+        <!-- spec 04a：就绪态固定给「打开系统声音设置」+「重新检查」，向导第 2 步也一样。 -->
+        <Button size="sm" variant="secondary" disabled={busy} onclick={onRecheck} data-testid="vmic-recheck">
+          {t('vmic.recheck')}
+        </Button>
       </div>
     {:else if status.state === 'read_failed'}
       <div class="flex flex-wrap gap-2">

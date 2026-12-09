@@ -89,6 +89,30 @@ describe('窗口临时撑高（UI设计 §22.5）', () => {
     r.unmount();
     expect(fit.release).toHaveBeenCalled();
   });
+
+  it('默认输入行出现/消失各触发一次撑高请求（票 133 行不被截断）', async () => {
+    const f = fakeQuick({ tray: meeting });
+    const quick = createOverlayQuick(f.api, f.events);
+    const fit = { request: vi.fn(async () => {}), release: vi.fn(async () => {}) };
+    render(OverlayWindow, { store: new OverlayStore({ clock: () => 0 }), quick, fit: fit as never });
+    await waitFor(() => expect(f.api.trayState).toHaveBeenCalled());
+    await tick();
+    await tick();
+    expect(screen.queryByTestId('default-input-notice')).toBeNull();
+    const subtitles = screen.getByTestId('subtitles');
+
+    fit.request.mockClear();
+    f.emit.tray({ ...meeting, default_input: { state: 'taken_over', original: 'ready' } } as unknown as TrayState);
+    await waitFor(() => expect(screen.getByTestId('default-input-notice')).toBeInTheDocument());
+    await waitFor(() => expect(fit.request).toHaveBeenCalledTimes(1));
+    // 只多一行提示：字幕行本身不重建。
+    expect(screen.getByTestId('subtitles')).toBe(subtitles);
+
+    fit.request.mockClear();
+    f.emit.tray(meeting);
+    await waitFor(() => expect(screen.queryByTestId('default-input-notice')).toBeNull());
+    await waitFor(() => expect(fit.request).toHaveBeenCalledTimes(1));
+  });
 });
 
 const openAa = async () => {
