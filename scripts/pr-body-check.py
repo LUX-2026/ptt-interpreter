@@ -492,17 +492,34 @@ def test_changes_stated(body: str) -> bool:
 
 
 # `Docs touched:` is hand-written and drifts; see docs_touched_findings. Accept the shapes a
-# template-driven body actually uses: bold or plain, `##` heading or inline, items on the label
-# line (comma separated) or as a list underneath.
+# template-driven body actually uses — bold (either side of the colon), a `##` heading, a plain
+# line with a colon — with items on the label line or in a list underneath. A bare mention of
+# the words in prose is not a label.
 DOCS_TOUCHED_LABEL = re.compile(
-    r"(?im)^[ \t>]*(?:#{1,6}[ \t]*)?(?:[-*+][ \t]+)?\*{0,2}[ \t]*docs[ \t]+touched"
-    r"[ \t]*\*{0,2}[ \t]*[:：]?[ \t]*\*{0,2}[ \t]*(.*)$"
+    r"(?im)^[ \t>]*(?:"
+    r"#{1,6}[ \t]*docs[ \t]+touched[ \t]*\*{0,2}[ \t]*[:：]?"
+    r"|(?:[-*+][ \t]+)?\*{1,2}[ \t]*docs[ \t]+touched[ \t]*\*{0,2}[ \t]*[:：]?[ \t]*\*{0,2}"
+    r"|docs[ \t]+touched[ \t]*[:：]"
+    r")[ \t]*(.*)$"
 )
 DOCS_TOUCHED_ITEM = re.compile(r"^`([^`\n]+)`[ \t]*(?:[（(].*)?[。.]?$")
 DOCS_TOUCHED_LIST = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+`([^`\n]+)`[ \t]*[。.]?$")
 DOCS_TOUCHED_BARE = re.compile(r"^[ \t]*`([^`\n]+)`[ \t]*[。.]?$")
 DOCS_TOUCHED_HEADING = re.compile(r"^[ \t]*#{1,6}[ \t]")
 DOCS_TOUCHED_EMPTY = {"", "无", "none", "n/a", "不涉及", "没有"}
+
+
+def _docs_touched_none(rest: str) -> bool:
+    """True when the label itself says there is nothing to list ("无", "不涉及（未改文档）")."""
+    text = re.sub(r"[（(].*$", "", rest).strip().strip("*_ \t").rstrip("。．.,，;；:：")
+    return text.lower() in DOCS_TOUCHED_EMPTY
+
+
+def _looks_like_path(token: str) -> bool:
+    """A listed item is a path, not an identifier: `EnableIO` in prose must not become one."""
+    return "/" in token or bool(re.search(r"\.[A-Za-z0-9]+$", token)) or bool(
+        re.fullmatch(r"[A-Z][A-Z0-9_-]*", token)
+    )
 
 
 def _docs_touched_items(lines: list[str], rest: str) -> tuple[list[str], bool]:
@@ -513,22 +530,39 @@ def _docs_touched_items(lines: list[str], rest: str) -> tuple[list[str], bool]:
     Anything else on the line is prose, not a path — that is what a false blocker looked like
     before this rule.
 
-    The second value says the label was followed by something we could not read (a table, say).
-    The caller turns that into a warning: an unreadable list must not look like a clean pass.
+    The second value says part of the list could not be read (a table, a sentence with a path
+    in it). The caller turns that into a warning: an unreadable list must not look like a clean
+    pass, and a path inside prose must not become a blocker either.
     """
-    items = [m.group(1) for m in (DOCS_TOUCHED_ITEM.match(s.strip()) for s in re.split(r"[,，、]", rest)) if m]
+    if rest.strip() and _docs_touched_none(rest):
+        # "无" means nothing is listed; a later bare word in the section is not a list item.
+        return [], False
+    items: list[str] = []
+    unreadable = False
+    for segment in re.split(r"[,，、]", rest):
+        segment = segment.strip()
+        if not segment:
+            continue
+        match = DOCS_TOUCHED_ITEM.match(segment)
+        if match:
+            items.append(match.group(1))
+        elif "`" in segment:
+            unreadable = True
     if items:
-        return items, False
+        return items, unreadable
     for line in lines:
         if DOCS_TOUCHED_HEADING.match(line):
             break
         match = DOCS_TOUCHED_LIST.match(line) or DOCS_TOUCHED_BARE.match(line)
         if match:
-            items.append(match.group(1))
+            if _looks_like_path(match.group(1)):
+                items.append(match.group(1))
+            else:
+                unreadable = True
             continue
         if line.strip():
             return items, True
-    return items, False
+    return items, unreadable
 
 
 def docs_touched_findings(body: str, changes: Changes) -> tuple[list[str], list[str]]:
@@ -549,7 +583,7 @@ def docs_touched_findings(body: str, changes: Changes) -> tuple[list[str], list[
     for match in DOCS_TOUCHED_LABEL.finditer(body):
         rest = match.group(1)
         items, blocked = _docs_touched_items(body[match.end():].splitlines(), rest)
-        if not items and (blocked or rest.strip().lower() not in DOCS_TOUCHED_EMPTY):
+        if blocked or (not items and not (rest.strip() and _docs_touched_none(rest))):
             unparsed = True
         listed.extend(items)
     if not listed:
@@ -561,13 +595,19 @@ def docs_touched_findings(body: str, changes: Changes) -> tuple[list[str], list[
         ]
     known = set(changes.paths()) | set(changes.origin.values())
     stray = [path for path in dict.fromkeys(listed) if path not in known]
+    warnings: list[str] = []
+    if unparsed:
+        warnings.append(
+            "`Docs touched` 有读不出的项（表格、或句子里夹带的路径）；这些不会被校验，"
+            "改写为行内逗号分隔或 `- ` 列表更稳妥"
+        )
     if not stray:
-        return [], []
+        return [], warnings
     return [
         "`Docs touched` 列了本次 diff 之外的文件："
         + "、".join(f"`{path}`" for path in stray)
         + "。清单按 merge-base 的三点 diff 生成，不要手抄；多出的通常是主干后来新增的文件"
-    ], []
+    ], warnings
 
 
 def gate_findings(changes: Changes, body: str) -> tuple[list[str], list[str]]:
@@ -860,6 +900,30 @@ def selftest() -> int:
     case(
         "docs touched: a table is not silently skipped",
         GOOD_BODY + "\n**Docs touched:**\n\n| 文件 |\n| --- |\n| `docs/from-main.md` |\n",
+        docs_change,
+        0,
+        1,
+    )
+    # "无" ends the list: a bare identifier later in the section is prose, not an entry.
+    case(
+        "docs touched: 无 does not turn a later identifier into an entry",
+        GOOD_BODY + "\n**Docs touched:** 无\n\n`EnableIO`\n",
+        docs_change,
+        0,
+        0,
+    )
+    for name, text in (("无。", "无。"), ("不涉及（未改文档）", "不涉及（未改文档）")):
+        case(
+            f"docs touched: {name} is read as none",
+            GOOD_BODY + f"\n**Docs touched:** {text}\n",
+            docs_change,
+            0,
+            0,
+        )
+    # A path inside a sentence is not silently dropped, and not a blocker either.
+    case(
+        "docs touched: a path inside prose warns",
+        GOOD_BODY + "\n**Docs touched:** `docs/a.md`, 以及 `docs/from-main.md` 也改了\n",
         docs_change,
         0,
         1,
