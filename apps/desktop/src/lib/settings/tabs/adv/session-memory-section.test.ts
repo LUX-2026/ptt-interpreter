@@ -20,7 +20,7 @@ const cfg = (over: Record<string, unknown> = {}): ConfigView => ({
       openai: { kind: 'openai_compat', base_url: 'https://api.deepseek.com/v1/', model: 'deepseek-chat', api_key: '' },
     },
     tasks: {
-      translate: { mode: 'cloud', primary: 'openai', fallback: null, ctx_turns: 4, use_background: true },
+      translate: { mode: 'cloud', primary: 'openai', fallback: null, ctx_turns: 8, ctx_max_chars: 1200, use_background: true },
       minutes: { enabled: true, mode: 'cloud', primary: 'openai', fallback: null, follow: false, interval_min: 5, lang: 'follow_subtitle' },
       background: { enabled: true, mode: 'cloud', primary: 'openai', fallback: null, follow: false, pinned: false },
     },
@@ -40,6 +40,22 @@ const renderSection = (props: { view?: ConfigView | null; ready?: boolean; patch
   render(SessionMemorySection, {
     props: { view: cfg(), ready: true, patch: patchSpy().patch, languages: LANGS, ...props },
   });
+
+/** 只改 translate 任务（票 136 的句数与上限都在这里）。 */
+function cfgWithTranslate(over: Record<string, unknown>): ConfigView {
+  const base = cfg();
+  const llm = base.llm as Record<string, unknown>;
+  const tasks = llm.tasks as Record<string, unknown>;
+  return cfg({
+    llm: {
+      ...llm,
+      tasks: {
+        ...tasks,
+        translate: { mode: 'cloud', primary: 'openai', fallback: null, use_background: true, ...over },
+      },
+    },
+  });
+}
 
 describe('会议纪要', () => {
   it('间隔与语言读写既有键；纪要开关不在这里重复', async () => {
@@ -148,15 +164,81 @@ describe('会议背景与上下文', () => {
   it('上下文轮数：合法值才写 llm.tasks.translate.ctx_turns', async () => {
     const { patch, calls } = patchSpy();
     renderSection({ patch });
-    await fireEvent.change(screen.getByTestId('set-adv-memory-ctx-input'), { target: { value: '8' } });
+    await fireEvent.change(screen.getByTestId('set-adv-memory-ctx-input'), { target: { value: '12' } });
     await waitFor(() =>
-      expect(calls[0]).toEqual(['llm.tasks.translate.ctx_turns', 8, 'set-adv-memory-ctx']),
+      expect(calls[0]).toEqual(['llm.tasks.translate.ctx_turns', 12, 'set-adv-memory-ctx']),
     );
     await fireEvent.change(screen.getByTestId('set-adv-memory-ctx-input'), { target: { value: '99' } });
     await waitFor(() =>
       expect(screen.getByTestId('set-adv-memory-ctx-input-error')).toHaveTextContent('范围 0–20'),
     );
     expect(calls).toHaveLength(1);
+  });
+
+  it('自动态：只读行按派生值显示「约 n 字」，高级字段留空、占位「自动」，不显示改回自动', () => {
+    renderSection({ view: cfgWithTranslate({ ctx_turns: 8, ctx_max_chars: 1200 }) });
+    expect(screen.getByTestId('set-adv-memory-ctx-budget')).toHaveTextContent('当前上限：约 1200 字');
+    const adv = screen.getByTestId('set-adv-memory-ctx-budget-input');
+    expect(adv).toHaveValue(null);
+    expect(adv).toHaveAttribute('placeholder', '自动');
+    expect(screen.queryByTestId('set-adv-memory-ctx-budget-reset')).toBeNull();
+  });
+
+  it('自动态随句数推导：句数 20 → 约 3000 字，无校验错误（CTX-3）', () => {
+    renderSection({ view: cfgWithTranslate({ ctx_turns: 20, ctx_max_chars: 3000 }) });
+    expect(screen.getByTestId('set-adv-memory-ctx-budget')).toHaveTextContent('当前上限：约 3000 字');
+    expect(screen.queryByTestId('set-adv-memory-ctx-budget-input-error')).toBeNull();
+  });
+
+  it('手动态：只读行标明已手动设置，字段显示存值，出现改回自动（CTX-4/CTX-8）', () => {
+    renderSection({ view: cfgWithTranslate({ ctx_turns: 20, ctx_max_chars: 400 }) });
+    expect(screen.getByTestId('set-adv-memory-ctx-budget')).toHaveTextContent('当前上限：400 字（已手动设置）');
+    expect(screen.getByTestId('set-adv-memory-ctx-budget-input')).toHaveValue(400);
+    expect(screen.getByTestId('set-adv-memory-ctx-budget-reset')).toHaveTextContent('改回自动');
+  });
+
+  it('手动态改句数不带上限：只写句数（CTX-8）', async () => {
+    const { patch, calls } = patchSpy();
+    renderSection({ view: cfgWithTranslate({ ctx_turns: 20, ctx_max_chars: 400 }), patch });
+    await fireEvent.change(screen.getByTestId('set-adv-memory-ctx-input'), { target: { value: '5' } });
+    await waitFor(() =>
+      expect(calls[0]).toEqual(['llm.tasks.translate.ctx_turns', 5, 'set-adv-memory-ctx']),
+    );
+    expect(calls.filter(([p]) => p === 'llm.tasks.translate.ctx_max_chars')).toHaveLength(0);
+  });
+
+  it('改回自动 = 清空字段：写 derive(当前句数)（CTX-9）', async () => {
+    const { patch, calls } = patchSpy();
+    renderSection({ view: cfgWithTranslate({ ctx_turns: 20, ctx_max_chars: 400 }), patch });
+    await fireEvent.click(screen.getByTestId('set-adv-memory-ctx-budget-reset'));
+    await waitFor(() =>
+      expect(calls[0]).toEqual(['llm.tasks.translate.ctx_max_chars', 3000, 'set-adv-memory-ctx']),
+    );
+    await fireEvent.change(screen.getByTestId('set-adv-memory-ctx-budget-input'), { target: { value: '' } });
+    await waitFor(() =>
+      expect(calls[1]).toEqual(['llm.tasks.translate.ctx_max_chars', 3000, 'set-adv-memory-ctx']),
+    );
+  });
+
+  it('高级字段：合法值写入并进入手动；越界只提示范围 100–4000、不写', async () => {
+    const { patch, calls } = patchSpy();
+    renderSection({ patch });
+    await fireEvent.change(screen.getByTestId('set-adv-memory-ctx-budget-input'), { target: { value: '500' } });
+    await waitFor(() =>
+      expect(calls[0]).toEqual(['llm.tasks.translate.ctx_max_chars', 500, 'set-adv-memory-ctx']),
+    );
+    await fireEvent.change(screen.getByTestId('set-adv-memory-ctx-budget-input'), { target: { value: '99' } });
+    await waitFor(() =>
+      expect(screen.getByTestId('set-adv-memory-ctx-budget-input-error')).toHaveTextContent('范围 100–4000'),
+    );
+    expect(calls).toHaveLength(1);
+  });
+
+  it('读不到配置：只读行「—」，控件禁用', () => {
+    renderSection({ view: null, ready: false });
+    expect(screen.getByTestId('set-adv-memory-ctx-budget')).toHaveTextContent('—');
+    expect(screen.getByTestId('set-adv-memory-ctx-input')).toBeDisabled();
+    expect(screen.getByTestId('set-adv-memory-ctx-budget-input')).toBeDisabled();
   });
 
   it('背景任务路由：跟随时显示实际跟随的主服务；不跟随可指方式与后端', async () => {

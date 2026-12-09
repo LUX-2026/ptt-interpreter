@@ -8,6 +8,7 @@
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use ptt_core::config::derive_context_chars;
 use ptt_core::config_io::{self, ImportOutcome};
 use ptt_core::preset::{self, PresetApplied, PresetId, TierLetter};
 use ptt_core::{AppError, Config, ErrorCode};
@@ -181,7 +182,45 @@ fn patched(cur: &Config, patch: &Value) -> Result<Config, AppError> {
         cfg = preset::with_detected_preset(&cfg)
             .map_err(|is| invalid(&is.into_iter().map(|i| i.path).collect::<Vec<_>>()))?;
     }
-    Ok(cfg)
+    Ok(follow_context_budget(cur, &patch, cfg))
+}
+
+/// 第三个写入时刻：自动字符预算跟随轮数（`llm.tasks.translate.*`）。
+///
+/// 改动轮数时，若**改前**的字符预算等于 `derive_context_chars(改前轮数)`（= 用户没手设过），
+/// 同一次写入把预算改成 `derive_context_chars(改后轮数)`；补丁显式给 `ctx_max_chars`
+/// （手设、或前端「改回自动」/清空都写 `derive(当前轮数)`）一律以补丁为准。
+/// 迁移与档位探测另有各自的基线（旧 schema 默认 / schema 默认），不经过这里。
+fn follow_context_budget(cur: &Config, patch: &Value, cfg: Config) -> Config {
+    if patch
+        .pointer("/llm/tasks/translate/ctx_max_chars")
+        .is_some()
+    {
+        return cfg;
+    }
+    let Some(new_turns) = cfg.get_i64("llm.tasks.translate.ctx_turns") else {
+        return cfg;
+    };
+    let old_turns = cur
+        .get_i64("llm.tasks.translate.ctx_turns")
+        .unwrap_or(new_turns);
+    if new_turns == old_turns {
+        return cfg;
+    }
+    let to_usize = |n: i64| usize::try_from(n.max(0)).unwrap_or(0);
+    let old_chars = cur.get_i64("llm.tasks.translate.ctx_max_chars");
+    if old_chars != Some(derive_context_chars(to_usize(old_turns)) as i64) {
+        return cfg; // 手动值不跟随
+    }
+    let new_chars = derive_context_chars(to_usize(new_turns)) as i64;
+    let mut v = cfg.as_value().clone();
+    if let Some(tr) = v
+        .pointer_mut("/llm/tasks/translate")
+        .and_then(Value::as_object_mut)
+    {
+        tr.insert("ctx_max_chars".into(), json!(new_chars));
+    }
+    Config::from_value(v).unwrap_or(cfg)
 }
 
 /// onboarding 进度（对应 `ptt_capability::wizard_steps::Persisted`，写入 `onboarding.*`）。
@@ -988,5 +1027,82 @@ mod tests {
         s.set_patch(&json!({ "privacy": { "retention_days": 14 } }))
             .unwrap();
         assert_eq!(s.get().get_i64("privacy.retention_days"), Some(14));
+    }
+
+    /// CTX-3：自动预算下改轮数，同一个写入把字符预算改成 derive(新轮数)。
+    #[test]
+    fn changing_turns_while_budget_is_automatic_moves_the_budget() {
+        use ptt_core::config::derive_context_chars;
+        let (_d, s) = svc();
+        assert_eq!(
+            s.get().get_i64("llm.tasks.translate.ctx_max_chars"),
+            Some(1200),
+            "前置：新装自动预算 = derive(8)"
+        );
+        let c = s
+            .set_patch(&json!({ "llm": { "tasks": { "translate": { "ctx_turns": 20 } } } }))
+            .unwrap();
+        assert_eq!(c.get_i64("llm.tasks.translate.ctx_turns"), Some(20));
+        assert_eq!(
+            c.get_i64("llm.tasks.translate.ctx_max_chars"),
+            Some(derive_context_chars(20) as i64),
+            "自动预算跟随轮数"
+        );
+    }
+
+    /// CTX-8：手动预算保持手动——手设 400 后再改轮数，400 不动。
+    #[test]
+    fn manual_budget_stays_manual_when_turns_change() {
+        use ptt_core::config::derive_context_chars;
+        let (_d, s) = svc();
+        s.set_patch(&json!({ "llm": { "tasks": { "translate": { "ctx_turns": 20 } } } }))
+            .unwrap();
+        s.set_patch(&json!({ "llm": { "tasks": { "translate": { "ctx_max_chars": 400 } } } }))
+            .unwrap();
+        let c = s
+            .set_patch(&json!({ "llm": { "tasks": { "translate": { "ctx_turns": 5 } } } }))
+            .unwrap();
+        assert_eq!(c.get_i64("llm.tasks.translate.ctx_turns"), Some(5));
+        assert_eq!(
+            c.get_i64("llm.tasks.translate.ctx_max_chars"),
+            Some(400),
+            "手动值不跟随轮数（且 400 ≠ derive(5)={}）",
+            derive_context_chars(5)
+        );
+    }
+
+    /// CTX-9：改回自动（写入 derive(当前轮数)）后重新跟随；重启后仍是跟随的值。
+    #[test]
+    fn reset_to_automatic_then_follows_turns_after_restart() {
+        use ptt_core::config::derive_context_chars;
+        let (d, s) = svc();
+        s.set_patch(&json!({ "llm": { "tasks": { "translate": { "ctx_turns": 20 } } } }))
+            .unwrap();
+        // 手动覆盖后「改回自动」= 前端写入 derive(当前轮数)。
+        s.set_patch(&json!({ "llm": { "tasks": { "translate": { "ctx_max_chars": 400 } } } }))
+            .unwrap();
+        s.set_patch(&json!({
+            "llm": { "tasks": { "translate": { "ctx_max_chars": derive_context_chars(20) } } }
+        }))
+        .unwrap();
+        let c = s
+            .set_patch(&json!({ "llm": { "tasks": { "translate": { "ctx_turns": 10 } } } }))
+            .unwrap();
+        assert_eq!(
+            c.get_i64("llm.tasks.translate.ctx_max_chars"),
+            Some(derive_context_chars(10) as i64),
+            "改回自动后再次跟随轮数"
+        );
+        drop(s);
+        let again = ConfigService::open(d.path()).unwrap();
+        assert_eq!(
+            again.get().get_i64("llm.tasks.translate.ctx_turns"),
+            Some(10)
+        );
+        assert_eq!(
+            again.get().get_i64("llm.tasks.translate.ctx_max_chars"),
+            Some(derive_context_chars(10) as i64),
+            "重启后仍是跟随后的值"
+        );
     }
 }
