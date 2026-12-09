@@ -570,7 +570,9 @@ impl PlatformPump {
         };
         let Some(target) = resolve_saved(&saved, &devices) else {
             tracing::warn!(target: "ptt::app", "auto default input restore: saved mic not found");
-            self.keep_auto_saved(saved.clone());
+            // 原麦不见了：系统默认输入很可能仍是虚拟麦，接管状态必须原样保留——
+            // 丢掉 engaged 会让后续设备批次把虚拟麦当成逻辑默认输入传给 DeviceManager。
+            // 记录也保留，等原麦插回或下次启动再试。
             store.save(Some(&saved));
             return DefaultInputRestore::OriginalGone;
         };
@@ -801,9 +803,13 @@ impl PlatformPump {
             }
             if let Some(saved) = logical {
                 inv.default_input = resolve_saved(&saved, &inv.devices).or_else(|| {
+                    // 回落只认 DeviceManager 当前的麦，且绝不能是虚拟麦：接管期间它只是系统默认
+                    // 输入的现状，不是用户选的麦克风。
                     g.devices
                         .current_mic()
-                        .filter(|id| inv.devices.iter().any(|d| d.id == **id && d.is_input))
+                        .filter(|id| {
+                            **id != vid && inv.devices.iter().any(|d| d.id == **id && d.is_input)
+                        })
                         .cloned()
                 });
             }
@@ -1839,6 +1845,15 @@ mod tests {
     }
 
     fn auto_rig(enabled: bool, saved: Option<SavedDefaultInput>) -> AutoRig {
+        let (rig, _inv) = auto_rig_with_inventory(enabled, saved);
+        rig
+    }
+
+    /// 同 [`auto_rig`]，额外给出可改写的设备清单句柄（模拟接管期间设备被拔）。
+    fn auto_rig_with_inventory(
+        enabled: bool,
+        saved: Option<SavedDefaultInput>,
+    ) -> (AutoRig, Shared) {
         let (svc, h) = mock::build();
         let devs = vec![
             dev("mic", true, Transport::BuiltIn),
@@ -1870,7 +1885,7 @@ mod tests {
             }),
         );
         pump.configure_auto_default(&auto_cfg(enabled));
-        (pump, rec, h.default_input.clone(), probe, store)
+        ((pump, rec, h.default_input.clone(), probe, store), inv)
     }
 
     /// MIC-1：开关关着时一次都不读系统默认输入，也不判占用。
@@ -2009,6 +2024,57 @@ mod tests {
                 .as_ref()
                 .is_some_and(|a| !a.state.is_engaged()),
             "成功后才结束接管"
+        );
+    }
+
+    /// 接管期间原麦被拔：恢复失败也必须保留接管（engaged），否则后续设备批次会把虚拟麦
+    /// 当成逻辑默认输入传给 `DeviceManager`。
+    #[test]
+    fn original_mic_unplugged_during_takeover_keeps_occupation() {
+        let ((p, _rec, port, _probe, store), inv) = auto_rig_with_inventory(true, None);
+        port.set_current(Some(DeviceId("mic".into())));
+        p.auto_enter();
+        assert_eq!(
+            port.current(),
+            Some(DeviceId("vmic".into())),
+            "发言开始切到虚拟麦"
+        );
+        assert_eq!(store.load(), Some(saved_mic()));
+
+        // 原麦被拔：清单里不再有它，系统默认输入仍是虚拟麦。
+        {
+            let mut i = inv.lock().unwrap();
+            i.devices.retain(|d| d.id != DeviceId("mic".into()));
+            i.default_input = Some(DeviceId("vmic".into()));
+        }
+        p.handle_batch(&DeviceBatch {
+            added: Vec::new(),
+            removed: vec![DeviceId("mic".into())],
+            reappeared: Vec::new(),
+            default_changed: None,
+            snapshot: true,
+        });
+
+        assert_eq!(p.restore_default_input(), DefaultInputRestore::OriginalGone);
+        assert!(
+            p.lock().auto.as_ref().is_some_and(|a| a.state.is_engaged()),
+            "原麦缺失也要保持接管，设备批次才继续按占用处理"
+        );
+        assert_eq!(store.load(), Some(saved_mic()), "记录保留，插回后可恢复");
+
+        let adjusted = p.auto_adjust_inventory(DeviceInventory {
+            default_input: Some(DeviceId("vmic".into())),
+            default_output: Some(DeviceId("spk".into())),
+            devices: vec![
+                dev("mic2", true, Transport::BuiltIn),
+                dev("vmic", true, Transport::Virtual),
+                dev("spk", false, Transport::BuiltIn),
+            ],
+        });
+        assert_ne!(
+            adjusted.default_input,
+            Some(DeviceId("vmic".into())),
+            "不得把虚拟麦选成默认输入"
         );
     }
 
