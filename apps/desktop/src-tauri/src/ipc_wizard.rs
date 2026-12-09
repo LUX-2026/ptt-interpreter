@@ -1184,7 +1184,7 @@ mod bench_tests {
         assert_eq!(
             (r.outcome.as_str(), r.tier.as_deref(), r.measured),
             ("os_unsupported", None, false),
-            "版本过低只作诊断：不跑探测、不写缓存，但仍给预计档位"
+            "版本过低只作诊断：不跑探测、不写缓存、不给档位"
         );
         assert_eq!(p.0, 0);
         assert!(svc.bench.cached().is_none());

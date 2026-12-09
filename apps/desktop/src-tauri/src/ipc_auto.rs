@@ -235,7 +235,7 @@ pub(crate) fn build_capability_report_full(
             // 避免把没在低系统上跑过的基准缓存标成 measured。
             dto.measured = false;
             dto.headroom_gb = None;
-            dto.reasons = vec!["macOS 版本低于 15.0，暂时没法判断档位。".into()];
+            dto.reasons = vec!["macOS 版本低于 15.0，没法判断档位，请先升级系统。".into()];
         }
         _ => {
             dto.measured = false;
