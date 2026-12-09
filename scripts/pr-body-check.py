@@ -313,14 +313,14 @@ def issue_reason(body: str, sections: dict[str, str]) -> str | None:
 
 
 def outside_fences(text: str) -> str:
-    kept, in_fence = [], False
-    for line in text.splitlines():
-        if re.match(r"^\s*(?:```|~~~)", line):
-            in_fence = not in_fence
-            continue
-        if not in_fence:
-            kept.append(line)
-    return "\n".join(kept)
+    """Text with fenced blocks removed: an example in a fence is not the real content."""
+    kept: list[str] = []
+    last = 0
+    for start, end in _fenced_spans(text):
+        kept.append(text[last:start])
+        last = end
+    kept.append(text[last:])
+    return "".join(kept)
 
 
 def screenshot_findings(sections: dict[str, str]) -> tuple[list[str], list[str]]:
@@ -491,6 +491,205 @@ def test_changes_stated(body: str) -> bool:
     return False
 
 
+# `Docs touched:` is hand-written and drifts; see docs_touched_findings. Accept the shapes a
+# template-driven body actually uses — bold (either side of the colon), a `##` heading, a plain
+# line with a colon — with items on the label line or in a list underneath. A bare mention of
+# the words in prose is not a label.
+DOCS_TOUCHED_LABEL = re.compile(
+    r"(?im)^[ \t>]*(?:"
+    r"#{1,6}[ \t]*docs[ \t]+touched[ \t]*\*{0,2}[ \t]*[:：]?"
+    r"|(?:[-*+][ \t]+)?\*{1,2}[ \t]*docs[ \t]+touched[ \t]*\*{0,2}[ \t]*[:：]?[ \t]*\*{0,2}"
+    r"|(?:[-*+][ \t]+)?docs[ \t]+touched[ \t]*[:：]"
+    r")[ \t]*(.*)$"
+)
+DOCS_TOUCHED_ITEM = re.compile(r"^`([^`\n]+)`[ \t]*(?:[（(].*)?[。.]?$")
+DOCS_TOUCHED_LIST = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+`([^`\n]+)`[ \t]*[。.]?$")
+DOCS_TOUCHED_BARE = re.compile(r"^[ \t]*`([^`\n]+)`[ \t]*[。.]?$")
+DOCS_TOUCHED_HEADING = re.compile(r"^[ \t]*#{1,6}[ \t]")
+DOCS_TOUCHED_EMPTY = {"", "无", "none", "n/a", "不涉及", "没有"}
+
+
+def _fenced_spans(body: str) -> list[tuple[int, int]]:
+    """Character ranges inside a fenced block: an example in a fence is not the real label.
+
+    A closing fence repeats the opening character and is at least as long, with nothing after
+    it but whitespace (CommonMark). Toggling on any fence line instead would end a ```` block
+    at the first ``` example inside it, and that example would then be read as the real list.
+    """
+    spans: list[tuple[int, int]] = []
+    start: int | None = None
+    marker = ""
+    for line_match in re.finditer(r"(?im)^.*$", body):
+        fence = re.match(r"^[ \t]*(`{3,}|~{3,})(.*)$", line_match.group(0))
+        if not fence:
+            continue
+        run, rest = fence.group(1), fence.group(2)
+        if start is None:
+            start, marker = line_match.start(), run
+        elif run[0] == marker[0] and len(run) >= len(marker) and not rest.strip():
+            spans.append((start, line_match.end()))
+            start, marker = None, ""
+    if start is not None:
+        spans.append((start, len(body)))
+    return spans
+
+
+def _in_fence(pos: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start <= pos < end for start, end in spans)
+
+
+def _split_items(rest: str) -> list[str]:
+    """Split on ``,`` / ``，`` / ``、`` that are outside backticks and parentheses.
+
+    ``Docs touched: `docs/a.md`（未动：`docs/b.md`, `docs/c.md`）`` names one file; splitting
+    inside the note would make `docs/c.md` a declaration and block a body that is correct.
+    """
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    in_tick = False
+    for ch in rest:
+        if ch == "`":
+            in_tick = not in_tick
+        elif not in_tick:
+            if ch in "（(":
+                depth += 1
+            elif ch in "）)" and depth:
+                depth -= 1
+            elif ch in ",，、" and depth == 0:
+                parts.append("".join(buf))
+                buf = []
+                continue
+        buf.append(ch)
+    parts.append("".join(buf))
+    return parts
+
+
+def _docs_touched_none(rest: str) -> bool:
+    """True when the label itself says there is nothing to list ("无", "不涉及（未改文档）")."""
+    text = re.sub(r"[（(].*$", "", rest).strip().strip("*_ \t").rstrip("。．.,，;；:：")
+    return text.lower() in DOCS_TOUCHED_EMPTY
+
+
+def _looks_like_path(token: str, known: set[str]) -> bool:
+    """True for something that can be a file name: `EnableIO` and `v1.2` are neither.
+
+    Only the fallback scanner needs this — items written on the label line are declarations and
+    are taken as given. A hard-coded extension list was tried first and missed the extensions
+    this repository actually uses (`.wav`, `.jsonl`, `.plist`, `.swift`), so the test is the
+    shape instead: a short extension ending in a letter (`v1.2` and `Utt.translatable_at` are
+    neither), a name that appears in this diff, a bare file name
+    matching a path in the diff, or an all-caps file name such as LICENSE.
+    """
+    return (
+        token in known
+        or any(path.endswith("/" + token) for path in known)
+        or bool(re.search(r"\.[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]{0,7}$", token))
+        or bool(re.fullmatch(r"[A-Z][A-Z0-9_-]*", token))
+    )
+
+
+def _docs_touched_items(lines: list[str], rest: str, known: set[str]) -> tuple[list[str], bool]:
+    """Items on the label line, else the plain list directly under it.
+
+    A path followed by a parenthesised note keeps the path and drops the note, so a body may
+    write `` `docs/a.md`（`spec/x.md` 未动） `` without the note becoming a phantom entry.
+    Anything else on the line is prose, not a path — that is what a false blocker looked like
+    before this rule.
+
+    The second value says part of the list could not be read (a table, a sentence with a path
+    in it). The caller turns that into a warning: an unreadable list must not look like a clean
+    pass, and a path inside prose must not become a blocker either.
+    """
+    if rest.strip() and _docs_touched_none(rest):
+        # "无" means nothing is listed; a later bare word in the section is not a list item.
+        return [], False
+    items: list[str] = []
+    unreadable = False
+    for segment in _split_items(rest):
+        segment = segment.strip()
+        if not segment:
+            continue
+        match = DOCS_TOUCHED_ITEM.match(segment)
+        if match:
+            # Written on the label line: a declaration, not something to guess about.
+            items.append(match.group(1))
+        elif "`" in segment:
+            unreadable = True
+    if items:
+        return items, unreadable
+    for line in lines:
+        if DOCS_TOUCHED_HEADING.match(line):
+            break
+        match = DOCS_TOUCHED_LIST.match(line) or DOCS_TOUCHED_BARE.match(line)
+        if match:
+            if _looks_like_path(match.group(1), known):
+                items.append(match.group(1))
+            else:
+                unreadable = True
+            continue
+        if line.strip():
+            return items, True
+    return items, unreadable
+
+
+def docs_touched_findings(body: str, changes: Changes) -> tuple[list[str], list[str]]:
+    """A `Docs touched:` list may only name files this diff actually changes.
+
+    The list is written by hand, so it drifts: a two-dot diff — or a branch that has not
+    merged the base yet — makes files added on the base branch look like changes this PR
+    makes, and those land in the list. Checking one way, "every listed path must appear in
+    the three-dot diff", catches exactly that. Completeness is deliberately not checked:
+    `docs-manifest` already gates the paths that matter, and demanding equality would flap
+    after every rebase as the base moves.
+
+    A label whose list cannot be read at all warns instead of passing silently: a parse that
+    quietly matches nothing would turn this gate off for whoever writes the list differently.
+    """
+    listed: list[str] = []
+    unparsed = False
+    known = set(changes.paths()) | set(changes.origin.values())
+    fences = _fenced_spans(body)
+    labels = [
+        match for match in DOCS_TOUCHED_LABEL.finditer(body) if not _in_fence(match.start(), fences)
+    ]
+    for match in labels:
+        rest = match.group(1)
+        items, blocked = _docs_touched_items(body[match.end():].splitlines(), rest, known)
+        if blocked or (not items and not (rest.strip() and _docs_touched_none(rest))):
+            unparsed = True
+        listed.extend(items)
+    # A mention we could not read is a shape we do not know yet. Warn rather than skip it:
+    # silent misses are how this gate would stop working without anyone noticing.
+    seen = {match.start() for match in labels}
+    for line_match in re.finditer(r"(?im)^.*$", body):
+        if line_match.start() in seen or _in_fence(line_match.start(), fences):
+            continue
+        if re.search(r"(?i)docs[ \t]+touched", line_match.group(0)):
+            unparsed = True
+    if not listed:
+        if not unparsed:
+            return [], []
+        return [], [
+            "`Docs touched` 解析不出路径：写成行内逗号分隔（`a.md`, `b.md`）或以 `- ` 开头的列表，"
+            "否则这条清单不会被校验"
+        ]
+    stray = [path for path in dict.fromkeys(listed) if path not in known]
+    warnings: list[str] = []
+    if unparsed:
+        warnings.append(
+            "`Docs touched` 有读不出的项（表格、或句子里夹带的路径）；这些不会被校验，"
+            "改写为行内逗号分隔或 `- ` 列表更稳妥"
+        )
+    if not stray:
+        return [], warnings
+    return [
+        "`Docs touched` 列了本次 diff 之外的文件："
+        + "、".join(f"`{path}`" for path in stray)
+        + "。清单按 merge-base 的三点 diff 生成，不要手抄；多出的通常是主干后来新增的文件"
+    ], warnings
+
+
 def gate_findings(changes: Changes, body: str) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -622,6 +821,12 @@ def analyze(body: str, changes: Changes) -> Report:
     for problem in gate_warnings:
         report.warn(problem)
 
+    docs_errors, docs_warnings = docs_touched_findings(body, changes)
+    for problem in docs_errors:
+        report.error(problem)
+    for problem in docs_warnings:
+        report.warn(problem)
+
     if not report.errors:
         report.note("正文与 diff 符合模板契约")
     return report
@@ -736,6 +941,163 @@ def selftest() -> int:
     clean = Changes(status={"README.md": "M"})
     case("good body", GOOD_BODY, clean, 0)
     case("untouched template", "## 意图\n\n<!-- hint -->\n\n## 改动内容\n", clean, 8)
+
+    # `Docs touched:` is hand-written and drifts; only a path outside the diff blocks.
+    docs_change = Changes(status={"docs/a.md": "M", "README.md": "M"})
+    case(
+        "docs touched: listed paths are in the diff",
+        GOOD_BODY + "\n**Docs touched:** `docs/a.md`\n",
+        docs_change,
+        0,
+    )
+    case(
+        "docs touched: a path outside the diff blocks",
+        GOOD_BODY + "\n**Docs touched:** `docs/a.md`, `docs/from-main.md`\n",
+        docs_change,
+        1,
+    )
+    # The shapes a template-driven body really uses must all be read, not silently skipped.
+    for name, body in (
+        ("plain label", GOOD_BODY + "\nDocs touched: `docs/a.md`, `docs/from-main.md`\n"),
+        ("## heading", GOOD_BODY + "\n## Docs touched\n\n- `docs/a.md`\n- `docs/from-main.md`\n"),
+        ("loose list", GOOD_BODY + "\n**Docs touched:**\n\n- `docs/a.md`\n- `docs/from-main.md`\n"),
+        ("blockquote", GOOD_BODY + "\n> **Docs touched:** `docs/a.md`, `docs/from-main.md`\n"),
+    ):
+        case(f"docs touched: {name} is parsed", body, docs_change, 1)
+    case(
+        "docs touched: prose in parentheses is not an item",
+        GOOD_BODY + "\n**Docs touched:** `docs/a.md`（`spec/engineering.md` 未动）\n",
+        docs_change,
+        0,
+    )
+    case(
+        "docs touched: an unreadable list warns instead of passing",
+        GOOD_BODY + "\n**Docs touched:** 见下\n",
+        docs_change,
+        0,
+        1,
+    )
+    case(
+        "docs touched: a table is not silently skipped",
+        GOOD_BODY + "\n**Docs touched:**\n\n| 文件 |\n| --- |\n| `docs/from-main.md` |\n",
+        docs_change,
+        0,
+        1,
+    )
+    # Bullets in front of a plain label, and a version/directory that is not a file.
+    for marker in ("-", "+", "*"):
+        case(
+            f"docs touched: '{marker} Docs touched:' is parsed",
+            GOOD_BODY + f"\n{marker} Docs touched: `docs/a.md`, `docs/from-main.md`\n",
+            docs_change,
+            1,
+        )
+    case(
+        "docs touched: a version is not a file",
+        GOOD_BODY + "\n**Docs touched:**\n\n`v1.2`\n",
+        docs_change,
+        0,
+        1,
+    )
+    case(
+        "docs touched: a directory is not a file",
+        GOOD_BODY + "\n**Docs touched:**\n\n`core/audio`\n",
+        docs_change,
+        0,
+        1,
+    )
+    # Extensions this repository really uses must still block, on the label line and in a list.
+    for name, text in (
+        ("bell.wav on the label line", "**Docs touched:** `assets/bell.wav`\n"),
+        ("bell.wav in a list", "**Docs touched:**\n\n- `assets/bell.wav`\n"),
+        ("Info.plist on the label line", "**Docs touched:** `Info.plist`\n"),
+        ("normal.jsonl in a list", "**Docs touched:**\n\n- `crates/link/tests/fixtures/normal.jsonl`\n"),
+    ):
+        case(f"docs touched: {name} still blocks", GOOD_BODY + "\n" + text, docs_change, 1)
+    case(
+        "docs touched: a bare file name that is in the diff counts",
+        GOOD_BODY + "\n**Docs touched:**\n\n- `Makefile`\n",
+        Changes(status={"Makefile": "M"}),
+        0,
+        0,
+    )
+    case(
+        "docs touched: a mention the parser cannot read warns",
+        GOOD_BODY + "\n顺带一提，Docs touched 这一项见上。\n",
+        docs_change,
+        0,
+        1,
+    )
+    case(
+        "docs touched: an example inside a fence is not the label",
+        GOOD_BODY + "\n```\nDocs touched: `docs/from-main.md`\n```\n",
+        docs_change,
+        0,
+        0,
+    )
+    # "无" ends the list: a bare identifier later in the section is prose, not an entry.
+    case(
+        "docs touched: 无 does not turn a later identifier into an entry",
+        GOOD_BODY + "\n**Docs touched:** 无\n\n`EnableIO`\n",
+        docs_change,
+        0,
+        0,
+    )
+    for name, text in (("无。", "无。"), ("不涉及（未改文档）", "不涉及（未改文档）")):
+        case(
+            f"docs touched: {name} is read as none",
+            GOOD_BODY + f"\n**Docs touched:** {text}\n",
+            docs_change,
+            0,
+            0,
+        )
+    # A path inside a sentence is not silently dropped, and not a blocker either.
+    case(
+        "docs touched: a path inside prose warns",
+        GOOD_BODY + "\n**Docs touched:** `docs/a.md`, 以及 `docs/from-main.md` 也改了\n",
+        docs_change,
+        0,
+        1,
+    )
+    # A fence closes only on its own marker and length: a ``` example inside a ```` block is
+    # still an example, and a ~~~ block is a fence as much as a ``` one.
+    case(
+        "docs touched: a ``` example inside a ```` block is still an example",
+        GOOD_BODY + "\n````text\n```\nDocs touched: `docs/from-main.md`\n```\n````\n",
+        docs_change,
+        0,
+        0,
+    )
+    case(
+        "docs touched: a ~~~ block is a fence",
+        GOOD_BODY + "\n~~~\nDocs touched: `docs/from-main.md`\n~~~\n",
+        docs_change,
+        0,
+        0,
+    )
+    # Separators inside a parenthesised note do not start a new entry.
+    case(
+        "docs touched: commas inside a parenthesised note are not separators",
+        GOOD_BODY + "\n**Docs touched:** `docs/a.md`（未动：`docs/b.md`, `docs/c.md`）\n",
+        docs_change,
+        0,
+        0,
+    )
+    # A dotted identifier is not a file name: it warns instead of blocking.
+    case(
+        "docs touched: a dotted identifier is not a file",
+        GOOD_BODY + "\n**Docs touched:**\n\n`Utt.translatable_at`\n",
+        docs_change,
+        0,
+        1,
+    )
+    renamed = Changes(status={"docs/new.md": "R"}, origin={"docs/new.md": "docs/old.md"})
+    case(
+        "docs touched: a rename's old name is accepted",
+        GOOD_BODY + "\n**Docs touched:** `docs/old.md`\n",
+        renamed,
+        0,
+    )
 
     visual = Changes(status={"apps/desktop/src/home/Home.svelte": "M"})
     case("visual without screenshot", GOOD_BODY, visual, 1)
