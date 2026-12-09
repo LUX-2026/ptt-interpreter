@@ -25,11 +25,41 @@ runs:
         node-version-file: .nvmrc
         cache: pnpm
         cache-dependency-path: apps/desktop/pnpm-lock.yaml
+    - name: Restore the built frontend
+      # The Tauri crate embeds `apps/desktop/dist`; building it here repeats the ubuntu
+      # `frontend` job's work. The key is the hash of everything `vite build` reads, so a run
+      # whose sources are unchanged reuses the bundle instead of rebuilding it.
+      # Scope: an entry saved on `main` is readable from every branch and pull request; one
+      # saved on a PR branch or a queue ref only serves later runs of that same ref. The
+      # `frontend` job in ci.yml writes the shared `main` entry, this one the per-PR copy.
+      # The key expression must stay identical to the one in ci.yml.
+      id: dist
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: apps/desktop/dist
+        key: desktop-dist-${{ hashFiles('apps/desktop/src/**', 'apps/desktop/*.json', 'apps/desktop/*.ts', 'apps/desktop/*.js', 'apps/desktop/*.yaml', 'apps/desktop/*.cjs', 'spec/audio-pipeline/kokoro-voices.json', 'spec/config.schema.json', '.nvmrc') }}
     - name: Build frontend (the Tauri crate embeds it)
+      if: steps.dist.outputs.cache-hit != 'true'
       shell: bash
       run: |
         pnpm -C apps/desktop install --frozen-lockfile
         pnpm -C apps/desktop build
+    - name: Check the restored bundle
+      # A restored entry that is empty or truncated would be embedded as a broken UI without
+      # failing anything: the pages are static files, so only a missing one shows. The main
+      # window's page is the cheapest proof the bundle is whole.
+      if: steps.dist.outputs.cache-hit == 'true'
+      shell: bash
+      run: test -f apps/desktop/dist/src/windows/main/index.html
+    - name: Save the built frontend
+      if: steps.dist.outputs.cache-hit != 'true'
+      # An optimization must not red the job: a full cache or a transient storage error is
+      # not a defect in this PR.
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: apps/desktop/dist
+        key: ${{ steps.dist.outputs.cache-primary-key }}
     - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
         cache: true
