@@ -154,12 +154,6 @@ pub enum TierBasis {
     Override,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Blocker {
-    /// 系统低于 14.6：停在向导第 1 步，无继续按钮
-    OsTooOld { have: OsVersion, need: OsVersion },
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeatureReport {
     pub id: FeatureId,
@@ -181,7 +175,6 @@ pub struct CapabilityReport {
     /// 实测（或失败兜底）判档，与覆盖无关；`Expected` 时为 None
     pub measured_tier: Option<Tier>,
     pub tier_reasons: Vec<Reason>,
-    pub blocker: Option<Blocker>,
     pub models_ready: bool,
     pub features: Vec<FeatureReport>,
     /// 生效推荐值（含强开）
@@ -209,8 +202,6 @@ impl CapabilityReport {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForceError {
-    /// 系统版本过低，向导被阻断
-    Blocked,
     /// 该项已是推荐开启，无需强开
     NotNeeded,
     /// 强开被禁用（原因见报告的 `ForceAvailability::Denied`）
@@ -331,11 +322,6 @@ pub fn build_report(env: &Environment, rules: &TierRules, settings: &Settings) -
         });
     }
 
-    let blocker = (!env.hw.os.supported()).then_some(Blocker::OsTooOld {
-        have: env.hw.os,
-        need: OsVersion::MIN_SUPPORTED,
-    });
-
     CapabilityReport {
         chip: env.hw.chip,
         cores: env.hw.cores,
@@ -345,7 +331,6 @@ pub fn build_report(env: &Environment, rules: &TierRules, settings: &Settings) -
         basis,
         measured_tier,
         tier_reasons,
-        blocker,
         models_ready: env.models_ready,
         features,
         perf,
@@ -370,9 +355,6 @@ pub fn set_forced(
         return Ok(());
     }
     let report = build_report(env, rules, settings);
-    if report.blocker.is_some() {
-        return Err(ForceError::Blocked);
-    }
     let Some(f) = report.feature(id) else {
         return Err(ForceError::Denied);
     };
@@ -488,18 +470,16 @@ mod tests {
     }
 
     #[test]
-    fn os_blocker_blocks_force() {
+    fn old_os_no_longer_blocks_force() {
         let mut e = env(BenchState::NotRun);
         e.hw.os = OsVersion::new(14, 5, 0);
         let r = rep(&e);
-        assert!(matches!(r.blocker, Some(Blocker::OsTooOld { .. })));
+        // 旧系统照常出报告与预计档位，报告结构里已没有“阻断”这一项。
+        assert_eq!(r.tier, Tier::A);
         let mut s = Settings::default();
-        // A 档默认已开，强开返回 NotNeeded 而非 Blocked：先造一个未开项
+        // A 档默认已开，强开返回 NotNeeded；先造一个未开项再验证强开不被拒绝。
         e.bench = BenchState::Failed;
-        assert_eq!(
-            set(&mut s, &e, FeatureId::DraftAsr, true),
-            Err(ForceError::Blocked)
-        );
+        assert_eq!(set(&mut s, &e, FeatureId::DraftAsr, true), Ok(()));
     }
 
     #[test]

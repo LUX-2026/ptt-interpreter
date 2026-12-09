@@ -760,7 +760,7 @@ export type BannerKind = "ai" | "vmic" | "perm" | "model" |
 export type BenchReport = {
 	/**  `passed` | `os_unsupported` | `cancelled` | `failed` */
 	outcome: string,
-	/**  `A` | `B` | `C`；系统不支持时为空；`cancelled` 时恒为保守值 `C` */
+	/**  `A` | `B` | `C`；系统低于 15.0 时不跑任何探测，为空 */
 	tier: string | null,
 	/**  系统版本（如 `15.1.1`），读不到为空 */
 	os_version: string | null,

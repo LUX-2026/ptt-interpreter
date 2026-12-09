@@ -361,15 +361,16 @@ impl AiChoice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckOutcome {
     Passed,
-    /// 系统低于 14.6：停在本步，无继续按钮
+    /// 系统低于 15.0：仅作诊断（运行时记一条 warn），**不阻断**；但不跑探测，也不给档位。
     OsUnsupported,
     /// 自检失败/超时
     Failed,
 }
 
-/// 基础版“检查这台电脑”（不跑真实 ASR 基准）：系统版本 <14.6 → `OsUnsupported`；否则只按硬件给**预计档位**
-/// （`expected_tier`：Apple 芯片 ≥16GB→A、8–16GB→B，Intel 或 <8GB→C）。真实基准判档见 [`crate::tier::classify`]，
-/// 待 bench 接线后替换（登记 git 历史）。
+/// 基础版“检查这台电脑”（不跑真实 ASR 基准）：系统版本 <15.0 → `(OsUnsupported, None)`
+/// （诊断，不阻断，也不给档位）；否则只按硬件给**预计档位**
+/// （`expected_tier`：Apple 芯片 ≥16GB→A、8–16GB→B，Intel 或 <8GB→C）。
+/// 真实基准判档见 [`crate::tier::classify`]，待 bench 接线后替换（登记 git 历史）。
 pub fn hardware_check(
     hw: &crate::tier::HardwareInfo,
     rules: &crate::tier::TierRules,
@@ -388,7 +389,6 @@ enum CheckState {
     Pending,
     Ready,
     Failed,
-    OsUnsupported,
 }
 
 /// 连接测试的阶段：连得上 → 鉴权通过 → 真翻一句。
@@ -466,7 +466,6 @@ impl WizardAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Block {
     CheckPending,
-    OsUnsupported,
     PermsMissing,
     AiNotChosen,
     /// 云/本地选了但没通过“真翻一句”
@@ -635,7 +634,6 @@ impl Wizard {
             StepId::Check => match self.check {
                 CheckState::Ready => Ok(()),
                 CheckState::Pending => Err(Block::CheckPending),
-                CheckState::OsUnsupported => Err(Block::OsUnsupported),
                 // 失败时需点“用保守设置继续”才进入 Ready
                 CheckState::Failed => Err(Block::CheckPending),
             },
@@ -686,7 +684,8 @@ impl Wizard {
                 self.require(StepId::Check)?;
                 self.check = match o {
                     CheckOutcome::Passed => CheckState::Ready,
-                    CheckOutcome::OsUnsupported => CheckState::OsUnsupported,
+                    // 版本过低只作诊断（启动时已记一条 warn），向导照常继续。
+                    CheckOutcome::OsUnsupported => CheckState::Ready,
                     CheckOutcome::Failed => CheckState::Failed,
                 };
                 Ok(())
@@ -1353,6 +1352,7 @@ mod tests {
     #[test]
     fn wizard_steps_required_steps_block_until_satisfied() {
         use WizardAction as A;
+        // 版本过低只作诊断：自检结束即可继续，不出现禁用状态。
         let mut w = Wizard::new(ctx(Usage::SubtitleOnly));
         assert_eq!(
             w.apply(A::Next),
@@ -1360,16 +1360,16 @@ mod tests {
         );
         w.apply(A::CheckFinished(CheckOutcome::OsUnsupported))
             .unwrap();
+        assert_eq!(w.can_advance(), Ok(()), "版本过低不阻断");
+        w.apply(A::Next).unwrap();
+
+        // 自检失败仍要显式“用保守设置继续”。
+        let mut w = Wizard::new(ctx(Usage::SubtitleOnly));
+        w.apply(A::CheckFinished(CheckOutcome::Failed)).unwrap();
         assert_eq!(
             w.apply(A::Next),
-            Err(WizardError::Blocked(Block::OsUnsupported))
+            Err(WizardError::Blocked(Block::CheckPending))
         );
-        assert_eq!(
-            w.apply(A::UseConservative),
-            Err(WizardError::WrongStep),
-            "系统过低不能用保守设置绕过"
-        );
-        w.apply(A::CheckFinished(CheckOutcome::Failed)).unwrap();
         w.apply(A::UseConservative).unwrap();
         w.apply(A::Next).unwrap();
         assert_eq!(
@@ -1852,7 +1852,7 @@ mod tests {
     }
 
     #[test]
-    fn hardware_check_blocks_old_os_and_reports_expected_tier() {
+    fn hardware_check_flags_old_os_without_tier() {
         use crate::tier::{Chip, HardwareInfo, OsVersion, TierRules};
         let hw = |chip, gb: u64, os| HardwareInfo {
             chip,
@@ -1866,10 +1866,11 @@ mod tests {
             hardware_check(&old, &r),
             (CheckOutcome::OsUnsupported, None)
         );
-        let a = hw(Chip::AppleSilicon, 16, OsVersion::new(14, 6, 0));
+        // 更早的 14 系版本也已低于 15.0 下限：同样是诊断结果，且不给档位。
+        let fourteen_six = hw(Chip::AppleSilicon, 16, OsVersion::new(14, 6, 0));
         assert_eq!(
-            hardware_check(&a, &r),
-            (CheckOutcome::Passed, Some(Tier::A))
+            hardware_check(&fourteen_six, &r),
+            (CheckOutcome::OsUnsupported, None)
         );
         let b = hw(Chip::AppleSilicon, 8, OsVersion::new(15, 0, 0));
         assert_eq!(

@@ -101,7 +101,6 @@
   let maxReached = $state<WizardStepNo>(1);
   /** 完成页（不占步骤编号）。 */
   let onCompletion = $state(false);
-  let blocked = $state<string | null>(null);
   let notice = $state<string | null>(null);
   let perms = $state<PermEntry[]>([]);
   /** 首次权限读取还没返回：权限行显示「读取中」，不给动作。 */
@@ -1151,11 +1150,9 @@
   });
 
   const canNext = $derived(
-    blocked !== null
-      ? false
-      : step === 3
-        ? translateReady(trChoice, keyVerified === true, sysmtState === 'installed', realtimeUsable)
-        : true,
+    step === 3
+      ? translateReady(trChoice, keyVerified === true, sysmtState === 'installed', realtimeUsable)
+      : true,
   );
 
   /** 真正关窗：程序自身发起时放行 onCloseRequested，避免再被轻提示拦一次。 */
@@ -1450,8 +1447,9 @@
       }
       loaded = true;
       try {
-        const r = await services.runCheck();
-        if (r.outcome === 'os_unsupported') blocked = t('wizard.block.os_unsupported');
+        // 系统版本过低（os_unsupported）只作诊断，启动时已记一条 E_OS_TOO_OLD warn；
+        // 版本门禁只有 Info.plist 的 LSMinimumSystemVersion，界面不得据此弹窗或禁用继续。
+        await services.runCheck();
       } catch (e) {
         notice = friendlyMessage(e);
       }
@@ -1537,9 +1535,6 @@
       class="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden break-words px-6 py-4 {!onCompletion && step === 1 ? 'flex flex-col' : ''}"
       data-testid="wizard-body"
     >
-      {#if blocked}
-        <Alert tone="bad" class="mb-3 break-words" data-testid="wizard-blocked">{blocked}</Alert>
-      {/if}
       {#if notice}
         <Alert tone="info" role="status" class="mb-3 break-words" data-testid="wizard-notice">{notice}</Alert>
       {/if}
@@ -1666,11 +1661,6 @@
         {/if}
         {#if step === 3}
           <Button variant="ghost" onclick={() => void skipTranslate()} data-testid="wizard-tr-later">{t('wizard.tr.later')}</Button>
-        {/if}
-        {#if blocked}
-          <Button variant="ghost" onclick={() => void requestClose({ save: !onCompletion })} data-testid="wizard-blocked-close">
-            {t('wizard.block.close')}
-          </Button>
         {/if}
         <Button
           class={step === 1 ? '' : 'ml-auto'}

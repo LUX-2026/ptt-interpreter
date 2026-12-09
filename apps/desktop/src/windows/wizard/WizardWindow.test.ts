@@ -459,21 +459,6 @@ describe('窗口与吸底布局（票 73 / N-253）', () => {
     expect(footer).toContainElement(screen.getByTestId('wizard-done-later'));
   });
 
-  it('检查失败（系统版本过低）文案完整换行、不截断，页脚关闭向导可见', async () => {
-    const { s } = fakeServices({
-      runCheck: vi.fn(async () => ({ outcome: 'os_unsupported' as const, tier: null })),
-    });
-    mount(s);
-    const alert = await screen.findByTestId('wizard-blocked');
-    expect(alert).toHaveTextContent('需要 macOS 15.0 或更高版本。');
-    expect(alert).toHaveClass('break-words');
-    expect(alert).not.toHaveClass('truncate');
-    expect(alert.className).not.toMatch(/line-clamp|text-ellipsis/);
-    expect(alert.closest('[data-testid="wizard-body"]')).not.toBeNull();
-    expect(screen.getByTestId('wizard-footer')).toContainElement(screen.getByTestId('wizard-blocked-close'));
-    expect(screen.getByTestId('wizard-next')).toBeDisabled();
-  });
-
   it('Key 验证失败文案完整可读，正文可换行且下一步仍禁用', async () => {
     const { s } = fakeServices({
       testAi: vi.fn(async (): Promise<AiTestOutcome> => ({ stage: 'auth', ok: false, translated_nonempty: false, message: 'x' })),
@@ -1218,16 +1203,15 @@ describe('完成页四分支与关窗轻提示（票 37）', () => {
     await waitFor(() => expect(s.closeWindow).toHaveBeenCalled());
   });
 
-  it('系统版本过低：下一步禁用，但有关闭向导的可达出口（N-1186）', async () => {
+  it('系统版本过低不再禁用下一步（E_OS_TOO_OLD 只作启动诊断日志）', async () => {
     const { s } = fakeServices({
       runCheck: vi.fn(async () => ({ outcome: 'os_unsupported' as const, tier: null })),
     });
     mount(s);
     await loaded();
-    expect(await screen.findByTestId('wizard-blocked')).toHaveTextContent('需要 macOS 15.0 或更高版本');
-    expect(screen.getByTestId('wizard-next')).toBeDisabled();
-    await fireEvent.click(screen.getByTestId('wizard-blocked-close'));
-    await waitFor(() => expect(s.closeWindow).toHaveBeenCalled());
+    await waitFor(() => expect(s.runCheck).toHaveBeenCalled());
+    expect(screen.queryByTestId('wizard-blocked')).toBeNull();
+    expect(screen.getByTestId('wizard-next')).not.toBeDisabled();
   });
 });
 

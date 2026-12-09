@@ -290,7 +290,8 @@ async function commitTranslation(
 export function createWizardServices(api: WizardApi = realApi, ai: AiServices = realAiServices): WizardServices {
   return {
     supportsLivePreview: true,
-    // 基础版：读硬件与系统版本，给“预计档位”（未跑真实基准）；系统 <14.6 返回 os_unsupported。
+    // 基础版：读硬件与系统版本，给“预计档位”（未跑真实基准）；系统 <15.0 的 os_unsupported 仅作诊断，
+    // 运行时已由启动日志记一条 warn（见 spec/errors.md），界面不得据此阻断。
     runCheck: async () => {
       const r = unwrap(await api.benchRun());
       const outcome: CheckOutcome = r.outcome === 'os_unsupported' ? 'os_unsupported' : r.outcome === 'passed' ? 'passed' : 'failed';

@@ -231,9 +231,11 @@ pub(crate) fn build_capability_report_full(
             dto.perf_defaults = Some(perf_defaults_of(t, measured, kokoro_slow, draft));
         }
         (CheckOutcome::OsUnsupported, _) => {
+            // spec/ipc/05a：系统 <15.0 → tier 空、unknown。先于任何缓存/classify 返回，
+            // 避免把没在低系统上跑过的基准缓存标成 measured。
             dto.measured = false;
             dto.headroom_gb = None;
-            dto.reasons = vec!["macOS 版本低于 14.6，没法判断档位，请先升级系统。".into()];
+            dto.reasons = vec!["macOS 版本低于 15.0，没法判断档位，请先升级系统。".into()];
         }
         _ => {
             dto.measured = false;
@@ -830,8 +832,9 @@ mod tests {
             &TierRules::default(),
             None,
         );
+        // spec/ipc/05a：系统 <15.0 → tier 空、unknown（不阻断由启动 warn 负责）。
         assert_eq!((r.tier, r.tier_source.as_str()), (None, "unknown"));
-        assert!(r.perf_defaults.is_none() && r.reasons[0].contains("14.6"));
+        assert!(r.perf_defaults.is_none() && r.reasons[0].contains("15.0"));
     }
 
     #[test]
@@ -1314,10 +1317,12 @@ mod measured_tests {
             None,
             &view(&h, good(), false),
         );
+        // 缓存可用也不得在低系统上判“已实测”：低系统分支先于任何 classify。
         assert_eq!(
-            (r.tier.clone(), r.tier_source.as_str(), r.measured),
+            (r.tier.as_deref(), r.tier_source.as_str(), r.measured),
             (None, "unknown", false)
         );
+        assert!(r.headroom_gb.is_none());
     }
 
     #[test]
