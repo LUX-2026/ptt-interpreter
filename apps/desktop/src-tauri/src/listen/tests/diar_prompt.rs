@@ -1,14 +1,19 @@
 //! 翻译前等标注 ≤200ms（AC-03 major b）：标注在窗口内到达 → 提示词带说话人；
 //! 超时 → 按无标签发起、定稿先出，标签晚到只补 patch，不重新翻译。真实 actor + 状态机 + mock 平台。
 
-use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
+use ptt_asr::AsrError;
 use ptt_translate::fake::FakeTranslator;
 use ptt_translate::{BoxFuture, TranslateError, TranslateRequest, TranslateResponse, Translator};
 
 use crate::listen::fakes::{ok_steps, tone_stream, wait_until, OnceAsrFactory, Rig, RigOpts};
-use crate::listen::ports::{PatchField, Secret, SpeakerTagger};
+use crate::listen::ports::{
+    AsrOut, DraftStage, ListenAsr, PatchField, Secret, SpeakerTagger,
+};
 
 /// 放行式标注：`tag` 先通知测试「已开始」，再阻塞到测试放行（最多 10s，防止用例失败时卡死）。
 struct GatedTagger {
@@ -301,6 +306,659 @@ async fn label_arriving_after_timeout_never_reaches_the_prompt() {
         wait_until(5, || rig.sink.finals().len() == 3).await,
         "三句都应定稿：{:?}",
         rig.sink.finals()
+    );
+    rig.state.session_end();
+}
+
+// ───────────── 识别尝试代际：重识别重置快照 / 旧定时器作废（#128、#129） ─────────────
+
+type Gate = (Mutex<bool>, Condvar);
+
+fn new_gate() -> Arc<Gate> {
+    Arc::new((Mutex::new(false), Condvar::new()))
+}
+
+/// 等闸门放行（最多 10s，防用例失败时阻塞线程永久卡住）。
+fn wait_gate(g: &Arc<Gate>) {
+    let (m, cv) = &**g;
+    let mut open = m.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !*open {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let (guard, _) = cv
+            .wait_timeout(open, left)
+            .unwrap_or_else(|e| e.into_inner());
+        open = guard;
+    }
+}
+
+/// 标注动作：立刻给结果，或先阻塞到闸门放行再给结果。
+enum TagAction {
+    Now(Option<&'static str>),
+    Blocked(Option<&'static str>, Arc<Gate>),
+}
+
+/// 按「第几个不同句（按首次标注顺序）+ 该句第几次标注」脚本化的标注器。
+struct ScriptTagger {
+    order: Mutex<Vec<u64>>,
+    calls: Mutex<HashMap<u64, u32>>,
+    plan: Box<dyn Fn(usize, u32) -> TagAction + Send + Sync>,
+}
+
+impl ScriptTagger {
+    fn new(plan: impl Fn(usize, u32) -> TagAction + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            order: Mutex::new(Vec::new()),
+            calls: Mutex::new(HashMap::new()),
+            plan: Box::new(plan),
+        })
+    }
+}
+
+impl SpeakerTagger for ScriptTagger {
+    fn tag(&self, utt: u64, _: &[f32]) -> Option<String> {
+        let (rank, nth) = {
+            let mut order = self
+                .order
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let rank = match order.iter().position(|x| *x == utt) {
+                Some(i) => i,
+                None => {
+                    order.push(utt);
+                    order.len() - 1
+                }
+            };
+            let mut calls = self
+                .calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let nth = calls.entry(utt).or_insert(0);
+            let n = *nth;
+            *nth += 1;
+            (rank, n)
+        };
+        match (self.plan)(rank, nth) {
+            TagAction::Now(label) => label.map(str::to_string),
+            TagAction::Blocked(label, gate) => {
+                wait_gate(&gate);
+                label.map(str::to_string)
+            }
+        }
+    }
+}
+
+/// 脚本化识别：按调用顺序返回文本；`block_at` 指定的那次调用阻塞到放行，并记录完成时刻。
+struct ScriptedAsr {
+    texts: Mutex<VecDeque<&'static str>>,
+    calls: AtomicU32,
+    block_at: Option<u32>,
+    entered: AtomicBool,
+    go: Arc<Gate>,
+    done: Mutex<Vec<Instant>>,
+}
+
+impl ScriptedAsr {
+    fn new(texts: Vec<&'static str>, block_at: Option<u32>) -> Arc<Self> {
+        Arc::new(Self {
+            texts: Mutex::new(texts.into()),
+            calls: AtomicU32::new(0),
+            block_at,
+            entered: AtomicBool::new(false),
+            go: new_gate(),
+            done: Mutex::new(Vec::new()),
+        })
+    }
+    fn entered(&self) -> bool {
+        self.entered.load(Ordering::SeqCst)
+    }
+    fn done(&self) -> Vec<Instant> {
+        self.done
+            .lock()
+            .map(|v| v.clone())
+            .unwrap_or_default()
+    }
+    fn release(&self) {
+        release_gate(&self.go);
+    }
+    fn transcribe_inner(&self) -> Result<AsrOut, AsrError> {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        if Some(n) == self.block_at {
+            self.entered.store(true, Ordering::SeqCst);
+            wait_gate(&self.go);
+        }
+        let text = self
+            .texts
+            .lock()
+            .map(|mut q| q.pop_front())
+            .unwrap_or(None)
+            .unwrap_or("");
+        if let Ok(mut d) = self.done.lock() {
+            d.push(Instant::now());
+        }
+        Ok(AsrOut {
+            text: text.to_string(),
+            lang: None,
+        })
+    }
+}
+
+/// 把 `Arc<ScriptedAsr>` 交给工厂，用例仍能观察调用与放行。
+struct AsrHandle(Arc<ScriptedAsr>);
+
+impl ListenAsr for AsrHandle {
+    fn transcribe(&mut self, _: &[f32], _: u32) -> Result<AsrOut, AsrError> {
+        self.0.transcribe_inner()
+    }
+}
+
+#[derive(Clone)]
+struct ReqLog {
+    text: String,
+    speaker: Option<String>,
+    at: Instant,
+}
+
+/// 记账翻译：发起时记下原文/说话人/时刻，再等名额放行后交给假翻译。
+struct LoggedTranslator {
+    inner: Arc<FakeTranslator>,
+    log: Mutex<Vec<ReqLog>>,
+    permits: tokio::sync::Semaphore,
+}
+
+impl LoggedTranslator {
+    fn new(inner: Arc<FakeTranslator>, permits: usize) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            log: Mutex::new(Vec::new()),
+            permits: tokio::sync::Semaphore::new(permits),
+        })
+    }
+    fn reqs(&self) -> Vec<ReqLog> {
+        self.log.lock().map(|v| v.clone()).unwrap_or_default()
+    }
+    fn release(&self, n: usize) {
+        self.permits.add_permits(n);
+    }
+}
+
+impl Translator for LoggedTranslator {
+    fn translate<'a>(
+        &'a self,
+        req: &'a TranslateRequest,
+    ) -> BoxFuture<'a, Result<TranslateResponse, TranslateError>> {
+        if let Ok(mut v) = self.log.lock() {
+            v.push(ReqLog {
+                text: req.text.clone(),
+                speaker: req.speaker.clone(),
+                at: Instant::now(),
+            });
+        }
+        Box::pin(async move {
+            let _permit = self
+                .permits
+                .acquire()
+                .await
+                .map_err(|_| TranslateError::new(ptt_translate::TrKind::Timeout))?;
+            self.inner.translate(req).await
+        })
+    }
+}
+
+fn draft_utts(rig: &Rig) -> Vec<u64> {
+    let mut out = Vec::new();
+    for d in rig.sink.drafts() {
+        if d.stage == DraftStage::Draft && !out.contains(&d.utt_id) {
+            out.push(d.utt_id);
+        }
+    }
+    out
+}
+
+/// 在真实时间里轮询异步条件（最长 `secs` 秒）；超时返回 false。
+async fn wait_async<F, Fut>(secs: u64, mut cond: F) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        if cond().await {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return cond().await;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+fn diar_prompt_opts(
+    asr: Arc<ScriptedAsr>,
+    tagger: Arc<ScriptTagger>,
+    tr: Arc<LoggedTranslator>,
+    queue_max: u32,
+) -> RigOpts {
+    let mut o = RigOpts::new(
+        Box::new(OnceAsrFactory::new(Box::new(AsrHandle(asr)))),
+        Vec::new(),
+    );
+    o.tagger = Some(tagger as Arc<dyn SpeakerTagger>);
+    o.translator = Some(tr as Arc<dyn Translator>);
+    o.config_patch = Some(serde_json::json!({
+        "pipeline": {"translate_queue_max": queue_max},
+        "subtitle": {"trans_stream": false}
+    }));
+    o
+}
+
+/// #128：第一次尝试超时封口为无标签，标签在重识别之前到达——新尝试的提示词应带上它。
+#[tokio::test]
+async fn re_recognition_uses_label_known_before_the_new_attempt() {
+    let gate = new_gate();
+    let tagger = ScriptTagger::new({
+        let g = Arc::clone(&gate);
+        move |_, _| TagAction::Blocked(Some("spkA"), Arc::clone(&g))
+    });
+    let tr = LoggedTranslator::new(Arc::new(FakeTranslator::new(ok_steps(3))), 0);
+    let asr = ScriptedAsr::new(vec!["alpha", "beta", "gamma first", "gamma second"], None);
+    let rig = Rig::new(diar_prompt_opts(
+        Arc::clone(&asr),
+        Arc::clone(&tagger),
+        Arc::clone(&tr),
+        2,
+    ));
+    rig.start_session().await;
+    rig.play(&tone_stream(3, 600, 1_000)).await;
+
+    // 前两句的翻译被测试闸住，第三句因名额不足按原文暂缓（此刻封口为无标签）。
+    assert!(
+        wait_until(5, || tr.reqs().len() == 2).await,
+        "前两句应已发起翻译"
+    );
+    assert!(
+        wait_until(5, || draft_utts(&rig).len() >= 3).await,
+        "应切出三句"
+    );
+    let c = draft_utts(&rig)[2];
+    assert!(
+        wait_async(5, || rig.pipeline.tr_deferred_has(c)).await,
+        "第三句应在翻译暂缓队列"
+    );
+
+    // 标签在第一次尝试的窗口之后、重新识别之前到达。
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    release_gate(&gate);
+    assert!(
+        wait_async(5, || rig.pipeline.diar_tagged(c)).await,
+        "标签应已写入第三句的标注槽"
+    );
+
+    rig.pipeline.retry_for_test(c, vec![0.2; 1_600]);
+    assert!(
+        wait_until(5, || asr.done().len() >= 4).await,
+        "重新识别应完成"
+    );
+    tr.release(8);
+    assert!(
+        wait_until(5, || tr.reqs().iter().any(|r| r.text == "gamma second")).await,
+        "第三句应带新识别原文发起翻译：{:?}",
+        tr.reqs().iter().map(|r| (&r.text, &r.speaker)).collect::<Vec<_>>()
+    );
+    let req = tr
+        .reqs()
+        .into_iter()
+        .find(|r| r.text == "gamma second")
+        .expect("third sentence translation");
+    assert_eq!(
+        req.speaker,
+        Some("spkA".to_string()),
+        "重识别应使用新尝试之前已知的标签"
+    );
+    rig.state.session_end();
+}
+
+/// #128：没有标签时，重识别要重新起算自己的 200ms 窗口，而不是沿用旧窗口。
+#[tokio::test]
+async fn re_recognition_arms_its_own_window() {
+    let gate = new_gate();
+    let tagger = ScriptTagger::new({
+        let g = Arc::clone(&gate);
+        move |_, _| TagAction::Blocked(None, Arc::clone(&g))
+    });
+    let tr = LoggedTranslator::new(Arc::new(FakeTranslator::new(ok_steps(2))), 8);
+    let asr = ScriptedAsr::new(vec!["first text", "second text"], Some(1));
+    let rig = Rig::new(diar_prompt_opts(
+        Arc::clone(&asr),
+        tagger,
+        Arc::clone(&tr),
+        6,
+    ));
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 600, 1_000)).await;
+
+    assert!(
+        wait_until(5, || !draft_utts(&rig).is_empty()).await,
+        "应切出一句"
+    );
+    let utt = draft_utts(&rig)[0];
+    assert!(
+        wait_async(5, || rig.pipeline.diar_wait_has(utt)).await,
+        "第一次识别后应开启等标注窗口"
+    );
+
+    rig.pipeline.retry_for_test(utt, vec![0.2; 1_600]);
+    assert!(
+        wait_until(5, || asr.entered()).await,
+        "重新识别应已开始"
+    );
+    // 让旧尝试的 200ms 截止时间落在新识别进行中：旧定时器会提前放行翻译。
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    asr.release();
+    assert!(
+        wait_until(5, || asr.done().len() >= 2).await,
+        "重新识别应完成"
+    );
+    let t1 = asr.done()[1];
+    assert!(
+        wait_until(5, || !tr.reqs().is_empty()).await,
+        "新尝试的窗口到期后应发起翻译"
+    );
+    let req = tr.reqs()[0].clone();
+    let gap = req.at.saturating_duration_since(t1);
+    assert!(
+        gap >= Duration::from_millis(180),
+        "翻译应等满新尝试的窗口（距新识别完成 {gap:?}）"
+    );
+    assert_eq!(req.speaker, None, "没有标签时应封口为无标签");
+    assert_eq!(req.text, "second text", "提示词原文应来自新尝试");
+    release_gate(&gate);
+    rig.state.session_end();
+}
+
+/// #128：旧尝试的定时器消息在新尝试开始后不得发起翻译。
+#[tokio::test]
+async fn stale_attempt_timer_never_translates() {
+    let gate = new_gate();
+    let tagger = ScriptTagger::new({
+        let g = Arc::clone(&gate);
+        move |_, _| TagAction::Blocked(None, Arc::clone(&g))
+    });
+    let tr = LoggedTranslator::new(Arc::new(FakeTranslator::new(ok_steps(2))), 8);
+    let asr = ScriptedAsr::new(vec!["first text", "second text"], Some(1));
+    let rig = Rig::new(diar_prompt_opts(
+        Arc::clone(&asr),
+        tagger,
+        Arc::clone(&tr),
+        6,
+    ));
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 600, 1_000)).await;
+
+    assert!(
+        wait_until(5, || !draft_utts(&rig).is_empty()).await,
+        "应切出一句"
+    );
+    let utt = draft_utts(&rig)[0];
+    assert!(
+        wait_async(5, || rig.pipeline.diar_wait_has(utt)).await,
+        "第一次识别后应开启等标注窗口"
+    );
+
+    rig.pipeline.retry_for_test(utt, vec![0.2; 1_600]);
+    assert!(
+        wait_until(5, || asr.entered()).await,
+        "重新识别应已开始"
+    );
+    // 新识别完成时已越过旧窗口的截止时刻：旧定时器若未作废，会立刻发起翻译。
+    tokio::time::sleep(Duration::from_millis(170)).await;
+    asr.release();
+    assert!(
+        wait_until(5, || asr.done().len() >= 2).await,
+        "重新识别应完成"
+    );
+    let t1 = asr.done()[1];
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        tr.reqs().is_empty(),
+        "旧尝试的定时器不得发起翻译：{:?}",
+        tr.reqs().iter().map(|r| &r.text).collect::<Vec<_>>()
+    );
+    assert!(
+        !rig.pipeline.tr_inflight_has(utt).await,
+        "旧尝试的定时器不得占住翻译名额"
+    );
+    assert!(
+        wait_until(5, || !tr.reqs().is_empty()).await,
+        "新尝试的窗口到期后应照常发起翻译"
+    );
+    let reqs = tr.reqs();
+    assert_eq!(reqs.len(), 1, "只应发起一次翻译：{:?}", reqs.len());
+    assert_eq!(reqs[0].text, "second text");
+    let gap = reqs[0].at.saturating_duration_since(t1);
+    assert!(
+        gap >= Duration::from_millis(180),
+        "新尝试的翻译应在自己的窗口之后发起（距新识别完成 {gap:?}）"
+    );
+    release_gate(&gate);
+    rig.state.session_end();
+}
+
+/// #129：取消并在窗口内重识别，旧窗口的定时器不得翻译空原文，也不得占住翻译名额。
+#[tokio::test]
+async fn cancel_then_rerecognize_does_not_translate_empty_raw() {
+    let gate = new_gate();
+    let tagger = ScriptTagger::new({
+        let g = Arc::clone(&gate);
+        move |_, _| TagAction::Blocked(None, Arc::clone(&g))
+    });
+    let tr = LoggedTranslator::new(Arc::new(FakeTranslator::new(ok_steps(2))), 8);
+    let asr = ScriptedAsr::new(vec!["first text", "second text"], Some(1));
+    let rig = Rig::new(diar_prompt_opts(
+        Arc::clone(&asr),
+        tagger,
+        Arc::clone(&tr),
+        6,
+    ));
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 600, 1_000)).await;
+
+    assert!(
+        wait_until(5, || !draft_utts(&rig).is_empty()).await,
+        "应切出一句"
+    );
+    let utt = draft_utts(&rig)[0];
+    assert!(
+        wait_async(5, || rig.pipeline.diar_wait_has(utt)).await,
+        "第一次识别后应开启等标注窗口"
+    );
+
+    rig.pipeline.cancel_and_retry_for_test(utt, vec![0.2; 1_600]);
+    assert!(
+        wait_until(5, || asr.entered()).await,
+        "重新识别应已开始"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        tr.reqs().is_empty(),
+        "识别未完成时不得发起翻译：{:?}",
+        tr.reqs().iter().map(|r| &r.text).collect::<Vec<_>>()
+    );
+    assert!(
+        !rig.pipeline.tr_inflight_has(utt).await,
+        "空原文的翻译不得占住在途名额"
+    );
+
+    asr.release();
+    assert!(
+        wait_until(5, || !tr.reqs().is_empty()).await,
+        "识别完成后应走正常翻译路径"
+    );
+    let reqs = tr.reqs();
+    assert_eq!(reqs.len(), 1, "只应有一次真实翻译");
+    assert_eq!(reqs[0].text, "second text", "翻译应使用新的识别原文");
+    assert_eq!(reqs[0].speaker, None);
+    release_gate(&gate);
+    rig.state.session_end();
+}
+
+/// #129：只取消一句：等标注窗口随句一起摘掉，旧截止时刻过后也没有任何翻译。
+#[tokio::test]
+async fn cancelled_sentence_leaves_no_wait_behind() {
+    let gate = new_gate();
+    let tagger = ScriptTagger::new({
+        let g = Arc::clone(&gate);
+        move |_, _| TagAction::Blocked(None, Arc::clone(&g))
+    });
+    let tr = LoggedTranslator::new(Arc::new(FakeTranslator::new(ok_steps(1))), 8);
+    let asr = ScriptedAsr::new(vec!["only text"], None);
+    let rig = Rig::new(diar_prompt_opts(
+        Arc::clone(&asr),
+        tagger,
+        Arc::clone(&tr),
+        6,
+    ));
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 600, 1_000)).await;
+
+    assert!(
+        wait_until(5, || !draft_utts(&rig).is_empty()).await,
+        "应切出一句"
+    );
+    let utt = draft_utts(&rig)[0];
+    assert!(
+        wait_async(5, || rig.pipeline.diar_wait_has(utt)).await,
+        "第一次识别后应开启等标注窗口"
+    );
+
+    rig.pipeline.cancel_utt_for_test(utt);
+    assert!(
+        !rig.pipeline.diar_wait_has(utt).await,
+        "取消后不得留下等标注窗口"
+    );
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert!(
+        tr.reqs().is_empty(),
+        "取消的句子不得发起翻译：{:?}",
+        tr.reqs().iter().map(|r| &r.text).collect::<Vec<_>>()
+    );
+    assert!(!rig.pipeline.tr_inflight_has(utt).await, "翻译名额应已释放");
+    assert!(
+        rig.sink.finals().is_empty(),
+        "取消的句子不得定稿：{:?}",
+        rig.sink.finals().len()
+    );
+    release_gate(&gate);
+    rig.state.session_end();
+}
+
+/// #129：旧尝试的定时器消息在新尝试开始之后送达，必须什么都不做。
+#[tokio::test]
+async fn stale_wait_message_after_new_attempt_is_ignored() {
+    let gate = new_gate();
+    let tagger = ScriptTagger::new({
+        let g = Arc::clone(&gate);
+        move |_, _| TagAction::Blocked(None, Arc::clone(&g))
+    });
+    let tr = LoggedTranslator::new(Arc::new(FakeTranslator::new(ok_steps(2))), 8);
+    let asr = ScriptedAsr::new(vec!["first text", "second text"], Some(1));
+    let rig = Rig::new(diar_prompt_opts(
+        Arc::clone(&asr),
+        tagger,
+        Arc::clone(&tr),
+        6,
+    ));
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 600, 1_000)).await;
+
+    assert!(
+        wait_until(5, || !draft_utts(&rig).is_empty()).await,
+        "应切出一句"
+    );
+    let utt = draft_utts(&rig)[0];
+    assert!(
+        wait_async(5, || rig.pipeline.diar_wait_has(utt)).await,
+        "第一次识别后应开启等标注窗口"
+    );
+
+    rig.pipeline.retry_for_test(utt, vec![0.2; 1_600]);
+    assert!(
+        wait_until(5, || asr.entered()).await,
+        "重新识别应已开始"
+    );
+    // 新识别完成时旧窗口刚过：旧消息应已入队，但在新窗口到期前不得放行翻译。
+    tokio::time::sleep(Duration::from_millis(170)).await;
+    asr.release();
+    assert!(
+        wait_until(5, || asr.done().len() >= 2).await,
+        "重新识别应完成"
+    );
+    let t1 = asr.done()[1];
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        tr.reqs().is_empty(),
+        "旧尝试的窗口消息不得发起翻译：{:?}",
+        tr.reqs().iter().map(|r| &r.text).collect::<Vec<_>>()
+    );
+
+    assert!(
+        wait_until(5, || !tr.reqs().is_empty()).await,
+        "新尝试的窗口到期后应照常发起翻译"
+    );
+    let reqs = tr.reqs();
+    assert_eq!(reqs.len(), 1, "只应发起一次翻译");
+    assert_eq!(reqs[0].text, "second text");
+    let gap = reqs[0].at.saturating_duration_since(t1);
+    assert!(
+        gap >= Duration::from_millis(180),
+        "翻译应在新的窗口之后发起（距新识别完成 {gap:?}）"
+    );
+    release_gate(&gate);
+    rig.state.session_end();
+}
+
+/// #129：不变量落在 `spawn_translate_now` 上——识别未完成（原文为空）时直接调用也不得发起。
+#[tokio::test]
+async fn spawn_translate_now_precondition() {
+    let tagger = ScriptTagger::new(|_, _| TagAction::Now(None));
+    let tr = LoggedTranslator::new(Arc::new(FakeTranslator::new(ok_steps(1))), 8);
+    let asr = ScriptedAsr::new(vec!["only text"], Some(0));
+    let rig = Rig::new(diar_prompt_opts(
+        Arc::clone(&asr),
+        tagger,
+        Arc::clone(&tr),
+        6,
+    ));
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 600, 1_000)).await;
+
+    assert!(
+        wait_until(5, || !draft_utts(&rig).is_empty()).await,
+        "应切出一句"
+    );
+    let utt = draft_utts(&rig)[0];
+    assert!(wait_until(5, || asr.entered()).await, "识别应已开始");
+
+    rig.pipeline.translate_now_for_test(utt);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        tr.reqs().is_empty(),
+        "识别未完成时 spawn_translate_now 不得发起翻译：{:?}",
+        tr.reqs().iter().map(|r| &r.text).collect::<Vec<_>>()
+    );
+    assert!(
+        !rig.pipeline.tr_inflight_has(utt).await,
+        "被拦下的发起不得占住在途名额"
+    );
+
+    asr.release();
+    assert!(
+        wait_until(5, || tr.reqs().iter().any(|r| r.text == "only text")).await,
+        "识别完成后应正常翻译：{:?}",
+        tr.reqs().iter().map(|r| &r.text).collect::<Vec<_>>()
     );
     rig.state.session_end();
 }

@@ -322,6 +322,52 @@ pub(super) enum Msg {
         utt: u64,
         reply: tokio::sync::oneshot::Sender<bool>,
     },
+    /// 测试专用：查询某句是否还有等标注窗口（`#[cfg(test)]`）。
+    #[cfg(test)]
+    QueryDiarWait {
+        utt: u64,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
+    /// 测试专用：查询某句的标注槽是否已产出标签（`#[cfg(test)]`）。
+    #[cfg(test)]
+    QueryDiarTag {
+        utt: u64,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
+    /// 测试专用：查询某句的翻译是否已在途（`#[cfg(test)]`）。
+    #[cfg(test)]
+    QueryTrInflight {
+        utt: u64,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
+    /// 测试专用：查询某句是否在翻译暂缓队列里（`#[cfg(test)]`）。
+    #[cfg(test)]
+    QueryTrDeferred {
+        utt: u64,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
+    /// 测试专用：按当前句状态摘除一句（模拟“取消/摘除”，`#[cfg(test)]`）。
+    #[cfg(test)]
+    CancelUtt {
+        utt: u64,
+    },
+    /// 测试专用：为某句补一份“保留的落盘音频”并立即重新识别（模拟 N-286 重新识别，`#[cfg(test)]`）。
+    #[cfg(test)]
+    RetryForTest {
+        utt: u64,
+        pcm: Vec<f32>,
+    },
+    /// 测试专用：取消并立即重新识别（同一个 actor 消息内完成，避免定时器插到两条消息之间；`#[cfg(test)]`）。
+    #[cfg(test)]
+    CancelRetryForTest {
+        utt: u64,
+        pcm: Vec<f32>,
+    },
+    /// 测试专用：直接调用 `spawn_translate_now`（验证发起路径的不变量，`#[cfg(test)]`）。
+    #[cfg(test)]
+    TranslateNowForTest {
+        utt: u64,
+    },
 }
 
 /// 引擎装载结果（在阻塞线程里加载模型；采集已在此之前打开，见 [`Actor::start_capture`]）。
@@ -1508,6 +1554,41 @@ impl Actor {
                 // 允许丢弃：测试查询通道，接收方（用例）可能已退出；查询结果本身不影响 actor。
                 let _ = reply.send(self.diar.contains_key(&utt));
             }
+            #[cfg(test)]
+            Msg::QueryDiarWait { utt, reply } => {
+                // 允许丢弃：同 `QueryDiar`（测试查询通道）。
+                let _ = reply.send(self.diar_wait.contains_key(&utt));
+            }
+            #[cfg(test)]
+            Msg::QueryDiarTag { utt, reply } => {
+                // 允许丢弃：同 `QueryDiar`（测试查询通道）。
+                let _ = reply.send(self.diar.get(&utt).is_some_and(|d| d.tag.is_some()));
+            }
+            #[cfg(test)]
+            Msg::QueryTrInflight { utt, reply } => {
+                // 允许丢弃：同 `QueryDiar`（测试查询通道）。
+                let _ = reply.send(self.tr_inflight.contains(&utt));
+            }
+            #[cfg(test)]
+            Msg::QueryTrDeferred { utt, reply } => {
+                // 允许丢弃：同 `QueryDiar`（测试查询通道）。
+                let _ = reply.send(self.tr_deferred.contains(&utt));
+            }
+            #[cfg(test)]
+            Msg::CancelUtt { utt } => self.cancel_utt_for_test(utt),
+            #[cfg(test)]
+            Msg::RetryForTest { utt, pcm } => {
+                self.seed_retry_for_test(utt, pcm);
+                self.on_retry_asr(utt);
+            }
+            #[cfg(test)]
+            Msg::CancelRetryForTest { utt, pcm } => {
+                self.cancel_utt_for_test(utt);
+                self.seed_retry_for_test(utt, pcm);
+                self.on_retry_asr(utt);
+            }
+            #[cfg(test)]
+            Msg::TranslateNowForTest { utt } => self.spawn_translate_now(utt),
             Msg::RoomSubscribed {
                 gen,
                 frames,
@@ -4217,7 +4298,7 @@ impl Actor {
             Ok(v) => v,
             Err(e) => {
                 self.utts.remove(&utt);
-                self.diar.remove(&utt);
+                self.drop_utt_diar_state(utt);
                 // 终态（无 final）：推进定稿释放位。
                 self.final_done(utt);
                 if shadow {
@@ -4247,7 +4328,7 @@ impl Actor {
         let text = out.text.trim().to_string();
         if text.is_empty() {
             self.utts.remove(&utt);
-            self.diar.remove(&utt);
+            self.drop_utt_diar_state(utt);
             // 终态（无 final）：推进定稿释放位。
             self.final_done(utt);
             if shadow {
@@ -4495,7 +4576,7 @@ impl Actor {
     /// 静默摘除一条房间句：无横幅、无字幕、不落库、不翻译（state 机的 `AsrSuppressed` 只摘在途）。
     fn suppress_shadow(&mut self, utt: u64, reason: &'static str) {
         self.held_room.retain(|h| h.utt != utt);
-        self.diar.remove(&utt);
+        self.drop_utt_diar_state(utt);
         if self.utts.remove(&utt).is_some() {
             // 终态（无 final）：推进定稿释放位。
             self.final_done(utt);
@@ -4561,7 +4642,7 @@ impl Actor {
         self.remember_system_line(utt);
         self.cancel_draft(utt);
         // 标注槽与句一起摘：这句不会定稿，晚到的标签没有行可补；漏摘会一直留到会话结束（同 `suppress_shadow`）。
-        self.diar.remove(&utt);
+        self.drop_utt_diar_state(utt);
         self.utts.remove(&utt);
         // 终态（无 final）：推进定稿释放位。
         self.final_done(utt);
@@ -4774,6 +4855,7 @@ impl Actor {
             pu.merge_count += 1;
         }
         // 当前段并入前一段：撤销它自己的占位行，翻译只落在一行上。
+        self.drop_utt_diar_state(utt);
         self.utts.remove(&utt);
         self.pcm_for.remove(&utt);
         self.cancel_draft(utt);
@@ -4805,6 +4887,30 @@ impl Actor {
             stage: DraftStage::Cancel,
             ext: SubtitleExtras::default(),
         });
+    }
+
+    /// 摘掉一句的标注槽（句被取消/摘除时与句一起清）：迟到的标注结果没有行可补。
+    fn drop_utt_diar_state(&mut self, utt: u64) {
+        self.diar.remove(&utt);
+    }
+
+    /// 测试专用：按“句被取消/摘除”的终态路径摘掉一句（不落库、不出 final）。
+    #[cfg(test)]
+    fn cancel_utt_for_test(&mut self, utt: u64) {
+        self.drop_utt_diar_state(utt);
+        self.tr_deferred.retain(|x| *x != utt);
+        self.pcm_for.remove(&utt);
+        if self.utts.remove(&utt).is_some() {
+            self.final_done(utt);
+        }
+    }
+
+    /// 测试专用：给一句补一份保留音频并登记为可重识别（模拟 N-286 的落盘保留）。
+    #[cfg(test)]
+    fn seed_retry_for_test(&mut self, utt: u64, pcm: Vec<f32>) {
+        self.spill.park_failed(utt, self.d.clock.now_ms());
+        self.spill_store.put(utt, pcm);
+        self.mark_retryable(utt, true);
     }
 
     /// 拉取当前会话的标题与**会中实时纪要**（票 10 文档级上下文）。
