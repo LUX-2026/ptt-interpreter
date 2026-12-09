@@ -491,6 +491,39 @@ def test_changes_stated(body: str) -> bool:
     return False
 
 
+# A `Docs touched:` line written by hand drifts; see docs_touched_findings.
+DOCS_TOUCHED = re.compile(r"(?im)^[ \t>*\-]*\*\*?docs[ \t]+touched\b[*]*[ \t]*[:：]?")
+
+
+def docs_touched_findings(body: str, changes: Changes) -> list[str]:
+    """A `Docs touched:` list may only name files this diff actually changes.
+
+    The list is written by hand, so it drifts: a two-dot diff — or a branch that has not
+    merged the base yet — makes files added on the base branch look like changes this PR
+    makes, and those land in the list. Checking one way, "every listed path must appear in
+    the three-dot diff", catches exactly that. Completeness is deliberately not checked:
+    `docs-manifest` already gates the paths that matter, and demanding equality would flap
+    after every rebase as the base moves.
+    """
+    match = DOCS_TOUCHED.search(body)
+    if not match:
+        return []
+    # The list is one paragraph: label line plus any wrapped continuation.
+    block = body[match.end():].split("\n\n", 1)[0]
+    listed = [token.strip() for token in re.findall(r"`([^`\n]+)`", block)]
+    if not listed:
+        return []
+    known = set(changes.paths()) | set(changes.origin.values())
+    stray = [path for path in listed if path not in known]
+    if not stray:
+        return []
+    return [
+        "`Docs touched` 列了本次 diff 之外的文件："
+        + "、".join(f"`{path}`" for path in stray)
+        + "。清单按 merge-base 的三点 diff 生成，不要手抄；多出的通常是主干后来新增的文件"
+    ]
+
+
 def gate_findings(changes: Changes, body: str) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -622,6 +655,9 @@ def analyze(body: str, changes: Changes) -> Report:
     for problem in gate_warnings:
         report.warn(problem)
 
+    for problem in docs_touched_findings(body, changes):
+        report.error(problem)
+
     if not report.errors:
         report.note("正文与 diff 符合模板契约")
     return report
@@ -736,6 +772,28 @@ def selftest() -> int:
     clean = Changes(status={"README.md": "M"})
     case("good body", GOOD_BODY, clean, 0)
     case("untouched template", "## 意图\n\n<!-- hint -->\n\n## 改动内容\n", clean, 8)
+
+    # `Docs touched:` is hand-written and drifts; only a path outside the diff blocks.
+    docs_change = Changes(status={"docs/a.md": "M", "README.md": "M"})
+    case(
+        "docs touched: listed paths are in the diff",
+        GOOD_BODY + "\n**Docs touched:** `docs/a.md`\n",
+        docs_change,
+        0,
+    )
+    case(
+        "docs touched: a path outside the diff blocks",
+        GOOD_BODY + "\n**Docs touched:** `docs/a.md`, `docs/from-main.md`\n",
+        docs_change,
+        1,
+    )
+    renamed = Changes(status={"docs/new.md": "R"}, origin={"docs/new.md": "docs/old.md"})
+    case(
+        "docs touched: a rename's old name is accepted",
+        GOOD_BODY + "\n**Docs touched:** `docs/old.md`\n",
+        renamed,
+        0,
+    )
 
     visual = Changes(status={"apps/desktop/src/home/Home.svelte": "M"})
     case("visual without screenshot", GOOD_BODY, visual, 1)
