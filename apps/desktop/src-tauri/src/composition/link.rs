@@ -150,6 +150,14 @@ impl ListenSink for LocalListenSink {
         self.inner.listen_health(e);
     }
 
+    fn room_leg(&self, snap: Option<crate::quick::RoomLegSnap>) {
+        self.inner.room_leg(snap);
+    }
+
+    fn listen_status(&self, snap: Option<crate::quick::ListenStatusSnap>) {
+        self.inner.listen_status(snap);
+    }
+
     fn subtitle_unread(&self, e: UnreadEvent) {
         self.inner.subtitle_unread(e);
     }
@@ -364,6 +372,67 @@ mod tests {
         );
         sink.asr_backlog(3);
         assert_eq!(*inner.backlogs.lock().unwrap(), vec![3]);
+    }
+
+    /// 只记 #153 的 `listen_status` 与 N-1293 的 `room_leg`；其余事件不需要（空实现足够）。
+    #[derive(Default)]
+    struct StatusRecorder {
+        statuses: Mutex<Vec<Option<crate::quick::ListenStatusSnap>>>,
+        room_legs: Mutex<Vec<Option<crate::quick::RoomLegSnap>>>,
+    }
+
+    impl ListenSink for StatusRecorder {
+        fn subtitle_draft(&self, _: SubtitleDraft) {}
+        fn subtitle_final(&self, _: SubtitleFinal) {}
+        fn subtitle_patch(&self, _: SubtitlePatch) {}
+        fn backlog_level(&self, _: BacklogEvent) {}
+        fn lang_hint(&self, _: LangHintEvent) {}
+        fn listen_health(&self, _: ListenHealthEvent) {}
+        fn listen_status(&self, snap: Option<crate::quick::ListenStatusSnap>) {
+            self.statuses.lock().unwrap().push(snap);
+        }
+        fn room_leg(&self, snap: Option<crate::quick::RoomLegSnap>) {
+            self.room_legs.lock().unwrap().push(snap);
+        }
+    }
+
+    /// #153 装配回归：生产链是 `SinkSlot → LocalListenSink → AppSink`，两层装饰器都必须转出
+    /// `listen_status` 与 `room_leg`；漏一层就被 trait 默认空实现静默吞掉，
+    /// `tray_state.permission/source/stream` 恒为 null，权限缺失时用户看不到「去授权」。
+    #[test]
+    fn listen_status_and_room_leg_reach_the_inner_sink_through_the_real_wrappers() {
+        let inner = Arc::new(StatusRecorder::default());
+        let slot = SinkSlot::default();
+        slot.bind(Arc::new(LocalListenSink::new(
+            Arc::clone(&inner) as Arc<dyn ListenSink>,
+            LocalInterpreter::new(Direction::Listen),
+        )));
+        let snap = crate::quick::ListenStatusSnap {
+            permission: crate::quick::PermissionSnap {
+                system_audio: crate::quick::SystemAudioPermission::NotDetermined,
+            },
+            source: crate::quick::ListenSourceActual::None,
+            stream: crate::quick::StreamSnap {
+                last_frame_at: None,
+                frames_1s: 0,
+                nonzero_rms_1s: 0.0,
+                silent_ms: None,
+                silent_frames_after_ms: 60_000,
+            },
+        };
+        slot.listen_status(Some(snap.clone()));
+        slot.room_leg(Some(crate::quick::RoomLegSnap::active()));
+
+        assert_eq!(
+            *inner.statuses.lock().unwrap(),
+            vec![Some(snap)],
+            "listen_status 必须穿过 SinkSlot 与 LocalListenSink"
+        );
+        assert_eq!(
+            *inner.room_legs.lock().unwrap(),
+            vec![Some(crate::quick::RoomLegSnap::active())],
+            "room_leg 必须穿过 SinkSlot 与 LocalListenSink"
+        );
     }
 
     /// #123：逃生口失败终态（`status=failed`、空文本）必须以 `status=failed` 到达端口；
