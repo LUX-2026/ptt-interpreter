@@ -301,7 +301,7 @@
         testid="set-adv-memory-ctx-input"
         ariaLabelledby="lbl-set-adv-memory-ctx"
         {disabled}
-        onSave={(n) => saveCtxTurns(n)}
+        onSave={(n) => (n === null ? undefined : saveCtxTurns(n))}
       />
       {#snippet below()}
         <div class="flex flex-wrap items-start justify-between gap-3 pt-1" data-testid="set-adv-memory-ctx-budget-row">
