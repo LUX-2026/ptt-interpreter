@@ -187,7 +187,7 @@ mod tests {
     fn config_roundtrip_and_invalid_values_mean_no_memory() {
         let r = rec("B", 100.0, 50.0, 880.0, 600.0);
         let cfg = |v: serde_json::Value| {
-            Config::from_value(json!({"schema_version": 6, "ui": {"window_frame": {"main": v}}}))
+            Config::from_value(json!({"schema_version": ptt_core::config::SCHEMA_VERSION, "ui": {"window_frame": {"main": v}}}))
                 .unwrap()
         };
         assert_eq!(
