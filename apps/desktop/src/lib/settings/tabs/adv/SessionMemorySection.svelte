@@ -103,7 +103,10 @@
   async function saveCtxTurns(n: number) {
     pendingTurns = n;
     try {
-      await patch('llm.tasks.translate.ctx_turns', n, 'set-adv-memory-ctx');
+      // 生产 `patch` 保存失败时不抛错、resolve false，视图回滚到旧值：这时必须自己放开挂起，
+      // 否则「改回自动」与清空字数上限会一直禁用，直到重开设置页。
+      const ok = await patch('llm.tasks.translate.ctx_turns', n, 'set-adv-memory-ctx');
+      if (ok === false) pendingTurns = null;
     } catch {
       pendingTurns = null;
     }

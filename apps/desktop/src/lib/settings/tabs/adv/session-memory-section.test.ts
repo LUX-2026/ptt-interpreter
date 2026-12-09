@@ -256,6 +256,25 @@ describe('会议背景与上下文', () => {
     );
   });
 
+  it('轮数保存失败（patch resolve false）后不挂起：改回自动恢复可用并按旧轮数推预算（CTX-10b）', async () => {
+    const calls: [string, unknown, string | undefined][] = [];
+    const patch: PatchFn = async (path, value, rowId) => {
+      calls.push([path, value, rowId]);
+      // 生产语义：保存失败 resolve false，不抛错，视图回滚到旧值。
+      if (path === 'llm.tasks.translate.ctx_turns') return false;
+    };
+    renderSection({ view: cfgWithTranslate({ ctx_turns: 8, ctx_max_chars: 400 }), patch });
+    await fireEvent.change(screen.getByTestId('set-adv-memory-ctx-input'), { target: { value: '20' } });
+    await waitFor(() => expect(calls).toHaveLength(1));
+
+    const reset = screen.getByTestId('set-adv-memory-ctx-budget-reset') as HTMLButtonElement;
+    await waitFor(() => expect(reset).not.toBeDisabled());
+    await fireEvent.click(reset);
+    await waitFor(() =>
+      expect(calls.at(-1)).toEqual(['llm.tasks.translate.ctx_max_chars', 1200, 'set-adv-memory-ctx']),
+    );
+  });
+
   it('高级字段：合法值写入并进入手动；越界只提示范围 100–4000、不写', async () => {
     const { patch, calls } = patchSpy();
     renderSection({ patch });
