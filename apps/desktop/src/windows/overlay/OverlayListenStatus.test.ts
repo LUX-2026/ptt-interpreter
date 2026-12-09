@@ -21,6 +21,11 @@ import { OverlayStore } from './store.svelte';
 const base = trayIdle as unknown as TrayState;
 const config = { listen: { enabled: true } };
 
+// #134 合并后状态行是「字幕：开|关 · 相位」，不再承载在听结论；
+// 本文件的托盘快照都是 idle，所以相位取 `status.idle`，用 i18n 键拼，不写死整句。
+const topLine = (subtitleOn: boolean) =>
+  `${subtitleOn ? zh['overlay.status.subtitle_on'] : zh['overlay.status.subtitle_off']} · ${zh['status.idle']}`;
+
 async function setup(tray: Partial<TrayState>) {
   const f = fakeQuick({ tray: { ...base, ...tray }, config, scenes: sceneListFx as unknown as SceneList });
   const quick = createOverlayQuick(f.api, f.events);
@@ -35,7 +40,7 @@ beforeEach(() => chains.reset());
 afterEach(cleanup);
 
 describe('#153 S1 / S2：系统音频权限缺失', () => {
-  it('AUD-1：not_determined + 0 帧 → 顶栏「受限」、状态「没在听」、常驻行「听不到系统声音」+ 去授权', async () => {
+  it('AUD-1：not_determined + 0 帧 → 顶栏「受限」、状态行「字幕：关 · 相位」、常驻行「听不到系统声音」+ 去授权', async () => {
     await setup({
       health: 'ok',
       permission: { system_audio: 'not_determined' },
@@ -43,7 +48,7 @@ describe('#153 S1 / S2：系统音频权限缺失', () => {
       stream: { frames_1s: 0, silent_ms: null, silent_frames_after_ms: 60_000, last_frame_at: null, nonzero_rms_1s: 0 },
     });
 
-    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.not_listening']);
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(topLine(false));
     const fact = screen.getByTestId('topbar-fact');
     expect(fact).toHaveTextContent(zh['overlay.status.restricted']);
     expect(fact).toHaveAttribute('data-kind', 'unusable');
@@ -52,9 +57,8 @@ describe('#153 S1 / S2：系统音频权限缺失', () => {
     expect(line).toHaveTextContent('听不到系统声音');
     expect(screen.getByTestId('subtitle-restricted-action')).toHaveTextContent('去授权');
     expect(screen.queryByText('只收麦克风')).toBeNull();
-    expect(screen.getByTestId('subtitle-top-status').textContent).not.toContain(
-      `${zh['overlay.status.listening']} ·`,
-    );
+    // 状态行改版后仍不得在任何位置出现裸「在听」。
+    expect(screen.queryByText(zh['overlay.status.listening'])).toBeNull();
   });
 
   // AUD-6：not_determined / unknown 快照不同，界面同一句 + 同一个动作。
@@ -84,7 +88,7 @@ describe('#153 S1 / S2：系统音频权限缺失', () => {
 });
 
 describe('#153 S1 / S2：麦克风兜底（both）', () => {
-  it('AUD-4：顶栏「只收麦克风」、状态「在听」、常驻行「系统声音没在录，现在只收麦克风」+ 去授权，且不出现「受限」', async () => {
+  it('AUD-4：顶栏「只收麦克风」、状态行「字幕：开 · 相位」、常驻行「系统声音没在录，现在只收麦克风」+ 去授权，且不出现「受限」', async () => {
     await setup({
       health: 'ok',
       permission: { system_audio: 'denied' },
@@ -92,20 +96,23 @@ describe('#153 S1 / S2：麦克风兜底（both）', () => {
       stream: { frames_1s: 5, silent_ms: 1_000, silent_frames_after_ms: 60_000, last_frame_at: 2, nonzero_rms_1s: 0.2 },
     });
 
-    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.listening']);
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(topLine(true));
     const fact = screen.getByTestId('topbar-fact');
     expect(fact).toHaveTextContent('只收麦克风');
     expect(fact).toHaveAttribute('data-kind', 'mic_only');
     // 与受限互斥：顶栏只能有一个 fact。
     expect(screen.getAllByTestId('topbar-fact')).toHaveLength(1);
     expect(screen.queryByText(zh['overlay.status.restricted'])).toBeNull();
+    // fact 槽只有兜底事实，没有权限项；整屏也不出现裸「在听」。
+    expect(screen.queryByText('听不到系统声音')).toBeNull();
+    expect(screen.queryByText(zh['overlay.status.listening'])).toBeNull();
 
     expect(screen.getByTestId('subtitle-restricted-fact')).toHaveTextContent('系统声音没在录，现在只收麦克风');
     expect(screen.getByTestId('subtitle-restricted-action')).toHaveTextContent('去授权');
   });
 
   // AUD-3：系统声音权限掉线（perm_lost）不得改写兜底：仍是在听 + 只收麦克风，不置受限。
-  it('AUD-3：perm_lost + 兜底腿在收 → 仍是「只收麦克风」，不出现「受限」', async () => {
+  it('AUD-3：perm_lost + 兜底腿在收 → 状态行「字幕：开 · 相位」，仍是「只收麦克风」，不出现「受限」', async () => {
     await setup({
       health: 'perm_lost',
       permission: { system_audio: 'denied' },
@@ -113,32 +120,35 @@ describe('#153 S1 / S2：麦克风兜底（both）', () => {
       stream: { frames_1s: 5, silent_ms: 500, silent_frames_after_ms: 60_000, last_frame_at: 4, nonzero_rms_1s: 0.2 },
     });
 
-    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.listening']);
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(topLine(true));
     const fact = screen.getByTestId('topbar-fact');
     expect(fact).toHaveTextContent('只收麦克风');
     expect(fact).toHaveAttribute('data-kind', 'mic_only');
     expect(screen.queryByText(zh['overlay.status.restricted'])).toBeNull();
+    expect(screen.queryByText('听不到系统声音')).toBeNull();
+    expect(screen.queryByText(zh['overlay.status.listening'])).toBeNull();
     expect(screen.getByTestId('subtitle-restricted-fact')).toHaveTextContent('系统声音没在录，现在只收麦克风');
     expect(screen.getByTestId('subtitle-restricted-action')).toHaveTextContent('去授权');
   });
 
-  it('AUD-4：兜底时来源腿自己静音超阈值 → 回到「没在听 + 受限」，兜底行让位给受限', async () => {
+  it('AUD-4：兜底时来源腿自己静音超阈值 → 状态行「字幕：关 · 相位」，回到「没在听 + 受限」，兜底行让位给受限', async () => {
     await setup({
       health: 'silent_frames',
       permission: { system_audio: 'denied' },
       source: 'microphone',
       stream: { frames_1s: 5, silent_ms: 70_000, silent_frames_after_ms: 60_000, last_frame_at: 3, nonzero_rms_1s: 0 },
     });
-    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.not_listening']);
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(topLine(false));
     expect(screen.getByTestId('topbar-fact')).toHaveTextContent(zh['overlay.status.restricted']);
     expect(screen.queryByText('只收麦克风')).toBeNull();
+    expect(screen.queryByText(zh['overlay.status.listening'])).toBeNull();
   });
 });
 
 describe('#153 AUD-4：room 听源', () => {
   // 用户自己选了麦克风：权限字段固定 not_applicable，既不算权限缺失也不算兜底，
   // 因此不能出现权限行、兜底行或「去授权」——否则会把一个不需要的授权要求摆到用户面前。
-  it('AUD-4：not_applicable + 麦克风在收 → 在听，且不出现权限行、兜底行与去授权', async () => {
+  it('AUD-4：not_applicable + 麦克风在收 → 状态行「字幕：开 · 相位」，且不出现权限行、兜底行与去授权', async () => {
     await setup({
       health: 'ok',
       permission: { system_audio: 'not_applicable' },
@@ -146,11 +156,12 @@ describe('#153 AUD-4：room 听源', () => {
       stream: { frames_1s: 5, silent_ms: 1_000, silent_frames_after_ms: 60_000, last_frame_at: 2, nonzero_rms_1s: 0.2 },
     });
 
-    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.listening']);
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(topLine(true));
     expect(screen.queryByTestId('topbar-fact')).toBeNull();
     expect(screen.queryByTestId('subtitle-restricted-fact')).toBeNull();
     expect(screen.queryByTestId('subtitle-restricted-action')).toBeNull();
     expect(screen.queryByText('听不到系统声音')).toBeNull();
     expect(screen.queryByText('只收麦克风')).toBeNull();
+    expect(screen.queryByText(zh['overlay.status.listening'])).toBeNull();
   });
 });

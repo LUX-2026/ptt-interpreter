@@ -282,7 +282,7 @@ describe('单顶栏（D2 / 票 05）', () => {
   });
 
   // 契约 v7 §4：「只收麦克风」是新 fact kind，不复用 unavailable，状态行不进来来源。
-  it('AUD-4：麦克风兜底时 fact 槽渲染「只收麦克风」，状态行仍是「在听」且不出现来源', () => {
+  it('AUD-4：麦克风兜底时 fact 槽渲染「只收麦克风」，状态行是「字幕：开 · 相位」且不出现来源', () => {
     mount({
       translateOn: true,
       slots: [{ kind: 'mic_only', text: zh['overlay.status.mic_only'] }],
@@ -292,7 +292,8 @@ describe('单顶栏（D2 / 票 05）', () => {
     expect(fact).toHaveAttribute('data-kind', 'mic_only');
     expect(fact.className).not.toContain('bad');
     const status = screen.getByTestId('subtitle-top-status');
-    expect(status).toHaveTextContent(`${zh['overlay.status.listening']} · ${zh['overlay.switch.translate']}`);
+    expect(status).toHaveTextContent(`${zh['overlay.status.subtitle_on']} · ${base.phaseWord}`);
+    expect(status.textContent).not.toContain(zh['overlay.status.listening']);
     expect(status.textContent).not.toContain('只收麦克风');
     expect(status.textContent).not.toContain('麦克风');
   });
