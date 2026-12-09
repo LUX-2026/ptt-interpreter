@@ -377,6 +377,26 @@ impl ListenPipeline {
         rx.await.unwrap_or(false)
     }
 
+    /// 测试专用：某句当前等标注窗口的代际（AC-03 旧定时器作废用例）。
+    #[cfg(test)]
+    pub(crate) async fn diar_wait_attempt(&self, utt: u64) -> Option<u64> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if self
+            .tx
+            .send(Msg::QueryDiarWaitAttempt { utt, reply: tx })
+            .is_err()
+        {
+            return None;
+        }
+        rx.await.unwrap_or(None)
+    }
+
+    /// 测试专用：按指定代际投递一次等标注到期（不经真实定时器，AC-03 用例）。
+    #[cfg(test)]
+    pub(crate) fn fire_diar_wait(&self, utt: u64, attempt: u64) {
+        self.send(Msg::FireDiarWait { utt, attempt });
+    }
+
     /// 测试专用：某句的标注槽是否已产出标签（AC-03 重识别快照用例）。
     #[cfg(test)]
     pub(crate) async fn diar_tagged(&self, utt: u64) -> bool {

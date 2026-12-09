@@ -337,6 +337,12 @@ pub(super) enum Msg {
         utt: u64,
         reply: tokio::sync::oneshot::Sender<bool>,
     },
+    /// 测试专用：查询某句当前等标注窗口的代际（`#[cfg(test)]`）。
+    #[cfg(test)]
+    QueryDiarWaitAttempt {
+        utt: u64,
+        reply: tokio::sync::oneshot::Sender<Option<u64>>,
+    },
     /// 测试专用：查询某句的标注槽是否已产出标签（`#[cfg(test)]`）。
     #[cfg(test)]
     QueryDiarTag {
@@ -376,6 +382,12 @@ pub(super) enum Msg {
     #[cfg(test)]
     TranslateNowForTest {
         utt: u64,
+    },
+    /// 测试专用：按指定代际投递一次等标注到期（`#[cfg(test)]`）。
+    #[cfg(test)]
+    FireDiarWait {
+        utt: u64,
+        attempt: u64,
     },
 }
 
@@ -448,8 +460,8 @@ struct Utt {
     /// 提示词里的说话人快照（AC-03）：发起翻译时定死，排队/重试/晚到的标签都改不了它。
     /// 超时封口 = [`PromptSpeaker::NoLabel`]；显示用的 `speaker` 照常随后到的标签更新。
     prompt_speaker: PromptSpeaker,
-    /// 识别尝试代际（#128）：每次进入 ASR 自增。等标注窗口与提示词快照都属于一次尝试，
-    /// 上一尝试的定时器消息带回旧代际后一律作废。
+    /// 识别尝试代际（#128）：由 actor 级计数器 `diar_seq` 分配，全局唯一且单调（句被重建也拿不到
+    /// 旧值）。每次进入 ASR 换新值；等标注窗口与提示词快照都属于一次尝试，旧代际的定时器消息一律作废。
     asr_attempt: u64,
     /// 落盘补识别后回填的句子（ORD-4）：以 `subtitle_final{late:true}` 发出，不参与“严格递增”规则。
     late: bool,
@@ -1569,6 +1581,16 @@ impl Actor {
             Msg::QueryDiarWait { utt, reply } => {
                 // 允许丢弃：同 `QueryDiar`（测试查询通道）。
                 let _ = reply.send(self.diar_wait.contains_key(&utt));
+            }
+            #[cfg(test)]
+            Msg::QueryDiarWaitAttempt { utt, reply } => {
+                // 允许丢弃：同 `QueryDiar`（测试查询通道）。
+                let _ = reply.send(self.diar_wait.get(&utt).map(|w| w.attempt));
+            }
+            #[cfg(test)]
+            Msg::FireDiarWait { utt, attempt } => {
+                // 测试专用：按指定代际投递一次到期，走与真实定时器相同的恢复路径。
+                self.resume_diar_prompt_wait(utt, Some(attempt), true);
             }
             #[cfg(test)]
             Msg::QueryDiarTag { utt, reply } => {
@@ -4014,8 +4036,12 @@ impl Actor {
     /// （`AsrSpill::retry`，crates/core/src/catchup.rs:214），上一尝试不会有在途翻译，
     /// 也就不会有它的 `TrDone` 在新尝试开始后才回到 actor。
     fn begin_asr_attempt(&mut self, utt: u64) {
+        // 代际取自 actor 级计数器：句被取消后重新登记（`on_retry_asr` 重建 Utt）也拿不到旧值，
+        // 旧窗口的定时器不可能与新窗口「同代」而被误放行。
+        self.diar_seq = self.diar_seq.wrapping_add(1);
+        let attempt = self.diar_seq;
         if let Some(u) = self.utts.get_mut(&utt) {
-            u.asr_attempt = u.asr_attempt.wrapping_add(1);
+            u.asr_attempt = attempt;
             u.phase = UttPhase::Asr;
             // 新尝试的原文尚未产出：清掉上一尝试的，任何翻译路径都不能读到它。
             u.raw.clear();
@@ -4185,7 +4211,11 @@ impl Actor {
             // 音频文件没了（被外部清掉）：这一句按识别失败收尾，不静默。
             self.spill.catchup_done(utt);
             self.mark_retryable(utt, false);
-            self.finish_asr(utt, Err(AppError::with_detail(ErrorCode::AsrFail, "asr")));
+            self.finish_asr(
+                utt,
+                Err(AppError::with_detail(ErrorCode::AsrFail, "asr")),
+                false,
+            );
             self.pump_catchup();
         }
     }
@@ -4317,6 +4347,9 @@ impl Actor {
 
     fn on_asr_done(&mut self, utt: u64, res: Result<AsrOut, AppError>, pcm: Option<Vec<f32>>) {
         let was_catchup = self.catching == Some(utt);
+        // 这次失败会不会被重新识别：音频落盘保留（非补识别、pcm 在手）且不是静默摘除的房间句。
+        let keep_labeled_diar =
+            !was_catchup && !self.is_shadow(utt) && res.is_err() && pcm.is_some();
         if was_catchup {
             self.catching = None;
         }
@@ -4350,19 +4383,28 @@ impl Actor {
             }
         }
         if !again {
-            self.finish_asr(utt, res);
+            self.finish_asr(utt, res, keep_labeled_diar);
         }
         self.refresh_asr_depth();
         self.pump_catchup();
     }
 
-    fn finish_asr(&mut self, utt: u64, res: Result<AsrOut, AppError>) {
+    fn finish_asr(&mut self, utt: u64, res: Result<AsrOut, AppError>, keep_labeled_diar: bool) {
         let shadow = self.is_shadow(utt);
         let out = match res {
             Ok(v) => v,
             Err(e) => {
                 self.utts.remove(&utt);
-                self.drop_utt_diar_state(utt);
+                if keep_labeled_diar && self.diar.get(&utt).is_some_and(|s| s.tag.is_some()) {
+                    // 音频已落盘、等待重识别：已产出的标签属于同一段音频，留给重识别直接复用
+                    // （08b「已产生的标签直接使用，不再额外等待」），重识别因此不重跑标注。
+                    // 只摘等标注窗口；槽里的 tag/tag_at 保留，其余标记由下一次 `begin_asr_attempt` 复位。
+                    // 残留上界：每句至多一个；用户不重试时随会话结束（`stop_voice`/`cancel_inflight`
+                    // 清空 `diar`）回收，会话内不会无限增长。
+                    self.diar_wait.remove(&utt);
+                } else {
+                    self.drop_utt_diar_state(utt);
+                }
                 // 终态（无 final）：推进定稿释放位。
                 self.final_done(utt);
                 if shadow {

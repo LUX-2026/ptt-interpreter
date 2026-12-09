@@ -389,11 +389,13 @@ impl SpeakerTagger for ScriptTagger {
     }
 }
 
-/// 脚本化识别：按调用顺序返回文本；`block_at` 指定的那次调用阻塞到放行，并记录完成时刻。
+/// 脚本化识别：按调用顺序返回文本；`block_at` 指定的那次调用阻塞到放行，`fail_at` 指定的
+/// 那次调用返回错误；每次调用完成记录时刻。
 struct ScriptedAsr {
     texts: Mutex<VecDeque<&'static str>>,
     calls: AtomicU32,
     block_at: Option<u32>,
+    fail_at: Option<u32>,
     entered: AtomicBool,
     go: Arc<Gate>,
     done: Mutex<Vec<Instant>>,
@@ -401,10 +403,18 @@ struct ScriptedAsr {
 
 impl ScriptedAsr {
     fn new(texts: Vec<&'static str>, block_at: Option<u32>) -> Arc<Self> {
+        Self::with_fail(texts, block_at, None)
+    }
+    fn with_fail(
+        texts: Vec<&'static str>,
+        block_at: Option<u32>,
+        fail_at: Option<u32>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             texts: Mutex::new(texts.into()),
             calls: AtomicU32::new(0),
             block_at,
+            fail_at,
             entered: AtomicBool::new(false),
             go: new_gate(),
             done: Mutex::new(Vec::new()),
@@ -424,6 +434,12 @@ impl ScriptedAsr {
         if Some(n) == self.block_at {
             self.entered.store(true, Ordering::SeqCst);
             wait_gate(&self.go);
+        }
+        if Some(n) == self.fail_at {
+            if let Ok(mut d) = self.done.lock() {
+                d.push(Instant::now());
+            }
+            return Err(AsrError::Engine("scripted failure".into()));
         }
         let text = self
             .texts
@@ -1008,5 +1024,144 @@ async fn spawn_translate_now_precondition() {
         "识别完成后应正常翻译：{:?}",
         tr.reqs().iter().map(|r| &r.text).collect::<Vec<_>>()
     );
+    rig.state.session_end();
+}
+
+/// #128/08b：识别失败但音频已保留时，已产出的标签随槽留给重识别直接使用，不重跑标注。
+#[tokio::test]
+async fn asr_failure_keeps_the_label_for_the_retry() {
+    let gate = new_gate();
+    let tagger = ScriptTagger::new({
+        let g = Arc::clone(&gate);
+        move |_, nth| match nth {
+            0 => TagAction::Now(Some("spkA")),
+            _ => TagAction::Blocked(None, Arc::clone(&g)),
+        }
+    });
+    let tr = LoggedTranslator::new(Arc::new(FakeTranslator::new(ok_steps(2))), 8);
+    // 第一次调用直接失败（不消费文本），重识别拿到 "retry text"。
+    let asr = ScriptedAsr::with_fail(vec!["retry text"], Some(0), Some(0));
+    let rig = Rig::new(diar_prompt_opts(
+        Arc::clone(&asr),
+        tagger,
+        Arc::clone(&tr),
+        6,
+    ));
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 600, 1_000)).await;
+
+    assert!(
+        wait_until(5, || !draft_utts(&rig).is_empty()).await,
+        "应切出一句"
+    );
+    let utt = draft_utts(&rig)[0];
+    assert!(wait_until(5, || asr.entered()).await, "识别应已开始");
+    // 标注先于识别失败产出：它属于这段音频，重识别应直接复用。
+    assert!(
+        wait_async(5, || rig.pipeline.diar_tagged(utt)).await,
+        "标注应已产出"
+    );
+    asr.release();
+    assert!(
+        wait_until(5, || rig
+            .sink
+            .drafts()
+            .iter()
+            .any(|d| d.utt_id == utt && matches!(d.stage, DraftStage::Cancel)))
+        .await,
+        "识别失败应撤掉草稿行"
+    );
+
+    rig.pipeline.retry_for_test(utt, vec![0.2; 1_600]);
+    assert!(
+        wait_until(5, || !tr.reqs().is_empty()).await,
+        "重识别应发起翻译"
+    );
+    let req = tr.reqs()[0].clone();
+    assert_eq!(req.text, "retry text", "原文应来自重识别");
+    assert_eq!(
+        req.speaker,
+        Some("spkA".to_string()),
+        "重识别应直接复用失败前已产出的标签，不重跑标注"
+    );
+    release_gate(&gate);
+    rig.state.session_end();
+}
+
+/// #128/#129：等标注窗口的代际必须在 actor 内唯一——取消后重新登记的句子拿不到旧代际，
+/// 旧代际的到期消息既不能发起翻译，也不能提前摘掉新窗口。
+#[tokio::test]
+async fn old_wait_generation_cannot_close_the_new_window() {
+    let gate = new_gate();
+    let tagger = ScriptTagger::new({
+        let g = Arc::clone(&gate);
+        move |_, _| TagAction::Blocked(None, Arc::clone(&g))
+    });
+    let tr = LoggedTranslator::new(Arc::new(FakeTranslator::new(ok_steps(2))), 8);
+    let asr = ScriptedAsr::new(vec!["first text", "second text"], None);
+    let rig = Rig::new(diar_prompt_opts(
+        Arc::clone(&asr),
+        tagger,
+        Arc::clone(&tr),
+        6,
+    ));
+    rig.start_session().await;
+    rig.play(&tone_stream(1, 600, 1_000)).await;
+
+    assert!(
+        wait_until(5, || !draft_utts(&rig).is_empty()).await,
+        "应切出一句"
+    );
+    let utt = draft_utts(&rig)[0];
+    assert!(
+        wait_async(5, || rig.pipeline.diar_wait_has(utt)).await,
+        "第一次识别后应开启等标注窗口"
+    );
+    let first = rig
+        .pipeline
+        .diar_wait_attempt(utt)
+        .await
+        .expect("第一次窗口应有代际");
+
+    rig.pipeline
+        .cancel_and_retry_for_test(utt, vec![0.2; 1_600]);
+    assert!(
+        wait_until(5, || asr.done().len() >= 2).await,
+        "重新识别应完成"
+    );
+    assert!(
+        wait_async(5, || rig.pipeline.diar_wait_has(utt)).await,
+        "新尝试应开启自己的等标注窗口"
+    );
+    let second = rig
+        .pipeline
+        .diar_wait_attempt(utt)
+        .await
+        .expect("第二次窗口应有代际");
+    assert_ne!(
+        second, first,
+        "识别尝试代际必须在 actor 内唯一：重建不得拿回旧值"
+    );
+
+    // 旧代际到期：不得放行翻译，也不得占住名额。
+    rig.pipeline.fire_diar_wait(utt, first);
+    assert!(
+        !rig.pipeline.tr_inflight_has(utt).await,
+        "旧代际到期不得占住翻译名额"
+    );
+    assert!(
+        tr.reqs().is_empty(),
+        "旧代际到期不得发起翻译：{:?}",
+        tr.reqs().iter().map(|r| &r.text).collect::<Vec<_>>()
+    );
+
+    // 当前代际到期：照常发起，原文来自新尝试。
+    rig.pipeline.fire_diar_wait(utt, second);
+    assert!(
+        wait_until(5, || !tr.reqs().is_empty()).await,
+        "当前代际到期应照常发起翻译"
+    );
+    assert_eq!(tr.reqs()[0].text, "second text");
+    release_gate(&gate);
     rig.state.session_end();
 }
