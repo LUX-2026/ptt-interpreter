@@ -134,3 +134,23 @@ describe('#153 S1 / S2：麦克风兜底（both）', () => {
     expect(screen.queryByText('只收麦克风')).toBeNull();
   });
 });
+
+describe('#153 AUD-4：room 听源', () => {
+  // 用户自己选了麦克风：权限字段固定 not_applicable，既不算权限缺失也不算兜底，
+  // 因此不能出现权限行、兜底行或「去授权」——否则会把一个不需要的授权要求摆到用户面前。
+  it('AUD-4：not_applicable + 麦克风在收 → 在听，且不出现权限行、兜底行与去授权', async () => {
+    await setup({
+      health: 'ok',
+      permission: { system_audio: 'not_applicable' },
+      source: 'microphone',
+      stream: { frames_1s: 5, silent_ms: 1_000, silent_frames_after_ms: 60_000, last_frame_at: 2, nonzero_rms_1s: 0.2 },
+    });
+
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.listening']);
+    expect(screen.queryByTestId('topbar-fact')).toBeNull();
+    expect(screen.queryByTestId('subtitle-restricted-fact')).toBeNull();
+    expect(screen.queryByTestId('subtitle-restricted-action')).toBeNull();
+    expect(screen.queryByText('听不到系统声音')).toBeNull();
+    expect(screen.queryByText('只收麦克风')).toBeNull();
+  });
+});
