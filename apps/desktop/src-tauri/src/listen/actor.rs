@@ -4009,6 +4009,10 @@ impl Actor {
     /// 同一句的重新识别沿用同一段音频：标注槽里**已经产出的标签**保留（它产生于新尝试的截止
     /// 之前，按封口规则仍有效，`should_wait_for_diar` 见到标签就不再让路）；只把「让过路 /
     /// 标注已结束 / 已定稿」的标记复位，让新尝试按自己的窗口重新判断。
+    ///
+    /// `tr_done_inner` 不校验识别尝试代际：重新识别只对**尚未完成识别**的落盘段放行
+    /// （`AsrSpill::retry`，crates/core/src/catchup.rs:214），上一尝试不会有在途翻译，
+    /// 也就不会有它的 `TrDone` 在新尝试开始后才回到 actor。
     fn begin_asr_attempt(&mut self, utt: u64) {
         if let Some(u) = self.utts.get_mut(&utt) {
             u.asr_attempt = u.asr_attempt.wrapping_add(1);
@@ -4048,11 +4052,16 @@ impl Actor {
         self.begin_asr_attempt(utt);
         // 关标注时既不建槽也不起标注任务（`tag_ex` 本来就直接返回 None）。
         let tagger = self.d.tagger.clone().filter(|_| self.diar_on());
-        let attempt = if tagger.is_some() {
-            match self.diar.get(&utt) {
-                Some(slot) => slot.attempt,
+        // 已有标签就不必重跑标注（新尝试的窗口会直接用它）；否则重跑一次，
+        // 让新尝试也有机会在自己的窗口内拿到标签。
+        // 重跑 = 新一次标注任务：换发槽代际，让上一尝试还在飞的任务回来时按 superseded 丢弃，
+        // 否则它返回 None/Failed 会把新尝试的槽标记为已完成、提前封口新窗口。
+        let rerun = tagger.is_some() && self.diar.get(&utt).is_none_or(|slot| slot.tag.is_none());
+        let attempt = if rerun {
+            self.diar_seq = self.diar_seq.wrapping_add(1);
+            match self.diar.get_mut(&utt) {
+                Some(slot) => slot.attempt = self.diar_seq,
                 None => {
-                    self.diar_seq = self.diar_seq.wrapping_add(1);
                     self.diar.insert(
                         utt,
                         DiarSlot {
@@ -4060,15 +4069,13 @@ impl Actor {
                             ..DiarSlot::default()
                         },
                     );
-                    self.diar_seq
                 }
             }
+            self.diar_seq
         } else {
-            0
+            self.diar.get(&utt).map_or(0, |slot| slot.attempt)
         };
-        // 已有标签就不必重跑标注（新尝试的窗口会直接用它）；否则重跑一次，
-        // 让新尝试也有机会在自己的窗口内拿到标签。
-        let tagger = tagger.filter(|_| self.diar.get(&utt).is_none_or(|slot| slot.tag.is_none()));
+        let tagger = tagger.filter(|_| rerun);
         let (tx, epoch) = (self.tx.clone(), self.epoch);
         let gate = Arc::clone(&self.shared.gate);
         // 切句完成 → 识别任务发起：状态机处理 + 调度的间隔（`ms` 距“说完”）。
@@ -5328,6 +5335,8 @@ impl Actor {
                 break;
             };
             if self.utts.contains_key(&utt) {
+                // 被 `translatable_now` 拦下（这句已重新进入 ASR）的条目就此出队：
+                // 新尝试识别完成时会重新 `request_translate` 回队，不丢句。
                 self.spawn_translate_now(utt);
             }
         }
