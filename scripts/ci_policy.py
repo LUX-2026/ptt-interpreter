@@ -101,6 +101,7 @@ def decide(
     sender: str = "",
     rust_changed: bool = True,
     frontend_changed: bool = True,
+    merged_lookup: str = "ok",
 ) -> Decision:
     """按事件、标签、贴标签的人与改动分类给出本轮要跑的作业组。"""
     reasons: list[str] = []
@@ -111,24 +112,43 @@ def decide(
         return _assert_full(Decision(True, True, True, ["merge queue: always full"]), "merge_group")
 
     if not event or event == "push":
-        # A main push carries the tree a merged PR landed. By default it runs no mac: the PR already
-        # ran it on the same tree, and repeating it would take a slot from a PR still queued.
+        # A push carries the tree a merged PR landed. By default it runs no mac: the PR already ran
+        # it on the same tree, and repeating it would take a slot from a PR still queued.
         # If that PR skipped mac, this is the one place the tree can still get a macOS run — the
         # merge queue is gone — so the whole round comes back. Only mac: a PR that skipped just
         # frontend or e2e is already covered by this push.
         # The actor is not re-checked here: the label was checked when the PR ran, and a backfill
         # that should not have happened only costs a run, while a missing one lands untested code.
+        if merged_lookup == "failed":
+            # The labels could not be read at all, so "nothing skipped" would be a guess. A full
+            # round is the safe side of that guess, and the summary says why it ran.
+            return _assert_full(
+                Decision(
+                    True,
+                    True,
+                    True,
+                    ["push: could not read the merged pull request's labels, ran a full round"],
+                ),
+                "push backfill",
+            )
         if LABEL_SKIP_MAC in set(labels):
             return _assert_full(
                 Decision(
                     True,
                     True,
                     True,
-                    [f"main push: the merged PR carried {LABEL_SKIP_MAC}, ran a full round"],
+                    [f"push: the merged PR carried {LABEL_SKIP_MAC}, ran a full round"],
                 ),
                 "push backfill",
             )
-        return Decision(False, True, True, ["main push: nothing skipped, no mac"])
+        # `rust_changed` is false on a push to main (the diff step says so); keeping it in the
+        # decision keeps a push to any other branch honest if one is ever added.
+        return Decision(
+            rust_changed,
+            True,
+            True,
+            ["push: nothing skipped" + (", no mac" if not rust_changed else "")],
+        )
 
     if event != "pull_request":
         # 发布演练（workflow_call）与手动触发没有 PR 上下文：全量。
@@ -146,7 +166,10 @@ def decide(
     # timeline，用同一个事件带上的 sender 补上。
     effective: set[str] = set()
     for label in known:
-        actor = actors.get(label) or (sender if label == label_changed else "")
+        # The label this event just touched is attributed to the event's own sender, never to an
+        # older timeline entry: otherwise a label an outsider removes and re-applies could be
+        # credited to whoever applied it months ago.
+        actor = sender if label == label_changed else actors.get(label, "")
         if actor in ALLOWED_ACTORS:
             effective.add(label)
             reasons.append(f"{label} (applied by {actor}): {EFFECTS[label]}")
@@ -219,6 +242,14 @@ def _selftest() -> int:
         True,
         True,
     )
+    # 刚被外人重贴时，timeline 里 owner 的旧记录不能把他洗白。
+    check(
+        "PR + 外人重贴，timeline 是 owner 旧记录",
+        decide("pull_request", [LABEL_SKIP_MAC], {LABEL_SKIP_MAC: owner}, LABEL_SKIP_MAC, "stranger"),
+        True,
+        True,
+        True,
+    )
 
     # 4. merge_group：无论 payload 里有什么标签都全量。
     for labels in ([LABEL_SKIP_MAC, LABEL_SKIP_FRONTEND, LABEL_SKIP_E2E], [], ["SKIP_MAC"]):
@@ -260,10 +291,32 @@ def _selftest() -> int:
     # 未知标签不影响判定。
     check("未知标签", decide("pull_request", ["docs-approved", "SKIP_EVERYTHING"], {}, "", owner), True, True, True)
 
-    # 主分支 push：默认不跑 mac；合入的 PR 跳过过 mac 就补跑全量。
-    check("main push", decide("push", [], {}, "", ""), False, True, True)
-    check("main push + 跳过过 mac", decide("push", [LABEL_SKIP_MAC], {}, "", ""), True, True, True)
-    check("main push + 只跳了 frontend", decide("push", [LABEL_SKIP_FRONTEND], {}, "", ""), False, True, True)
+    # 主分支 push（改动分类已判 rust=false）：默认不跑 mac；合入的 PR 跳过过 mac 就补跑全量。
+    check("main push", decide("push", [], {}, "", "", rust_changed=False), False, True, True)
+    check(
+        "main push + 跳过过 mac",
+        decide("push", [LABEL_SKIP_MAC], {}, "", "", rust_changed=False),
+        True,
+        True,
+        True,
+    )
+    check(
+        "main push + 只跳了 frontend",
+        decide("push", [LABEL_SKIP_FRONTEND], {}, "", "", rust_changed=False),
+        False,
+        True,
+        True,
+    )
+    # 反查标签失败：按全量跑，不能靠猜。
+    check(
+        "main push + 反查失败",
+        decide("push", [], {}, "", "", rust_changed=False, merged_lookup="failed"),
+        True,
+        True,
+        True,
+    )
+    # 其它分支的 push（以后若加）仍由改动分类决定 mac。
+    check("非 main push + rust 有改动", decide("push", [], {}, "", "", rust_changed=True), True, True, True)
     check("workflow_dispatch", decide("workflow_dispatch", [], {}, "", ""), True, True, True)
     check("workflow_call", decide("workflow_call", [], {}, "", ""), True, True, True)
 
@@ -297,6 +350,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--sender", default="", help="github.event.sender.login")
     parser.add_argument("--rust", default="true", help="改动分类是否命中 Rust（true/false）")
     parser.add_argument("--frontend", default="true", help="改动分类是否命中前端（true/false）")
+    parser.add_argument("--merged-lookup", default="ok", help="push 时反查合入 PR 标签是否成功（ok/failed）")
     parser.add_argument("--github-output", default="", help="写入 $GITHUB_OUTPUT 的文件")
     parser.add_argument("--selftest", action="store_true", help="跑离线自检")
     args = parser.parse_args(argv)
@@ -312,6 +366,7 @@ def main(argv: list[str]) -> int:
         sender=args.sender,
         rust_changed=_parse_bool(args.rust),
         frontend_changed=_parse_bool(args.frontend),
+        merged_lookup=args.merged_lookup,
     )
     if args.github_output:
         with open(args.github_output, "a", encoding="utf-8") as handle:

@@ -149,10 +149,16 @@ jobs:
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
-          # A squash merge keeps the PR attached to the commit it landed as. Any failure means no
-          # labels, which the policy reads as "nothing skipped"; the `CI OK` summary says so, so a
-          # missing backfill is visible rather than silent.
-          labels="$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[].labels[].name] | unique | join(",")' 2>/dev/null || true)"
+          # A squash merge keeps the PR attached to the commit it landed as. A failed lookup is
+          # reported as failed, not as "no labels": the policy then runs a full round instead of
+          # guessing, and the warning says why.
+          if labels="$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[].labels[].name] | unique | join(",")' 2>/dev/null)"; then
+            echo "lookup=ok" >> "$GITHUB_OUTPUT"
+          else
+            labels=""
+            echo "lookup=failed" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Backfill lookup failed::Could not read the pull requests of ${SHA}; this push runs a full round rather than assume nothing was skipped."
+          fi
           echo "labels=$labels" >> "$GITHUB_OUTPUT"
       - name: Who applied the skip labels
         id: actors
@@ -168,9 +174,11 @@ jobs:
           # One `label=actor` pair per label, the most recent `labeled` event winning. Any failure
           # leaves this empty; the policy then only trusts the label event's own sender, so a label
           # whose author cannot be read simply does not skip anything.
+          # Sorted by `created_at` rather than trusting page order: the API does not promise the
+          # timeline comes back oldest first, and "most recent application wins" needs that order.
           actors="$(gh api --paginate "repos/$REPO/issues/$NUMBER/timeline" \
-            --jq '.[] | select(.event == "labeled") | "\(.label.name)=\(.actor.login)"' 2>/dev/null \
-            | awk -F= 'NF == 2 { last[$1] = $2 } END { n = 0; for (k in last) { printf "%s%s", (n++ ? "," : ""), k "=" last[k] } }' \
+            --jq '.[] | select(.event == "labeled") | "\(.created_at)\t\(.label.name)=\(.actor.login)"' 2>/dev/null \
+            | awk -F'\t' 'NF == 2 { split($2, p, "="); if (length(p) == 2) { k = p[1]; if (!(k in at) || $1 > at[k]) { at[k] = $1; who[k] = p[2] } } } END { n = 0; for (k in who) { printf "%s%s", (n++ ? "," : ""), k "=" who[k] } }' \
             || true)"
           echo "actors=$actors" >> "$GITHUB_OUTPUT"
       - name: CI policy
@@ -189,6 +197,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           RUST_CHANGED: ${{ steps.diff.outputs.rust }}
           FRONTEND_CHANGED: ${{ steps.diff.outputs.frontend }}
+          MERGED_LOOKUP: ${{ steps.merged.outputs.lookup }}
         run: |
           policy=scripts/ci_policy.py
           if [ -n "${BASE_SHA:-}" ] && git cat-file -e "$BASE_SHA:$policy" 2>/dev/null; then
@@ -204,6 +213,7 @@ jobs:
             --label-changed "${LABEL_CHANGED:-}" \
             --rust "${RUST_CHANGED:-true}" \
             --frontend "${FRONTEND_CHANGED:-true}" \
+            --merged-lookup "${MERGED_LOOKUP:-ok}" \
             --github-output "$GITHUB_OUTPUT"
 
   static:
