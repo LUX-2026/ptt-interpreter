@@ -1022,6 +1022,21 @@ describe('听源（ADR-0023 / 票 A4）：面板与首页同一控件、同一�
       expect(screen.getByTestId(`panel-speak-${mode}`)).toBeDisabled();
     }
   });
+
+  // PERM-3：麦克风被拒后说组降级，旁听不受影响。
+  it('麦克风权限被拒：说组置灰 + inert，写明「发言需要麦克风权限，旁听和字幕照常」', async () => {
+    const onSetMode = vi.fn();
+    render(PanelBody, props({ micDenied: true, onSetSpeakMode: onSetMode }));
+    expect(screen.getByTestId('panel-speak-mic-denied')).toHaveTextContent('发言需要麦克风权限，旁听和字幕照常');
+    const controls = screen.getByTestId('panel-speak-mode').closest('.controls') as HTMLElement;
+    expect(controls.classList.contains('muted')).toBe(true);
+    expect(controls.inert).toBe(true);
+    for (const mode of ['off', 'hold', 'auto']) {
+      expect(screen.getByTestId(`panel-speak-${mode}`)).toBeDisabled();
+    }
+    await fireEvent.click(screen.getByTestId('panel-speak-auto'));
+    expect(onSetMode).not.toHaveBeenCalled();
+  });
 });
 
 describe('设备设反提醒（票 07）', () => {

@@ -958,7 +958,8 @@ export function handlers(sc: Scenario, config: Record<string, unknown>, emit: Em
     levels_watch: none,
     perms_check: (a) => {
       const q = new URLSearchParams(location.search).get(a.kind === 'microphone' ? 'pmic' : 'psys');
-      return q === 'nd' ? 'not_determined' : q === 'denied' ? 'denied' : 'granted';
+      const state = q === 'nd' ? 'not_determined' : q === 'denied' ? 'denied' : 'granted';
+      return { kind: a.kind, state, required: true, satisfied: state === 'granted' };
     },
     // 票 32 二级页截图：版本号；麦克风指引两态用 `?vmic=installed` 切换（缺省=还没装好）。
     app_version: () => '1.0.0',

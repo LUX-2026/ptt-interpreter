@@ -71,6 +71,9 @@ export class SharedStateStore {
   /** 麦克风或系统声音权限明确被拒（票 76）：面板据此在受限结论下给「重启同传箱」。 */
   permissionDenied = $state(false);
 
+  /** 只有麦克风被拒（`tray_state.pill.micPerm === "denied"`）：说组据此降级并写明原因（票 #132 PERM-3）。 */
+  micDenied = $state(false);
+
   /** 窗口获焦 / 从隐藏恢复的次数（票 29）；面板据此在每次重新显示时重新定位记录组。 */
   displaySeq = $state(0);
 
@@ -168,7 +171,8 @@ export class SharedStateStore {
   #recompute(): void {
     if (this.#tray === null) return;
     this.derived = deriveSharedState(fromBackend({ tray: this.#tray, config: this.#config }));
-    this.permissionDenied = this.#tray.pill?.micPerm === 'denied' || this.#tray.health === 'perm_lost';
+    this.micDenied = this.#tray.pill?.micPerm === 'denied';
+    this.permissionDenied = this.micDenied || this.#tray.health === 'perm_lost';
   }
 }
 

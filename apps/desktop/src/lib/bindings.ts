@@ -327,8 +327,9 @@ export const commands = {
 	 *  不弹系统授权框；权限管理未装配时返回 `not_ready:perms_check`（“没法检查”不能冒充“不需要授权”）。
 	 *  系统声音：私有预检不是“已授权”时会做一次**真实探测**（建 tap 拉流最长约 2.5 秒，见数据 = 已授权，结果见 `PermissionManager::verify`），
 	 *  所以是异步命令、探测放阻塞线程池，不卡界面线程。
+	 *  返回项同时带上 `required` / `satisfied`（PERM-8）：是否必需按有效发言模式（`speak.mode`）判，读不到按含发言算。
 	 */
-	permsCheck: (kind: string) => typedError<string, AppErrorDto>(__TAURI_INVOKE("perms_check", { kind })),
+	permsCheck: (kind: string) => typedError<PermCheckDto, AppErrorDto>(__TAURI_INVOKE("perms_check", { kind })),
 	/**
 	 *  「去授权」先触发一次系统授权请求（WA-4，2026-11-11 裁定）。只有 `not_determined` 才真正弹系统框；
 	 *  `granted` / `denied` / `needs_system_settings` 直接返回当前状态（被拒后系统不会重复弹，UI 据此退化为打开系统设置）。
@@ -2030,6 +2031,18 @@ export type PermChangedEvent = {
 	ts: number,
 	type: string,
 	data: PermChangedData,
+};
+
+/**
+ *  权限快照的一项（票 132 PERM-8）：状态 + 该用法下是否必需 + 是否已满足。
+ *  `required` 由 `ptt_capability::wizard_steps::required_perms` 派生（`speak.mode=off` 只要系统声音），
+ *  `satisfied` 与该模块 `perms_satisfied` 共用同一条判定。窗口只读这两项，不再维护第二份权限清单。
+ */
+export type PermCheckDto = {
+	kind: string,
+	state: string,
+	required: boolean,
+	satisfied: boolean,
 };
 
 /**  `onboarding_set` 载荷（对应 `wizard_steps::Persisted`，写入 `onboarding.*`）。 */

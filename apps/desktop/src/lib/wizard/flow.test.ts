@@ -24,11 +24,21 @@ import {
   realtimeCredentialProblem,
   realtimeReady,
   translateReady,
+  usageIncludesSpeak,
   WIZARD_STEP_IDS,
   WIZARD_TOTAL_STEPS,
 } from './flow';
 import { focusables, nextFocusIndex } from './focusTrap';
 import { needsReauthHint } from './perms';
+import type { PermEntry, PermKind, PermState } from './types';
+
+/** 权限快照的一项（PERM-8）：测试按快照给 required / satisfied，不另建用途清单。 */
+const perm = (kind: PermKind, state: PermState, required = true): PermEntry => ({
+  kind,
+  state,
+  required,
+  satisfied: state === 'granted' || state === 'not_applicable',
+});
 
 describe('四步骨架（票 35）', () => {
   it('只有 4 步：欢迎 → 权限 → 翻译服务 → 语言对', () => {
@@ -78,8 +88,8 @@ describe('四项地基与 done / done-degraded（WA-1 / WA-3 / G13）', () => {
 
   it('权限地基：granted / not_applicable 算通', () => {
     const perms = [
-      { kind: 'system_audio' as const, state: 'granted' as const },
-      { kind: 'microphone' as const, state: 'not_applicable' as const },
+      perm('system_audio', 'granted'),
+      perm('microphone', 'not_applicable'),
     ];
     expect(permFoundation(perms, 'system_audio')).toBe(true);
     expect(permFoundation(perms, 'microphone')).toBe(true);
@@ -98,10 +108,19 @@ describe('四项地基与 done / done-degraded（WA-1 / WA-3 / G13）', () => {
 
 describe('第 2 步：权限', () => {
   it('被拒的单列出来', () => {
-    expect(deniedPerms([{ kind: 'microphone', state: 'denied' }, { kind: 'system_audio', state: 'needs_system_settings' }])).toEqual([
+    expect(deniedPerms([perm('microphone', 'denied'), perm('system_audio', 'needs_system_settings')])).toEqual([
       'microphone',
       'system_audio',
     ]);
+  });
+
+  // PERM-1 / PERM-6：用途判定只认有效发言模式（后端 `speak_mode_get`，旧值 live 已归一为 auto）。
+  it('PERM-1/PERM-6：off = 只听，hold / auto = 含发言（权限行的取舍改由快照 required 给）', () => {
+    expect(usageIncludesSpeak('off')).toBe(false);
+    expect(usageIncludesSpeak('hold')).toBe(true);
+    expect(usageIncludesSpeak('auto')).toBe(true);
+    // 读不到有效模式时按含发言处理：宁可多要一行，也不让发言用户漏掉麦克风。
+    expect(usageIncludesSpeak(null)).toBe(true);
   });
 });
 

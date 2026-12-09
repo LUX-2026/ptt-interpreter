@@ -11,6 +11,7 @@ import type {
   DriverLoopback,
   DriverStatus,
   PackStatusDto,
+  PermCheckDto,
   PlatformCapsDto,
   SpeakModeStateData,
   TranslateTestResult,
@@ -44,7 +45,7 @@ import type {
 /** 向导用到的命令子集（便于测试注入）。 */
 export interface WizardApi {
   getPlatformCaps(): Promise<IpcResult<PlatformCapsDto>>;
-  permsCheck(kind: string): Promise<IpcResult<string>>;
+  permsCheck(kind: string): Promise<IpcResult<PermCheckDto>>;
   permsRequest(kind: string): Promise<IpcResult<string>>;
   speakModeGet(): Promise<IpcResult<SpeakModeStateData>>;
   speakModeSet(mode: string): Promise<IpcResult<unknown>>;
@@ -297,9 +298,13 @@ export function createWizardServices(api: WizardApi = realApi, ai: AiServices = 
       const outcome: CheckOutcome = r.outcome === 'os_unsupported' ? 'os_unsupported' : r.outcome === 'passed' ? 'passed' : 'failed';
       return { outcome, tier: outcome === 'passed' ? asTier(r.tier) : null };
     },
+    // 快照每项自带 `required` / `satisfied`（PERM-8）：窗口只读，不再按用途自算第二份清单。
     getPerms: async (): Promise<PermEntry[]> =>
       Promise.all(
-        (['microphone', 'system_audio'] as const).map(async (kind) => ({ kind, state: asPermState(unwrap(await api.permsCheck(kind))) })),
+        (['microphone', 'system_audio'] as const).map(async (kind) => {
+          const r = unwrap(await api.permsCheck(kind));
+          return { kind, state: asPermState(r.state), required: r.required, satisfied: r.satisfied };
+        }),
       ),
     // 语言对与设置页「语言与翻译」同一语义：自动识别=per_sentence=true，peer 永远是真语言码；只写改动的一侧。
     setLanguages: async (patch) => {

@@ -15,7 +15,8 @@ function fakeApi(over: Partial<WizardApi> = {}): WizardApi {
     getPlatformCaps: () => ok({ platform: 'macos' } as never),
     speakModeGet: () => ok({ mode: 'hold', auto_confirm_s: 0 }),
     speakModeSet: () => ok(null),
-    permsCheck: () => ok('granted'),
+    permsCheck: (k) =>
+      ok({ kind: k, state: 'granted', required: true, satisfied: true }),
     permsRequest: () => ok('granted'),
     permsOpenSettings: () => ok(null),
     virtualMicStatus: () => ok(vmic()),
@@ -140,12 +141,19 @@ describe('向导真实服务', () => {
     await expect(bad.runCheck()).rejects.toBeTruthy();
   });
 
-  it('getPerms：固定查系统声音、麦克风两项（输入监控不需要），状态原样映射', async () => {
-    const permsCheck = vi.fn((k: string) => ok(k === 'microphone' ? 'denied' : 'granted'));
+  it('getPerms：固定查系统声音、麦克风两项（输入监控不需要），快照字段原样映射', async () => {
+    // PERM-8：`required` / `satisfied` 由后端给，服务层只搬运，不在前端按用途重算。
+    const permsCheck = vi.fn((k: string) =>
+      ok(
+        k === 'microphone'
+          ? { kind: k, state: 'denied', required: true, satisfied: false }
+          : { kind: k, state: 'granted', required: true, satisfied: true },
+      ),
+    );
     const s = createWizardServices(fakeApi({ permsCheck }), fakeAi());
     expect(await s.getPerms()).toEqual([
-      { kind: 'microphone', state: 'denied' },
-      { kind: 'system_audio', state: 'granted' },
+      { kind: 'microphone', state: 'denied', required: true, satisfied: false },
+      { kind: 'system_audio', state: 'granted', required: true, satisfied: true },
     ]);
     expect(permsCheck.mock.calls).toEqual([['microphone'], ['system_audio']]);
   });

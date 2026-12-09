@@ -121,7 +121,9 @@ pub(crate) fn refresh_entry_core(services: &composition::Services) -> bool {
         &cfg,
         &services.model_roots,
     );
-    if let Err(e) = onboarding_entry::refresh(&services.config, facts) {
+    // 票 132 PERM-7：麦克风地基按有效发言模式门控，只听（off）不参与 done/pending。
+    let speak_required = !matches!(cfg.speak_mode(), ptt_core::SpeakMode::Off);
+    if let Err(e) = onboarding_entry::refresh(&services.config, facts, speak_required) {
         tracing::warn!(target: "ptt::app", err = %e, "onboarding entry refresh failed");
     }
     let now_done = services.config.onboarding_done();

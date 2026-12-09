@@ -158,13 +158,19 @@ pub fn required_perms(usage: Usage) -> Vec<PermKind> {
     v
 }
 
+/// 单项权限是否满足：Granted / NotApplicable 视为满足；未知/静音不算。
+/// 向导的权限快照（`perms_check`）与本模块的 `perms_satisfied` 共用这一条判定。
+pub fn perm_state_satisfied(state: PermState) -> bool {
+    matches!(state, PermState::Granted | PermState::NotApplicable)
+}
+
 /// 授权是否满足：所需权限均为 Granted（NotApplicable 视为满足；未知/静音不算）。
 pub fn perms_satisfied(usage: Usage, perms: &[PermEntry]) -> bool {
     required_perms(usage).into_iter().all(|k| {
         perms
             .iter()
             .find(|p| p.kind == k)
-            .is_some_and(|p| matches!(p.state, PermState::Granted | PermState::NotApplicable))
+            .is_some_and(|p| perm_state_satisfied(p.state))
     })
 }
 
@@ -256,8 +262,12 @@ pub struct Foundations {
 }
 
 impl Foundations {
-    pub fn all_ok(self) -> bool {
-        self.system_audio && self.microphone && self.translate && self.models
+    /// 四项地基在当前用途下是否全通。
+    ///
+    /// `speak_required` = 有效发言模式为 `hold`/`auto`。只听（`off`）不欠麦克风：
+    /// 麦克风不参与 `done` 判定，也不会把用户送回权限步（票 132 PERM-6 / PERM-7）。
+    pub fn all_ok(self, speak_required: bool) -> bool {
+        self.missing(speak_required).is_empty()
     }
 
     /// 某项地基是否已满足。
@@ -270,10 +280,11 @@ impl Foundations {
         }
     }
 
-    /// 未满足的地基，按 [`Foundation::ALL`] 的固定顺序。
-    pub fn missing(self) -> Vec<Foundation> {
+    /// 未满足的地基，按 [`Foundation::ALL`] 的固定顺序；只听时麦克风不参与。
+    pub fn missing(self, speak_required: bool) -> Vec<Foundation> {
         Foundation::ALL
             .into_iter()
+            .filter(|&f| f != Foundation::Microphone || speak_required)
             .filter(|&f| !self.ok(f))
             .collect()
     }
@@ -292,8 +303,9 @@ pub struct OnboardingCompletion {
 pub fn onboarding_completion(
     foundations: Foundations,
     _virtual_mic_installed: bool,
+    speak_required: bool,
 ) -> OnboardingCompletion {
-    let missing = foundations.missing();
+    let missing = foundations.missing(speak_required);
     let resume_step = missing
         .first()
         .map_or(OnboardingStep::LanguagePair, |f| f.resume_step());
@@ -1690,6 +1702,37 @@ mod tests {
     }
 
     #[test]
+    fn perm7_listen_only_does_not_owe_the_microphone_foundation() {
+        // 有效发言模式 off（只听）：麦克风没授权也不算缺口，不能被永久送回权限步。
+        let listen_only = Foundations {
+            system_audio: true,
+            microphone: false,
+            translate: true,
+            models: true,
+        };
+        assert!(listen_only.missing(false).is_empty());
+        assert!(listen_only.all_ok(false));
+        let c = onboarding_completion(listen_only, false, false);
+        assert!(c.done, "只听用户不应被麦克风地基挡住");
+        assert!(c.missing.is_empty());
+        assert_eq!(
+            c.resume_step,
+            OnboardingStep::LanguagePair,
+            "不听不说不该回到修不好的权限步"
+        );
+
+        // 含发言（hold / auto）：麦克风仍必需。
+        assert_eq!(
+            listen_only.missing(true),
+            vec![Foundation::Microphone],
+            "含发言时麦克风地基仍参与判定"
+        );
+        let c = onboarding_completion(listen_only, false, true);
+        assert!(!c.done);
+        assert_eq!(c.resume_step, OnboardingStep::Permissions);
+    }
+
+    #[test]
     fn wizard_steps_perms_satisfied_needs_granted_and_mic_only_for_speak() {
         let e = |kind, state| PermEntry { kind, state };
         let sys_only = [e(PermKind::SystemAudio, PermState::Granted)];
@@ -2064,7 +2107,7 @@ mod tests {
             translate: true,
             models: true,
         };
-        let c = onboarding_completion(all, false);
+        let c = onboarding_completion(all, false, true);
         assert!(c.done, "四项全通即 done，虚拟麦未装不拦");
         assert!(c.missing.is_empty());
         assert_eq!(c.resume_step, OnboardingStep::LanguagePair);
@@ -2099,7 +2142,7 @@ mod tests {
                 vec![Foundation::Models],
             ),
         ] {
-            let c = onboarding_completion(flags, true);
+            let c = onboarding_completion(flags, true, true);
             assert!(!c.done, "任一地基缺失即不是 done");
             assert_eq!(c.missing, want_missing);
         }
@@ -2114,8 +2157,8 @@ mod tests {
             models: true,
         };
         assert_eq!(
-            onboarding_completion(all, false),
-            onboarding_completion(all, true),
+            onboarding_completion(all, false, true),
+            onboarding_completion(all, true, true),
             "虚拟麦装没装都不参与 done 判定（WA-1 / WA-3）"
         );
     }
@@ -2130,6 +2173,7 @@ mod tests {
                 translate: false,
                 models: true,
             },
+            true,
             true,
         );
         assert!(!c.done, "done-degraded 不写 onboarding.done");
@@ -2148,6 +2192,7 @@ mod tests {
                 models: true,
             },
             false,
+            true,
         );
         assert_eq!(c.resume_step, OnboardingStep::Translate);
 
@@ -2160,6 +2205,7 @@ mod tests {
                 models: false,
             },
             false,
+            true,
         );
         assert_eq!(c.resume_step, OnboardingStep::Permissions);
     }

@@ -8,7 +8,7 @@
 | speakers_rename / speakers_merge / speakers_split | … | BackfillReceipt | 触发回填；`speakers_split`见 `08-history-listen-events.md` |
 | hotwords_set | {chain,list} | () | |
 | translate_test | {text?} | {ok,ms,sample?,error?} | 见「向导增强命令」 |
-| perms_check / perms_open_settings | PermKind | PermState / () | 系统音频权限用"静音检测"判定 |
+| perms_check / perms_open_settings | PermKind | `{kind,state,required,satisfied}` / () | 系统音频权限用"静音检测"判定。快照每项自带 `required`（`required_perms(usage)`，按有效发言模式）与 `satisfied`（与 `perms_satisfied` 同一条判定）；窗口只读这两项，不再自算权限清单 |
 | perms_request | PermKind | PermState | 「去授权」：未决时**触发一次**系统授权请求（麦克风授权框 / 输入监控 `IOHIDRequestAccess` / 系统音频建一次 tap）；已授/已拒/需去设置直接返回当前状态，不再弹；**不自绘授权窗**。被拒后由界面退化为 `perms_open_settings`。输入监控的未授权一律是 `not_determined`（macOS 无法区分“关掉/从未询问”）：`IOHIDRequestAccess` 只把 app 注册进列表、不授权，返回仍是 `not_determined`。**向导与设备状态页不再展示/检查输入监控**（热键走 Carbon，不需要该权限）；该命令的 InputMonitoring 分支仅为应急流程保留——若重新给出修复动作，必须先 `perms_request` 再 `perms_open_settings` |
 | perms_open_settings 的 `kind=sound_output` | `"sound_output"` | () | 自测 `out_is_bh` 的出路 `open_settings:sound_output`：打开系统设置“声音 → 输出”页（经平台层 `PermissionManager::open_sound_output_settings`，不是权限种类；未装配 → `not_ready:perms_open_settings`） |
 | perms_open_settings 的 `kind=sound_input` | `"sound_input"` | () | 系统默认输入被设成虚拟设备的出路 `open_settings:sound_input`：打开系统设置“声音 → 输入”页（经平台层 `PermissionManager::open_sound_input_settings`，不是权限种类；未装配 → `not_ready:perms_open_settings`） |

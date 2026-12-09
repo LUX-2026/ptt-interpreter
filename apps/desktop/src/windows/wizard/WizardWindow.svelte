@@ -49,6 +49,7 @@
     reachedStep,
     realtimeReady,
     translateReady,
+    usageIncludesSpeak,
     KEY_MIN_LEN,
     type Foundations,
     type LocalProbeView,
@@ -103,6 +104,8 @@
   let onCompletion = $state(false);
   let notice = $state<string | null>(null);
   let perms = $state<PermEntry[]>([]);
+  /** 有效发言模式（后端 `speak_mode_get`，旧值 `speak.trigger=live` 已归一为 auto）：决定这次用途要不要麦克风（票 132）。 */
+  let usageMode = $state<'off' | 'hold' | 'auto' | null>(null);
   /** 首次权限读取还没返回：权限行显示「读取中」，不给动作。 */
   let permsLoading = $state(true);
   /** 系统声音刚在本步授权：行内告知要重启同传箱（WA-5）。 */
@@ -433,7 +436,8 @@
   const foundations = $derived<Foundations>({
     // 系统声音刚授权但还没重启：链路尚未生效，不能算完成；完成页给「重启同传箱」（P2-1）。
     systemAudio: permFoundation(perms, 'system_audio') && !sysAudioRestart,
-    microphone: permFoundation(perms, 'microphone'),
+    // 只听用途不欠麦克风：不该因此挡住完成，也不该在完成页出麦克风缺口行（票 132 PERM-1）。
+    microphone: !usageIncludesSpeak(usageMode) || permFoundation(perms, 'microphone'),
     translate:
       trChoice === 'local'
         ? localProbe?.ready === true
@@ -1097,6 +1101,8 @@
   }
 
   async function next() {
+    // 票 132 PERM-4：条件未满足（按钮禁用）时，程序化点击也不得放行。
+    if (!canNext) return;
     if (step === 3) {
       // 切步即作废在途验证与延迟测试（P2-3）。
       clearTimeout(keyTimer);
@@ -1150,9 +1156,14 @@
   });
 
   const canNext = $derived(
-    step === 3
-      ? translateReady(trChoice, keyVerified === true, sysmtState === 'installed', realtimeUsable)
-      : true,
+    step === 2
+      ? // 票 132 PERM-4 / PERM-8：只读权限快照自带的 `required` / `satisfied`（Rust 一份真相），
+        // 任一必需项未满足都不放行；快照还没回来（读取中）也不放行。
+        // 系统声音刚授权未重启的提示留在完成页（WA-5），不在这里拦下一步。
+        perms.length > 0 && perms.every((p) => !p.required || p.satisfied)
+      : step === 3
+        ? translateReady(trChoice, keyVerified === true, sysmtState === 'installed', realtimeUsable)
+        : true,
   );
 
   /** 真正关窗：程序自身发起时放行 onCloseRequested，避免再被轻提示拦一次。 */
@@ -1395,6 +1406,13 @@
         }
         // 第 3/4 步与完成判定都以真实配置初始化（P1-2 / P1-3 / P1-6）。
         await refreshConfig(true);
+        // 票 132 PERM-9：完成页地基按有效发言模式判；读不到按含发言处理（null），不回落成只听。
+        // 权限步的行与「下一步」不依赖这次读取：快照的 required / satisfied 由后端给。
+        try {
+          usageMode = await services.getSpeakMode();
+        } catch {
+          usageMode = null;
+        }
         pending = (await services.openPending?.()) ?? null;
         // 到达过完成页但还没选择出口（guided=false，例如完成页重启同传箱）：重开直接回完成页。
         // 有显式落点（缺项横幅 / 深链）时以落点为准，不抢到完成页。

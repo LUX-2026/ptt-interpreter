@@ -108,11 +108,14 @@
 
   const stateOf = (k: PermKind): PermState => perms.find((p) => p.kind === k)?.state ?? 'not_determined';
   const isDenied = (s: PermState) => s === 'denied' || s === 'needs_system_settings';
+  // 票 132 PERM-8：行只按权限快照自带的 `required` 取舍（Rust `required_perms` 是唯一来源）；
+  // 快照还没回来时两行都先占位为「读取中」，不凭用途猜。
+  const rows = $derived(perms.length === 0 ? ROWS : ROWS.filter((r) => perms.some((p) => p.kind === r.kind && p.required)));
 </script>
 
 <section class="flex flex-col gap-3" data-testid="wizard-step-2">
   <Card padded={false} data-testid="wizard-perms">
-    {#each ROWS as row (row.kind)}
+    {#each rows as row (row.kind)}
       {@const st = stateOf(row.kind)}
       {@const ok = permIsOk(st)}
       {@const known = perms.some((p) => p.kind === row.kind)}

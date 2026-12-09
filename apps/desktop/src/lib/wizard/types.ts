@@ -71,6 +71,10 @@ export type PermState = 'granted' | 'denied' | 'not_determined' | 'not_applicabl
 export interface PermEntry {
   kind: PermKind;
   state: PermState;
+  /** 当前用法下是否必需（票 132 PERM-8）：由后端 `required_perms` 派生，窗口只读不重算。 */
+  required: boolean;
+  /** 该项是否已满足（票 132 PERM-8）：与后端 `perms_satisfied` 同一条判定。 */
+  satisfied: boolean;
 }
 
 /** 同传箱麦克风四态快照（工单 21）：与设置页、状态行、横幅共用后端唯一判断。 */

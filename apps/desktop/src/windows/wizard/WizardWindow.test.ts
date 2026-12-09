@@ -47,10 +47,18 @@ const persisted = (over: Partial<Persisted> = {}): Persisted => ({
   ...over,
 });
 
+/** 权限快照的一项（PERM-8）：窗口只读 `required` / `satisfied`，用例按快照给值，不再另建清单。 */
+const perm = (kind: PermKind, state: PermState, required = true): PermEntry => ({
+  kind,
+  state,
+  required,
+  satisfied: state === 'granted' || state === 'not_applicable',
+});
+
 function fakeServices(over: Partial<WizardServices> = {}) {
   let perms: PermEntry[] = [
-    { kind: 'system_audio', state: 'granted' },
-    { kind: 'microphone', state: 'granted' },
+    perm('system_audio', 'granted'),
+    perm('microphone', 'granted'),
   ];
   let permChangedCb: ((kind: PermKind, state: PermState) => void) | undefined;
   const s = {
@@ -160,6 +168,19 @@ async function toCompletion() {
   await screen.findByTestId('wizard-completion');
 }
 
+/**
+ * PERM-8 后第 2 步缺权限不可前进，缺权限的完成页场景改为「已过第 2 步的用户续走」
+ * （例如授权后被系统撤回）：从保存的 step=3 继续，不再假装能带着缺口点过权限步。
+ */
+async function resumeToCompletion() {
+  expect(await screen.findByTestId('wizard-step-3')).toBeInTheDocument();
+  await fireEvent.click(screen.getByTestId('wizard-tr-local'));
+  await fireEvent.click(screen.getByTestId('wizard-next'));
+  await expectStep('4');
+  await fireEvent.click(screen.getByTestId('wizard-next'));
+  await screen.findByTestId('wizard-completion');
+}
+
 beforeEach(() => {
   location.hash = '';
   localStorage.clear();
@@ -213,18 +234,97 @@ describe('首启四步骨架（票 35）', () => {
     expect(s.saveProgress).toHaveBeenLastCalledWith(expect.objectContaining({ step: 2, done: false }));
   });
 
-  it('第 2 步未授权也能「下一步」（不卡死），进入翻译服务步', async () => {
+  it('PERM-4：系统声音未授权时第 2 步不能下一步；授权后（不重启应用）恢复', async () => {
+    const { s, setPerms, firePermChanged } = fakeServices();
+    setPerms([
+      perm('microphone', 'granted'),
+      perm('system_audio', 'denied'),
+    ]);
+    mount(s);
+    await start();
+    expect(screen.getByTestId('wizard-next')).toBeDisabled();
+    // 点不动：仍停在第 2 步，没有降级放行的路。
+    await fireEvent.click(screen.getByTestId('wizard-next'));
+    await expectStep('2');
+    // PERM-5：应用运行中在系统设置里授权，回来后即时反映，不需要重启。
+    setPerms([
+      perm('system_audio', 'granted'),
+      perm('microphone', 'granted'),
+    ]);
+    firePermChanged('system_audio', 'granted');
+    await waitFor(() => expect(screen.getByTestId('wizard-next')).toBeEnabled(), { timeout: 2000 });
+    await fireEvent.click(screen.getByTestId('wizard-next'));
+    await expectStep('3');
+  });
+
+  it('PERM-8：含发言用法缺麦克风时第 2 步「下一步」不可用，并指向缺的那一行', async () => {
+    const { s, setPerms } = fakeServices();
+    setPerms([
+      perm('system_audio', 'granted'),
+      perm('microphone', 'denied'),
+    ]);
+    mount(s);
+    await start();
+    // 判定与 required_perms/perms_satisfied 同源：任一必需权限缺失都不放行，不只是系统声音。
+    expect(screen.getByTestId('wizard-next')).toBeDisabled();
+    await fireEvent.click(screen.getByTestId('wizard-next'));
+    await expectStep('2');
+    // 缺口行自己给出路：状态「需处理」+「去授权」。
+    expect(screen.getByTestId('wizard-perm-microphone')).toHaveAttribute('data-state', 'denied');
+    expect(screen.getByTestId('wizard-perm-allow-microphone')).toBeInTheDocument();
+  });
+
+  it('PERM-8：缺的麦克风授权后，第 2 步「下一步」恢复（不用重启应用）', async () => {
+    const { s, setPerms, firePermChanged } = fakeServices();
+    setPerms([
+      perm('system_audio', 'granted'),
+      perm('microphone', 'denied'),
+    ]);
+    mount(s);
+    await start();
+    expect(screen.getByTestId('wizard-next')).toBeDisabled();
+    setPerms([
+      perm('system_audio', 'granted'),
+      perm('microphone', 'granted'),
+    ]);
+    firePermChanged('microphone', 'granted');
+    await waitFor(() => expect(screen.getByTestId('wizard-next')).toBeEnabled(), { timeout: 2000 });
+    await fireEvent.click(screen.getByTestId('wizard-next'));
+    await expectStep('3');
+  });
+
+  it('PERM-8：第 2 步只读快照的 required / satisfied——state 是 granted 而 satisfied=false 仍不可前进', async () => {
+    // 快照即真相：窗口不再按 state 或用途清单自己判。这里故意让两项冲突，只有读 satisfied 才会拦住。
     const { s } = fakeServices({
       getPerms: vi.fn(async (): Promise<PermEntry[]> => [
-        { kind: 'microphone', state: 'denied' },
-        { kind: 'system_audio', state: 'not_determined' },
+        { kind: 'system_audio', state: 'granted', required: true, satisfied: true },
+        { kind: 'microphone', state: 'granted', required: true, satisfied: false },
       ]),
     });
     mount(s);
     await start();
-    expect(screen.getByTestId('wizard-next')).toBeEnabled();
+    expect(screen.getByTestId('wizard-next')).toBeDisabled();
     await fireEvent.click(screen.getByTestId('wizard-next'));
-    await expectStep('3');
+    await expectStep('2');
+  });
+
+  it('PERM-9：getSpeakMode 读失败不回落成只听——快照要求麦克风时该行仍渲染、不报错', async () => {
+    const { s } = fakeServices({
+      getSpeakMode: vi.fn(async () => {
+        throw new Error('读取失败');
+      }),
+      getPerms: vi.fn(async (): Promise<PermEntry[]> => [
+        perm('system_audio', 'granted'),
+        perm('microphone', 'not_determined'),
+      ]),
+    });
+    mount(s);
+    await start();
+    // 行由快照的 required 决定，读不到发言方式不影响；也不弹错误提示。
+    expect(screen.getByTestId('wizard-perm-microphone')).toBeInTheDocument();
+    expect(screen.queryByTestId('wizard-notice')).toBeNull();
+    // 麦克风还没满足：仍按快照的 satisfied 拦住下一步。
+    expect(screen.getByTestId('wizard-next')).toBeDisabled();
   });
 
   it('翻译服务 → 语言对：新装预选「中文 / 自动识别」，进度「已走 4/4」', async () => {
@@ -344,17 +444,13 @@ describe('首启四步骨架（票 35）', () => {
   it('权限被拒 → 降级完成：不写 done、写 flow_finished；下次从权限步续走', async () => {
     const { s } = fakeServices({
       getPerms: vi.fn(async (): Promise<PermEntry[]> => [
-        { kind: 'microphone', state: 'denied' },
-        { kind: 'system_audio', state: 'granted' },
+        perm('microphone', 'denied'),
+        perm('system_audio', 'granted'),
       ]),
+      loadPersisted: vi.fn(async () => persisted({ step: 3, ai_choice: 'later' })),
     });
     mount(s);
-    await toStep3();
-    await fireEvent.click(screen.getByTestId('wizard-tr-local'));
-    await fireEvent.click(screen.getByTestId('wizard-next'));
-    await expectStep('4');
-    await fireEvent.click(screen.getByTestId('wizard-next'));
-    await screen.findByTestId('wizard-completion');
+    await resumeToCompletion();
     await waitFor(() =>
       expect(s.saveProgress).toHaveBeenCalledWith(expect.objectContaining({ done: false, flow_finished: true, step: 2 })),
     );
@@ -589,8 +685,8 @@ describe('权限步（票 36）', () => {
   it('两行按系统声音 / 麦克风排列；未授权时各自写明后果；不再出现输入监控', async () => {
     const { s, setPerms } = fakeServices();
     setPerms([
-      { kind: 'system_audio', state: 'not_determined' },
-      { kind: 'microphone', state: 'not_determined' },
+      perm('system_audio', 'not_determined'),
+      perm('microphone', 'not_determined'),
     ]);
     mount(s);
     await start();
@@ -606,7 +702,44 @@ describe('权限步（票 36）', () => {
     for (const kind of ['system_audio', 'microphone']) {
       expect(screen.getByTestId(`wizard-perm-status-${kind}`)).toHaveTextContent('需处理');
     }
-    expect(screen.getByTestId('wizard-next')).toBeEnabled();
+    // PERM-4：系统声音是字幕的命脉，未授权时向导不前进。
+    expect(screen.getByTestId('wizard-next')).toBeDisabled();
+  });
+
+  it('PERM-1：只听（有效发言方式 off）的快照把麦克风标为非必需，本步只出系统声音一行', async () => {
+    const { s } = fakeServices({
+      getSpeakMode: vi.fn(async () => 'off' as const),
+      getPerms: vi.fn(async (): Promise<PermEntry[]> => [
+        perm('system_audio', 'granted'),
+        // 后端 `required_perms(usage)` 在只听下不带麦克风，快照如实标 false。
+        perm('microphone', 'denied', false),
+      ]),
+    });
+    mount(s);
+    await start();
+    expect(screen.getByTestId('wizard-perm-system_audio')).toBeInTheDocument();
+    expect(screen.queryByTestId('wizard-perm-microphone')).toBeNull();
+    // 麦克风被拒也不出现在本步，更不会触发授权请求。
+    expect(s.authorize).not.toHaveBeenCalled();
+  });
+
+  it('PERM-6：旧值 speak.trigger=live（后端读作 auto）按含发言处理，出麦克风行', async () => {
+    const { s, setPerms } = fakeServices({ getSpeakMode: vi.fn(async () => 'auto' as const) });
+    setPerms([
+      perm('system_audio', 'granted'),
+      perm('microphone', 'not_determined'),
+    ]);
+    mount(s);
+    await start();
+    // 权限步就是麦克风的落点：系统声音在前，麦克风紧随其后。
+    const rows = screen.getAllByTestId(/^wizard-perm-(system_audio|microphone)$/);
+    expect(rows.map((r) => r.getAttribute('data-testid'))).toEqual([
+      'wizard-perm-system_audio',
+      'wizard-perm-microphone',
+    ]);
+    // 麦克风行可直接请求，不借助完成页。
+    await fireEvent.click(screen.getByTestId('wizard-perm-allow-microphone'));
+    expect(s.authorize).toHaveBeenCalledWith('microphone');
   });
 
   it('首次加载权限未返回：两行都写「读取中」，不给刷新 / 去授权', async () => {
@@ -626,8 +759,8 @@ describe('权限步（票 36）', () => {
     expect(screen.queryByTestId('wizard-perm-consequence-system_audio')).toBeNull();
     expect(screen.queryByTestId('wizard-perm-consequence-microphone')).toBeNull();
     resolvePerms([
-      { kind: 'system_audio', state: 'granted' },
-      { kind: 'microphone', state: 'granted' },
+      perm('system_audio', 'granted'),
+      perm('microphone', 'granted'),
     ]);
     await waitFor(() => expect(screen.getByTestId('wizard-perm-status-system_audio')).toHaveTextContent('正常'));
   });
@@ -661,14 +794,14 @@ describe('权限步（票 36）', () => {
   it('「去授权」先触发一次系统授权请求；通过后行内进入「需重启」，不再开系统设置', async () => {
     const { s, setPerms } = fakeServices();
     setPerms([
-      { kind: 'system_audio', state: 'not_determined' },
-      { kind: 'microphone', state: 'granted' },
+      perm('system_audio', 'not_determined'),
+      perm('microphone', 'granted'),
     ]);
     mount(s);
     await start();
     setPerms([
-      { kind: 'system_audio', state: 'granted' },
-      { kind: 'microphone', state: 'granted' },
+      perm('system_audio', 'granted'),
+      perm('microphone', 'granted'),
     ]);
     await fireEvent.click(await screen.findByTestId('wizard-perm-allow-system_audio'));
     expect(s.authorize).toHaveBeenCalledWith('system_audio');
@@ -682,14 +815,14 @@ describe('权限步（票 36）', () => {
   it('系统声音授权后行内写「授权后要重启同传箱」并给「重启同传箱」动作', async () => {
     const { s, setPerms } = fakeServices();
     setPerms([
-      { kind: 'system_audio', state: 'not_determined' },
-      { kind: 'microphone', state: 'granted' },
+      perm('system_audio', 'not_determined'),
+      perm('microphone', 'granted'),
     ]);
     mount(s);
     await start();
     setPerms([
-      { kind: 'system_audio', state: 'granted' },
-      { kind: 'microphone', state: 'granted' },
+      perm('system_audio', 'granted'),
+      perm('microphone', 'granted'),
     ]);
     await fireEvent.click(await screen.findByTestId('wizard-perm-allow-system_audio'));
     expect(await screen.findByTestId('wizard-perm-restart')).toHaveTextContent('授权后要重启同传箱');
@@ -706,8 +839,8 @@ describe('权限步（票 36）', () => {
   it('被拒才退化为打开系统设置，并提示去系统设置打开', async () => {
     const { s, setPerms } = fakeServices();
     setPerms([
-      { kind: 'system_audio', state: 'granted' },
-      { kind: 'microphone', state: 'denied' },
+      perm('system_audio', 'granted'),
+      perm('microphone', 'denied'),
     ]);
     mount(s);
     await start();
@@ -720,8 +853,8 @@ describe('权限步（票 36）', () => {
   it('请求后仍无法判定（retry）：也打开系统设置，点击不静默', async () => {
     const { s, setPerms } = fakeServices();
     setPerms([
-      { kind: 'system_audio', state: 'not_determined' },
-      { kind: 'microphone', state: 'granted' },
+      perm('system_audio', 'not_determined'),
+      perm('microphone', 'granted'),
     ]);
     mount(s);
     await start();
@@ -736,16 +869,16 @@ describe('权限步（票 36）', () => {
   it('收到 perm_changed 后自动复查并刷新两行，无需手动点「再试」；系统声音按 WA-5 提示重启', async () => {
     const { s, setPerms, firePermChanged } = fakeServices();
     setPerms([
-      { kind: 'system_audio', state: 'not_determined' },
-      { kind: 'microphone', state: 'not_determined' },
+      perm('system_audio', 'not_determined'),
+      perm('microphone', 'not_determined'),
     ]);
     mount(s);
     await start();
     await screen.findByTestId('wizard-perm-system_audio');
     const before = s.getPerms.mock.calls.length;
     setPerms([
-      { kind: 'system_audio', state: 'granted' },
-      { kind: 'microphone', state: 'granted' },
+      perm('system_audio', 'granted'),
+      perm('microphone', 'granted'),
     ]);
     firePermChanged('system_audio', 'granted');
     await waitFor(() => expect(s.getPerms.mock.calls.length).toBeGreaterThan(before), { timeout: 2000 });
@@ -757,8 +890,8 @@ describe('权限步（票 36）', () => {
   it('perm_changed 收到非向导权限（如 input_monitoring）不触发复查', async () => {
     const { s, setPerms, firePermChanged } = fakeServices();
     setPerms([
-      { kind: 'system_audio', state: 'granted' },
-      { kind: 'microphone', state: 'granted' },
+      perm('system_audio', 'granted'),
+      perm('microphone', 'granted'),
     ]);
     mount(s);
     await start();
@@ -1031,12 +1164,17 @@ describe('完成页四分支与关窗轻提示（票 37）', () => {
       deleteLeftover: vi.fn(async () => ({ freedBytes: 0, totalBytes: 0, items: [] })),
       onProgress: vi.fn(async () => () => {}),
     }) as unknown as ModelsServices;
+  // PERM-4 之后第 2 步不允许在系统声音未授权时继续；用「上次已走完、权限后来被收回」的续走落点
+  // 直接回到完成页，继续守完成页自己的缺口呈现。
   const deniedSys = () =>
     fakeServices({
       getPerms: vi.fn(async (): Promise<PermEntry[]> => [
-        { kind: 'system_audio', state: 'denied' },
-        { kind: 'microphone', state: 'granted' },
+        perm('system_audio', 'denied'),
+        perm('microphone', 'granted'),
       ]),
+      loadPersisted: vi.fn(async () =>
+        persisted({ step: 3, done: false, ai_choice: 'system_mt', flow_finished: true, guided: false }),
+      ),
     });
 
   it('四项全通 + 虚拟麦已装：可以开会了，无缺失行、无装机建议；旧 7 步内容不出现', async () => {
@@ -1103,8 +1241,8 @@ describe('完成页四分支与关窗轻提示（票 37）', () => {
   it('地基缺失：还差一步 + 缺失行 + 去授权；点它触发一次系统授权请求', async () => {
     const { s } = deniedSys();
     mount(s);
-    await toCompletion();
-    expect(screen.getByTestId('wizard-verdict-todo')).toHaveTextContent('还差 1 项设置');
+    await screen.findByTestId('wizard-completion');
+    await waitFor(() => expect(screen.getByTestId('wizard-verdict-todo')).toHaveTextContent('还差 1 项设置'));
     expect(screen.queryByTestId('wizard-verdict-ready')).toBeNull();
     expect(screen.getByTestId('wizard-missing-system_audio')).toHaveTextContent('字幕还要授权才能用');
     expect(screen.getByTestId('wizard-fix-system_audio')).toHaveTextContent('去授权');
@@ -1117,9 +1255,9 @@ describe('完成页四分支与关窗轻提示（票 37）', () => {
     const { s } = deniedSys();
     s.virtualMicStatus.mockResolvedValue(vmic());
     mount(s);
-    await toCompletion();
+    await screen.findByTestId('wizard-completion');
+    await waitFor(() => expect(screen.getByTestId('wizard-vmic-hint')).toBeInTheDocument());
     expect(screen.getByTestId('wizard-verdict-todo')).toBeInTheDocument();
-    expect(screen.getByTestId('wizard-vmic-hint')).toBeInTheDocument();
     expect(screen.queryByTestId('wizard-vmic-suggest')).toBeNull();
   });
 
@@ -1219,9 +1357,13 @@ describe('完成页 D5 分支语义（07 票）', () => {
   const deniedSys = () =>
     fakeServices({
       getPerms: vi.fn(async (): Promise<PermEntry[]> => [
-        { kind: 'system_audio', state: 'denied' },
-        { kind: 'microphone', state: 'granted' },
+        perm('system_audio', 'denied'),
+        perm('microphone', 'granted'),
       ]),
+      // PERM-4：系统声音未授权时第 2 步不放行；用续走落点回到完成页测它自己的缺口呈现。
+      loadPersisted: vi.fn(async () =>
+        persisted({ step: 3, done: false, ai_choice: 'system_mt', flow_finished: true, guided: false }),
+      ),
     });
   const localNoModel = () =>
     fakeServices({
@@ -1263,10 +1405,10 @@ describe('完成页 D5 分支语义（07 票）', () => {
   it('有阻塞：还差一步 / 去修 / 稍后再说 + 固定句；去修只聚焦第一处缺项，不代劳、不关窗', async () => {
     const { s } = deniedSys();
     mount(s);
-    await toCompletion();
+    await screen.findByTestId('wizard-completion');
     // 票 22 去重：页标题统一「设置完成」，阻塞结论只在状态条说一次。
+    await waitFor(() => expect(screen.getByTestId('wizard-verdict-todo')).toHaveTextContent('还差 1 项设置'));
     expect(screen.getByTestId('wizard-title')).toHaveTextContent('设置完成');
-    expect(screen.getByTestId('wizard-verdict-todo')).toHaveTextContent('还差 1 项设置');
     expect(screen.getByTestId('wizard-done-fix')).toHaveTextContent('去修');
     expect(screen.getByTestId('wizard-done-later')).toHaveTextContent('稍后再说');
     expect(screen.queryByTestId('wizard-done-warning')).toBeNull();
@@ -1488,14 +1630,14 @@ describe('配置真值（票 07）', () => {
   it('系统声音刚授权未重启：完成页不判完成，缺口行给重启动作（P2-1）', async () => {
     const { s, setPerms } = fakeServices();
     setPerms([
-      { kind: 'system_audio', state: 'not_determined' },
-      { kind: 'microphone', state: 'granted' },
+      perm('system_audio', 'not_determined'),
+      perm('microphone', 'granted'),
     ]);
     mount(s);
     await start();
     setPerms([
-      { kind: 'system_audio', state: 'granted' },
-      { kind: 'microphone', state: 'granted' },
+      perm('system_audio', 'granted'),
+      perm('microphone', 'granted'),
     ]);
     await fireEvent.click(await screen.findByTestId('wizard-perm-allow-system_audio'));
     await screen.findByTestId('wizard-perm-restart');
@@ -1647,7 +1789,8 @@ describe('完成页试一试与完成互不阻塞（票 22）', () => {
     await fireEvent.click(screen.getByTestId('wizard-try-action'));
     expect(s.openStatusPage).toHaveBeenCalledTimes(1);
     expect(s.openStatusPage).toHaveBeenCalledWith('home?focus=speak');
-    expect(s.getSpeakMode).toHaveBeenCalledTimes(1);
+    // 进入向导时读一次有效发言模式（用途判定），点「试一试」再读一次。
+    expect(s.getSpeakMode).toHaveBeenCalledTimes(2);
     // 已经是按住说话：不重复写配置。
     expect(s.setSpeakMode).not.toHaveBeenCalled();
     expect(screen.getByTestId('wizard-finish')).toHaveTextContent('完成');
@@ -1695,12 +1838,13 @@ describe('完成页试一试与完成互不阻塞（票 22）', () => {
   it('麦克风缺：试卡收起，缺口行给「去授权」；页脚「去修 / 稍后再说」照常', async () => {
     const { s } = fakeServices({
       getPerms: vi.fn(async (): Promise<PermEntry[]> => [
-        { kind: 'system_audio', state: 'granted' },
-        { kind: 'microphone', state: 'denied' },
+        perm('system_audio', 'granted'),
+        perm('microphone', 'denied'),
       ]),
+      loadPersisted: vi.fn(async () => persisted({ step: 3, ai_choice: 'later' })),
     });
     mount(s);
-    await toCompletion();
+    await resumeToCompletion();
     // 票 31 P2-4：试一试与缺口行重复同一原因/动作时收起试卡，授权由缺口行承担。
     expect(screen.queryByTestId('wizard-try')).toBeNull();
     const gapAction = screen.getByTestId('wizard-fix-microphone');
@@ -1709,6 +1853,50 @@ describe('完成页试一试与完成互不阻塞（票 22）', () => {
     expect(s.authorize).toHaveBeenCalledWith('microphone');
     expect(screen.getByTestId('wizard-done-fix')).toBeInTheDocument();
     expect(screen.getByTestId('wizard-done-later')).toBeInTheDocument();
+  });
+
+  it('PERM-2：含发言且未授权，完成页缺口行仍可点「去授权」；请求入口在权限步', async () => {
+    const { s, setPerms } = fakeServices({
+      // 旧值 live 在后端读作 auto；这里以后端已归一的 auto 表示「含发言」。
+      getSpeakMode: vi.fn(async () => 'auto' as const),
+      loadPersisted: vi.fn(async () => persisted({ step: 3, ai_choice: 'later' })),
+    });
+    setPerms([
+      perm('system_audio', 'granted'),
+      perm('microphone', 'not_determined'),
+    ]);
+    mount(s);
+    await resumeToCompletion();
+    const row = screen.getByTestId('wizard-missing-microphone');
+    expect(row).toHaveTextContent('还差一步：发言需要麦克风');
+    // 进入完成页不自动弹系统授权窗；只有用户点「去授权」才请求。
+    expect(s.authorize).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByTestId('wizard-fix-microphone'));
+    expect(s.authorize).toHaveBeenCalledWith('microphone');
+  });
+
+  it('PERM-3：完成页拒绝麦克风后缺口行仍在，旁听侧不欠权限，仍可「稍后再说」离开引导', async () => {
+    const { s, setPerms } = fakeServices({
+      getSpeakMode: vi.fn(async () => 'hold' as const),
+      loadPersisted: vi.fn(async () => persisted({ step: 3, ai_choice: 'later' })),
+    });
+    setPerms([
+      perm('system_audio', 'granted'),
+      perm('microphone', 'not_determined'),
+    ]);
+    mount(s);
+    await resumeToCompletion();
+    setPerms([
+      perm('system_audio', 'granted'),
+      perm('microphone', 'denied'),
+    ]);
+    await fireEvent.click(screen.getByTestId('wizard-fix-microphone'));
+    await waitFor(() => expect(s.openSystemSettings).toHaveBeenCalledWith('microphone'));
+    // 拒绝不等于卡死：缺口行还在、解释还在，旁听侧没有缺口，出口仍可用。
+    expect(screen.getByTestId('wizard-missing-microphone')).toHaveTextContent('还差一步：发言需要麦克风');
+    expect(screen.queryByTestId('wizard-missing-system_audio')).toBeNull();
+    await fireEvent.click(screen.getByTestId('wizard-done-later'));
+    await waitFor(() => expect(s.closeWindow).toHaveBeenCalled());
   });
 
   it('翻译服务缺：试卡收起，缺口行给「去设置」；页脚「去修 / 稍后再说」照常', async () => {
@@ -1730,14 +1918,18 @@ describe('完成页试一试与完成互不阻塞（票 22）', () => {
   it('仅系统声音缺口：试说链路不受影响，试一试卡保留', async () => {
     const { s } = fakeServices({
       getPerms: vi.fn(async (): Promise<PermEntry[]> => [
-        { kind: 'system_audio', state: 'denied' },
-        { kind: 'microphone', state: 'granted' },
+        perm('system_audio', 'denied'),
+        perm('microphone', 'granted'),
       ]),
+      // PERM-4：从续走落点进入完成页（上次已走完、系统声音后来被收回）。
+      loadPersisted: vi.fn(async () =>
+        persisted({ step: 3, done: false, ai_choice: 'system_mt', flow_finished: true, guided: false }),
+      ),
     });
     mount(s);
-    await toCompletion();
+    await screen.findByTestId('wizard-completion');
+    await waitFor(() => expect(screen.getByTestId('wizard-try')).toBeInTheDocument());
     expect(screen.getByTestId('wizard-missing-system_audio')).toHaveTextContent('字幕还要授权才能用');
-    expect(screen.getByTestId('wizard-try')).toBeInTheDocument();
     expect(screen.getByTestId('wizard-try-action')).toHaveTextContent('打开主窗口试一试');
   });
 });

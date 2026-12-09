@@ -55,6 +55,7 @@
     undoVisible = false,
     undoNotice = false,
     permissionDenied = false,
+    micDenied = false,
     phaseLine = null,
     toast = '',
     maxHeight = Number.POSITIVE_INFINITY,
@@ -138,6 +139,8 @@
     undoNotice?: boolean;
     /** 权限明确被拒（票 76）：运行组给同一句重启提示 + 同一个重启动作。 */
     permissionDenied?: boolean;
+    /** 只有麦克风被拒（票 132 PERM-3）：说组置灰并写明原因，旁听不受影响。 */
+    micDenied?: boolean;
     /** 链路卡住 ≥5 秒的只读事实（票 76）。 */
     phaseLine?: string | null;
     toast?: string;
@@ -347,6 +350,7 @@
       <SpeakGroup
         mode={speakMode}
         {displaySeq}
+        {micDenied}
         {speakAttempted}
         holdKeys={hotkeys.hold}
         toggleKeys={hotkeys.toggle}

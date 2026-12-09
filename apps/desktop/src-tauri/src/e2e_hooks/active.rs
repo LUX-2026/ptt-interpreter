@@ -451,8 +451,8 @@ fn run_action(app: &AppHandle, v: &Value) -> Result<Option<Value>, String> {
             .try_state::<crate::ipc::AppState>()
             .ok_or("app state not ready")?;
         let perms = state.services().perms.get().map(|p| &**p);
-        return crate::ipc_settings::perm_state_of(perms, perm)
-            .map(|s| Some(json!({ "state": s })))
+        return crate::ipc_settings::perm_item_of(perms, perm, true)
+            .map(|d| Some(json!({ "state": d.state })))
             .map_err(|e| e.user_message);
     }
     if kind == "selftest_start" {
