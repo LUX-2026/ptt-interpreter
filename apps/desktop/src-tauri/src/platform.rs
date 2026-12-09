@@ -26,9 +26,43 @@ pub fn services() -> &'static ptt_platform::PlatformServices {
         let s = ptt_platform_windows::services();
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let s = ptt_platform::mock::services();
-        // e2e 钩子 H3：特性+环境变量启用时把麦克风换成 wav 源（缺省构建原样返回）。
-        crate::e2e_hooks::wrap_services(s)
+        // e2e 钩子 H9：先用覆盖层换掉权限读取。
+        let s = crate::e2e_hooks::wrap_perms(s);
+        let s = rebuild_mics_for_override(s);
+        // e2e 钩子 H3：显式 wav 源覆盖优先（缺省构建原样返回）。
+        crate::e2e_hooks::wrap_mic_source(s)
     })
+}
+
+/// H9：采集器在构造时捕获了当时的权限闭包（`platform-macos/src/lib.rs` 的 `mic_capture(perms)`），
+/// `MacMic::start` 用它判「Denied 不开设备」；只换 `PlatformServices.perms` 管不到采集器内部。
+/// 覆盖生效时用同一平台构造器重建麦克风/房间麦，让「开始旁听/开始看对方」的真实采集路径也读到覆盖值。
+/// 平台 API 只允许出现在本文件（铁律）；缺省构建与未设覆盖时原样返回。
+#[cfg(all(target_os = "macos", feature = "e2e-hooks"))]
+fn rebuild_mics_for_override(s: ptt_platform::PlatformServices) -> ptt_platform::PlatformServices {
+    rebuild_mics_with(s, crate::e2e_hooks::perm_override())
+}
+
+/// [`rebuild_mics_for_override`] 的注入版（测试用）：覆盖值由调用方给出，不读环境变量。
+#[cfg(all(target_os = "macos", feature = "e2e-hooks"))]
+fn rebuild_mics_with(
+    mut s: ptt_platform::PlatformServices,
+    forced: Option<ptt_platform::PermState>,
+) -> ptt_platform::PlatformServices {
+    if forced.is_some() {
+        s.mic = std::sync::Arc::new(ptt_platform_macos::mic_capture(std::sync::Arc::clone(
+            &s.perms,
+        )));
+        s.room_mic = std::sync::Arc::new(ptt_platform_macos::mic_capture(std::sync::Arc::clone(
+            &s.perms,
+        )));
+    }
+    s
+}
+
+#[cfg(not(all(target_os = "macos", feature = "e2e-hooks")))]
+fn rebuild_mics_for_override(s: ptt_platform::PlatformServices) -> ptt_platform::PlatformServices {
+    s
 }
 
 /// 进程的 `phys_footprint`（字节，含 Metal/GPU 缓冲，内存口径见 X-07）。非 macOS 或读不到返回 `None`（调用方回退 RSS）。
@@ -1171,6 +1205,39 @@ impl OverlayPanel for TauriOverlayPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "macos", feature = "e2e-hooks"))]
+    #[test]
+    fn e2e_denied_override_blocks_real_capture_start_before_device_open() {
+        use ptt_platform::{MicOpts, PermKind, PermState, PlatformError};
+        // 「开始旁听/开始看对方」直接 `MicCapture::start`；采集器内部按构造时捕获的权限闭包判
+        // 「Denied 不开设备」。这里断言覆盖层进到了那条真实路径（不是只改 perms_check/授权请求），
+        // 且判定发生在打开设备之前（不会真的占用麦克风）。
+        // 覆盖值走注入参数，不改进程环境：同进程 `cargo test` 下不会与其它读环境的用例互相干扰。
+        let s = rebuild_mics_with(
+            crate::e2e_hooks::wrap_perms_with(
+                ptt_platform_macos::services(),
+                Some(PermState::Denied),
+            ),
+            Some(PermState::Denied),
+        );
+        let err = s
+            .mic
+            .start(MicOpts::default())
+            .expect_err("denied 时发言麦不得开设备");
+        assert!(
+            matches!(err, PlatformError::PermissionDenied(PermKind::Microphone)),
+            "{err:?}"
+        );
+        let err = s
+            .room_mic
+            .start(MicOpts::default())
+            .expect_err("denied 时房间麦同样不得开设备");
+        assert!(
+            matches!(err, PlatformError::PermissionDenied(PermKind::Microphone)),
+            "{err:?}"
+        );
+    }
 
     #[test]
     fn local_llm_install_paths_cover_system_and_user_locations() {

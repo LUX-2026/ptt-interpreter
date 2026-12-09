@@ -121,11 +121,11 @@
     },
     {
       "path": "apps/desktop/e2e/README.md",
-      "purpose": "Playwright 冒烟测试的运行方式。",
+      "purpose": "桌面端 e2e：唯一的测试包构建入口与产物身份校验、H9 权限覆盖、权限态/在听态分开断言、窗口级截图。",
       "audience": "contributors",
-      "topics": ["playwright-smoke"],
+      "topics": ["playwright-smoke", "e2e-test-app", "e2e-permission-override", "e2e-window-screenshot"],
       "linked_from": ["CONTRIBUTING.md"],
-      "max_lines": 8
+      "max_lines": 70
     },
     {
       "path": "assets/licenses/README.md",

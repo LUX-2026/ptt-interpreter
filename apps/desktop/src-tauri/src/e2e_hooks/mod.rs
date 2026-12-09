@@ -12,6 +12,7 @@
 //! | H4 桩翻译 | `PTT_E2E_TRANSLATE_MAP=<json 路径>` | 固定“源文→译文”映射，零网络零 Key；可注入延迟/故障 |
 //! | H6 自动自测抑制 | `PTT_E2E_NO_SELFTEST=1` | 后端自动触发直接拒绝；并经 `get_platform_caps.e2e_no_selftest` 让前端跳过页面进入的 `if_stale` 自测 |
 //! | H7 朗读输出指定 | `PTT_E2E_TTS_OUT=<输出设备名>` | 把旁听朗读强制送到该设备并绕过“耳机类/非虚拟”安全闸，供 M2 从 BlackHole 录回朗读音 |
+//! | H9 权限状态覆盖 | `PTT_E2E_PERM_OVERRIDE=denied\|not_determined\|granted` | 把权限读取结果固定为该状态（`PermissionManager::state`/`verify` 同源），并重建麦克风/房间麦让 `MicCapture::start` 内部的「Denied 不开设备」判定也读覆盖值；供用例在不改真实 TCC 的前提下断言各授权态与真实采集结果 |
 //! | 引擎打点（N-1156） | `PTT_E2E=1`（随总闸） | 每次真正合成前记一条 `stage=tts_engine` 日志：`lang` + 解析后的槽来源（melo/vctk/kokoro/system），不含文本；e2e 报告据此断言实际出声来源 |
 //!
 //! 路径限制：`PTT_E2E_SINK/CTRL` 必须是绝对路径、不含 `..`，且位于系统临时目录之下或某个 `.cache/e2e/` 目录之下（见 [`path_allowed`]）。
