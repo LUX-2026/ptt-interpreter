@@ -529,8 +529,8 @@ def _fenced_spans(body: str) -> list[tuple[int, int]]:
         elif run[0] == marker[0] and len(run) >= len(marker) and not rest.strip():
             spans.append((start, line_match.end()))
             start, marker = None, ""
-    if start is not None:
-        spans.append((start, len(body)))
+    # An unclosed fence is not a fence: treating the rest of the body as an example would let
+    # a broken body switch the gate off, which is worse than reading the example as real.
     return spans
 
 
@@ -568,7 +568,8 @@ def _split_items(rest: str) -> list[str]:
 def _docs_touched_none(rest: str) -> bool:
     """True when the label itself says there is nothing to list ("无", "不涉及（未改文档）")."""
     text = re.sub(r"[（(].*$", "", rest).strip().strip("*_ \t").rstrip("。．.,，;；:：")
-    return text.lower() in DOCS_TOUCHED_EMPTY
+    # An empty string is not "none": `(`docs/a.md`)` strips to nothing and must still be read.
+    return bool(text) and text.lower() in DOCS_TOUCHED_EMPTY
 
 
 def _looks_like_path(token: str, known: set[str]) -> bool:
@@ -601,7 +602,11 @@ def _docs_touched_items(lines: list[str], rest: str, known: set[str]) -> tuple[l
     in it). The caller turns that into a warning: an unreadable list must not look like a clean
     pass, and a path inside prose must not become a blocker either.
     """
-    if rest.strip() and _docs_touched_none(rest):
+    # A list wrapped in one pair of parentheses is still a list: unwrap it and read the items.
+    rest = rest.strip()
+    if len(rest) >= 2 and rest[0] in "（(" and rest[-1] in "）)" and "`" in rest:
+        rest = rest[1:-1].strip()
+    if rest and _docs_touched_none(rest):
         # "无" means nothing is listed; a later bare word in the section is not a list item.
         return [], False
     items: list[str] = []
@@ -1081,6 +1086,30 @@ def selftest() -> int:
         GOOD_BODY + "\n**Docs touched:** `docs/a.md`（未动：`docs/b.md`, `docs/c.md`）\n",
         docs_change,
         0,
+        0,
+    )
+    # A list wrapped in one pair of parentheses is still a list, and an empty rest is not
+    # "none": both used to pass silently, which is the one outcome this check must not have.
+    case(
+        "docs touched: a parenthesised list still blocks",
+        GOOD_BODY + "\n**Docs touched:** (`docs/phantom.md`)\n",
+        docs_change,
+        1,
+        0,
+    )
+    case(
+        "docs touched: a parenthesised rest that reads nothing warns",
+        GOOD_BODY + "\n**Docs touched:** (见下)\n",
+        docs_change,
+        0,
+        1,
+    )
+    # An unclosed fence is not a fence: a broken body must not switch the gate off.
+    case(
+        "docs touched: an unclosed fence does not hide the label",
+        GOOD_BODY + "\n```\n**Docs touched:** `docs/phantom.md`\n",
+        docs_change,
+        1,
         0,
     )
     # A dotted identifier is not a file name: it warns instead of blocking.
