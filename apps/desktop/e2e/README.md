@@ -35,7 +35,7 @@ PTT_E2E=1 PTT_E2E_PERM_OVERRIDE=granted .cache/e2e-app/同传箱E2E.app/Contents
 - 在听态：H2 `{"kind":"listen_state"}` → `{phase,tray_listen,health,meeting_active,room_leg}`；`phase` 是链路相位，`health` 是旁听健康（如 `capture_failed`/`perm_lost`/`idle`），`tray_listen` 才是用户意图。用结构化字段断言，不要读界面文案。
 - 驱动旁听：H2 `{"kind":"quick_run","action":"cmd.listen.pause_toggle"}` 走与按钮/菜单同一条内部入口（动作名放 `action`，信封的 `id` 是消息 id）。
 
-例：`PTT_E2E_PERM_OVERRIDE=denied` 时先断言 `perm_state`=`denied`，再驱动开始旁听：采集被拒（app 日志 `mic open failed code=mic_permission_denied`），`listen_state` 回到 `phase=idle`/`tray_listen=off`；同一条动作在 `granted` 下日志是 `mic capture started`。权限态与采集结果分开读，不靠界面文案。
+例：`PTT_E2E_PERM_OVERRIDE=denied` 下先用 `perm_state` 断言权限态为 `denied`。采集结果要另读 `listen_state`，并先确认旁听源会用到麦克风：默认 `link.listen.source=system` 只采系统声音、不碰麦克风；要覆盖麦克风采集就把配置设为 `"link":{"listen":{"source":"room","room_mic":"<房间麦 UID>"}}`（`room` 走 `MicCapture`，`both` 两路都开）。之后驱动开始旁听，用 `listen_state` 的 `phase`/`health` 断言采集结果，再换 `granted` 跑同一动作对比；不同 listen 源的结论不同，不要照搬固定值。权限态看 `perm_state`、采集结果看 `listen_state`，不靠界面文案。
 
 ## 窗口级截图（E2E-4）
 

@@ -70,8 +70,8 @@ if [ -z "$WID" ]; then
 fi
 [ -n "$WID" ] || die "没找到匹配窗口（--pid/--owner/--title 太严或窗口不在屏上）。下一步：bash scripts/window-shot.sh --list 看候选。"
 if [ -z "$OUT" ]; then
-  mkdir -p "$ROOT/.cache/e2e/shots"
-  OUT="$ROOT/.cache/e2e/shots/window-${WID}-$(date +%Y%m%d-%H%M%S).png"
+  mkdir -p "$PTT_ROOT/.cache/e2e/shots"
+  OUT="$PTT_ROOT/.cache/e2e/shots/window-${WID}-$(date +%Y%m%d-%H%M%S).png"
 else
   mkdir -p "$(dirname "$OUT")"
 fi
