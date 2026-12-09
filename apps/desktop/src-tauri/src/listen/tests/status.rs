@@ -238,6 +238,70 @@ async fn aud4_room_source_is_not_applicable_and_never_touches_the_probe() {
     rig.state.session_end();
 }
 
+/// #163 major 1：`both` 启动时已授权，运行中权限被撤销——快照读的权限证据必须**重新探测**，
+/// 不能沿用启动时那份 `granted`；即便历史 `live_signal_seen` 仍为 true，也不得把它翻回 `granted`。
+/// 同时 both 例外要求两条腿都不停，房间兜底腿的帧继续进入快照。
+#[tokio::test]
+async fn both_permission_lost_refreshes_evidence_despite_stale_live_signal() {
+    let rig = rig_with(Some(both_patch()));
+    rig.caps
+        .system_audio_perm
+        .set_preflight(TccPreflight::Granted);
+    // 历史非零信号要到停采集才清（`listen/status.rs` 行 5）；失权后它不能当授权证据。
+    rig.caps.system_audio_perm.set_live_signal_seen(true);
+    rig.state.session_start().expect("session_start");
+    assert!(rig.wait_room_ready().await, "both 的房间影子腿应就绪");
+
+    let st = wait_tray(&rig).await;
+    assert_eq!(
+        st.permission.as_ref().expect("permission").system_audio,
+        SystemAudioPermission::Granted
+    );
+    assert_eq!(st.source, Some(ListenSourceActual::SystemAudio));
+
+    // 运行中撤销：探测回读 Denied，平台报 PermissionLost（both 下不停采集）。
+    rig.caps
+        .system_audio_perm
+        .set_preflight(TccPreflight::Denied);
+    rig.caps.capture.emit(CaptureEvent::PermissionLost);
+
+    assert!(
+        wait_until(5, || {
+            rig.state.tray_state().permission.as_ref().is_some_and(|p| {
+                matches!(
+                    p.system_audio,
+                    SystemAudioPermission::Denied | SystemAudioPermission::Unknown
+                )
+            })
+        })
+        .await,
+        "失权后快照必须重新探测并落在 denied/unknown，不能被 live_signal_seen 翻回 granted"
+    );
+
+    let st = rig.state.tray_state();
+    assert_eq!(st.listen, ListenState::On, "失权不改写在听意图");
+    assert_eq!(
+        st.source,
+        Some(ListenSourceActual::Microphone),
+        "系统腿失权后来源落到房间兜底腿"
+    );
+    assert!(rig.caps.capture.is_active(), "both 例外：系统腿不得被停");
+    assert!(rig.caps.room_mic.is_active(), "房间兜底腿不得被停");
+
+    rig.play_room(&tone_stream(1, 1000, 500)).await;
+    assert!(
+        wait_until(5, || {
+            rig.state
+                .tray_state()
+                .stream
+                .is_some_and(|s| s.frames_1s > 0 && s.nonzero_rms_1s > 0.0)
+        })
+        .await,
+        "失权后房间兜底腿的帧必须继续进入快照"
+    );
+    rig.state.session_end();
+}
+
 /// AUD-3：系统腿报 `PermissionLost` 不得切断麦克风兜底：意图不变、来源仍是房间麦、
 /// 兜底腿继续采，快照继续给出在收事实。
 #[tokio::test]
