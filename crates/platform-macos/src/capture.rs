@@ -52,6 +52,11 @@ pub trait TapBackend: Send + 'static {
     fn take_targets_changed(&mut self) -> bool {
         false
     }
+    /// 轻量探测 tap 声道事实（AC-01）：不建聚合设备、不起 IOProc，只读 C/N 后销毁临时 tap。
+    /// `None` = 本后端不支持轻量探测（调用方保持现状）。
+    fn probe_caps(&mut self, _opts: &CaptureOpts) -> Option<TapCaps> {
+        None
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -218,6 +223,39 @@ impl<B: TapBackend> SystemAudioCapture for Capture<B> {
         self.tap_caps.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
+    fn probe_tap_caps(&self) -> TapCaps {
+        let current = self.tap_caps();
+        // 有三态结论（成功或失败）就不再重探：探测失败也是结论，界面显示失败文案。
+        if !matches!(current, TapCaps::Unprobed) {
+            return current;
+        }
+        // 采集在跑时 open() 会自己探测并发 `tap_caps` 事件：不抢 backend，界面等事件即可。
+        let Ok(_start) = self.starting.try_lock() else {
+            return current;
+        };
+        if self.running.lock().map(|r| r.is_some()).unwrap_or(true) {
+            return current;
+        }
+        let Ok(mut slot) = self.backend.lock() else {
+            return TapCaps::ProbeFailed;
+        };
+        let Some(mut backend) = slot.take() else {
+            return current;
+        };
+        let probed = backend.probe_caps(&CaptureOpts::default());
+        *slot = Some(backend);
+        drop(slot);
+        match probed {
+            Some(caps) => {
+                if let Ok(mut g) = self.tap_caps.lock() {
+                    *g = caps.clone();
+                }
+                caps
+            }
+            None => current,
+        }
+    }
+
     fn start(&self, opts: CaptureOpts) -> PResult<CaptureHandle> {
         // A-03：有界等待孤儿归还 backend 期间不能占着 `running` 锁，否则 `stop()` 最长被拖 `start_timeout`。
         // 用 `starting` 串行化 start，`running` 只在“检查是否已在跑”和“登记成功句柄”时短暂持有。
@@ -369,7 +407,7 @@ impl<B: TapBackend> Worker<B> {
                     self.teardown(&mut live);
                     // 旧设备的 C/N 已失效：重建成功前 `get_tap_caps` 报未探测（AC-01）。
                     if let Ok(mut g) = self.tap_caps.lock() {
-                        g.probe_ok = false;
+                        *g = TapCaps::Unprobed;
                     }
                     let _ = self.events.send(CaptureEvent::DeviceChanged);
                     let d = recovery.on_trigger(Trigger::DeviceChanged);
@@ -477,10 +515,13 @@ impl<B: TapBackend> Worker<B> {
         let _ = self.backend.take_device_changed();
         let tap = self.backend.open(&self.opts)?;
         // 探测结果如实落盘：`probe_ok=false`（读不到 N）时设置页隐藏裁剪开关。
-        let caps = TapCaps {
-            tap_channels: tap.tap_channels,
-            mic_channels: tap.mic_channels,
-            probe_ok: tap.probe_ok,
+        let caps = if tap.probe_ok {
+            TapCaps::Probed {
+                tap_channels: tap.tap_channels,
+                mic_channels: tap.mic_channels,
+            }
+        } else {
+            TapCaps::ProbeFailed
         };
         if let Ok(mut g) = self.tap_caps.lock() {
             *g = caps.clone();
@@ -1340,10 +1381,9 @@ mod tests {
         );
         assert_eq!(
             cap.tap_caps(),
-            TapCaps {
+            TapCaps::Probed {
                 tap_channels: 4,
                 mic_channels: 1,
-                probe_ok: true
             }
         );
         cap.stop(h).unwrap();
@@ -1353,7 +1393,16 @@ mod tests {
     /// 裁剪开关，而不是只看 `device_changed` 时那次可能落在重建中途的读取。
     #[test]
     fn probe_completion_is_published_on_open() {
-        for probe in [(4, 1, true), (2, 0, false)] {
+        for (probe, expected) in [
+            (
+                (4, 1, true),
+                TapCaps::Probed {
+                    tap_channels: 4,
+                    mic_channels: 1,
+                },
+            ),
+            ((2, 0, false), TapCaps::ProbeFailed),
+        ] {
             let sh = Arc::new(Shared::default());
             *sh.probe.lock().unwrap() = probe;
             let cap = make(&sh);
@@ -1371,13 +1420,34 @@ mod tests {
                 false
             });
             let c = got.expect("open 后必须公布探测结果");
-            assert_eq!(
-                (c.tap_channels, c.mic_channels, c.probe_ok),
-                probe,
-                "公布的就是本次实测结果（失败也如实公布）"
-            );
+            assert_eq!(c, expected, "公布的就是本次实测结果（失败也如实公布）");
             cap.stop(h).unwrap();
         }
+    }
+
+    /// AC-01：设置页打开时的轻量探测不启动采集、不打开 tap；已有结论（成功或失败）直接返回，不重探。
+    #[test]
+    fn light_probe_returns_conclusion_without_starting_capture() {
+        let sh = Arc::new(Shared::default());
+        let cap = make(&sh);
+
+        // 未探测且后端不支持轻量探测（Fake 走默认实现）：如实停在 Unprobed，界面继续显示「检测中」。
+        assert_eq!(cap.probe_tap_caps(), TapCaps::Unprobed);
+        assert_eq!(sh.opens.load(Ordering::SeqCst), 0, "轻量探测不得启动采集");
+
+        // 失败也是结论：再打开设置页不重探。
+        *cap.tap_caps.lock().unwrap() = TapCaps::ProbeFailed;
+        assert_eq!(cap.probe_tap_caps(), TapCaps::ProbeFailed);
+        assert_eq!(sh.opens.load(Ordering::SeqCst), 0);
+
+        // 成功结论直接返回。
+        let probed = TapCaps::Probed {
+            tap_channels: 4,
+            mic_channels: 1,
+        };
+        *cap.tap_caps.lock().unwrap() = probed.clone();
+        assert_eq!(cap.probe_tap_caps(), probed);
+        assert_eq!(sh.opens.load(Ordering::SeqCst), 0);
     }
 
     /// AC1-a：C == N 与 N == 0 时即便开关打开也不裁剪。

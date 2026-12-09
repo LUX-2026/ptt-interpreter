@@ -245,6 +245,8 @@ export const commands = {
 	micRoutingFacts: () => typedError<MicRoutingFactsDto, AppErrorDto>(__TAURI_INVOKE("mic_routing_facts")),
 	systemAudioApps: () => typedError<SystemAudioAppsDto, AppErrorDto>(__TAURI_INVOKE("system_audio_apps")),
 	getTapCaps: () => typedError<TapCapsDto, AppErrorDto>(__TAURI_INVOKE("get_tap_caps")),
+	/**  轻量探测一次 tap 声道事实（设置页打开时调用；不启动采集）。 */
+	probeTapCaps: () => typedError<TapCapsDto, AppErrorDto>(__TAURI_INVOKE("probe_tap_caps")),
 	translateRouteStatus: () => typedError<TranslateRouteDto, AppErrorDto>(__TAURI_INVOKE("translate_route_status")),
 	translateRouteReset: () => typedError<RouteResetDto, AppErrorDto>(__TAURI_INVOKE("translate_route_reset")),
 	systemMtStatus: () => typedError<SystemMtStatusDto, AppErrorDto>(__TAURI_INVOKE("system_mt_status")),
@@ -3144,15 +3146,14 @@ export type SystemMtStatusDto = {
 	reverse_pair: SystemMtPairDto,
 };
 
-/**  系统声音 tap 的声道探测结果（只读事实）。 */
-export type TapCapsDto = {
-	/**  tap 自报的声道数（C）。 */
-	tap_channels: number,
-	/**  默认输出设备输入域的声道数（N）。 */
-	mic_channels: number,
-	/**  两项都读到了；false = 未探测/读取失败，设置页隐藏裁剪开关。 */
-	probe_ok: boolean,
-};
+/**  系统声音 tap 的声道探测结果（只读事实，三态）。 */
+export type TapCapsDto = 
+/**  还没探测过（冷启动 / 设备变更后旧结论作废）：设置页显示「检测中」并触发一次轻量探测。 */
+{ state: "unprobed" } | 
+/**  探测过但读不到 C 或 N：设置页隐藏裁剪开关并写「当前设备不支持检测」。 */
+{ state: "probe_failed" } | 
+/**  两项都读到了（C = tap 自报声道数，N = 默认输出设备输入域声道数）。 */
+{ state: "probed"; tap_channels: number; mic_channels: number };
 
 export type TapCapsEvent = {
 	seq: number,
