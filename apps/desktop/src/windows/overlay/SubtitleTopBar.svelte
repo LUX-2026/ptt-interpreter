@@ -15,6 +15,7 @@
     title,
     schemeLabel = '',
     phaseLine = null,
+    phaseWord = '',
     translateOn,
     voiceOn,
     minutesOn,
@@ -46,6 +47,8 @@
     schemeLabel?: string;
     /** 链路阶段只读事实（票 76）：≥5 秒才出现；null = 不显示。 */
     phaseLine?: string | null;
+    /** 管线阶段（票 134 6.1）：与托盘 tooltip 同一个 `TrayState.phase` 的既有文案。 */
+    phaseWord?: string;
     /** 翻译字幕的**有效值**（intent 或听译文/总结强制打开）。 */
     translateOn: boolean;
     voiceOn: boolean;
@@ -146,6 +149,7 @@
     void reasons;
     void schemeLabel;
     void phaseLine;
+    void phaseWord;
     void failedCount;
     void sceneName;
     void sceneFlash;
@@ -265,6 +269,10 @@
         )}{/if}</span
     >
   </span>
+  {#if phaseWord}
+    <!-- 票 134 6.1：管线阶段（与托盘 tooltip 同源）；只读，不参与 Tab 顺序。 -->
+    <span class="phase" data-testid="hud-phase">{phaseWord}</span>
+  {/if}
   {#each facts as fact (fact.kind)}
     <span class="fact" class:bad={fact.kind === 'unusable'} data-testid="topbar-fact" data-kind={fact.kind}>{fact.text}</span>
   {/each}

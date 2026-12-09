@@ -60,6 +60,8 @@ async function setup(
     vmicBlockedMode?: 'off' | 'hold';
     cloudStatus?: import('$lib/bindings').CloudStatusDto | null;
     sessionRunning?: boolean;
+    /** 应用版本；null = 读取失败（一次性提示不写版本戳）。 */
+    appVersion?: string | null;
     /** 只在这些用例里挂真实体检行：用于验证首页与检查行之间的去重。 */
     selfTestItems?: CheckItem[];
   } = {},
@@ -67,7 +69,7 @@ async function setup(
   const t0 = opts.tray ?? tray();
   const q = fakeQuick({ tray: t0, config: opts.config ?? structuredClone(BASE_CONFIG) });
   const controller = new QuickController(q.api, q.events);
-  const h = fakeHome({ devices: opts.devices ?? DEVICES, unread: opts.unread ?? null, recordState: opts.recordState ?? null, ui: opts.ui, vmicBlockedMode: opts.vmicBlockedMode, cloudStatus: opts.cloudStatus ?? null });
+  const h = fakeHome({ devices: opts.devices ?? DEVICES, unread: opts.unread ?? null, recordState: opts.recordState ?? null, ui: opts.ui, vmicBlockedMode: opts.vmicBlockedMode, cloudStatus: opts.cloudStatus ?? null, appVersion: opts.appVersion });
   const home = new HomeStore(h.api, controller);
   const navigate = vi.fn();
   controller.state.applyTray(t0);
@@ -549,15 +551,39 @@ describe('N-1165：待命时的一次性带路「打开字幕窗」', () => {
     expect(screen.getByTestId('run-subtitle-nudge-action')).toHaveTextContent('打开字幕窗');
     await fireEvent.click(screen.getByTestId('run-subtitle-nudge-action'));
     await waitFor(() => expect(s.q.api.setConfig).toHaveBeenCalledWith({ subtitle: { enabled: true } }));
-    expect(s.h.api.uiStateSet).toHaveBeenCalledWith({ hints_seen: ['subtitle_discovery'] });
+    expect(s.h.api.uiStateSet).toHaveBeenCalledWith({ hints_seen: [{ id: 'subtitle_discovery', version: '1.0.0' }] });
+    s.detach();
+  });
+
+  it('票 #134 6.2：读不到版本时不写 hints_seen（缺省版本等于“所有版本都看过”）', async () => {
+    const s = await setup({ appVersion: null });
+    await waitFor(() => expect(screen.getByTestId('run-subtitle-nudge')).toBeInTheDocument());
+    await fireEvent.click(screen.getByTestId('run-subtitle-nudge-action'));
+    // 打开字幕照常发生，但版本戳不写：留给下次能读到版本时再记。
+    await waitFor(() => expect(s.q.api.setConfig).toHaveBeenCalledWith({ subtitle: { enabled: true } }));
+    expect(s.h.api.uiStateSet).not.toHaveBeenCalledWith(expect.objectContaining({ hints_seen: expect.anything() }));
     s.detach();
   });
 
   it('已经点过（hints_seen 里有）→ 不再出现', async () => {
-    const s = await setup({ ui: { hints_seen: ['subtitle_discovery'] } });
+    const s = await setup({ ui: { hints_seen: [{ id: 'subtitle_discovery', version: '1.0.0' }] } });
     await waitFor(() => expect(screen.getByTestId('run-scope')).toBeInTheDocument());
     expect(screen.queryByTestId('run-subtitle-nudge')).toBeNull();
     s.detach();
+  });
+
+  it('票 #134 6.2：上一版看过 → 升级后可以再出现一次；旧文件（无版本）算已看过', async () => {
+    const s = await setup({
+      ui: { hints_seen: [{ id: 'subtitle_discovery', version: '0.9.0' }] },
+    });
+    await waitFor(() => expect(screen.getByTestId('run-subtitle-nudge')).toBeInTheDocument());
+    s.detach();
+    cleanup();
+
+    const legacy = await setup({ ui: { hints_seen: [{ id: 'subtitle_discovery', version: null }] } });
+    await waitFor(() => expect(screen.getByTestId('run-scope')).toBeInTheDocument());
+    expect(screen.queryByTestId('run-subtitle-nudge')).toBeNull();
+    legacy.detach();
   });
 
   it('已经开着字幕（开过）→ 不出现，并把已看过补记一次', async () => {
@@ -566,7 +592,7 @@ describe('N-1165：待命时的一次性带路「打开字幕窗」', () => {
     const s = await setup({ config: cfg });
     await waitFor(() => expect(screen.getByTestId('subtitle-switch')).toHaveAttribute('aria-checked', 'true'));
     expect(screen.queryByTestId('run-subtitle-nudge')).toBeNull();
-    await waitFor(() => expect(s.h.api.uiStateSet).toHaveBeenCalledWith({ hints_seen: ['subtitle_discovery'] }));
+    await waitFor(() => expect(s.h.api.uiStateSet).toHaveBeenCalledWith({ hints_seen: [{ id: 'subtitle_discovery', version: '1.0.0' }] }));
     s.detach();
   });
 

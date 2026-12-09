@@ -391,3 +391,84 @@ describe('听不到声音分类提示（F5）', () => {
     expect(screen.getByTestId('health-notice').getAttribute('data-kind')).toBe('asr_down');
   });
 });
+
+describe('HUD-1 管线阶段（票 #134 6.1）', () => {
+  // 四态沿用既有 `status.*` 文案；托盘 tooltip 在 Rust 侧读同一个 `TrayState.phase`（`tray/icon.rs` 单测），
+  // 两边都渲染同一个词条，所以这里断言 HUD 文案 = 该词条即等价于「两处渲染出的阶段字符串相等」。
+  const phaseText = {
+    idle: zh['status.idle'],
+    listening: zh['status.listening'],
+    translating: zh['status.translating'],
+    speaking: zh['status.speaking'],
+  } as const;
+  const withPhase = (phase: keyof typeof phaseText): TrayState =>
+    ({ ...meeting, phase }) as unknown as TrayState;
+
+  it('四态：HUD 与托盘 tooltip 用同一个阶段词', async () => {
+    const { f } = await setup(withPhase('idle'));
+    expect(screen.getByTestId('hud-phase')).toHaveTextContent(phaseText.idle);
+    for (const phase of ['idle', 'listening', 'translating', 'speaking'] as const) {
+      f.emit.tray(withPhase(phase));
+      await tick();
+      expect(screen.getByTestId('hud-phase')).toHaveTextContent(phaseText[phase]);
+    }
+  });
+
+  it('翻译一直不返回：闲置 5 秒后仍停在 translating，绝不落回 listening', async () => {
+    const { f } = await setup(withPhase('translating'));
+    expect(screen.getByTestId('hud-phase')).toHaveTextContent(phaseText.translating);
+    vi.useFakeTimers();
+    try {
+      for (let i = 0; i < 10; i++) {
+        f.emit.tray(withPhase('translating'));
+        await vi.advanceTimersByTimeAsync(500);
+        await tick();
+      }
+      expect(screen.getByTestId('hud-phase')).toHaveTextContent(phaseText.translating);
+      expect(screen.getByTestId('hud-phase')).not.toHaveTextContent(phaseText.listening);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('HUD-3 空态可行动（票 #134 6.3）', () => {
+  const modelMissing = {
+    ...meeting,
+    banner: {
+      kind: 'model',
+      text: zh['quick.banner.model'],
+      action: { label: zh['quick.banner.model_action'], cmd: 'cmd.window.models' },
+    },
+  } as unknown as TrayState;
+
+  it('缺模型：一句事实 + 去下载，落到设置 › 模型的下载入口', async () => {
+    const { f } = await setup(modelMissing);
+    const empty = screen.getByTestId('subtitle-empty');
+    const action = screen.getByTestId('subtitle-empty-model-action');
+    // 目标 id = 后端横幅给的下载入口（cmd.window.models → settings/models）。
+    expect(action.getAttribute('data-target')).toBe('cmd.window.models');
+    await fireEvent.click(action);
+    expect(f.api.quickRun).toHaveBeenCalledWith('cmd.window.models', undefined);
+    // 空态只有一句（一个句末标点），不叠第二行引导，也不放权限动作。
+    expect((empty.textContent ?? '').match(/[。！？!?]/g) ?? []).toHaveLength(1);
+    expect(screen.queryByTestId('subtitle-empty-action-keys')).toBeNull();
+    expect(screen.queryByTestId('subtitle-empty-action-listen')).toBeNull();
+  });
+
+  it('清单损坏：按钮跟横幅动作走，不把「查看」硬写成「去下载」', async () => {
+    const broken = {
+      ...meeting,
+      banner: {
+        kind: 'model',
+        text: zh['quick.banner.manifest_broken'],
+        action: { label: zh['quick.banner.manifest_broken_action'], cmd: 'cmd.window.settings' },
+      },
+    } as unknown as TrayState;
+    const { f } = await setup(broken);
+    const action = screen.getByTestId('subtitle-empty-model-action');
+    expect(action).toHaveTextContent(zh['quick.banner.manifest_broken_action']);
+    await fireEvent.click(action);
+    expect(f.api.quickRun).toHaveBeenCalledWith('cmd.window.settings', undefined);
+  });
+});

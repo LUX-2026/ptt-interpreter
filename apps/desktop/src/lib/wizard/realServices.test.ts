@@ -460,16 +460,16 @@ describe('向导真实服务', () => {
   it('关窗轻提示与其它一次性提示共用 hints_seen.menu_bar_hint（票 76）', async () => {
     const uiStateGet = vi
       .fn()
-      .mockReturnValueOnce(ok({ wizard_close_hint_seen: false, hints_seen: ['menu_bar_hint'] } as never))
+      .mockReturnValueOnce(ok({ wizard_close_hint_seen: false, hints_seen: [{ id: 'menu_bar_hint', version: null }] } as never))
       .mockReturnValueOnce(ok({ wizard_close_hint_seen: false, hints_seen: [] } as never))
-      .mockReturnValue(ok({ wizard_close_hint_seen: true, hints_seen: ['menu_bar_hint'] } as never));
-    const uiStateSet = vi.fn(() => ok({ wizard_close_hint_seen: true, hints_seen: ['menu_bar_hint'] } as never));
+      .mockReturnValue(ok({ wizard_close_hint_seen: true, hints_seen: [{ id: 'menu_bar_hint', version: null }] } as never));
+    const uiStateSet = vi.fn(() => ok({ wizard_close_hint_seen: true, hints_seen: [{ id: 'menu_bar_hint', version: null }] } as never));
     const s = createWizardServices(fakeApi({ uiStateGet, uiStateSet }), fakeAi());
     // 同会话别处已提示过（共享标记）→ 引导关窗提示不再弹（改回独立键本断言即红）。
     expect(await s.closeHintSeen?.()).toBe(true);
     expect(await s.closeHintSeen?.()).toBe(false);
     await s.markCloseHintSeen?.();
-    expect(uiStateSet).toHaveBeenCalledWith({ wizard_close_hint_seen: true, hints_seen: ['menu_bar_hint'] });
+    expect(uiStateSet).toHaveBeenCalledWith({ wizard_close_hint_seen: true, hints_seen: [{ id: 'menu_bar_hint', version: null }] });
   });
 
   it('realtimeState：只读同一份 link.* 与 cloud_status；凭据只判断有没有', async () => {

@@ -18,10 +18,11 @@ use crate::composition::config_svc::{changed_keys, mask_secrets};
 use crate::ipc::{AppState, Applied, Outbound};
 use crate::ipc_events::{SceneChangedEvent, TrayStateEvent, UiOut};
 use crate::quick::{
-    Banner, BannerAction, BannerKind, Change, DegradedInfo, LangPair, ListenState, OnboardingSnap,
-    PhraseSnap, PillInputsDto, PresetSnap, QuickReceipt, QuickResult, QuickUndoResult,
-    SceneApplied, SceneChangedData, SceneDto, SceneList, SceneRef, SceneSaveArgs, SceneSnap,
-    SceneStateDto, SceneUpdateArgs, Skipped, SpeakSnap, StatusDto, Toggles, TrayState, UndoSnap,
+    Banner, BannerAction, BannerKind, Change, DegradedInfo, HudPhase, LangPair, ListenState,
+    OnboardingSnap, PhraseSnap, PillInputsDto, PresetSnap, QuickReceipt, QuickResult,
+    QuickUndoResult, SceneApplied, SceneChangedData, SceneDto, SceneList, SceneRef, SceneSaveArgs,
+    SceneSnap, SceneStateDto, SceneUpdateArgs, Skipped, SpeakSnap, StatusDto, Toggles, TrayState,
+    UndoSnap,
 };
 use crate::tray::{ListenMode, Tone};
 
@@ -986,6 +987,13 @@ impl AppState {
         // 上一场已保存会话（FT-106）：最近结束、且不是“本次不保存”的一场；重启后仍能回到它。
         // P2-24：结果短时缓存（会话起止显式失效），避免每次 dispatch 全表扫描。
         let last_session = self.cached_last_session();
+        let listen_state = match inputs.listen {
+            ListenMode::Off => ListenState::Off,
+            ListenMode::On => ListenState::On,
+            ListenMode::Paused => ListenState::Paused,
+        };
+        // 票 #134 6.1：四态管线阶段只在这里派生一次（HUD 与托盘 tooltip 都读 `TrayState.phase`）。
+        let phase = HudPhase::of(listen_state, snap.state.listen, snap.state.speak);
         TrayState {
             status: StatusDto {
                 id: status.id().into(),
@@ -995,11 +1003,8 @@ impl AppState {
             },
             meeting_active: inputs.meeting_active(),
             elapsed_s,
-            listen: match inputs.listen {
-                ListenMode::Off => ListenState::Off,
-                ListenMode::On => ListenState::On,
-                ListenMode::Paused => ListenState::Paused,
-            },
+            listen: listen_state,
+            phase,
             speak: {
                 let (confirm_utt, confirm_depth) = self.speak_confirm();
                 SpeakSnap {

@@ -89,6 +89,20 @@
   } = $props();
   const cfg: OverlayCfg = $derived(quick ? quick.settings.cfg : cfgProp);
   const qs = $derived(quick?.controller.state);
+  // 票 134 6.1：管线阶段（idle/listening/translating/speaking）由 Rust 在 `TrayState.phase` 只派生一次，
+  // 这里与托盘 tooltip 读同一份；四态沿用 `status.*` 的既有叫法。
+  const PHASE_LABEL = {
+    idle: 'status.idle',
+    listening: 'status.listening',
+    translating: 'status.translating',
+    speaking: 'status.speaking',
+  } as const;
+  const phaseWord = $derived(t(PHASE_LABEL[qs?.tray?.phase ?? 'idle']));
+  // 票 134 6.3：空态遇到「缺模型」时，把唯一一句引导换成缺项事实 + 直达下载入口（后端给的 `cmd`）。
+  const modelBanner = $derived.by(() => {
+    const b = qs?.tray?.banner;
+    return b?.kind === 'model' ? b : null;
+  });
   // 方案标识（ADR-0020 票 05）：配置立即反映；运行中方向以 `link_state` 为准（降级回本地显示本地）。
   const linkView = $derived(quick ? quick.settings.link : link);
   let liveLink = $state<RuntimeLinkState>({});
@@ -886,6 +900,7 @@
         title={t('overlay.region')}
         schemeLabel={schemeLabel}
         phaseLine={store.phaseLine.text}
+        {phaseWord}
         translateOn={translateEffective}
         voiceOn={!!quick && quick.settings.listenVoice}
         minutesOn={!!quick && quick.settings.minutesEnabled}
@@ -1013,7 +1028,17 @@
               <p class="m-0" data-testid="subtitle-empty-paused">{t('hud.paused')}</p>
               <button type="button" class="hud-btn" data-variant="quiet" data-testid="subtitle-empty-continue" onclick={() => run('cmd.listen.pause_toggle')}>{t('overlay.listen.resume_label')}</button>
             {:else}
-              {#if idle}
+              {#if modelBanner}
+                <!-- 票 134 6.3：缺模型时空态只留一句事实 + 一个直达下载入口；不叠第二句引导、不放权限动作。 -->
+                <p class="m-0" data-testid="subtitle-empty-model-text">{t('overlay.empty.model_missing')}</p>
+                <button
+                  type="button"
+                  class="empty-action"
+                  data-testid="subtitle-empty-model-action"
+                  data-target={modelBanner.action.cmd}
+                  onclick={() => run(modelBanner.action.cmd)}
+                >{modelBanner.action.label}</button>
+              {:else if idle}
                 <!-- 票 76：两句空态引导都是可点动作，不是只读说明。 -->
                 <button
                   type="button"

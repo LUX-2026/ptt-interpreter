@@ -16,9 +16,9 @@ use crate::windows::WindowKind;
 /// 三条一次性提示共用的会话标记（票 76）：关窗 > 自动出字幕 > 引导关窗，先发生者胜。
 pub const SHARED_HINT_ID: &str = "menu_bar_hint";
 
-/// 共享标记是否已写过（任一提示展示过）。
+/// 共享标记是否已写过（任一提示展示过）。会话内共享标记不分版本：旧条目（`version=None`）也算已看过。
 pub fn shared_hint_seen(ui: &ptt_core::ui_state::UiState) -> bool {
-    ui.hints_seen.iter().any(|h| h == SHARED_HINT_ID)
+    ui.hints_seen.iter().any(|h| h.id == SHARED_HINT_ID)
 }
 
 /// 在共享标记里追加 `menu_bar_hint`（幂等）；写失败返回 `false`。
@@ -27,7 +27,10 @@ pub fn mark_shared_hint(state: &AppState, ui: &ptt_core::ui_state::UiState) -> b
         return true;
     }
     let mut hints = ui.hints_seen.clone();
-    hints.push(SHARED_HINT_ID.to_string());
+    hints.push(ptt_core::ui_state::HintSeen {
+        id: SHARED_HINT_ID.to_string(),
+        version: None,
+    });
     state
         .services()
         .ui_state

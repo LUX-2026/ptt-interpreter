@@ -415,6 +415,66 @@ pub enum ListenState {
     Paused,
 }
 
+/// 管线阶段（票 #134 6.1）：HUD 与托盘 tooltip 共用的唯一四态。
+///
+/// 只看**链路阶段**（`state` 事件里的 listen/speak 相位），发言链优先（用户自己说话的进度最需要知道）；
+/// 四条文案沿用现有界面叫法：`idle`=未开始、`listening`=旁听中、`translating`=正在翻译、`speaking`=正在送出你的声音。
+/// 不新造第五种状态；等确认/撤回窗口/合成都归入 `translating`（仍在处理中），只有真正输出才是 `speaking`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum HudPhase {
+    #[default]
+    Idle,
+    Listening,
+    Translating,
+    Speaking,
+}
+
+impl HudPhase {
+    /// 该阶段在界面上的既有叫法（`status.*` 词条；HUD 与 tooltip 读同一组键）。
+    pub fn label(self) -> String {
+        crate::tray::text(match self {
+            Self::Idle => "status.idle",
+            Self::Listening => "status.listening",
+            Self::Translating => "status.translating",
+            Self::Speaking => "status.speaking",
+        })
+    }
+
+    /// 由两条链路的当前相位派生（纯函数，只在这里算一次；HUD 与 tooltip 都读 `TrayState.phase`）。
+    /// 发言链非 idle 时以它为准；否则看旁听链。旁听开着但当前没有句子（相位 idle）仍算 `Listening`
+    /// （“在听、还没有可翻译的内容”），旁听关/暂停才是 `Idle`。
+    pub fn of(listen: ListenState, listen_phase: PhaseDto, speak_phase: PhaseDto) -> Self {
+        if let Some(p) = Self::bucket(speak_phase) {
+            return p;
+        }
+        if let Some(p) = Self::bucket(listen_phase) {
+            return p;
+        }
+        match listen {
+            ListenState::On => Self::Listening,
+            ListenState::Off | ListenState::Paused => Self::Idle,
+        }
+    }
+
+    fn bucket(phase: PhaseDto) -> Option<Self> {
+        match phase {
+            PhaseDto::Idle => None,
+            PhaseDto::Capturing | PhaseDto::Locked | PhaseDto::Recognizing => Some(Self::Listening),
+            PhaseDto::Translating
+            | PhaseDto::AwaitConfirm
+            | PhaseDto::Synthesizing
+            | PhaseDto::Holding => Some(Self::Translating),
+            PhaseDto::Outputting => Some(Self::Speaking),
+        }
+    }
+
+    /// 默认值（Idle）不序列化：旧快照/夹具往返不变。
+    pub fn is_idle(&self) -> bool {
+        *self == Self::Idle
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SpeakSnap {
     pub phase: PhaseDto,
@@ -646,6 +706,10 @@ pub struct TrayState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elapsed_s: Option<u32>,
     pub listen: ListenState,
+    /// 管线阶段（票 #134 6.1）：由链路相位在 `quick_run::tray_state` 只派生一次，HUD 与托盘 tooltip 都读它；
+    /// `idle`（默认）不序列化，旧快照按未开始。
+    #[serde(default, skip_serializing_if = "HudPhase::is_idle")]
+    pub phase: HudPhase,
     pub speak: SpeakSnap,
     pub output_locked: bool,
     pub on_air: bool,

@@ -1262,6 +1262,12 @@ export type HeardWordData = {
 	end_ms: number,
 };
 
+/**  一条“已看过的一次性提示”（票 #134 6.2）：`(hint id, version)`；旧文件的纯字符串 id 迁移为 `version: None`。 */
+export type HintSeenDto = {
+	id: string,
+	version?: string | null,
+};
+
 /**  一场会话里的一句（含文本，仅经 IPC 给界面，不得写日志）。 */
 export type HistoryLineDto = {
 	id: number,
@@ -1337,6 +1343,15 @@ export type Hotword = {
 };
 
 export type HotwordSide = "peer" | "mine";
+
+/**
+ *  管线阶段（票 #134 6.1）：HUD 与托盘 tooltip 共用的唯一四态。
+ * 
+ *  只看**链路阶段**（`state` 事件里的 listen/speak 相位），发言链优先（用户自己说话的进度最需要知道）；
+ *  四条文案沿用现有界面叫法：`idle`=未开始、`listening`=旁听中、`translating`=正在翻译、`speaking`=正在送出你的声音。
+ *  不新造第五种状态；等确认/撤回窗口/合成都归入 `translating`（仍在处理中），只有真正输出才是 `speaking`。
+ */
+export type HudPhase = "idle" | "listening" | "translating" | "speaking";
 
 export type ImportIssue = {
 	path: string,
@@ -3235,6 +3250,11 @@ export type TrayState = {
 	meeting_active: boolean,
 	elapsed_s?: number | null,
 	listen: ListenState,
+	/**
+	 *  管线阶段（票 #134 6.1）：由链路相位在 `quick_run::tray_state` 只派生一次，HUD 与托盘 tooltip 都读它；
+	 *  `idle`（默认）不序列化，旧快照按未开始。
+	 */
+	phase?: HudPhase,
 	speak: SpeakSnap,
 	output_locked: boolean,
 	on_air: boolean,
@@ -3352,7 +3372,7 @@ export type UiState = {
 	close_hint_seen: boolean,
 	wizard_close_hint_seen: boolean,
 	last_seen_version: string | null,
-	hints_seen: string[],
+	hints_seen: HintSeenDto[],
 	/**  `translate|speak|voice|subtitle|keys|adv`。 */
 	settings_tab: string | null,
 	mic_hint_collapsed: boolean,
