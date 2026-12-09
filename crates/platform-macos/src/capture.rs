@@ -224,24 +224,32 @@ impl<B: TapBackend> SystemAudioCapture for Capture<B> {
     }
 
     fn probe_tap_caps(&self) -> TapCaps {
-        let current = self.tap_caps();
-        // 有三态结论（成功或失败）就不再重探：探测失败也是结论，界面显示失败文案。
-        if !matches!(current, TapCaps::Unprobed) {
-            return current;
-        }
-        // 采集在跑时 open() 会自己探测并发 `tap_caps` 事件：不抢 backend，界面等事件即可。
+        // 采集在跑时 open()/worker 自己会消费设备变更并重探：不抢 backend，界面等 `tap_caps` 事件。
         let Ok(_start) = self.starting.try_lock() else {
-            return current;
+            return self.tap_caps();
         };
         if self.running.lock().map(|r| r.is_some()).unwrap_or(true) {
-            return current;
+            return self.tap_caps();
         }
         let Ok(mut slot) = self.backend.lock() else {
             return TapCaps::ProbeFailed;
         };
         let Some(mut backend) = slot.take() else {
-            return current;
+            return self.tap_caps();
         };
+        // 采集未运行时设备变更标志没有 worker 消费（spec 1f）：先取走，旧结论作废后重探。
+        let device_changed = backend.take_device_changed();
+        if device_changed {
+            if let Ok(mut g) = self.tap_caps.lock() {
+                *g = TapCaps::Unprobed;
+            }
+        }
+        let current = self.tap_caps();
+        // 有三态结论（成功或失败）且设备没变就不再重探：探测失败也是结论，界面显示失败文案。
+        if !device_changed && !matches!(current, TapCaps::Unprobed) {
+            *slot = Some(backend);
+            return current;
+        }
         let probed = backend.probe_caps(&CaptureOpts::default());
         *slot = Some(backend);
         drop(slot);
@@ -632,6 +640,10 @@ mod tests {
         release_open: Mutex<Option<mpsc::Receiver<()>>>,
         /// 预置的声道探测（AC-01）：tap 声道 / 设备输入声道 / 是否探测成功。
         probe: Mutex<(u16, u16, bool)>,
+        /// 轻量探测（AC-01）：每次 `probe_caps` 调用计数。
+        probes: AtomicU64,
+        /// 预置的轻量探测结果；队列空 = 后端不支持（返回 `None`）。
+        probe_plan: Mutex<VecDeque<Option<TapCaps>>>,
     }
 
     impl Default for Shared {
@@ -650,6 +662,8 @@ mod tests {
                 release_open: Mutex::new(None),
                 // 既有用例默认立体声、C==N（不裁剪）；AC-01 用例自行改写。
                 probe: Mutex::new((2, 2, true)),
+                probes: AtomicU64::new(0),
+                probe_plan: Mutex::new(VecDeque::new()),
             }
         }
     }
@@ -715,6 +729,15 @@ mod tests {
         }
         fn take_format_changed(&mut self) -> bool {
             self.0.format_changed.swap(false, Ordering::SeqCst)
+        }
+        fn probe_caps(&mut self, _opts: &CaptureOpts) -> Option<TapCaps> {
+            self.0.probes.fetch_add(1, Ordering::SeqCst);
+            self.0
+                .probe_plan
+                .lock()
+                .ok()
+                .and_then(|mut p| p.pop_front())
+                .flatten()
         }
     }
 
@@ -1431,7 +1454,7 @@ mod tests {
         let sh = Arc::new(Shared::default());
         let cap = make(&sh);
 
-        // 未探测且后端不支持轻量探测（Fake 走默认实现）：如实停在 Unprobed，界面继续显示「检测中」。
+        // 未探测且 Fake 未预置探测结果（probe_caps 返回 None）：如实停在 Unprobed，界面继续显示「检测中」。
         assert_eq!(cap.probe_tap_caps(), TapCaps::Unprobed);
         assert_eq!(sh.opens.load(Ordering::SeqCst), 0, "轻量探测不得启动采集");
 
@@ -1448,6 +1471,47 @@ mod tests {
         *cap.tap_caps.lock().unwrap() = probed.clone();
         assert_eq!(cap.probe_tap_caps(), probed);
         assert_eq!(sh.opens.load(Ordering::SeqCst), 0);
+    }
+
+    /// AC-01/PR #154：采集未运行时收到设备变更，没有 worker 去消费标志；再次轻量探测必须让旧结论作废、
+    /// 重新探测（spec 1f「设备变更后旧结论作废」），而不是返回上一台设备的结论。
+    #[test]
+    fn light_probe_reprobes_after_device_change_when_not_capturing() {
+        let sh = Arc::new(Shared::default());
+        let first = TapCaps::Probed {
+            tap_channels: 2,
+            mic_channels: 2,
+        };
+        let second = TapCaps::Probed {
+            tap_channels: 4,
+            mic_channels: 1,
+        };
+        sh.probe_plan
+            .lock()
+            .unwrap()
+            .extend([Some(first.clone()), Some(second.clone())]);
+        let cap = make(&sh);
+
+        assert_eq!(cap.probe_tap_caps(), first);
+        assert_eq!(sh.probes.load(Ordering::SeqCst), 1);
+
+        // 采集未运行：设备变更标志没有 worker 消费。
+        sh.device_changed.store(true, Ordering::SeqCst);
+        assert_eq!(
+            cap.probe_tap_caps(),
+            second,
+            "设备变更后必须重探，不得返回上一台设备的结论"
+        );
+        assert_eq!(
+            sh.probes.load(Ordering::SeqCst),
+            2,
+            "设备变更后 Fake 的 probe 调用计数必须加一"
+        );
+        assert!(
+            !sh.device_changed.load(Ordering::SeqCst),
+            "探测必须取走设备变更标志，避免下次误判"
+        );
+        assert_eq!(sh.opens.load(Ordering::SeqCst), 0, "轻量探测不得启动采集");
     }
 
     /// AC1-a：C == N 与 N == 0 时即便开关打开也不裁剪。
