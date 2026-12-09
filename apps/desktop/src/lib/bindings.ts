@@ -795,7 +795,7 @@ export type BuildInfo = {
 };
 
 export type CapabilityReportDto = {
-	/**  `A` | `B` | `C`；读不到硬件时为空（系统版本过低不再阻断，照常按硬件预计） */
+	/**  `A` | `B` | `C`；系统版本太低或读不到硬件时为空 */
 	tier: string | null,
 	/**  `auto` 程序按硬件判的 | `override` 用户在设置里指定的 | `unknown` 没法判断 */
 	tier_source: string,
