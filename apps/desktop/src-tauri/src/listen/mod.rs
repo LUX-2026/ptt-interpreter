@@ -366,6 +366,98 @@ impl ListenPipeline {
         }
         rx.await.unwrap_or(false)
     }
+
+    /// 测试专用：某句的等标注窗口是否还挂着（AC-03 重识别取消/代际用例）。
+    #[cfg(test)]
+    pub(crate) async fn diar_wait_has(&self, utt: u64) -> bool {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if self.tx.send(Msg::QueryDiarWait { utt, reply: tx }).is_err() {
+            return false;
+        }
+        rx.await.unwrap_or(false)
+    }
+
+    /// 测试专用：某句当前等标注窗口的代际（AC-03 旧定时器作废用例）。
+    #[cfg(test)]
+    pub(crate) async fn diar_wait_attempt(&self, utt: u64) -> Option<u64> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if self
+            .tx
+            .send(Msg::QueryDiarWaitAttempt { utt, reply: tx })
+            .is_err()
+        {
+            return None;
+        }
+        rx.await.unwrap_or(None)
+    }
+
+    /// 测试专用：按指定代际投递一次等标注到期（不经真实定时器，AC-03 用例）。
+    #[cfg(test)]
+    pub(crate) fn fire_diar_wait(&self, utt: u64, attempt: u64) {
+        self.send(Msg::FireDiarWait { utt, attempt });
+    }
+
+    /// 测试专用：某句的标注槽是否已产出标签（AC-03 重识别快照用例）。
+    #[cfg(test)]
+    pub(crate) async fn diar_tagged(&self, utt: u64) -> bool {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if self.tx.send(Msg::QueryDiarTag { utt, reply: tx }).is_err() {
+            return false;
+        }
+        rx.await.unwrap_or(false)
+    }
+
+    /// 测试专用：某句的翻译是否已在途（#129 空原文用例）。
+    #[cfg(test)]
+    pub(crate) async fn tr_inflight_has(&self, utt: u64) -> bool {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if self
+            .tx
+            .send(Msg::QueryTrInflight { utt, reply: tx })
+            .is_err()
+        {
+            return false;
+        }
+        rx.await.unwrap_or(false)
+    }
+
+    /// 测试专用：某句是否在翻译暂缓队列（#128 快照用例）。
+    #[cfg(test)]
+    pub(crate) async fn tr_deferred_has(&self, utt: u64) -> bool {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if self
+            .tx
+            .send(Msg::QueryTrDeferred { utt, reply: tx })
+            .is_err()
+        {
+            return false;
+        }
+        rx.await.unwrap_or(false)
+    }
+
+    /// 测试专用：模拟“句被取消/摘除”（不经 UI，只走 actor 的终态清理）。
+    #[cfg(test)]
+    pub(crate) fn cancel_utt_for_test(&self, utt: u64) {
+        self.send(Msg::CancelUtt { utt });
+    }
+
+    /// 测试专用：给某句补一份保留音频并立即重新识别（模拟 N-286 重新识别）。
+    #[cfg(test)]
+    pub(crate) fn retry_for_test(&self, utt: u64, pcm: Vec<f32>) {
+        self.send(Msg::RetryForTest { utt, pcm });
+    }
+
+    /// 测试专用：取消并立即重新识别（同一个 actor 消息，避免定时器插到两者之间）。
+    #[cfg(test)]
+    pub(crate) fn cancel_and_retry_for_test(&self, utt: u64, pcm: Vec<f32>) {
+        self.send(Msg::CancelRetryForTest { utt, pcm });
+    }
+
+    /// 测试专用：直接调用 `spawn_translate_now`（验证发起路径不变量）。
+    #[cfg(test)]
+    pub(crate) fn translate_now_for_test(&self, utt: u64) {
+        self.send(Msg::TranslateNowForTest { utt });
+    }
 }
 
 impl ports::ListenReplay for ListenPipeline {

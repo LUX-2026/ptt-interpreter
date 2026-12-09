@@ -131,6 +131,13 @@ fn should_wait_for_diar(tagger_on: bool, slot: Option<&DiarSlot>) -> bool {
     tagger_on && slot.is_some_and(|d| !d.prompt_waited && d.tag.is_none() && !d.finished)
 }
 
+/// 一次等标注窗口（AC-03）：`started` 只用于超时日志；`attempt` 是开启窗口时的**识别尝试代际**，
+/// 定时器消息带回它——旧尝试的定时器不得放行新尝试的翻译（#128、#129）。
+struct DiarWait {
+    started: Instant,
+    attempt: u64,
+}
+
 /// 提示词里的说话人**决定**（AC-03）：定下后不再改变。
 ///
 /// 窗口到期仍无标签就把 [`PromptSpeaker::NoLabel`] 写死；此后再到的标签只能上屏/补 patch。
@@ -312,15 +319,75 @@ pub(super) enum Msg {
         text: String,
     },
     /// 翻译前等标注到期（AC-03 major b）：按无标签继续发起翻译。
+    /// `attempt` = 开启这个窗口时的识别尝试代际；旧尝试的定时器一律作废（#128、#129）。
     DiarPromptWaitDone {
         epoch: u64,
         utt: u64,
+        attempt: u64,
     },
     /// 测试专用：查询某句的标注槽是否还在（`#[cfg(test)]`，不进发布构建）。
     #[cfg(test)]
     QueryDiar {
         utt: u64,
         reply: tokio::sync::oneshot::Sender<bool>,
+    },
+    /// 测试专用：查询某句是否还有等标注窗口（`#[cfg(test)]`）。
+    #[cfg(test)]
+    QueryDiarWait {
+        utt: u64,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
+    /// 测试专用：查询某句当前等标注窗口的代际（`#[cfg(test)]`）。
+    #[cfg(test)]
+    QueryDiarWaitAttempt {
+        utt: u64,
+        reply: tokio::sync::oneshot::Sender<Option<u64>>,
+    },
+    /// 测试专用：查询某句的标注槽是否已产出标签（`#[cfg(test)]`）。
+    #[cfg(test)]
+    QueryDiarTag {
+        utt: u64,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
+    /// 测试专用：查询某句的翻译是否已在途（`#[cfg(test)]`）。
+    #[cfg(test)]
+    QueryTrInflight {
+        utt: u64,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
+    /// 测试专用：查询某句是否在翻译暂缓队列里（`#[cfg(test)]`）。
+    #[cfg(test)]
+    QueryTrDeferred {
+        utt: u64,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
+    /// 测试专用：按当前句状态摘除一句（模拟“取消/摘除”，`#[cfg(test)]`）。
+    #[cfg(test)]
+    CancelUtt {
+        utt: u64,
+    },
+    /// 测试专用：为某句补一份“保留的落盘音频”并立即重新识别（模拟 N-286 重新识别，`#[cfg(test)]`）。
+    #[cfg(test)]
+    RetryForTest {
+        utt: u64,
+        pcm: Vec<f32>,
+    },
+    /// 测试专用：取消并立即重新识别（同一个 actor 消息内完成，避免定时器插到两条消息之间；`#[cfg(test)]`）。
+    #[cfg(test)]
+    CancelRetryForTest {
+        utt: u64,
+        pcm: Vec<f32>,
+    },
+    /// 测试专用：直接调用 `spawn_translate_now`（验证发起路径的不变量，`#[cfg(test)]`）。
+    #[cfg(test)]
+    TranslateNowForTest {
+        utt: u64,
+    },
+    /// 测试专用：按指定代际投递一次等标注到期（`#[cfg(test)]`）。
+    #[cfg(test)]
+    FireDiarWait {
+        utt: u64,
+        attempt: u64,
     },
 }
 
@@ -393,6 +460,9 @@ struct Utt {
     /// 提示词里的说话人快照（AC-03）：发起翻译时定死，排队/重试/晚到的标签都改不了它。
     /// 超时封口 = [`PromptSpeaker::NoLabel`]；显示用的 `speaker` 照常随后到的标签更新。
     prompt_speaker: PromptSpeaker,
+    /// 识别尝试代际（#128）：由 actor 级计数器 `diar_seq` 分配，全局唯一且单调（句被重建也拿不到
+    /// 旧值）。每次进入 ASR 换新值；等标注窗口与提示词快照都属于一次尝试，旧代际的定时器消息一律作废。
+    asr_attempt: u64,
     /// 落盘补识别后回填的句子（ORD-4）：以 `subtitle_final{late:true}` 发出，不参与“严格递增”规则。
     late: bool,
 }
@@ -1077,12 +1147,11 @@ pub(super) struct Actor {
     diar: HashMap<u64, DiarSlot>,
     /// 标注尝试序号发号器（每起一次标注 +1）。
     diar_seq: u64,
-    /// 正在为等标注而推迟翻译的句（AC-03 major b）：`utt` → 窗口起点（= 该句的
-    /// `translatable_at`，截止 = 起点 + `DIAR_PROMPT_WAIT`；只用于超时日志）。
+    /// 正在为等标注而推迟翻译的句（AC-03 major b）：`utt` → 窗口起点与所属识别尝试。
     ///
     /// 等标注的句子在等待期间**占着一个翻译名额**（见 [`Self::translate_in_use`]）：
     /// 名额不够的句子不会等，而是在排队那一刻就把提示词说话人定死。
-    diar_wait: HashMap<u64, Instant>,
+    diar_wait: HashMap<u64, DiarWait>,
     /// 最近放行的房间句（`KEEP_MS` 内；晚到的系统句据此判重，N-1291）。
     released_room: VecDeque<ReleasedRoom>,
     room_hold_gen: u64,
@@ -1508,6 +1577,51 @@ impl Actor {
                 // 允许丢弃：测试查询通道，接收方（用例）可能已退出；查询结果本身不影响 actor。
                 let _ = reply.send(self.diar.contains_key(&utt));
             }
+            #[cfg(test)]
+            Msg::QueryDiarWait { utt, reply } => {
+                // 允许丢弃：同 `QueryDiar`（测试查询通道）。
+                let _ = reply.send(self.diar_wait.contains_key(&utt));
+            }
+            #[cfg(test)]
+            Msg::QueryDiarWaitAttempt { utt, reply } => {
+                // 允许丢弃：同 `QueryDiar`（测试查询通道）。
+                let _ = reply.send(self.diar_wait.get(&utt).map(|w| w.attempt));
+            }
+            #[cfg(test)]
+            Msg::FireDiarWait { utt, attempt } => {
+                // 测试专用：按指定代际投递一次到期，走与真实定时器相同的恢复路径。
+                self.resume_diar_prompt_wait(utt, Some(attempt), true);
+            }
+            #[cfg(test)]
+            Msg::QueryDiarTag { utt, reply } => {
+                // 允许丢弃：同 `QueryDiar`（测试查询通道）。
+                let _ = reply.send(self.diar.get(&utt).is_some_and(|d| d.tag.is_some()));
+            }
+            #[cfg(test)]
+            Msg::QueryTrInflight { utt, reply } => {
+                // 允许丢弃：同 `QueryDiar`（测试查询通道）。
+                let _ = reply.send(self.tr_inflight.contains(&utt));
+            }
+            #[cfg(test)]
+            Msg::QueryTrDeferred { utt, reply } => {
+                // 允许丢弃：同 `QueryDiar`（测试查询通道）。
+                let _ = reply.send(self.tr_deferred.contains(&utt));
+            }
+            #[cfg(test)]
+            Msg::CancelUtt { utt } => self.cancel_utt_for_test(utt),
+            #[cfg(test)]
+            Msg::RetryForTest { utt, pcm } => {
+                self.seed_retry_for_test(utt, pcm);
+                self.on_retry_asr(utt);
+            }
+            #[cfg(test)]
+            Msg::CancelRetryForTest { utt, pcm } => {
+                self.cancel_utt_for_test(utt);
+                self.seed_retry_for_test(utt, pcm);
+                self.on_retry_asr(utt);
+            }
+            #[cfg(test)]
+            Msg::TranslateNowForTest { utt } => self.spawn_translate_now(utt),
             Msg::RoomSubscribed {
                 gen,
                 frames,
@@ -1579,11 +1693,16 @@ impl Actor {
                 self.on_diar_done(utt, at, res);
                 // 标注先到：正在为它让路的翻译立刻发起，不等满 200ms。
                 // 是否算「窗口内到达」由标签产生时刻与截止时刻比较，消息处理顺序不参与判断。
-                self.resume_diar_prompt_wait(utt, false);
+                self.resume_diar_prompt_wait(utt, None, false);
             }
-            Msg::DiarPromptWaitDone { epoch, utt } => {
+            Msg::DiarPromptWaitDone {
+                epoch,
+                utt,
+                attempt,
+            } => {
                 if epoch == self.epoch {
-                    self.resume_diar_prompt_wait(utt, true);
+                    // 定时器属于开启窗口的那次识别尝试；旧尝试的消息不得放行新尝试的翻译。
+                    self.resume_diar_prompt_wait(utt, Some(attempt), true);
                 }
             }
             Msg::RetryAsr(utt) => self.on_retry_asr(utt),
@@ -3410,6 +3529,7 @@ impl Actor {
                 forced: s.forced,
                 interrupted: false,
                 prompt_speaker: PromptSpeaker::Pending,
+                asr_attempt: 0,
                 late: false,
             },
         );
@@ -3906,6 +4026,42 @@ impl Actor {
         self.d.tagger.as_ref().is_some_and(|t| t.enabled())
     }
 
+    /// 进入一次新的识别尝试（#128）：提示词快照、可翻译状态与等标注窗口都属于**这次**尝试。
+    ///
+    /// 同一句的重新识别沿用同一段音频：标注槽里**已经产出的标签**保留（它产生于新尝试的截止
+    /// 之前，按封口规则仍有效，`should_wait_for_diar` 见到标签就不再让路）；只把「让过路 /
+    /// 标注已结束 / 已定稿」的标记复位，让新尝试按自己的窗口重新判断。
+    ///
+    /// `tr_done_inner` 不校验识别尝试代际：重新识别只对**尚未完成识别**的落盘段放行
+    /// （`AsrSpill::retry`，crates/core/src/catchup.rs:214），上一尝试不会有在途翻译，
+    /// 也就不会有它的 `TrDone` 在新尝试开始后才回到 actor。
+    fn begin_asr_attempt(&mut self, utt: u64) {
+        // 代际取自 actor 级计数器：句被取消后重新登记（`on_retry_asr` 重建 Utt）也拿不到旧值，
+        // 旧窗口的定时器不可能与新窗口「同代」而被误放行。
+        self.diar_seq = self.diar_seq.wrapping_add(1);
+        let attempt = self.diar_seq;
+        if let Some(u) = self.utts.get_mut(&utt) {
+            u.asr_attempt = attempt;
+            u.phase = UttPhase::Asr;
+            // 新尝试的原文尚未产出：清掉上一尝试的，任何翻译路径都不能读到它。
+            u.raw.clear();
+            u.dst = None;
+            u.attempts = 0;
+            u.tr_t0 = None;
+            u.tr_first_shown = false;
+            u.same_lang = false;
+            u.start_requested = false;
+            u.prompt_speaker = PromptSpeaker::Pending;
+        }
+        // 上一尝试的定时器即使已经入队，也会因代际不符被丢弃（见 `resume_diar_prompt_wait`）。
+        self.diar_wait.remove(&utt);
+        if let Some(slot) = self.diar.get_mut(&utt) {
+            slot.prompt_waited = false;
+            slot.finished = false;
+            slot.final_seen = false;
+        }
+    }
+
     /// 起一次识别任务（识别与说话人嵌入并行）。失败时把音频带回，供落盘保留。
     ///
     /// `gated` = 这句在 `AsrSpill.live` 里，进入识别前必须等顺序闸门轮到它；落盘补识别
@@ -3917,21 +4073,35 @@ impl Actor {
         asr: Arc<Mutex<Box<dyn ListenAsr>>>,
         gated: bool,
     ) {
+        // 每次进入 ASR 都是一次新的识别尝试（#128）：重置提示词快照与等标注窗口，
+        // 上一尝试的标注槽只在**本句已有标签**时保留——同段音频的标签对新尝试仍然有效。
+        self.begin_asr_attempt(utt);
         // 关标注时既不建槽也不起标注任务（`tag_ex` 本来就直接返回 None）。
         let tagger = self.d.tagger.clone().filter(|_| self.diar_on());
-        let attempt = if tagger.is_some() {
+        // 已有标签就不必重跑标注（新尝试的窗口会直接用它）；否则重跑一次，
+        // 让新尝试也有机会在自己的窗口内拿到标签。
+        // 重跑 = 新一次标注任务：换发槽代际，让上一尝试还在飞的任务回来时按 superseded 丢弃，
+        // 否则它返回 None/Failed 会把新尝试的槽标记为已完成、提前封口新窗口。
+        let rerun = tagger.is_some() && self.diar.get(&utt).is_none_or(|slot| slot.tag.is_none());
+        let attempt = if rerun {
             self.diar_seq = self.diar_seq.wrapping_add(1);
-            self.diar.insert(
-                utt,
-                DiarSlot {
-                    attempt: self.diar_seq,
-                    ..DiarSlot::default()
-                },
-            );
+            match self.diar.get_mut(&utt) {
+                Some(slot) => slot.attempt = self.diar_seq,
+                None => {
+                    self.diar.insert(
+                        utt,
+                        DiarSlot {
+                            attempt: self.diar_seq,
+                            ..DiarSlot::default()
+                        },
+                    );
+                }
+            }
             self.diar_seq
         } else {
-            0
+            self.diar.get(&utt).map_or(0, |slot| slot.attempt)
         };
+        let tagger = tagger.filter(|_| rerun);
         let (tx, epoch) = (self.tx.clone(), self.epoch);
         let gate = Arc::clone(&self.shared.gate);
         // 切句完成 → 识别任务发起：状态机处理 + 调度的间隔（`ms` 距“说完”）。
@@ -4041,7 +4211,11 @@ impl Actor {
             // 音频文件没了（被外部清掉）：这一句按识别失败收尾，不静默。
             self.spill.catchup_done(utt);
             self.mark_retryable(utt, false);
-            self.finish_asr(utt, Err(AppError::with_detail(ErrorCode::AsrFail, "asr")));
+            self.finish_asr(
+                utt,
+                Err(AppError::with_detail(ErrorCode::AsrFail, "asr")),
+                false,
+            );
             self.pump_catchup();
         }
     }
@@ -4117,6 +4291,7 @@ impl Actor {
                     forced: false,
                     interrupted: false,
                     prompt_speaker: PromptSpeaker::Pending,
+                    asr_attempt: 0,
                     late: false,
                 },
             );
@@ -4172,6 +4347,9 @@ impl Actor {
 
     fn on_asr_done(&mut self, utt: u64, res: Result<AsrOut, AppError>, pcm: Option<Vec<f32>>) {
         let was_catchup = self.catching == Some(utt);
+        // 这次失败会不会被重新识别：音频落盘保留（非补识别、pcm 在手）且不是静默摘除的房间句。
+        let keep_labeled_diar =
+            !was_catchup && !self.is_shadow(utt) && res.is_err() && pcm.is_some();
         if was_catchup {
             self.catching = None;
         }
@@ -4205,19 +4383,28 @@ impl Actor {
             }
         }
         if !again {
-            self.finish_asr(utt, res);
+            self.finish_asr(utt, res, keep_labeled_diar);
         }
         self.refresh_asr_depth();
         self.pump_catchup();
     }
 
-    fn finish_asr(&mut self, utt: u64, res: Result<AsrOut, AppError>) {
+    fn finish_asr(&mut self, utt: u64, res: Result<AsrOut, AppError>, keep_labeled_diar: bool) {
         let shadow = self.is_shadow(utt);
         let out = match res {
             Ok(v) => v,
             Err(e) => {
                 self.utts.remove(&utt);
-                self.diar.remove(&utt);
+                if keep_labeled_diar && self.diar.get(&utt).is_some_and(|s| s.tag.is_some()) {
+                    // 音频已落盘、等待重识别：已产出的标签属于同一段音频，留给重识别直接复用
+                    // （08b「已产生的标签直接使用，不再额外等待」），重识别因此不重跑标注。
+                    // 只摘等标注窗口；槽里的 tag/tag_at 保留，其余标记由下一次 `begin_asr_attempt` 复位。
+                    // 残留上界：每句至多一个；用户不重试时随会话结束（`stop_voice`/`cancel_inflight`
+                    // 清空 `diar`）回收，会话内不会无限增长。
+                    self.diar_wait.remove(&utt);
+                } else {
+                    self.drop_utt_diar_state(utt);
+                }
                 // 终态（无 final）：推进定稿释放位。
                 self.final_done(utt);
                 if shadow {
@@ -4247,7 +4434,7 @@ impl Actor {
         let text = out.text.trim().to_string();
         if text.is_empty() {
             self.utts.remove(&utt);
-            self.diar.remove(&utt);
+            self.drop_utt_diar_state(utt);
             // 终态（无 final）：推进定稿释放位。
             self.final_done(utt);
             if shadow {
@@ -4495,7 +4682,7 @@ impl Actor {
     /// 静默摘除一条房间句：无横幅、无字幕、不落库、不翻译（state 机的 `AsrSuppressed` 只摘在途）。
     fn suppress_shadow(&mut self, utt: u64, reason: &'static str) {
         self.held_room.retain(|h| h.utt != utt);
-        self.diar.remove(&utt);
+        self.drop_utt_diar_state(utt);
         if self.utts.remove(&utt).is_some() {
             // 终态（无 final）：推进定稿释放位。
             self.final_done(utt);
@@ -4561,7 +4748,7 @@ impl Actor {
         self.remember_system_line(utt);
         self.cancel_draft(utt);
         // 标注槽与句一起摘：这句不会定稿，晚到的标签没有行可补；漏摘会一直留到会话结束（同 `suppress_shadow`）。
-        self.diar.remove(&utt);
+        self.drop_utt_diar_state(utt);
         self.utts.remove(&utt);
         // 终态（无 final）：推进定稿释放位。
         self.final_done(utt);
@@ -4774,6 +4961,7 @@ impl Actor {
             pu.merge_count += 1;
         }
         // 当前段并入前一段：撤销它自己的占位行，翻译只落在一行上。
+        self.drop_utt_diar_state(utt);
         self.utts.remove(&utt);
         self.pcm_for.remove(&utt);
         self.cancel_draft(utt);
@@ -4805,6 +4993,32 @@ impl Actor {
             stage: DraftStage::Cancel,
             ext: SubtitleExtras::default(),
         });
+    }
+
+    /// 摘掉一句的标注槽与等标注窗口（句被取消/摘除时与句一起清）：迟到的标注结果没有行可补，
+    /// 遗留的窗口也不能再替这句话放行翻译（#129）。
+    fn drop_utt_diar_state(&mut self, utt: u64) {
+        self.diar.remove(&utt);
+        self.diar_wait.remove(&utt);
+    }
+
+    /// 测试专用：按“句被取消/摘除”的终态路径摘掉一句（不落库、不出 final）。
+    #[cfg(test)]
+    fn cancel_utt_for_test(&mut self, utt: u64) {
+        self.drop_utt_diar_state(utt);
+        self.tr_deferred.retain(|x| *x != utt);
+        self.pcm_for.remove(&utt);
+        if self.utts.remove(&utt).is_some() {
+            self.final_done(utt);
+        }
+    }
+
+    /// 测试专用：给一句补一份保留音频并登记为可重识别（模拟 N-286 的落盘保留）。
+    #[cfg(test)]
+    fn seed_retry_for_test(&mut self, utt: u64, pcm: Vec<f32>) {
+        self.spill.park_failed(utt, self.d.clock.now_ms());
+        self.spill_store.put(utt, pcm);
+        self.mark_retryable(utt, true);
     }
 
     /// 拉取当前会话的标题与**会中实时纪要**（票 10 文档级上下文）。
@@ -4910,7 +5124,19 @@ impl Actor {
         )
     }
 
+    /// 发起翻译的准入条件（#129）：本次识别尝试已完成（`phase = Translating`）且原文非空。
+    /// 重新识别一开始就把 `raw` 清空、`phase` 置回 `Asr`，所以上一尝试遗留的定时器/队列触发
+    /// 都过不了这道门；拦下时不占 `tr_inflight`，真正的翻译照常发起。
+    fn translatable_now(&self, utt: u64) -> bool {
+        self.utts
+            .get(&utt)
+            .is_some_and(|u| u.phase == UttPhase::Translating && !u.raw.trim().is_empty())
+    }
+
     fn spawn_translate(&mut self, utt: u64) {
+        if !self.translatable_now(utt) {
+            return;
+        }
         let Some(u) = self.utts.get(&utt) else {
             return;
         };
@@ -4999,18 +5225,29 @@ impl Actor {
         if let Some(slot) = self.diar.get_mut(&utt) {
             slot.prompt_waited = true;
         }
-        self.diar_wait.insert(utt, started);
+        // 窗口属于当前识别尝试：定时器带回代际，重识别后旧定时器自然失效。
+        let attempt = self.utts.get(&utt).map_or(0, |u| u.asr_attempt);
+        self.diar_wait.insert(utt, DiarWait { started, attempt });
         let (tx, epoch) = (self.tx.clone(), self.epoch);
         let wait = deadline.saturating_duration_since(now);
         tokio::spawn(async move {
             tokio::time::sleep(wait).await;
-            let _ = tx.send(Msg::DiarPromptWaitDone { epoch, utt });
+            let _ = tx.send(Msg::DiarPromptWaitDone {
+                epoch,
+                utt,
+                attempt,
+            });
         });
         true
     }
 
     /// 名额已确认后的真正发起（调用方保证 `utt` 在 `utts` 且不在暂缓队列）。
     fn spawn_translate_now(&mut self, utt: u64) {
+        // 不变量（#129）：只为**本次尝试已完成识别、原文非空**的句子发起。定时器、队列补发起
+        // 与任何直接调用都走这里；被拦下时不碰 `tr_inflight`，真正的翻译不会因此被挡。
+        if !self.translatable_now(utt) {
+            return;
+        }
         // 提示词只读发起前定死的快照：排队/重试/晚到的标签都改不了它。
         self.decide_prompt_speaker(utt);
         let Some((raw, speaker)) = self.utts.get(&utt).map(|u| {
@@ -5067,7 +5304,17 @@ impl Actor {
     /// 是否算「窗口内到达」在 [`Self::prompt_tag_in_window`] 里按**标签产生时刻**判定，
     /// 不看到期/标签哪条消息先被处理：慢机器上到期消息可能排在标签消息之后，按到达顺序
     /// 会把超时后才产生的标签当成窗口内结果塞进提示词（CI 48193051812 的回归）。
-    fn resume_diar_prompt_wait(&mut self, utt: u64, timed_out: bool) {
+    ///
+    /// `attempt = Some(a)`：定时器消息，只有它属于当前窗口的识别尝试才生效（#128、#129）；
+    /// `None`：标注结果驱动的提前放行（结果已按槽的代际校验过）。
+    fn resume_diar_prompt_wait(&mut self, utt: u64, attempt: Option<u64>, timed_out: bool) {
+        if let Some(a) = attempt {
+            match self.diar_wait.get(&utt) {
+                Some(w) if w.attempt == a => {}
+                // 旧尝试的定时器：什么都不做——不放行翻译，也不动新尝试的窗口。
+                _ => return,
+            }
+        }
         let Some(w) = self.diar_wait.remove(&utt) else {
             return;
         };
@@ -5082,7 +5329,7 @@ impl Actor {
             .get(&utt)
             .is_some_and(|u| matches!(u.prompt_speaker, PromptSpeaker::Label(_)));
         if timed_out {
-            let waited_ms = u32::try_from(w.elapsed().as_millis()).unwrap_or(u32::MAX);
+            let waited_ms = u32::try_from(w.started.elapsed().as_millis()).unwrap_or(u32::MAX);
             tracing::info!(
                 target: "ptt::listen",
                 kind = "diar_prompt_wait_timeout",
@@ -5130,6 +5377,8 @@ impl Actor {
                 break;
             };
             if self.utts.contains_key(&utt) {
+                // 被 `translatable_now` 拦下（这句已重新进入 ASR）的条目就此出队：
+                // 新尝试识别完成时会重新 `request_translate` 回队，不丢句。
                 self.spawn_translate_now(utt);
             }
         }
@@ -6504,6 +6753,7 @@ mod helper_tests {
             forced: false,
             interrupted: false,
             prompt_speaker: PromptSpeaker::Pending,
+            asr_attempt: 0,
             late: false,
         }
     }
