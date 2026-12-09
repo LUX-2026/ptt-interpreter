@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use ptt_platform::{
-    AudioFrame, CaptureEvent, CaptureHandle, FrameSource, MicCapture, MicOpts, PResult,
-    PlatformServices,
+    AudioFrame, CaptureEvent, CaptureHandle, FrameSource, MicCapture, MicOpts, PResult, PermEvent,
+    PermKind, PermState, PermissionManager, PlatformServices,
 };
 use ptt_translate::{TrKind, TranslateError, TranslateRequest, TranslateResponse};
 use serde::Serialize;
@@ -176,6 +176,59 @@ pub fn record_ui(out: &UiOut) {
     }
 }
 
+// ───────────── H9：权限状态覆盖 ─────────────
+
+/// H9：`PTT_E2E_PERM_OVERRIDE=denied|not_determined|granted` 强制权限读取结果。
+///
+/// 只在 e2e 构建里存在（`inert.rs` 是空实现）。未设总闸 `PTT_E2E=1`、未设该变量或取值不认识时返回 `None`，
+/// 权限读取保持真实 TCC 状态。覆盖点见 [`wrap_perms`]：把平台 `PermissionManager` 换成 [`PermForced`]，
+/// 因此 `perms_check`（`verify`）与界面渲染读到的 `state` 同源，不会出现“前端假数据、后端仍真查”的偏差；
+/// 采集器内部捕获的权限闭包由平台工厂（`platform.rs`）在换完权限后用同一构造器重建。
+pub fn perm_override() -> Option<PermState> {
+    if !enabled() {
+        return None;
+    }
+    match std::env::var("PTT_E2E_PERM_OVERRIDE").ok()?.trim() {
+        "denied" => Some(PermState::Denied),
+        "not_determined" => Some(PermState::NotDetermined),
+        "granted" => Some(PermState::Granted),
+        _ => None,
+    }
+}
+
+/// 权限读取的 e2e 覆盖层：`state`/`verify` 恒返回强制值，其余动作（请求、打开设置、订阅事件）委托真实实现。
+struct PermForced {
+    inner: Arc<dyn PermissionManager>,
+    forced: PermState,
+}
+
+impl PermissionManager for PermForced {
+    fn state(&self, _k: PermKind) -> PermState {
+        self.forced
+    }
+    fn request(&self, k: PermKind) -> PResult<PermState> {
+        self.inner.request(k)
+    }
+    fn verify(&self, _k: PermKind) -> PermState {
+        self.forced
+    }
+    fn open_settings(&self, k: PermKind) -> PResult<()> {
+        self.inner.open_settings(k)
+    }
+    fn open_sound_output_settings(&self) -> PResult<()> {
+        self.inner.open_sound_output_settings()
+    }
+    fn open_sound_input_settings(&self) -> PResult<()> {
+        self.inner.open_sound_input_settings()
+    }
+    fn open_notification_settings(&self) -> PResult<()> {
+        self.inner.open_notification_settings()
+    }
+    fn events(&self) -> broadcast::Receiver<PermEvent> {
+        self.inner.events()
+    }
+}
+
 // ───────────── H3：wav 麦克风 ─────────────
 
 #[derive(Default)]
@@ -330,8 +383,24 @@ impl MicCapture for WavMic {
     }
 }
 
-/// 平台服务集合出厂前调用：`PTT_E2E_MIC_WAV` 设了就把麦克风换成 wav 源。
-pub fn wrap_services(mut s: PlatformServices) -> PlatformServices {
+/// 平台服务集合出厂后先调用（H9）：`PTT_E2E_PERM_OVERRIDE` 设了就把权限读取换成固定状态。
+///
+/// 采集器（`s.mic`/`s.room_mic`）内部在构造时捕获了当时的权限闭包，换 `s.perms` 管不到它；
+/// 采集器重建需要平台构造器，只能在工厂（`platform.rs`，平台 API 唯一允许处）里做，
+/// 因此这里只换权限读取，调用方随后重建采集器，再调用 [`wrap_mic_source`]。
+pub fn wrap_perms(mut s: PlatformServices) -> PlatformServices {
+    if let Some(forced) = perm_override() {
+        s.perms = Arc::new(PermForced {
+            inner: Arc::clone(&s.perms),
+            forced,
+        });
+        tracing::info!(target: "ptt::app", label = "H9", "e2e permission override installed");
+    }
+    s
+}
+
+/// 平台服务集合出厂后调用（H3）：`PTT_E2E_MIC_WAV` 设了就把麦克风换成 wav 源（显式源覆盖优先于 H9 重建）。
+pub fn wrap_mic_source(mut s: PlatformServices) -> PlatformServices {
     if enabled() {
         if let Some(v) = std::env::var_os("PTT_E2E_MIC_WAV") {
             let initial = (v != "silence").then(|| PathBuf::from(v));
@@ -455,6 +524,37 @@ fn run_action(app: &AppHandle, v: &Value) -> Result<Option<Value>, String> {
             .map(|s| Some(json!({ "state": s })))
             .map_err(|e| e.user_message);
     }
+    // 结构化「在听态」：与实际采集/健康同源（`Snapshot.state.listen` 是链路相位，`tray_state.health` 是旁听健康，
+    // `tray_listen` 是用户的开关意图）。e2e 用它断言“是否真的在听”，不靠界面文案。
+    if kind == "listen_state" {
+        let state = app
+            .try_state::<crate::ipc::AppState>()
+            .ok_or("app state not ready")?;
+        let snap = state.snapshot();
+        let tray = state.tray_state();
+        return Ok(Some(json!({
+            "phase": snap.state.listen,
+            "tray_listen": tray.listen,
+            "health": tray.health,
+            "meeting_active": tray.meeting_active,
+            "room_leg": tray.room_leg,
+        })));
+    }
+    // 走与按钮/菜单同一条内部入口（`AppState::quick_run`），用于在用例里开始/暂停旁听等。
+    // 动作名用 `action`（信封的 `id` 是消息 id，不能复用）。
+    if kind == "quick_run" {
+        let id = v
+            .get("action")
+            .and_then(Value::as_str)
+            .ok_or("quick_run needs action")?;
+        let state = app
+            .try_state::<crate::ipc::AppState>()
+            .ok_or("app state not ready")?;
+        let run = state.quick_run(id, v.get("arg"));
+        return Ok(Some(
+            serde_json::to_value(run.result).map_err(|e| e.to_string())?,
+        ));
+    }
     if kind == "selftest_start" {
         let state = app
             .try_state::<crate::ipc::AppState>()
@@ -536,6 +636,77 @@ pub fn install(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct StubPerm(PermState);
+    impl PermissionManager for StubPerm {
+        fn state(&self, _k: PermKind) -> PermState {
+            self.0
+        }
+        fn request(&self, _k: PermKind) -> PResult<PermState> {
+            Ok(self.0)
+        }
+        fn open_settings(&self, _k: PermKind) -> PResult<()> {
+            Ok(())
+        }
+        fn events(&self) -> broadcast::Receiver<PermEvent> {
+            broadcast::channel(1).1
+        }
+    }
+
+    #[test]
+    fn h9_perm_override_parses_known_values_under_master_switch_only() {
+        // nextest 每个测试独立进程，env 改动不影响其它测试。
+        std::env::set_var("PTT_E2E", "1");
+        std::env::set_var("PTT_E2E_PERM_OVERRIDE", "denied");
+        assert_eq!(perm_override(), Some(PermState::Denied));
+        std::env::set_var("PTT_E2E_PERM_OVERRIDE", "not_determined");
+        assert_eq!(perm_override(), Some(PermState::NotDetermined));
+        std::env::set_var("PTT_E2E_PERM_OVERRIDE", "granted");
+        assert_eq!(perm_override(), Some(PermState::Granted));
+        // 未知取值与未设：保持真实行为（None）。
+        std::env::set_var("PTT_E2E_PERM_OVERRIDE", "maybe");
+        assert_eq!(perm_override(), None);
+        std::env::remove_var("PTT_E2E_PERM_OVERRIDE");
+        assert_eq!(perm_override(), None);
+        // 没有总闸时不生效，哪怕变量在。
+        std::env::remove_var("PTT_E2E");
+        std::env::set_var("PTT_E2E_PERM_OVERRIDE", "granted");
+        assert_eq!(perm_override(), None);
+        std::env::remove_var("PTT_E2E_PERM_OVERRIDE");
+    }
+
+    #[test]
+    fn h9_forces_state_and_verify_but_delegates_events() {
+        let inner = Arc::new(StubPerm(PermState::Denied));
+        let forced = PermForced {
+            inner: inner.clone(),
+            forced: PermState::Granted,
+        };
+        assert_eq!(forced.state(PermKind::Microphone), PermState::Granted);
+        assert_eq!(forced.verify(PermKind::SystemAudio), PermState::Granted);
+        // 非读取动作委托真实实现。
+        assert_eq!(
+            forced.request(PermKind::Microphone).unwrap(),
+            PermState::Denied
+        );
+        // 事件订阅也委托真实实现（覆盖层不吞事件）。
+        let events = forced.events();
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn h9_wrap_perms_forces_reads_seen_by_capture_path() {
+        // 「开始看对方」直接 `capture.start()`；采集前的权限判定与 PermissionLost 回读都读
+        // `PlatformServices.perms`，包装后这些读取必须是覆盖值（不是只改 perms_request）。
+        std::env::set_var("PTT_E2E", "1");
+        std::env::set_var("PTT_E2E_PERM_OVERRIDE", "denied");
+        let s = wrap_perms(ptt_platform::mock::services());
+        assert_eq!(s.perms.state(PermKind::Microphone), PermState::Denied);
+        assert_eq!(s.perms.state(PermKind::SystemAudio), PermState::Denied);
+        assert_eq!(s.perms.verify(PermKind::SystemAudio), PermState::Denied);
+        std::env::remove_var("PTT_E2E_PERM_OVERRIDE");
+        std::env::remove_var("PTT_E2E");
+    }
 
     #[test]
     fn read_wav_downmixes_and_reports_rate() {

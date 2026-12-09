@@ -2,7 +2,7 @@
 # 用法: bash scripts/check-e2e-hooks-absent.sh <二进制或 .app 目录>... [--help]
 #
 # 断言“发布产物不含 e2e 测试钩子”（spec/ipc/18-e2e-hooks.md）：只在 --features e2e-hooks 下编译的钩子会把环境变量名
-# （PTT_E2E_SINK / PTT_E2E_CTRL / PTT_E2E_MIC_WAV / PTT_E2E_TRANSLATE_MAP）编进二进制；缺省构建是空实现，二进制里一个都不该有。
+# （PTT_E2E_SINK / PTT_E2E_CTRL / PTT_E2E_MIC_WAV / PTT_E2E_TRANSLATE_MAP / PTT_E2E_PERM_OVERRIDE）编进二进制；缺省构建是空实现，二进制里一个都不该有。
 # 参数可以是 Mach-O 可执行文件，也可以是 .app（取 Contents/MacOS/ 下的所有文件）。
 # build-dmg.sh 在构建后自动调用本脚本检查发布 .app；e2e 构建（e2e-setup.sh）的产物含钩子是预期的，不要对它跑本脚本。
 # 退出码：0 都不含；1 发现钩子（输出命中的文件与变量名）；2 用法错误/路径不存在。
