@@ -4068,11 +4068,7 @@ impl Actor {
         };
         // 已有标签就不必重跑标注（新尝试的窗口会直接用它）；否则重跑一次，
         // 让新尝试也有机会在自己的窗口内拿到标签。
-        let tagger = tagger.filter(|_| {
-            self.diar
-                .get(&utt)
-                .is_none_or(|slot| slot.tag.is_none())
-        });
+        let tagger = tagger.filter(|_| self.diar.get(&utt).is_none_or(|slot| slot.tag.is_none()));
         let (tx, epoch) = (self.tx.clone(), self.epoch);
         let gate = Arc::clone(&self.shared.gate);
         // 切句完成 → 识别任务发起：状态机处理 + 调度的间隔（`ms` 距“说完”）。

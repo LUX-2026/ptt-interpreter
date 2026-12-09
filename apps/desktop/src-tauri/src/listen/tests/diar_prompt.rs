@@ -11,9 +11,7 @@ use ptt_translate::fake::FakeTranslator;
 use ptt_translate::{BoxFuture, TranslateError, TranslateRequest, TranslateResponse, Translator};
 
 use crate::listen::fakes::{ok_steps, tone_stream, wait_until, OnceAsrFactory, Rig, RigOpts};
-use crate::listen::ports::{
-    AsrOut, DraftStage, ListenAsr, PatchField, Secret, SpeakerTagger,
-};
+use crate::listen::ports::{AsrOut, DraftStage, ListenAsr, PatchField, Secret, SpeakerTagger};
 
 /// 放行式标注：`tag` 先通知测试「已开始」，再阻塞到测试放行（最多 10s，防止用例失败时卡死）。
 struct GatedTagger {
@@ -416,10 +414,7 @@ impl ScriptedAsr {
         self.entered.load(Ordering::SeqCst)
     }
     fn done(&self) -> Vec<Instant> {
-        self.done
-            .lock()
-            .map(|v| v.clone())
-            .unwrap_or_default()
+        self.done.lock().map(|v| v.clone()).unwrap_or_default()
     }
     fn release(&self) {
         release_gate(&self.go);
@@ -606,7 +601,10 @@ async fn re_recognition_uses_label_known_before_the_new_attempt() {
     assert!(
         wait_until(5, || tr.reqs().iter().any(|r| r.text == "gamma second")).await,
         "第三句应带新识别原文发起翻译：{:?}",
-        tr.reqs().iter().map(|r| (&r.text, &r.speaker)).collect::<Vec<_>>()
+        tr.reqs()
+            .iter()
+            .map(|r| (&r.text, &r.speaker))
+            .collect::<Vec<_>>()
     );
     let req = tr
         .reqs()
@@ -651,10 +649,7 @@ async fn re_recognition_arms_its_own_window() {
     );
 
     rig.pipeline.retry_for_test(utt, vec![0.2; 1_600]);
-    assert!(
-        wait_until(5, || asr.entered()).await,
-        "重新识别应已开始"
-    );
+    assert!(wait_until(5, || asr.entered()).await, "重新识别应已开始");
     // 让旧尝试的 200ms 截止时间落在新识别进行中：旧定时器会提前放行翻译。
     tokio::time::sleep(Duration::from_millis(100)).await;
     asr.release();
@@ -709,10 +704,7 @@ async fn stale_attempt_timer_never_translates() {
     );
 
     rig.pipeline.retry_for_test(utt, vec![0.2; 1_600]);
-    assert!(
-        wait_until(5, || asr.entered()).await,
-        "重新识别应已开始"
-    );
+    assert!(wait_until(5, || asr.entered()).await, "重新识别应已开始");
     // 新识别完成时已越过旧窗口的截止时刻：旧定时器若未作废，会立刻发起翻译。
     tokio::time::sleep(Duration::from_millis(170)).await;
     asr.release();
@@ -776,11 +768,9 @@ async fn cancel_then_rerecognize_does_not_translate_empty_raw() {
         "第一次识别后应开启等标注窗口"
     );
 
-    rig.pipeline.cancel_and_retry_for_test(utt, vec![0.2; 1_600]);
-    assert!(
-        wait_until(5, || asr.entered()).await,
-        "重新识别应已开始"
-    );
+    rig.pipeline
+        .cancel_and_retry_for_test(utt, vec![0.2; 1_600]);
+    assert!(wait_until(5, || asr.entered()).await, "重新识别应已开始");
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         tr.reqs().is_empty(),
@@ -885,10 +875,7 @@ async fn stale_wait_message_after_new_attempt_is_ignored() {
     );
 
     rig.pipeline.retry_for_test(utt, vec![0.2; 1_600]);
-    assert!(
-        wait_until(5, || asr.entered()).await,
-        "重新识别应已开始"
-    );
+    assert!(wait_until(5, || asr.entered()).await, "重新识别应已开始");
     // 新识别完成时旧窗口刚过：旧消息应已入队，但在新窗口到期前不得放行翻译。
     tokio::time::sleep(Duration::from_millis(170)).await;
     asr.release();
