@@ -329,8 +329,9 @@ export const commands = {
 	 *  不弹系统授权框；权限管理未装配时返回 `not_ready:perms_check`（“没法检查”不能冒充“不需要授权”）。
 	 *  系统声音：私有预检不是“已授权”时会做一次**真实探测**（建 tap 拉流最长约 2.5 秒，见数据 = 已授权，结果见 `PermissionManager::verify`），
 	 *  所以是异步命令、探测放阻塞线程池，不卡界面线程。
+	 *  返回项同时带上 `required` / `satisfied`（PERM-8）：是否必需按有效发言模式（`speak.mode`）判，读不到按含发言算。
 	 */
-	permsCheck: (kind: string) => typedError<string, AppErrorDto>(__TAURI_INVOKE("perms_check", { kind })),
+	permsCheck: (kind: string) => typedError<PermCheckDto, AppErrorDto>(__TAURI_INVOKE("perms_check", { kind })),
 	/**
 	 *  「去授权」先触发一次系统授权请求（WA-4，2026-11-11 裁定）。只有 `not_determined` 才真正弹系统框；
 	 *  `granted` / `denied` / `needs_system_settings` 直接返回当前状态（被拒后系统不会重复弹，UI 据此退化为打开系统设置）。
@@ -756,7 +757,9 @@ export type BannerAction = {
 
 export type BannerKind = "ai" | "vmic" | "perm" | "model" | 
 /**  本次不保存历史（会话库打不开 / 写库失败 / 磁盘满，`E_DB` / `E_DISK_FULL`）；字幕与翻译不受影响。 */
-"storage";
+"storage" | 
+/**  系统默认输入还指向同传箱麦克风且没有采集在用（票 133）：一次性横幅 +「恢复原输入」。 */
+"default_input";
 
 /**  “检查这台电脑”结果。`measured=false` = 没有真实测量（预计档位或被取消的保守值）。 */
 export type BenchReport = {
@@ -985,6 +988,34 @@ export type DataFlowReport = {
 	cloud_hosts: string[],
 	has_remote_local_warning: boolean,
 };
+
+/**  记住的原麦现在能不能一键还原（票 133）：决定提醒文案说哪种事实。 */
+export type DefaultInputOriginal = 
+/**  记录还在、设备也在清单里：可以一键还原。 */
+"ready" | 
+/**  记录的原麦已不在设备清单里：只能去系统声音设置重选。 */
+"gone" | 
+/**  从未记下原麦（用户自己把默认输入设成了虚拟麦）：去系统声音设置重选。 */
+"unknown";
+
+/**
+ *  `TrayState.default_input`：只由 Rust 轮询得出（`devices.auto_default_input` 开时才读）；
+ *  前端只渲染，不做平台判断。
+ */
+export type DefaultInputSnap = {
+	state: DefaultInputState,
+	/**  一键恢复是否可用（不可用时动作改为打开系统声音设置，文案说清原因）。 */
+	original: DefaultInputOriginal,
+};
+
+/**  系统默认输入被同传箱麦克风占用的三态（票 133）：`normal` 为缺省值，不序列化。 */
+export type DefaultInputState = 
+/**  默认输入不是我们的虚拟麦：什么都不显示。 */
+"normal" | 
+/**  默认输入是我们的虚拟麦，且正在被采集使用：只给一行安静的 HUD 行。 */
+"taken_over" | 
+/**  默认输入是我们的虚拟麦，但没有采集在用：一次性横幅 + HUD 行。 */
+"stuck";
 
 /**  `degraded`（ADR-0020）：句边界降级事实（不中断本场）。 */
 export type DegradedData = {
@@ -1263,6 +1294,12 @@ export type HeardWordData = {
 	end_ms: number,
 };
 
+/**  一条“已看过的一次性提示”（票 #134 6.2）：`(hint id, version)`；旧文件的纯字符串 id 迁移为 `version: None`。 */
+export type HintSeenDto = {
+	id: string,
+	version?: string | null,
+};
+
 /**  一场会话里的一句（含文本，仅经 IPC 给界面，不得写日志）。 */
 export type HistoryLineDto = {
 	id: number,
@@ -1338,6 +1375,15 @@ export type Hotword = {
 };
 
 export type HotwordSide = "peer" | "mine";
+
+/**
+ *  管线阶段（票 #134 6.1）：HUD 与托盘 tooltip 共用的唯一四态。
+ * 
+ *  只看**链路阶段**（`state` 事件里的 listen/speak 相位），发言链优先（用户自己说话的进度最需要知道）；
+ *  四条文案沿用现有界面叫法：`idle`=未开始、`listening`=旁听中、`translating`=翻译中、`speaking`=说话中。
+ *  不新造第五种状态；等确认/撤回窗口/合成都归入 `translating`（仍在处理中），只有真正输出才是 `speaking`。
+ */
+export type HudPhase = "idle" | "listening" | "translating" | "speaking";
 
 export type ImportIssue = {
 	path: string,
@@ -2032,6 +2078,18 @@ export type PermChangedEvent = {
 	ts: number,
 	type: string,
 	data: PermChangedData,
+};
+
+/**
+ *  权限快照的一项（票 132 PERM-8）：状态 + 该用法下是否必需 + 是否已满足。
+ *  `required` 由 `ptt_capability::wizard_steps::required_perms` 派生（`speak.mode=off` 只要系统声音），
+ *  `satisfied` 与该模块 `perms_satisfied` 共用同一条判定。窗口只读这两项，不再维护第二份权限清单。
+ */
+export type PermCheckDto = {
+	kind: string,
+	state: string,
+	required: boolean,
+	satisfied: boolean,
 };
 
 /**  `onboarding_set` 载荷（对应 `wizard_steps::Persisted`，写入 `onboarding.*`）。 */
@@ -3223,6 +3281,16 @@ export type TrayState = {
 	meeting_active: boolean,
 	elapsed_s?: number | null,
 	listen: ListenState,
+	/**
+	 *  管线阶段（票 #134 6.1）：由链路相位在 `quick_run::tray_state` 只派生一次，HUD 与托盘 tooltip 都读它；
+	 *  `idle`（默认）不序列化，旧快照按未开始。
+	 */
+	phase?: HudPhase,
+	/**
+	 *  系统默认输入被同传箱麦克风占用（票 133）：只在 `devices.auto_default_input` 开时由平台泵轮询；
+	 *  `normal` 缺省不序列化。
+	 */
+	default_input?: DefaultInputSnap,
 	speak: SpeakSnap,
 	output_locked: boolean,
 	on_air: boolean,
@@ -3340,7 +3408,7 @@ export type UiState = {
 	close_hint_seen: boolean,
 	wizard_close_hint_seen: boolean,
 	last_seen_version: string | null,
-	hints_seen: string[],
+	hints_seen: HintSeenDto[],
 	/**  `translate|speak|voice|subtitle|keys|adv`。 */
 	settings_tab: string | null,
 	mic_hint_collapsed: boolean,

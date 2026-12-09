@@ -15,6 +15,7 @@
     title,
     schemeLabel = '',
     phaseLine = null,
+    phaseWord = '',
     translateOn,
     voiceOn,
     minutesOn,
@@ -46,6 +47,8 @@
     schemeLabel?: string;
     /** 链路阶段只读事实（票 76）：≥5 秒才出现；null = 不显示。 */
     phaseLine?: string | null;
+    /** 管线阶段（票 134 6.1）：与托盘 tooltip 同一个 `TrayState.phase` 的既有文案。 */
+    phaseWord?: string;
     /** 翻译字幕的**有效值**（intent 或听译文/总结强制打开）。 */
     translateOn: boolean;
     voiceOn: boolean;
@@ -107,14 +110,8 @@
     if (!effectiveNarrow) overflowOpen = false;
   });
 
-  const reasons = $derived(
-    [
-      translateOn ? t('overlay.switch.translate') : null,
-      voiceOn ? t('overlay.switch.voice') : null,
-      minutesOn ? t('overlay.switch.minutes') : null,
-      recordOn ? t('overlay.switch.record') : null,
-    ].filter((x): x is string => x !== null),
-  );
+  /** 票 134 6.1：状态行「字幕：开|关 · 相位」。字幕开 = 在听且翻译字幕开着（运行关 / 受限时一律关）。 */
+  const subtitleOn = $derived(listenActive && translateOn);
   // 只读降级 / 受限事实：在听原因已由四开关派生，这里不再重复「记录中 / 在听」，
   // 只保留旧顶栏里「能不能用」的那一项（翻译服务断了 / 受限）。
   const facts = $derived(slots.filter((s) => s.kind === 'unusable'));
@@ -143,9 +140,9 @@
   // 顶栏内容或宽度一变就重新量：状态原因、方案标识、阶段行、失败计数、场景 / 纪要徽章。
   $effect(() => {
     void title;
-    void reasons;
     void schemeLabel;
     void phaseLine;
+    void phaseWord;
     void failedCount;
     void sceneName;
     void sceneFlash;
@@ -259,10 +256,12 @@
       data-tone={statusTone}
       aria-hidden="true"
     ></span>
+    <!-- 票 134 6.1：状态行 =「字幕：开|关 · 相位」，两项用「·」分隔；相位与托盘 tooltip 同一份 TrayState.phase。 -->
     <span class="status-text" bind:this={statusTextEl}
-      >{#if listenActive && reasons.length > 0}{t('overlay.status.listening')} · {reasons.join('、')}{:else}{t(
-          'overlay.status.not_listening'
-        )}{/if}</span
+      >{subtitleOn ? t('overlay.status.subtitle_on') : t('overlay.status.subtitle_off')}<span
+        class="status-sep"
+        aria-hidden="true">&nbsp;·&nbsp;</span
+      ><span class="phase" data-testid="hud-phase">{phaseWord}</span></span
     >
   </span>
   {#each facts as fact (fact.kind)}

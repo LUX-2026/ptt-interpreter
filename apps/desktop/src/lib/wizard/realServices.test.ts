@@ -15,7 +15,8 @@ function fakeApi(over: Partial<WizardApi> = {}): WizardApi {
     getPlatformCaps: () => ok({ platform: 'macos' } as never),
     speakModeGet: () => ok({ mode: 'hold', auto_confirm_s: 0 }),
     speakModeSet: () => ok(null),
-    permsCheck: () => ok('granted'),
+    permsCheck: (k) =>
+      ok({ kind: k, state: 'granted', required: true, satisfied: true }),
     permsRequest: () => ok('granted'),
     permsOpenSettings: () => ok(null),
     virtualMicStatus: () => ok(vmic()),
@@ -140,12 +141,19 @@ describe('向导真实服务', () => {
     await expect(bad.runCheck()).rejects.toBeTruthy();
   });
 
-  it('getPerms：固定查系统声音、麦克风两项（输入监控不需要），状态原样映射', async () => {
-    const permsCheck = vi.fn((k: string) => ok(k === 'microphone' ? 'denied' : 'granted'));
+  it('getPerms：固定查系统声音、麦克风两项（输入监控不需要），快照字段原样映射', async () => {
+    // PERM-8：`required` / `satisfied` 由后端给，服务层只搬运，不在前端按用途重算。
+    const permsCheck = vi.fn((k: string) =>
+      ok(
+        k === 'microphone'
+          ? { kind: k, state: 'denied', required: true, satisfied: false }
+          : { kind: k, state: 'granted', required: true, satisfied: true },
+      ),
+    );
     const s = createWizardServices(fakeApi({ permsCheck }), fakeAi());
     expect(await s.getPerms()).toEqual([
-      { kind: 'microphone', state: 'denied' },
-      { kind: 'system_audio', state: 'granted' },
+      { kind: 'microphone', state: 'denied', required: true, satisfied: false },
+      { kind: 'system_audio', state: 'granted', required: true, satisfied: true },
     ]);
     expect(permsCheck.mock.calls).toEqual([['microphone'], ['system_audio']]);
   });
@@ -452,16 +460,16 @@ describe('向导真实服务', () => {
   it('关窗轻提示与其它一次性提示共用 hints_seen.menu_bar_hint（票 76）', async () => {
     const uiStateGet = vi
       .fn()
-      .mockReturnValueOnce(ok({ wizard_close_hint_seen: false, hints_seen: ['menu_bar_hint'] } as never))
+      .mockReturnValueOnce(ok({ wizard_close_hint_seen: false, hints_seen: [{ id: 'menu_bar_hint', version: null }] } as never))
       .mockReturnValueOnce(ok({ wizard_close_hint_seen: false, hints_seen: [] } as never))
-      .mockReturnValue(ok({ wizard_close_hint_seen: true, hints_seen: ['menu_bar_hint'] } as never));
-    const uiStateSet = vi.fn(() => ok({ wizard_close_hint_seen: true, hints_seen: ['menu_bar_hint'] } as never));
+      .mockReturnValue(ok({ wizard_close_hint_seen: true, hints_seen: [{ id: 'menu_bar_hint', version: null }] } as never));
+    const uiStateSet = vi.fn(() => ok({ wizard_close_hint_seen: true, hints_seen: [{ id: 'menu_bar_hint', version: null }] } as never));
     const s = createWizardServices(fakeApi({ uiStateGet, uiStateSet }), fakeAi());
     // 同会话别处已提示过（共享标记）→ 引导关窗提示不再弹（改回独立键本断言即红）。
     expect(await s.closeHintSeen?.()).toBe(true);
     expect(await s.closeHintSeen?.()).toBe(false);
     await s.markCloseHintSeen?.();
-    expect(uiStateSet).toHaveBeenCalledWith({ wizard_close_hint_seen: true, hints_seen: ['menu_bar_hint'] });
+    expect(uiStateSet).toHaveBeenCalledWith({ wizard_close_hint_seen: true, hints_seen: [{ id: 'menu_bar_hint', version: null }] });
   });
 
   it('realtimeState：只读同一份 link.* 与 cloud_status；凭据只判断有没有', async () => {

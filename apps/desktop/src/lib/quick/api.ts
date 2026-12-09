@@ -126,7 +126,10 @@ export const tauriQuickApi: QuickApi = {
   openPermSettings: async (kind) => {
     unwrap(await commands.permsOpenSettings(kind));
   },
-  permCheck: async (kind) => (unwrap(await commands.permsCheck(kind)) ?? null) as string | null,
+  permCheck: async (kind) => {
+    const r = unwrap(await commands.permsCheck(kind));
+    return r ? r.state : null;
+  },
   speakMute: async (muted) => {
     unwrap(await commands.speakMute(muted));
   },

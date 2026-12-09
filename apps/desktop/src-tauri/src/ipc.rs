@@ -598,6 +598,8 @@ pub struct AppState {
     tray_builds: std::sync::Arc<AtomicU64>,
     /// 托盘缓存真正做全表扫描的次数（测试用）。
     tray_last_session_scans: std::sync::Arc<AtomicU64>,
+    /// 本会话用户点过「知道了」的横幅种类（票 133 MIC-5）：跨主窗重开有效，不落盘。
+    dismissed_banners: std::sync::Arc<Mutex<std::collections::BTreeSet<String>>>,
 }
 
 /// 托盘「上一场会话」缓存的存活时间。短到用户无感，长到连续 dispatch 不再全表扫描。
@@ -791,11 +793,28 @@ impl AppState {
             tray_cache: std::sync::Arc::new(Mutex::new(TrayLastSessionCache::default())),
             tray_builds: std::sync::Arc::new(AtomicU64::new(0)),
             tray_last_session_scans: std::sync::Arc::new(AtomicU64::new(0)),
+            dismissed_banners: std::sync::Arc::new(Mutex::new(std::collections::BTreeSet::new())),
         }
     }
 
     pub fn services(&self) -> &Services {
         &self.svc
+    }
+
+    /// 本会话把某类横幅「知道了」收起（票 133 MIC-5）：不落盘，关闭主窗再打开仍有效。
+    pub fn dismiss_banner(&self, kind: &str) {
+        self.dismissed_banners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(kind.to_string());
+    }
+
+    /// 该类横幅本会话是否已被「知道了」收起。
+    pub fn banner_dismissed(&self, kind: &str) -> bool {
+        self.dismissed_banners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(kind)
     }
 
     /// 托盘「上一场已保存会话」（FT-106）：缓存命中（≤1s）直接返回，避免每次 dispatch 全表扫描。
@@ -902,6 +921,11 @@ impl AppState {
 
     pub fn speak_mic_failed(&self) -> bool {
         self.lock().speak_mic_failed
+    }
+
+    /// 旁听链在途句数（已送识别、尚未出字幕）：`tray_state.phase` 用它把「旁听中」推进到「翻译中」。
+    pub fn listen_inflight(&self) -> u32 {
+        self.lock().session.listen_inflight()
     }
 
     /// 记录一次链路状态变化并生成待发送的 `state` 事件（seq 全局单调递增）。
@@ -3705,6 +3729,20 @@ mod tests {
         fn replay_latest(&self) -> bool {
             true
         }
+    }
+
+    /// 票 133 MIC-5：横幅「知道了」是 AppState 的会话状态——关主窗再开仍有效，重启才清零。
+    #[test]
+    fn banner_dismissal_is_session_state_shared_across_clones() {
+        let s = AppState::new();
+        assert!(!s.banner_dismissed("default_input"));
+        s.dismiss_banner("default_input");
+        assert!(s.banner_dismissed("default_input"));
+        assert!(!s.banner_dismissed("model"), "只收起点过的那一类");
+        assert!(
+            s.clone().banner_dismissed("default_input"),
+            "关主窗再开复用同一 AppState（Clone 共享内部状态）"
+        );
     }
 
     /// T-0056：发言缓存没有 → 转旁听补读；都没有 → none；发言运行时未就绪也不影响旁听补读。

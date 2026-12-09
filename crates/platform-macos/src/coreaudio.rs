@@ -216,7 +216,17 @@ pub(crate) fn string_prop(obj: AudioObjectID, selector: u32) -> Option<String> {
 
 /// 读一个 AudioObjectID 数组属性（scope 固定 global）。
 pub(crate) fn object_list(obj: AudioObjectID, selector: u32) -> Option<Vec<AudioObjectID>> {
-    let a = addr(selector);
+    object_list_scope(obj, selector, kAudioObjectPropertyScopeGlobal)
+}
+
+/// 读一个 AudioObjectID 数组属性（指定 scope；进程对象用 input scope 查它正在用的输入设备）。
+pub(crate) fn object_list_scope(
+    obj: AudioObjectID,
+    selector: u32,
+    scope: u32,
+) -> Option<Vec<AudioObjectID>> {
+    let mut a = addr(selector);
+    a.mScope = scope;
     let mut size = 0u32;
     let st = unsafe {
         AudioObjectGetPropertyDataSize(obj, NonNull::from(&a), 0, null(), NonNull::from(&mut size))

@@ -10,7 +10,9 @@ import type {
   DiskCheckResult,
   DriverLoopback,
   DriverStatus,
+  HintSeenDto,
   PackStatusDto,
+  PermCheckDto,
   PlatformCapsDto,
   SpeakModeStateData,
   TranslateTestResult,
@@ -44,7 +46,7 @@ import type {
 /** 向导用到的命令子集（便于测试注入）。 */
 export interface WizardApi {
   getPlatformCaps(): Promise<IpcResult<PlatformCapsDto>>;
-  permsCheck(kind: string): Promise<IpcResult<string>>;
+  permsCheck(kind: string): Promise<IpcResult<PermCheckDto>>;
   permsRequest(kind: string): Promise<IpcResult<string>>;
   speakModeGet(): Promise<IpcResult<SpeakModeStateData>>;
   speakModeSet(mode: string): Promise<IpcResult<unknown>>;
@@ -71,9 +73,10 @@ export interface WizardApi {
   /**
    * 一次性提示标记（票 76）：引导窗关窗与主窗关窗 / 自动出字幕共用 `state.json.ui.hints_seen`
    * 里的 `menu_bar_hint`（同会话最多一条）；`wizard_close_hint_seen` 保留给旧版本兼容。
+   * 票 #134 6.2 起每条是 `(id, version?)`；共享标记与版本无关（`version` 缺省）。
    */
-  uiStateGet(): Promise<IpcResult<{ wizard_close_hint_seen: boolean; hints_seen?: string[] }>>;
-  uiStateSet(patch: Value): Promise<IpcResult<{ wizard_close_hint_seen: boolean; hints_seen?: string[] }>>;
+  uiStateGet(): Promise<IpcResult<{ wizard_close_hint_seen: boolean; hints_seen?: HintSeenDto[] }>>;
+  uiStateSet(patch: Value): Promise<IpcResult<{ wizard_close_hint_seen: boolean; hints_seen?: HintSeenDto[] }>>;
   /** 订阅 `quick://open`（载荷是路由字符串）；返回取消订阅函数。 */
   onOpenRoute(cb: (route: string) => void): () => void;
   /** 订阅 `perm_changed`：权限在系统弹窗 / 系统设置里变化时通知向导；返回取消订阅函数。 */
@@ -297,9 +300,13 @@ export function createWizardServices(api: WizardApi = realApi, ai: AiServices = 
       const outcome: CheckOutcome = r.outcome === 'os_unsupported' ? 'os_unsupported' : r.outcome === 'passed' ? 'passed' : 'failed';
       return { outcome, tier: outcome === 'passed' ? asTier(r.tier) : null };
     },
+    // 快照每项自带 `required` / `satisfied`（PERM-8）：窗口只读，不再按用途自算第二份清单。
     getPerms: async (): Promise<PermEntry[]> =>
       Promise.all(
-        (['microphone', 'system_audio'] as const).map(async (kind) => ({ kind, state: asPermState(unwrap(await api.permsCheck(kind))) })),
+        (['microphone', 'system_audio'] as const).map(async (kind) => {
+          const r = unwrap(await api.permsCheck(kind));
+          return { kind, state: asPermState(r.state), required: r.required, satisfied: r.satisfied };
+        }),
       ),
     // 语言对与设置页「语言与翻译」同一语义：自动识别=per_sentence=true，peer 永远是真语言码；只写改动的一侧。
     setLanguages: async (patch) => {
@@ -422,14 +429,14 @@ export function createWizardServices(api: WizardApi = realApi, ai: AiServices = 
     },
     closeHintSeen: async () => {
       const ui = unwrap(await api.uiStateGet());
-      // 旧键兼容 + 同会话共享标记：别处一次性提示已出现过就不再弹引导关窗提示。
-      return ui.wizard_close_hint_seen || (ui.hints_seen ?? []).includes('menu_bar_hint');
+      // 旧键兼容 + 同会话共享标记：别处一次性提示已出现过就不再弹引导关窗提示（共享标记不分版本）。
+      return ui.wizard_close_hint_seen || (ui.hints_seen ?? []).some((h) => h.id === 'menu_bar_hint');
     },
     markCloseHintSeen: async () => {
       const ui = unwrap(await api.uiStateGet());
-      const hints = new Set(ui.hints_seen ?? []);
-      hints.add('menu_bar_hint');
-      unwrap(await api.uiStateSet({ wizard_close_hint_seen: true, hints_seen: [...hints] }));
+      const hints = (ui.hints_seen ?? []).filter((h) => h.id !== 'menu_bar_hint');
+      hints.push({ id: 'menu_bar_hint', version: null });
+      unwrap(await api.uiStateSet({ wizard_close_hint_seen: true, hints_seen: hints }));
     },
     diskCheck: async (ids: string[]) => asDiskVerdict(unwrap(await api.modelsDiskCheck(ids))),
     packStatus: async () => asPackStatus(unwrap(await api.packStatus())),

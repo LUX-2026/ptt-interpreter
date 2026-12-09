@@ -85,7 +85,8 @@ pub fn banner_for(
         EntryCard::ConfigReadOnly => return None,
         EntryCard::Permissions => {
             // `entry_state` 的权限卡同时覆盖系统声音与麦克风；文案按实际缺的那项选，不把系统声音说成麦克风。
-            let (text_key, action_key) = if !i.foundations.microphone {
+            // 只听用户不欠麦克风（票 132 PERM-7）：只有含发言且真的缺麦克风才说麦克风。
+            let (text_key, action_key) = if i.speak_required && !i.foundations.microphone {
                 ("quick.banner.perm_mic", "quick.banner.perm_mic_action")
             } else {
                 (
@@ -161,6 +162,8 @@ impl SystemBannerProbe {
             crate::entry_foundations(Some(self.perms.as_ref()), &cfg, &self.model_roots);
         // 模型就绪跟后端重算的 `pending` 走（部分下载/部分失败仍留 `models`），不按目录非空提前消失。
         foundations.models = !pending.iter().any(|p| p == "models");
+        // 票 132 PERM-7：麦克风地基按有效发言模式门控；只听用户不因麦克风被卡在权限卡。
+        let speak_required = !matches!(cfg.speak_mode(), ptt_core::SpeakMode::Off);
         EntryInputs {
             // 清单损坏按“安装包损坏”处理：向导期间也要报，不能让向导拿着空清单空转。
             pack: if manifest_broken {
@@ -176,6 +179,7 @@ impl SystemBannerProbe {
             persisted_pending: pending,
             persisted_done: cfg.get_bool("onboarding.done").unwrap_or(false),
             foundations,
+            speak_required,
             vmic: match self.vmic.guide_state() {
                 ptt_platform::vmic_guide::VirtualMicState::Ready { .. } => EntryVmicState::Ready,
                 ptt_platform::vmic_guide::VirtualMicState::DriverOnDiskNotVisible => {
@@ -440,11 +444,17 @@ mod tests {
         assert!(p.refresh(&svc));
         assert_eq!(svc.quick.banner().map(|b| b.kind), Some(BannerKind::Model));
 
-        // 拒绝麦克风 → 权限横幅优先于模型；装了虚拟麦也不影响。
+        // 拒绝麦克风 → 权限横幅优先于模型；装了虚拟麦也不影响。麦克风只在含发言的用法里是地基（票 132 PERM-7）。
+        svc.config
+            .set_patch(&serde_json::json!({"speak": {"mode": "hold"}}))
+            .unwrap();
         h.perms.set_state(PermKind::Microphone, PermState::Denied);
         assert!(p.refresh(&svc));
         assert_eq!(svc.quick.banner().map(|b| b.kind), Some(BannerKind::Perm));
         h.perms.set_state(PermKind::Microphone, PermState::Granted);
+        svc.config
+            .set_patch(&serde_json::json!({"speak": {"mode": "off"}}))
+            .unwrap();
 
         // 模型就绪后，用发言的用户看到虚拟麦横幅；只看字幕的用户不报。
         svc.config

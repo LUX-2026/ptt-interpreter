@@ -126,7 +126,7 @@ async fn e2e_first_run_wizard_writes_back_and_completion_matches_config() {
     let cfg = r.root.config();
     assert!(!cfg.get_bool("onboarding.done").unwrap_or(false));
     assert!(!translate_configured(&cfg));
-    assert!(!foundations(&r, models.path()).all_ok());
+    assert!(!foundations(&r, models.path()).all_ok(true));
     assert_eq!(
         get_config(&r).get("onboarding").unwrap().get("step"),
         Some(&json!(1))
@@ -140,7 +140,7 @@ async fn e2e_first_run_wizard_writes_back_and_completion_matches_config() {
         json!(2)
     );
     assert!(
-        !foundations(&r, models.path()).all_ok(),
+        !foundations(&r, models.path()).all_ok(true),
         "第 1 步后仍缺翻译"
     );
 
@@ -154,7 +154,7 @@ async fn e2e_first_run_wizard_writes_back_and_completion_matches_config() {
     onboard(&r, 3, false, None, vec![]);
     assert_readback(config_dir.path(), r.root.config().as_value(), "第 2 步");
     assert!(
-        !foundations(&r, models.path()).all_ok(),
+        !foundations(&r, models.path()).all_ok(true),
         "第 2 步后仍缺翻译"
     );
 
@@ -187,7 +187,7 @@ async fn e2e_first_run_wizard_writes_back_and_completion_matches_config() {
     );
     assert_readback(config_dir.path(), cfg.as_value(), "第 3 步");
     let f = foundations(&r, models.path());
-    assert!(f.all_ok(), "翻译保存后四项地基应全通：{f:?}");
+    assert!(f.all_ok(true), "翻译保存后四项地基应全通：{f:?}");
     assert!(
         !cfg.get_bool("onboarding.done").unwrap_or(false),
         "完成页尚未点完成，不得提前写 done"
@@ -203,7 +203,7 @@ async fn e2e_first_run_wizard_writes_back_and_completion_matches_config() {
     assert_readback(config_dir.path(), r.root.config().as_value(), "第 4 步");
     assert_eq!(get_config(&r)["lang"]["mine"], json!("ja"));
     assert_eq!(get_config(&r)["lang"]["peer"], json!("fr"));
-    assert!(foundations(&r, models.path()).all_ok());
+    assert!(foundations(&r, models.path()).all_ok(true));
 
     // 完成：写 done=true → 重启后仍完成，采集闸放行。
     onboard(&r, 4, true, Some("local"), vec!["ai"]);

@@ -237,7 +237,7 @@ describe('AI 服务页逻辑', () => {
     }) as ConfigView;
     // 提示层（首页 / 状态条 / 设置页状态点判据）：没有显式纯本地主后端 = 未配置。
     expect(aiConfigured(cfg)).toBe(false);
-    expect(translateInlineState(cfg)).toEqual({ kind: 'missing_key', text: '还没填 Key' });
+    expect(translateInlineState(cfg)).toEqual({ kind: 'missing_key', text: '还没填密钥' });
     // 显示层：空主后端运行时落到系统翻译，语言包已装时设置页照实显示为已配置（不混回提示层判据）。
     expect(localMethodState(cfg, true)).toBe('configured');
   });
@@ -500,8 +500,8 @@ describe('translateInlineState 区分未加载与未填 Key（P2-2）', () => {
         tasks: { translate: { mode: 'cloud', primary: 'openai', fallback: null } },
       },
     };
-    expect(translateInlineState(emptyKey)).toEqual({ kind: 'missing_key', text: '还没填 Key' });
-    expect(translateInlineState({ llm: {} })).toEqual({ kind: 'missing_key', text: '还没填 Key' });
+    expect(translateInlineState(emptyKey)).toEqual({ kind: 'missing_key', text: '还没填密钥' });
+    expect(translateInlineState({ llm: {} })).toEqual({ kind: 'missing_key', text: '还没填密钥' });
 
     const withKey: ConfigView = {
       link,

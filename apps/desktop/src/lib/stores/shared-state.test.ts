@@ -283,6 +283,21 @@ describe('fromBackend：真实装配点（tray_state + 配置快照）', () => {
   });
 });
 
+describe('麦克风被拒的专用事实（票 #132 PERM-3）', () => {
+  it('pill.micPerm=denied → micDenied；只有 perm_lost 时不冒充麦克风被拒', async () => {
+    const { api, emit } = fakeApi(null);
+    const s = createSharedState(api);
+    await s.init();
+    emit(trayFixture({ pill: { micPerm: 'denied' }, health: 'ok' }));
+    expect(s.micDenied).toBe(true);
+    expect(s.permissionDenied).toBe(true);
+    emit(trayFixture({ pill: { micPerm: 'granted' }, health: 'perm_lost' }));
+    expect(s.micDenied).toBe(false);
+    expect(s.permissionDenied).toBe(true);
+    s.dispose();
+  });
+});
+
 describe('三窗口一致性：各自实例化、读同一后端来源', () => {
   it('三个窗口实例接收同一份 tray_state 后，派生结论逐字相同且等于唯一派生函数结果', async () => {
     const config = { run: { enabled: true }, subtitle: { enabled: false }, listen: { enabled: false, voice: false } };

@@ -225,10 +225,10 @@ describe('云端未配置', () => {
     expect(onConfigure).toHaveBeenCalledTimes(1);
   });
 
-  it('豆包无 Key 只写「还没填 Key」，不出现「推荐」或质量对比', () => {
+  it('豆包无 Key 只写未填密钥提示，不出现「推荐」或质量对比', () => {
     picker({ provider: 'doubao', mode: 's2s', anyCloudActive: true });
     const select = screen.getByTestId('scheme-listen-provider') as HTMLSelectElement;
-    expect(select.textContent).toContain('还没填 Key');
+    expect(select.textContent).toContain('还没填密钥');
     expect(screen.getByTestId('scheme-listen-reason').textContent).toContain('还没填 Key');
     expect(screen.getByTestId('scheme-listen').textContent).not.toContain('推荐');
   });

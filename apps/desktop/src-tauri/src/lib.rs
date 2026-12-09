@@ -114,6 +114,16 @@ fn startup_pack_change(
 /// 启动/模型批次/权限变化/设备变化共用的补齐核心（幂等）：重算 pending/done、捕获换包方向、写 `ui.pack_notice`。
 /// 返回 `done` 是否由 false→true（调用方据此补起旁听，与 `onboarding_set` 同一条启动路径）。
 pub(crate) fn refresh_entry_core(services: &composition::Services) -> bool {
+    refresh_entry_core_with(services, true)
+}
+
+/// 同 [`refresh_entry_core`]，`allow_done_downgrade=false` 专给**发言模式变化**：换模式不是环境变化，
+/// 不凭同一批地基快照把已完成的 `done` 撤掉（否则一次 ⌃⌥M 就会关掉直通与采集闸）；
+/// `done` 由 false→true 的补齐照常生效（切到 `off` 后麦克风不再是必需项）。
+pub(crate) fn refresh_entry_core_with(
+    services: &composition::Services,
+    allow_done_downgrade: bool,
+) -> bool {
     let was_done = services.config.onboarding_done();
     let cfg = services.config.get();
     let facts = entry_foundations(
@@ -121,7 +131,14 @@ pub(crate) fn refresh_entry_core(services: &composition::Services) -> bool {
         &cfg,
         &services.model_roots,
     );
-    if let Err(e) = onboarding_entry::refresh(&services.config, facts) {
+    // 票 132 PERM-7：麦克风地基按有效发言模式门控，只听（off）不参与 done/pending。
+    let speak_required = !matches!(cfg.speak_mode(), ptt_core::SpeakMode::Off);
+    if let Err(e) = onboarding_entry::refresh(
+        &services.config,
+        facts,
+        speak_required,
+        allow_done_downgrade,
+    ) {
         tracing::warn!(target: "ptt::app", err = %e, "onboarding entry refresh failed");
     }
     let now_done = services.config.onboarding_done();

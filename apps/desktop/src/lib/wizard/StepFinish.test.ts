@@ -185,7 +185,7 @@ describe('完成页缺口行自带动作（D5）', () => {
       ...actions,
       onAuthorize,
     });
-    expect(screen.getByTestId('wizard-missing-microphone')).toHaveTextContent('说话还要授权才能用');
+    expect(screen.getByTestId('wizard-missing-microphone')).toHaveTextContent('还差一步：发言需要麦克风');
     await fireEvent.click(screen.getByTestId('wizard-fix-microphone'));
     expect(onAuthorize).toHaveBeenCalledWith('microphone');
   });

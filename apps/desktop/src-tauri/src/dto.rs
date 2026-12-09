@@ -649,13 +649,21 @@ impl From<UsageSnapshot> for UsageUpdateData {
 
 // ───────────── 界面记忆（G05，`state.json.ui`） ─────────────
 
+/// 一条“已看过的一次性提示”（票 #134 6.2）：`(hint id, version)`；旧文件的纯字符串 id 迁移为 `version: None`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct HintSeenDto {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
 /// `ui_state_get` / `ui_state_set` 的返回值（`ptt_core::ui_state::UiState` 的 IPC 镜像）。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
 pub struct UiState {
     pub close_hint_seen: bool,
     pub wizard_close_hint_seen: bool,
     pub last_seen_version: Option<String>,
-    pub hints_seen: Vec<String>,
+    pub hints_seen: Vec<HintSeenDto>,
     /// `translate|speak|voice|subtitle|keys|adv`。
     pub settings_tab: Option<String>,
     pub mic_hint_collapsed: bool,
@@ -667,7 +675,14 @@ impl From<ptt_core::ui_state::UiState> for UiState {
             close_hint_seen: u.close_hint_seen,
             wizard_close_hint_seen: u.wizard_close_hint_seen,
             last_seen_version: u.last_seen_version,
-            hints_seen: u.hints_seen,
+            hints_seen: u
+                .hints_seen
+                .into_iter()
+                .map(|h| HintSeenDto {
+                    id: h.id,
+                    version: h.version,
+                })
+                .collect(),
             settings_tab: u.settings_tab,
             mic_hint_collapsed: u.mic_hint_collapsed,
         }

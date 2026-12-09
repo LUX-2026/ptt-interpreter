@@ -164,7 +164,7 @@ const cases: { name: string; setup: () => void; testid: string; expected: Expect
     testid: 'scheme-listen-provider',
     expected: {
       values: ['gemini', 'doubao'],
-      labels: ['Gemini', '豆包 · 还没填 Key'],
+      labels: ['Gemini', '豆包 · 还没填密钥'],
       selected: 'gemini',
     },
   },

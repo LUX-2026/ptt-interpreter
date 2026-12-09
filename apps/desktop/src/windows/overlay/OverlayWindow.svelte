@@ -89,6 +89,23 @@
   } = $props();
   const cfg: OverlayCfg = $derived(quick ? quick.settings.cfg : cfgProp);
   const qs = $derived(quick?.controller.state);
+  // 票 134 6.1：管线阶段（idle/listening/translating/speaking）由 Rust 在 `TrayState.phase` 只派生一次，
+  // 这里与托盘 tooltip 读同一份；四态沿用 `status.*` 的既有叫法。
+  const PHASE_LABEL = {
+    idle: 'status.idle',
+    listening: 'status.listening',
+    translating: 'status.translating',
+    speaking: 'status.speaking',
+  } as const;
+  const phaseWord = $derived(t(PHASE_LABEL[qs?.tray?.phase ?? 'idle']));
+  // 票 133：系统默认输入被同传箱麦克风占用（由 Rust 轮询；`normal` 缺省无字段）。
+  // 占用中只给这一行安静提示；没在用（stuck）时主窗口另给一次性横幅，这一行始终保留。
+  const defaultInput = $derived(qs?.tray?.default_input ?? null);
+  // 票 134 6.3：空态遇到「缺模型」时，把唯一一句引导换成缺项事实 + 直达下载入口（后端给的 `cmd`）。
+  const modelBanner = $derived.by(() => {
+    const b = qs?.tray?.banner;
+    return b?.kind === 'model' ? b : null;
+  });
   // 方案标识（ADR-0020 票 05）：配置立即反映；运行中方向以 `link_state` 为准（降级回本地显示本地）。
   const linkView = $derived(quick ? quick.settings.link : link);
   let liveLink = $state<RuntimeLinkState>({});
@@ -691,6 +708,7 @@
     void store.confirm;
     void store.cloudDegrades;
     void chains.speak;
+    void defaultInput; // 默认输入行出现/消失 → 需要多撑一行
     // 弹层内容在 portal 里，开关当拍还没挂上：等一帧再量
     void svelteTick().then(() => {
       if (!popoverOpen || typeof requestAnimationFrame !== 'function') return void fit.request(neededHeight());
@@ -886,6 +904,7 @@
         title={t('overlay.region')}
         schemeLabel={schemeLabel}
         phaseLine={store.phaseLine.text}
+        {phaseWord}
         translateOn={translateEffective}
         voiceOn={!!quick && quick.settings.listenVoice}
         minutesOn={!!quick && quick.settings.minutesEnabled}
@@ -935,6 +954,31 @@
       {/if}
       {#if quick}
         <HudHealthNotice controller={quick.controller} empty={view.rows.length === 0} />
+        {#if defaultInput}
+          <div class="row warn" role="status" data-testid="default-input-notice" data-state={defaultInput.state}>
+            <span
+              >{t(
+                defaultInput.original === 'gone'
+                  ? 'overlay.default_input_gone'
+                  : defaultInput.original === 'unknown'
+                    ? 'overlay.default_input_unknown'
+                    : 'overlay.default_input',
+              )}</span
+            >
+            <button
+              type="button"
+              class="hud-btn"
+              data-variant="quiet"
+              data-testid="default-input-restore"
+              onclick={() => void quick?.controller.run('cmd.auto_default.restore')}
+              >{t(
+                defaultInput.original === 'gone' || defaultInput.original === 'unknown'
+                  ? 'overlay.default_input_open_settings'
+                  : 'overlay.default_input_restore',
+              )}</button
+            >
+          </div>
+        {/if}
         <!-- N-140：一键全停/静音我的发言的常驻提示（含“原声也没出去”）与恢复入口 -->
         <OutputPauseNotice controller={quick.controller} skipPanic={view.rows.length === 0} />
         <!-- 票 06：一直说降级/失败/半句丢弃 —— 固定区如实说明停止原因 +「重新开一直说」 -->
@@ -1013,7 +1057,17 @@
               <p class="m-0" data-testid="subtitle-empty-paused">{t('hud.paused')}</p>
               <button type="button" class="hud-btn" data-variant="quiet" data-testid="subtitle-empty-continue" onclick={() => run('cmd.listen.pause_toggle')}>{t('overlay.listen.resume_label')}</button>
             {:else}
-              {#if idle}
+              {#if modelBanner}
+                <!-- 票 134 6.3：缺模型时空态只留一句事实 + 一个直达下载入口；不叠第二句引导、不放权限动作。 -->
+                <p class="m-0" data-testid="subtitle-empty-model-text">{t('overlay.empty.model_missing')}</p>
+                <button
+                  type="button"
+                  class="empty-action"
+                  data-testid="subtitle-empty-model-action"
+                  data-target={modelBanner.action.cmd}
+                  onclick={() => run(modelBanner.action.cmd)}
+                >{modelBanner.action.label}</button>
+              {:else if idle}
                 <!-- 票 76：两句空态引导都是可点动作，不是只读说明。 -->
                 <button
                   type="button"

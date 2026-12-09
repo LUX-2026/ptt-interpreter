@@ -121,7 +121,7 @@ describe('顶栏只读状态位（GD-3 / UX-7）', () => {
       expect(screen.queryByTestId(id)).toBeNull();
     }
     const status = screen.getByTestId('subtitle-top-status');
-    expect(status).toHaveTextContent(zh['overlay.status.listening']);
+    expect(status).toHaveTextContent(zh['overlay.status.subtitle_on']);
     const text = status.textContent ?? '';
     for (const w of ['待命', '翻译中', '原声 →', '原声 ↔', '未运行']) expect(text).not.toContain(w);
   });
@@ -131,29 +131,31 @@ describe('顶栏只读状态位（GD-3 / UX-7）', () => {
     p.emit('passthroughState', { state: 'passing', reason: null });
     p.emit('audioLevels', { mic_dbfs: -30, out_dbfs: -30, voiced_recent: true, sending: 'orig' });
     await tick();
-    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.listening']);
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.subtitle_on']);
     p.emit('muteState', { on: true });
     await tick();
     f.emit.tray({ ...meeting, stopped: true });
     await tick();
-    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.listening']);
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.subtitle_on']);
     expect(document.body.textContent).not.toMatch(/对方(将|直接)?听|听不到你/);
   });
 
-  it('record_changed：记录中出现「在听 · 记录」（只读、不新增控件行），停止后消失', async () => {
+  it('record_changed：记录状态不挤进状态行（状态行只有「字幕 · 相位」），也不新增控件行', async () => {
     const p = fakePillApi();
     p.api.recordState.mockResolvedValue({ on: true, count: 3 });
     const f = fakeQuick({ tray: meeting });
     const quick = createOverlayQuick(f.api, f.events, fakeOverlayEvents().ev, p.api);
     render(OverlayWindow, { store: new OverlayStore({ clock: () => 0 }), quick });
-    await waitFor(() => expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.switch.record']));
+    await waitFor(() => expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.subtitle_off']));
     const status = screen.getByTestId('subtitle-top-status');
-    expect(status).toHaveTextContent(zh['overlay.status.listening']);
+    // 票 #134 6.1：状态行固定「字幕：开|关 · 相位」两项，记录不再作为第三项塞进来。
+    expect(status.textContent).not.toContain(zh['overlay.switch.record']);
     expect(status.tagName).toBe('SPAN');
     expect(screen.queryByTestId('rec-badge')).toBeNull();
     expect(f.api.openMain).not.toHaveBeenCalledWith('history');
     p.emit('recordChanged', { on: false, record_id: 1, since_ms: null, count: 3, duration_s: 5 });
-    await waitFor(() => expect(screen.getByTestId('subtitle-top-status')).not.toHaveTextContent(zh['overlay.switch.record']));
+    await waitFor(() => expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.subtitle_off']));
+    expect(screen.getByTestId('subtitle-top-status').textContent).not.toContain(zh['overlay.switch.record']);
   });
 
   it('连续 2 句最终翻译失败 → 顶栏只读事实「翻译服务好像断了」；正文没有「现在放的是原声」类自述；恢复后自动消失', async () => {
@@ -171,7 +173,7 @@ describe('顶栏只读状态位（GD-3 / UX-7）', () => {
     f.emit.health({ kind: 'ok', since_ms: 0, tr_fail_streak: 0, translate_broken: false });
     await tick();
     expect(screen.queryByTestId('topbar-fact')).toBeNull();
-    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.listening']);
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.subtitle_on']);
     expect(screen.queryByTestId('translate-broken-self')).toBeNull();
   });
 
@@ -204,7 +206,7 @@ describe('顶栏只读状态位（GD-3 / UX-7）', () => {
     f.emit.tray({ ...meeting, run_enabled: false });
     await tick();
     expect(screen.queryByTestId('topbar-fact')).toBeNull();
-    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.not_listening']);
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.subtitle_off']);
   });
 });
 

@@ -120,6 +120,13 @@ impl AutoDefaultInput {
         }
     }
 
+    /// 用户从「恢复原输入」提醒里还原（票 133）：结束接管并取回原麦记录；
+    /// 未接管但留有上次失败记录时同样取回，让恢复只有一条实现。
+    pub fn take_for_restore(&mut self) -> Option<SavedDefaultInput> {
+        self.engaged = false;
+        self.saved.take()
+    }
+
     /// 还原失败：保留记录（不接管），供下次启动重试。
     pub fn keep_saved(&mut self, saved: SavedDefaultInput) {
         self.engaged = false;
@@ -284,5 +291,21 @@ mod tests {
         assert_eq!(a.saved(), Some(&saved));
         a.clear_saved();
         assert_eq!(a.saved(), None);
+    }
+
+    /// 票 133：用户从提醒里恢复 —— 接管中取走记录并结束接管；遗留记录（上次还原失败）也能取走。
+    #[test]
+    fn take_for_restore_ends_engagement_and_returns_the_record() {
+        let mut a = AutoDefaultInput::default();
+        a.engage(Some(&real()), &vid()).expect("engage");
+        let saved = a.take_for_restore().expect("record");
+        assert!(!a.is_engaged(), "恢复后不再处于接管状态");
+        assert_eq!(a.saved(), None);
+        assert_eq!(a.take_for_restore(), None, "只取一次");
+
+        let mut b = AutoDefaultInput::default();
+        b.keep_saved(saved.clone());
+        assert!(!b.is_engaged());
+        assert_eq!(b.take_for_restore(), Some(saved), "遗留记录也能恢复");
     }
 }

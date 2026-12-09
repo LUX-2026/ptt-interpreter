@@ -434,3 +434,85 @@ fn quick_result_helpers_shape() {
         json!({"ok": true, "toast": {"text": "好"}})
     );
 }
+
+/// HUD-1（票 #134 6.1）：四态阶段由链路相位派生；发言链优先，旁听开着但没有句子仍算「旁听中」。
+#[test]
+fn hud_phase_maps_four_states_and_prefers_speak_chain() {
+    use crate::ipc::PhaseDto as P;
+    use crate::quick::{HudPhase as H, ListenState as L};
+
+    assert_eq!(H::of(L::Off, P::Idle, P::Idle), H::Idle);
+    assert_eq!(H::of(L::Paused, P::Idle, P::Idle), H::Idle);
+    assert_eq!(
+        H::of(L::On, P::Idle, P::Idle),
+        H::Listening,
+        "在听、还没内容"
+    );
+    assert_eq!(H::of(L::On, P::Recognizing, P::Idle), H::Listening);
+    assert_eq!(H::of(L::On, P::Translating, P::Idle), H::Translating);
+    assert_eq!(H::of(L::On, P::Synthesizing, P::Idle), H::Translating);
+    assert_eq!(H::of(L::On, P::Outputting, P::Idle), H::Speaking);
+    // 发言链非 idle 时盖过旁听链（用户自己这句话最需要知道）。
+    assert_eq!(H::of(L::On, P::Translating, P::Recognizing), H::Listening);
+    assert_eq!(H::of(L::On, P::Idle, P::Outputting), H::Speaking);
+    // 等确认 / 撤回窗口仍属处理中，不冒充「正在送出」。
+    assert_eq!(H::of(L::Off, P::Idle, P::AwaitConfirm), H::Translating);
+    assert_eq!(H::of(L::Off, P::Idle, P::Holding), H::Translating);
+}
+
+/// HUD-1：旁听状态机整场停在 Capturing；有在途句（等识别/翻译）时必须报「翻译中」而不是「旁听中」。
+/// 没有在途句时仍是「旁听中」；发言链非 idle 时优先级不变。
+#[test]
+fn hud_phase_listen_pending_translation_is_translating() {
+    use crate::ipc::PhaseDto as P;
+    use crate::quick::{HudPhase as H, ListenState as L};
+
+    assert_eq!(
+        H::of_with_pending(L::On, P::Capturing, P::Idle, true),
+        H::Translating
+    );
+    assert_eq!(
+        H::of_with_pending(L::On, P::Capturing, P::Idle, false),
+        H::Listening
+    );
+    assert_eq!(
+        H::of_with_pending(L::On, P::Capturing, P::Capturing, true),
+        H::Listening,
+        "发言链非 idle 时仍以发言为准"
+    );
+    assert_eq!(H::of_with_pending(L::Off, P::Idle, P::Idle, true), H::Idle);
+}
+
+/// HUD-1：翻译一直不返回（夹具停在 translating）时阶段保持 translating，绝不落回 listening。
+#[test]
+fn hud_phase_stalled_translator_stays_translating() {
+    use crate::ipc::PhaseDto as P;
+    use crate::quick::{HudPhase as H, ListenState as L};
+    for _ in 0..10 {
+        assert_eq!(H::of(L::On, P::Translating, P::Idle), H::Translating);
+    }
+    assert_ne!(H::of(L::On, P::Translating, P::Idle), H::Listening);
+}
+
+/// 四态都有既有文案；`idle` 是默认值，旧快照/夹具序列化后不新增字段。
+#[test]
+fn hud_phase_labels_exist_and_idle_is_not_serialized() {
+    use crate::quick::{HudPhase as H, TrayState};
+    for (phase, key) in [
+        (H::Idle, "status.idle"),
+        (H::Listening, "status.listening"),
+        (H::Translating, "status.translating"),
+        (H::Speaking, "status.speaking"),
+    ] {
+        assert_eq!(phase.label(), crate::tray::text(key));
+        assert_ne!(phase.label(), key, "{key} 缺文案");
+    }
+    let mut st: TrayState = serde_json::from_value(load("tray_state.idle.json")).unwrap();
+    st.phase = H::Idle;
+    assert!(serde_json::to_value(&st).unwrap().get("phase").is_none());
+    st.phase = H::Translating;
+    assert_eq!(
+        serde_json::to_value(&st).unwrap().get("phase"),
+        Some(&json!("translating"))
+    );
+}

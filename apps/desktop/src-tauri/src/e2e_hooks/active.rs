@@ -564,8 +564,8 @@ fn run_action(app: &AppHandle, v: &Value) -> Result<Option<Value>, String> {
             .try_state::<crate::ipc::AppState>()
             .ok_or("app state not ready")?;
         let perms = state.services().perms.get().map(|p| &**p);
-        return crate::ipc_settings::perm_state_of(perms, perm)
-            .map(|s| Some(json!({ "state": s })))
+        return crate::ipc_settings::perm_item_of(perms, perm, true)
+            .map(|d| Some(json!({ "state": d.state })))
             .map_err(|e| e.user_message);
     }
     // 结构化「在听态」：与实际采集/健康同源（`Snapshot.state.listen` 是链路相位，`tray_state.health` 是旁听健康，

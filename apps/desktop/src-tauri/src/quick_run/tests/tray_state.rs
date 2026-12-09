@@ -420,3 +420,48 @@ fn tray_ai_configured_follows_direction_scheme_and_local_primary() {
         "scheme=text 方向应按 llm.tasks.translate 判定"
     );
 }
+
+/// PERM-8：胶囊的麦克风权限只取权限事实，不从直通状态推断。
+/// 直通关着（`ConfigOff`）时被拒仍要报 denied；设备打不开（`NoMic`）但权限已给，不得冒充“没授权”。
+#[test]
+fn pill_mic_perm_reads_permission_not_passthrough_state() {
+    use crate::quick::PillPerm;
+    use crate::speak::passthrough::{PassController, PassMode, PassReason, PassState};
+    use ptt_platform::{PermKind, PermState};
+
+    let (platform, handles) = ptt_platform::mock::build();
+    let svc = Services::in_memory();
+    svc.perms.set(platform.perms.clone()).ok();
+    let ctrl = PassController::new(Arc::new(|| 0));
+    ctrl.set_mode(PassMode::Off);
+    svc.passthrough.set(ctrl.clone()).ok();
+    let state = AppState::with_services(svc);
+    assert_eq!(
+        state.passthrough_state(),
+        PassState::Off(Some(PassReason::ConfigOff))
+    );
+
+    // 直通关着 + 麦克风被拒：权限事实不能被“关闭”掩盖成 unknown。
+    handles
+        .perms
+        .set_state(PermKind::Microphone, PermState::Denied);
+    assert_eq!(
+        state.tray_state().pill.mic_perm,
+        PillPerm::Denied,
+        "直通关着也要如实报“麦克风被拒”"
+    );
+
+    // 设备缺失/打不开（NoMic）但权限已给：不是“没授权”，就绪与否由 mic_ready 单独表达。
+    handles
+        .perms
+        .set_state(PermKind::Microphone, PermState::Granted);
+    ctrl.set_mode(PassMode::On);
+    ctrl.set_mic_ok(false);
+    assert_eq!(
+        state.passthrough_state(),
+        PassState::Off(Some(PassReason::NoMic))
+    );
+    let st = state.tray_state();
+    assert_eq!(st.pill.mic_perm, PillPerm::Granted);
+    assert!(!st.pill.mic_ready, "设备缺失是就绪的独立原因");
+}
