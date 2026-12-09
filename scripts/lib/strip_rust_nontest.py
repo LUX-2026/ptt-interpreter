@@ -13,14 +13,18 @@
 跳过规则（保守、按块结构配平）：
   1. #[cfg(test)] 之后可能还有其它属性行、空行、注释，然后才是 item；这些等待行与 item 一起丢弃。
   2. item 从 mod/fn/impl/static/const/struct/enum/trait/use/extern/union/macro_rules 关键字开始
-     （可带 pub/pub(...) 与 unsafe/async 修饰）。**只认这几个关键字**：若 #[cfg(test)] 修饰的是
-     字段/参数（如 `_serial: MutexGuard<..>`），后面不以这些关键字开头，就不进入跳过逻辑，原样输出
-     这些行（不吞生产代码）。
+     （可带 pub/pub(...) 与 unsafe/async 修饰）。关键字后必须跟声明形态才认：空白、`{`、`<`
+     （macro_rules 另允许 `!`）。**只认这些形态**：`union:` / `macro_rules:` 这类同名字段不进跳过
+     逻辑，原样输出该字段行（不吞后面的生产代码）。
   3. `#[cfg(test)]` 也可以修饰一个块语句（`#[cfg(test)] { ... }`，可出现在函数体里）：`{` 开头同样
      进入跳过逻辑，整块按花括号配平丢弃（#121）。
   4. 以 `;` 结束且没有 `{` 的单行 item（mod tests; / use a::b; / static X: T = f();）只丢该行。
-  5. 有 `{` 的 item 按花括号配平丢弃，直到回到 0 层。字符串、字符字面量、行注释、块注释（可嵌套）、
-     raw string（r".." / r#".."#）里的花括号不计入配平。
+  5. 有定界符的 item/块按**首个出现的定界符种类**配平（`{` / `(` / `[`）：macro_rules 允许用括号或
+     方括号作 body，同种定界符配平到 0 层；其它种类（含 `(`/`[` 块里的花括号）不参与结束判定，
+     避免 `() => (42);` 这类臂把块提前/过晚闭合。字符串、字符字面量、行注释、块注释（可嵌套）、
+     raw string（r".." / r#".."#）里的定界符不计入配平。
+  6. 跳过区域与后续生产代码在同一行时（`#[cfg(test)] { ... } let _ = ..;` 或同行 item），闭合符之后
+     的剩余文本继续按普通源码处理，不得整行丢掉（check-contract-drift.sh 的 R5 会因此漏读者）。
 
 已知局限（最小可靠处理，遇到再补）：
   - 只在「一行以 #[cfg(test)] 开头」时识别属性；多行属性里写 cfg(test)、或在多行字符串/注释内部出现
@@ -47,6 +51,7 @@ _ITEM_KEYWORDS = (
     "macro_rules",
 )
 _CFG_TEST = "#[cfg(test)]"
+_DELIM_CLOSE = {"{": "}", "(": ")", "[": "]"}
 
 
 def _strip_leading_attrs(text):
@@ -79,14 +84,14 @@ def _is_noise(stripped):
     return stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*") or stripped.startswith("#")
 
 
-def _starts_item(text):
-    """text 是否以保守 item 关键字开头（允许 pub/pub(..) 与 unsafe/async/default 修饰）。"""
+def _strip_modifiers(text):
+    """去掉 pub/pub(..)/default/unsafe/async 修饰；`pub(` 不闭合时返回 None。"""
     rest = text
     while True:
         if rest.startswith("pub("):
             close = rest.find(")")
             if close < 0:
-                return False
+                return None
             rest = rest[close + 1:].lstrip()
             continue
         if rest.startswith("pub ") or rest == "pub":
@@ -100,26 +105,50 @@ def _starts_item(text):
     for mod in ("unsafe ", "async "):
         if rest.startswith(mod):
             rest = rest[len(mod):].lstrip()
+    return rest
+
+
+def _starts_item(text):
+    """text 是否以保守 item 关键字开头（允许 pub/pub(..) 与 unsafe/async/default 修饰）。
+
+    关键字后必须跟声明形态（空白、`{`、`<`；macro_rules 另允许 `!`）才算 item：
+    `union: u8` 这类同名字段必须继续走字段回退路径，不能被当成 item 吞掉后面的生产代码。
+    """
+    rest = _strip_modifiers(text)
+    if rest is None:
+        return False
     for kw in _ITEM_KEYWORDS:
-        if rest.startswith(kw):
-            after = rest[len(kw):len(kw) + 1]
-            if after == "" or not (after.isalnum() or after == "_"):
-                return True
+        if not rest.startswith(kw):
+            continue
+        after = rest[len(kw):]
+        if kw == "macro_rules":
+            return after.startswith("!")
+        return after == "" or after[0] in " \t{<"
     return False
 
 
-class _Scanner:
-    """跨行跟踪花括号配平，忽略字符串/字符字面量/注释里的花括号。"""
+def _is_macro_rules(text):
+    rest = _strip_modifiers(text)
+    return rest is not None and rest.startswith("macro_rules!")
 
-    def __init__(self):
+
+class _Scanner:
+    """跨行跟踪一个 item/块的外层定界符配平，忽略字符串/字符字面量/注释里的定界符。
+
+    `kind` 是外层定界符（`{` / `(` / `[`），`None` 表示尚未确定：macro_rules 的 body 可以是三种
+    之一，首个出现的开定界符即为其种类。只配平同种定界符——`(`/`[` 块里的花括号不参与结束判定。
+    """
+
+    def __init__(self, kind=None):
+        self.kind = kind
+        self.depth = 0
+        self.opened = False
         self.block_comment = 0   # >0：块注释嵌套层数
         self.in_string = False
         self.raw_hashes = None   # int：raw string 的 # 个数；None：不在 raw string 里
 
     def feed(self, line):
-        """返回 (花括号净增量, 本行是否出现过 '{')。"""
-        delta = 0
-        saw_open = False
+        """返回 (是否已闭合, 闭合符之后的下标)；未闭合返回 (False, None)。"""
         i = 0
         n = len(line)
         while i < n:
@@ -200,118 +229,127 @@ class _Scanner:
                     continue
                 i += 1
                 continue
-            if ch == "{":
-                delta += 1
-                saw_open = True
-            elif ch == "}":
-                delta -= 1
+            if ch in "({[":
+                if self.kind is None:
+                    self.kind = ch
+                if ch == self.kind:
+                    self.depth += 1
+                    self.opened = True
+                i += 1
+                continue
+            if ch in ")}]":
+                if self.kind is not None and ch == _DELIM_CLOSE[self.kind]:
+                    self.depth -= 1
+                    if self.opened and self.depth == 0:
+                        return True, i + 1
+                i += 1
+                continue
             i += 1
-        return delta, saw_open
+        return False, None
+
+
+class _Stripper:
+    """逐行处理；跳过一个 item/块时可以跨行，闭合后同一行的剩余文本继续按普通行处理。"""
+
+    def __init__(self, out):
+        self.out = out
+        self.buffering = False
+        self.buffered = []
+        self.skipping = False
+        self.scanner = None
+
+    def run(self, lines):
+        for line in lines:
+            self._line(line)
+        for b in self.buffered:
+            self.out.write(b)
+
+    def _start_skip(self, text, kind=None):
+        """从 text 开始跳过。同一行闭合时返回闭合后的剩余文本；否则返回 None 并进入跳过态。"""
+        self.scanner = _Scanner(kind)
+        closed, at = self.scanner.feed(text)
+        if closed:
+            return text[at:]
+        if self.scanner.kind == "{" and not self.scanner.opened and ";" in text:
+            # mod tests; / use a::b; / static X: T = f(); 这类单行 item：只丢该行。
+            return ""
+        self.skipping = True
+        return None
+
+    def _line(self, line):
+        while True:
+            if self.skipping:
+                closed, at = self.scanner.feed(line)
+                if not closed:
+                    return
+                self.skipping = False
+                rest = line[at:]
+                if rest.strip() == "":
+                    return
+                line = rest
+                continue
+
+            stripped = line.strip()
+
+            if self.buffering:
+                if _is_noise(stripped):
+                    self.buffered.append(line)
+                    return
+                candidate = _strip_leading_attrs(stripped)
+                if candidate.startswith("{"):
+                    # 块形态的 #[cfg(test)]（可出现在函数体里）：属性等待行与整块一起丢弃。
+                    self.buffered = []
+                    self.buffering = False
+                    rest = self._start_skip(candidate + "\n", "{")
+                    if rest is None or rest.strip() == "":
+                        return
+                    line = rest
+                    continue
+                if _starts_item(candidate):
+                    self.buffered = []
+                    self.buffering = False
+                    kind = None if _is_macro_rules(candidate) else "{"
+                    rest = self._start_skip(candidate + "\n", kind)
+                    if rest is None or rest.strip() == "":
+                        return
+                    line = rest
+                    continue
+                # 保守规则：#[cfg(test)] 修饰的是字段/参数等非 item 形态 → 原样输出，不吞生产代码
+                for b in self.buffered:
+                    self.out.write(b)
+                self.buffered = []
+                self.buffering = False
+                # 落到下面的普通行处理
+
+            if stripped.startswith(_CFG_TEST):
+                remainder = _strip_leading_attrs(stripped[len(_CFG_TEST):]).strip()
+                if remainder == "" or remainder.startswith("//"):
+                    self.buffering = True
+                    self.buffered = [line]
+                    return
+                if remainder.startswith("{"):
+                    # 同行块形态（#[cfg(test)] { ... }）：按花括号配平整块丢弃。
+                    rest = self._start_skip(remainder + "\n", "{")
+                    if rest is None or rest.strip() == "":
+                        return
+                    line = rest
+                    continue
+                if _starts_item(remainder):
+                    kind = None if _is_macro_rules(remainder) else "{"
+                    rest = self._start_skip(remainder + "\n", kind)
+                    if rest is None or rest.strip() == "":
+                        return
+                    line = rest
+                    continue
+                self.out.write(line)
+                return
+
+            self.out.write(line)
+            return
 
 
 def strip_stream(lines, out):
-    buffering = False
-    buffered = []
-    skipping = False
-    scanner = None
-    depth = 0
-    opened = False
-
-    for line in lines:
-        if skipping:
-            delta, saw_open = scanner.feed(line)
-            if saw_open:
-                opened = True
-            depth += delta
-            if opened and depth <= 0:
-                skipping = False
-            continue
-
-        stripped = line.strip()
-
-        if buffering:
-            if _is_noise(stripped):
-                buffered.append(line)
-                continue
-            candidate = _strip_leading_attrs(stripped)
-            if candidate.startswith("{"):
-                # 块形态的 #[cfg(test)]（可出现在函数体里）：属性等待行与整块一起丢弃。
-                buffered = []
-                buffering = False
-                scanner = _Scanner()
-                depth = 0
-                opened = False
-                delta, saw_open = scanner.feed(line)
-                if saw_open:
-                    opened = True
-                depth += delta
-                if opened and depth <= 0:
-                    continue  # 单行块已闭合
-                skipping = True
-                continue
-            if _starts_item(candidate):
-                buffered = []
-                buffering = False
-                scanner = _Scanner()
-                depth = 0
-                opened = False
-                delta, saw_open = scanner.feed(line)
-                if saw_open:
-                    opened = True
-                depth += delta
-                if opened and depth <= 0:
-                    continue  # 单行 item 已闭合
-                if not opened and ";" in stripped:
-                    continue  # mod tests; / use a::b; 这类单行 item
-                skipping = True
-                continue
-            # 保守规则：#[cfg(test)] 修饰的是字段/参数等非 item 形态 → 原样输出，不吞生产代码
-            for b in buffered:
-                out.write(b)
-            buffered = []
-            buffering = False
-            # 落到下面的普通行处理
-
-        if stripped.startswith(_CFG_TEST):
-            remainder = _strip_leading_attrs(stripped[len(_CFG_TEST):]).strip()
-            if remainder == "" or remainder.startswith("//"):
-                buffering = True
-                buffered = [line]
-                continue
-            if remainder.startswith("{"):
-                # 同行块形态（#[cfg(test)] { ... }）：按花括号配平整块丢弃。
-                scanner = _Scanner()
-                depth = 0
-                opened = False
-                delta, saw_open = scanner.feed(line)
-                if saw_open:
-                    opened = True
-                depth += delta
-                if opened and depth <= 0:
-                    continue
-                skipping = True
-                continue
-            if _starts_item(remainder):
-                scanner = _Scanner()
-                depth = 0
-                opened = False
-                delta, saw_open = scanner.feed(line)
-                if saw_open:
-                    opened = True
-                depth += delta
-                if opened and depth <= 0:
-                    continue
-                if not opened and ";" in remainder:
-                    continue
-                skipping = True
-                continue
-            out.write(line)
-            continue
-
-        out.write(line)
-
-    for b in buffered:
-        out.write(b)
+    _Stripper(out).run(lines)
 
 
 def main(argv):
