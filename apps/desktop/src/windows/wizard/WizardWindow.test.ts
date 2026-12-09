@@ -1,4 +1,4 @@
-// 首次引导（票 35）：4 步流程（欢迎 / 权限 / 翻译服务 / 语言对）、进度「已走 N/4」、
+// 首次引导（票 35）：4 步流程（欢迎 / 权限 / 翻译服务 / 语言对）、进度「第 N 步，共 4 步」、
 // done 只看四项地基、done-degraded 不写完成标记、关闭/Esc 即暂停、权限被拒与自动复查、Key 三阶段。
 // 外部能力全部注入假服务（WizardServices）。
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
@@ -188,7 +188,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('首启四步骨架（票 35）', () => {
-  it('首屏是欢迎步：4 个进度点、「已走 1/4」、居中 hero 与通栏「开始」', async () => {
+  it('首屏是欢迎步：4 个进度点、「第 1 步，共 4 步」、居中 hero 与通栏「开始」', async () => {
     mount(fakeServices().s);
     await loaded();
     const step1 = screen.getByTestId('wizard-step-1');
@@ -200,7 +200,7 @@ describe('首启四步骨架（票 35）', () => {
     expect(step1).toHaveTextContent('会议里说的话，实时变成字幕');
     expect(step1).toHaveTextContent('四步，几分钟；没有 Key 可以稍后再填');
     expect(['wizard-dot-1', 'wizard-dot-2', 'wizard-dot-3', 'wizard-dot-4'].every((id) => screen.getByTestId(id))).toBe(true);
-    expect(screen.getByTestId('wizard-progress')).toHaveTextContent('已走 1/4');
+    expect(screen.getByTestId('wizard-progress')).toHaveTextContent('第 1 步，共 4 步');
     expect(screen.getByTestId('wizard-next')).toHaveTextContent('开始');
     expect(screen.getByTestId('wizard-next')).toHaveClass('w-full');
     expect(screen.queryByTestId('wizard-back')).toBeNull();
@@ -213,7 +213,7 @@ describe('首启四步骨架（票 35）', () => {
     expect(nav).not.toBeNull();
     expect(nav).not.toHaveAttribute('aria-label');
     expect(nav!.querySelectorAll('.sr-only')).toHaveLength(1);
-    expect(nav!.querySelector('.sr-only')).toHaveTextContent('已走 1/4');
+    expect(nav!.querySelector('.sr-only')).toHaveTextContent('第 1 步，共 4 步');
     expect(screen.getByTestId('wizard-progress')).toHaveAttribute('aria-hidden', 'true');
   });
 
@@ -225,12 +225,12 @@ describe('首启四步骨架（票 35）', () => {
     expect(screen.getByTestId('wizard-body')).toHaveClass('overflow-y-auto');
   });
 
-  it('开始 → 权限步，进度「已走 2/4」，并保存 step=2', async () => {
+  it('开始 → 权限步，进度「第 2 步，共 4 步」，并保存 step=2', async () => {
     const { s } = fakeServices();
     mount(s);
     await start();
     expect(screen.getByTestId('wizard-step-2')).toBeInTheDocument();
-    expect(screen.getByTestId('wizard-progress')).toHaveTextContent('已走 2/4');
+    expect(screen.getByTestId('wizard-progress')).toHaveTextContent('第 2 步，共 4 步');
     expect(s.saveProgress).toHaveBeenLastCalledWith(expect.objectContaining({ step: 2, done: false }));
   });
 
@@ -272,6 +272,27 @@ describe('首启四步骨架（票 35）', () => {
     // 缺口行自己给出路：状态「需处理」+「去授权」。
     expect(screen.getByTestId('wizard-perm-microphone')).toHaveAttribute('data-state', 'denied');
     expect(screen.getByTestId('wizard-perm-allow-microphone')).toBeInTheDocument();
+  });
+
+  it('PERM-3：麦克风被拒 → 行显示「需处理」与原因、不能下一步，且不自动再请求一次', async () => {
+    const { s, setPerms } = fakeServices();
+    setPerms([perm('system_audio', 'granted'), perm('microphone', 'denied')]);
+    mount(s);
+    await start();
+    // 行状态与原因就位：需处理 + 被拒提示。
+    expect(screen.getByTestId('wizard-perm-status-microphone')).toHaveTextContent('需处理');
+    expect(screen.getByTestId('wizard-perm-denied-microphone')).toHaveTextContent('系统没有允许「麦克风」');
+    // 被拒后系统不会再弹；组件也不在加载/刷新时自动调用 authorize。
+    expect(s.authorize).not.toHaveBeenCalled();
+    expect(screen.getByTestId('wizard-next')).toBeDisabled();
+    await fireEvent.click(screen.getByTestId('wizard-perm-allow-microphone'));
+    await waitFor(() => expect(s.authorize).toHaveBeenCalledTimes(1));
+    expect(s.authorize).toHaveBeenCalledWith('microphone');
+    // denied → 退化打开系统设置，第二次点击也不会产生新的系统请求。
+    await waitFor(() => expect(s.openSystemSettings).toHaveBeenCalledWith('microphone'));
+    expect(s.authorize).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('wizard-next')).toBeDisabled();
+    await expectStep('2');
   });
 
   it('PERM-8：缺的麦克风授权后，第 2 步「下一步」恢复（不用重启应用）', async () => {
@@ -327,11 +348,11 @@ describe('首启四步骨架（票 35）', () => {
     expect(screen.getByTestId('wizard-next')).toBeDisabled();
   });
 
-  it('翻译服务 → 语言对：新装预选「中文 / 自动识别」，进度「已走 4/4」', async () => {
+  it('翻译服务 → 语言对：新装预选「中文 / 自动识别」，进度「第 4 步，共 4 步」', async () => {
     mount(fakeServices().s);
     await toStep4();
     expect(screen.getByTestId('wizard-step-4')).toBeInTheDocument();
-    expect(screen.getByTestId('wizard-progress')).toHaveTextContent('已走 4/4');
+    expect(screen.getByTestId('wizard-progress')).toHaveTextContent('第 4 步，共 4 步');
     expect(screen.getByTestId('wizard-lang-mine')).toHaveValue('zh');
     expect(screen.getByTestId('wizard-lang-peer')).toHaveValue('auto');
   });
@@ -458,7 +479,7 @@ describe('首启四步骨架（票 35）', () => {
     expect(screen.queryByTestId('wizard-verdict-ready')).toBeNull();
   });
 
-  it('翻译服务「稍后再填」：直接到完成页，done=false、进度停在已走 3/4', async () => {
+  it('翻译服务「稍后再填」：直接到完成页，done=false、进度停在第 3 步，共 4 步', async () => {
     const { s } = fakeServices();
     mount(s);
     await toStep3();
@@ -470,14 +491,14 @@ describe('首启四步骨架（票 35）', () => {
     expect(screen.getByTestId('wizard-verdict-todo')).toHaveTextContent('还差 1 项设置');
     expect(screen.getByTestId('wizard-missing-translate')).toHaveTextContent('翻译服务还没接上');
     expect(screen.getByTestId('wizard-fix-translate')).toHaveTextContent('去设置');
-    expect(screen.getByTestId('wizard-progress')).toHaveTextContent('已走 3/4');
+    expect(screen.getByTestId('wizard-progress')).toHaveTextContent('第 3 步，共 4 步');
   });
 
   it('续走：保存的未完成步骤在重开时恢复并显示对应进度', async () => {
     const { s } = fakeServices({ loadPersisted: vi.fn(async (): Promise<Persisted | null> => persisted({ step: 3, ai_choice: 'later' })) });
     mount(s);
     expect(await screen.findByTestId('wizard-step-3')).toBeInTheDocument();
-    expect(screen.getByTestId('wizard-progress')).toHaveTextContent('已走 3/4');
+    expect(screen.getByTestId('wizard-progress')).toHaveTextContent('第 3 步，共 4 步');
     await fireEvent.click(screen.getByTestId('wizard-back'));
     await expectStep('2');
     expect(s.saveProgress).toHaveBeenLastCalledWith(expect.objectContaining({ step: 2, done: false }));
@@ -940,10 +961,12 @@ describe('权限步（票 36）', () => {
   it('权限步的系统声音说明与隐私说明用正文色 ink-2，不用 ink-3', async () => {
     mount(fakeServices().s);
     await start();
-    const nameHint = screen.getByText('系统音频录制权限（macOS 可能显示在「屏幕录制」页）');
-    const noVideo = screen.getByText('我们只用声音，不录画面');
+    const nameHint = screen.getByTestId('wizard-perm-sys-note');
+    expect(nameHint).toHaveTextContent(
+      '系统音频录制权限，macOS 可能显示在「屏幕录制」页；只录声音，不录画面',
+    );
     const privacy = screen.getByTestId('wizard-perm-privacy');
-    for (const el of [nameHint, noVideo, privacy]) {
+    for (const el of [nameHint, privacy]) {
       expect(el).toHaveClass('text-[var(--ink-2)]');
       expect(el).not.toHaveClass('text-[var(--ink-3)]');
     }
@@ -996,9 +1019,11 @@ describe('权限步（票 36）', () => {
     await start();
     const card = await screen.findByTestId('wizard-vmic');
     expect(card).toHaveAttribute('data-state', 'ready');
-    expect(screen.getByTestId('vmic-state')).toHaveTextContent('同传箱麦克风 已可用');
-    expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent('在会议软件的麦克风设置里选「同传箱麦克风」');
-    expect(screen.getByTestId('vmic-open-sound')).toHaveTextContent('打开系统声音设置');
+    expect(screen.getByTestId('vmic-state')).toHaveTextContent('同传箱麦克风 (BlackHole 2ch) 已可用');
+    expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent('在会议软件的麦克风设置里选「同传箱麦克风 (BlackHole 2ch)」');
+    expect(screen.getByTestId('vmic-open-sound')).toHaveTextContent('打开声音设置');
+    // 票 132：卡片里不再并列第二个按钮。
+    expect(screen.queryByTestId('vmic-recheck')).toBeNull();
     expect(screen.queryByTestId('vmic-install')).toBeNull();
     await fireEvent.click(screen.getByTestId('vmic-open-sound'));
     expect(s.openSoundSettings).toHaveBeenCalled();
@@ -1016,7 +1041,7 @@ describe('权限步（票 36）', () => {
     await start();
     await screen.findByTestId('wizard-vmic');
     expect(screen.queryByTestId('vmic-confirm-card')).toBeNull();
-    expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent('在会议软件的麦克风设置里选「同传箱麦克风」');
+    expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent('在会议软件的麦克风设置里选「同传箱麦克风 (BlackHole 2ch)」');
   });
 
   it('文案不出现虚拟声卡 / 驱动 / pkg，也不写「已接通」', async () => {
@@ -1387,6 +1412,27 @@ describe('完成页 D5 分支语义（07 票）', () => {
     await waitFor(() => expect(s.closeWindow).toHaveBeenCalled());
   });
 
+  it('PERM-1：只听完成页不欠麦克风——没有麦克风缺口行，结论是「可以开会了」', async () => {
+    const { s } = fakeServices({
+      getSpeakMode: vi.fn(async () => 'off' as const),
+      getPerms: vi.fn(async (): Promise<PermEntry[]> => [
+        perm('system_audio', 'granted'),
+        // 只听用途下后端不把麦克风算必需；被拒也不该变成完成页缺口。
+        perm('microphone', 'denied', false),
+      ]),
+      loadPersisted: vi.fn(async () =>
+        persisted({ step: 3, done: false, ai_choice: 'system_mt', flow_finished: true, guided: false }),
+      ),
+    });
+    mount(s);
+    await screen.findByTestId('wizard-completion');
+    await waitFor(() => expect(screen.getByTestId('wizard-verdict-ready')).toHaveTextContent('可以开会了'));
+    expect(screen.queryByTestId('wizard-missing-microphone')).toBeNull();
+    expect(screen.queryByTestId('wizard-verdict-todo')).toBeNull();
+    expect(screen.getByTestId('wizard-finish')).toBeInTheDocument();
+    expect(s.authorize).not.toHaveBeenCalled();
+  });
+
   it('无阻塞 + 仅虚拟麦未装：设置完成 / 还差一步 · 只差会前装麦克风 / 完成，会前建议与就地去安装都在', async () => {
     const { s } = vmicMissing();
     mount(s);
@@ -1449,12 +1495,12 @@ describe('完成页 D5 分支语义（07 票）', () => {
     await waitFor(() => expect(s.closeWindow).toHaveBeenCalled());
   });
 
-  it('跳过翻译步（稍后再填）后再离开：进度停在真实到达的「已走 3/4」，不是 4/4', async () => {
+  it('跳过翻译步（稍后再填）后再离开：进度停在真实到达的「第 3 步，共 4 步」，不是 4/4', async () => {
     mount(fakeServices().s);
     await toStep3();
     await fireEvent.click(screen.getByTestId('wizard-tr-later'));
     await screen.findByTestId('wizard-completion');
-    expect(screen.getByTestId('wizard-progress')).toHaveTextContent('已走 3/4');
+    expect(screen.getByTestId('wizard-progress')).toHaveTextContent('第 3 步，共 4 步');
     expect(screen.getByTestId('wizard-progress')).not.toHaveTextContent('4/4');
   });
 });

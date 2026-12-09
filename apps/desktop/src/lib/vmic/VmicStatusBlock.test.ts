@@ -37,7 +37,7 @@ describe('VmicStatusBlock · 选麦指引只留一处', () => {
   it('默认显示就地选麦指引', () => {
     render(VmicStatusBlock, { status: ready() });
     expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent(
-      '在会议软件的麦克风设置里选「BlackHole 2ch」',
+      '在会议软件的麦克风设置里选「同传箱麦克风 (BlackHole 2ch)」',
     );
   });
 
@@ -45,7 +45,7 @@ describe('VmicStatusBlock · 选麦指引只留一处', () => {
     render(VmicStatusBlock, { status: ready(), showPickHint: false });
     expect(screen.queryByTestId('vmic-pick-hint')).toBeNull();
     // 状态标题/说明仍在：收起的只是重复的选麦动作。
-    expect(screen.getByTestId('vmic-state')).toHaveTextContent('BlackHole 2ch 已可用');
+    expect(screen.getByTestId('vmic-state')).toHaveTextContent('同传箱麦克风 (BlackHole 2ch) 已可用');
   });
 });
 

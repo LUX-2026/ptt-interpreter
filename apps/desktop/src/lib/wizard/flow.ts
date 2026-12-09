@@ -43,7 +43,7 @@ export function clampStepNo(n: unknown): WizardStepNo {
   return n === 2 ? 2 : n === 3 ? 3 : n === 4 ? 4 : 1;
 }
 
-/** 「已走 N/4」的 N：按实际到达步数，跳过或未走的不计入；越界收敛到 1。 */
+/** 进度「第 N 步，共 4 步」的 N：按实际到达步数，跳过或未走的不计入；越界收敛到 1。 */
 export function reachedStep(reached: number): number {
   return Number.isFinite(reached) ? Math.min(WIZARD_TOTAL_STEPS, Math.max(1, Math.trunc(reached))) : 1;
 }

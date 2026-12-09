@@ -418,7 +418,7 @@ pub enum ListenState {
 /// 管线阶段（票 #134 6.1）：HUD 与托盘 tooltip 共用的唯一四态。
 ///
 /// 只看**链路阶段**（`state` 事件里的 listen/speak 相位），发言链优先（用户自己说话的进度最需要知道）；
-/// 四条文案沿用现有界面叫法：`idle`=未开始、`listening`=旁听中、`translating`=正在翻译、`speaking`=正在送出你的声音。
+/// 四条文案沿用现有界面叫法：`idle`=未开始、`listening`=旁听中、`translating`=翻译中、`speaking`=说话中。
 /// 不新造第五种状态；等确认/撤回窗口/合成都归入 `translating`（仍在处理中），只有真正输出才是 `speaking`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]

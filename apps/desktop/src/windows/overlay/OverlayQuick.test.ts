@@ -485,6 +485,7 @@ describe('票 133：系统默认输入被虚拟麦占用（MIC-2 / MIC-5 / MIC-6
     expect(row).toHaveTextContent(zh['overlay.default_input']);
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.getByTestId('default-input-restore')).toHaveTextContent(zh['overlay.default_input_restore']);
     await fireEvent.click(screen.getByTestId('default-input-restore'));
     expect(f.api.quickRun).toHaveBeenCalledWith('cmd.auto_default.restore', undefined);
   });
@@ -495,9 +496,16 @@ describe('票 133：系统默认输入被虚拟麦占用（MIC-2 / MIC-5 / MIC-6
     await waitFor(() => expect(screen.getByTestId('default-input-notice')).toBeInTheDocument());
   });
 
-  it('原麦不在了：HUD 文案改说去系统声音设置', async () => {
+  it('原麦不在了：HUD 文案改说去系统声音设置，动作标签随之改为「打开声音设置」', async () => {
     await setup({ ...meeting, default_input: { state: 'stuck', original: 'gone' } } as unknown as TrayState);
     expect(screen.getByTestId('default-input-notice')).toHaveTextContent(zh['overlay.default_input_gone']);
+    expect(screen.getByTestId('default-input-restore')).toHaveTextContent(zh['overlay.default_input_open_settings']);
+  });
+
+  it('没记下原麦（unknown）：动作标签同样是「打开声音设置」', async () => {
+    await setup({ ...meeting, default_input: { state: 'stuck', original: 'unknown' } } as unknown as TrayState);
+    expect(screen.getByTestId('default-input-notice')).toHaveTextContent(zh['overlay.default_input_unknown']);
+    expect(screen.getByTestId('default-input-restore')).toHaveTextContent(zh['overlay.default_input_open_settings']);
   });
 
   it('正常（字段缺省）不占这一行', async () => {

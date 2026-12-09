@@ -89,8 +89,10 @@ describe('设置二级页·同传箱麦克风指引（工单 21）', () => {
     );
     render(MicGuidePage, { services: subpageServices({ openSoundSettings, virtualMicStatus }) });
     await waitFor(() => expect(screen.getByTestId('vmic-block')).toHaveAttribute('data-state', 'ready'));
-    expect(screen.getByTestId('vmic-state')).toHaveTextContent('BlackHole 2ch 已可用');
-    expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent('在会议软件的麦克风设置里选「BlackHole 2ch」');
+    expect(screen.getByTestId('vmic-state')).toHaveTextContent('同传箱麦克风 (BlackHole 2ch) 已可用');
+    expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent(
+      '在会议软件的麦克风设置里选「同传箱麦克风 (BlackHole 2ch)」',
+    );
     expect(document.body.textContent).not.toContain('已接通');
     await fireEvent.click(screen.getByTestId('vmic-open-sound'));
     expect(openSoundSettings).toHaveBeenCalledTimes(1);
@@ -158,7 +160,7 @@ describe('设置二级页·同传箱麦克风指引（工单 21）', () => {
     expect(virtualMicAcknowledge).not.toHaveBeenCalled();
     // 卡片收起后仍未确认：选麦指引只剩状态块这一处。
     expect(screen.getByTestId('vmic-pick-hint')).toHaveTextContent(
-      '在会议软件的麦克风设置里选「BlackHole 2ch」',
+      '在会议软件的麦克风设置里选「同传箱麦克风 (BlackHole 2ch)」',
     );
     expect(document.body.textContent?.match(/在会议软件的麦克风设置里选/g) ?? []).toHaveLength(1);
   });

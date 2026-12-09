@@ -970,7 +970,11 @@
               data-variant="quiet"
               data-testid="default-input-restore"
               onclick={() => void quick?.controller.run('cmd.auto_default.restore')}
-              >{t('overlay.default_input_restore')}</button
+              >{t(
+                defaultInput.original === 'gone' || defaultInput.original === 'unknown'
+                  ? 'overlay.default_input_open_settings'
+                  : 'overlay.default_input_restore',
+              )}</button
             >
           </div>
         {/if}

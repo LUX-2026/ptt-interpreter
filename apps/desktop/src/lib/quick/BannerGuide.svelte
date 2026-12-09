@@ -16,6 +16,8 @@
 
   const banner = $derived(controller.state.tray?.banner ?? null);
   const kind = $derived(banner && banner.kind !== 'ai' ? banner.kind : null);
+  /** 票 133：默认输入横幅的动作标签按「能不能一键恢复」分两种（后端仍是同一个回退动作）。 */
+  const defaultInputOriginal = $derived(controller.state.tray?.default_input?.original ?? 'ready');
 
   type GuideKind = 'perm' | 'model' | 'storage' | 'vmic' | 'default_input';
   const STEPS: Record<GuideKind, MessageKey[]> = {
@@ -33,6 +35,14 @@
     vmic: 'quick.guide.vmic.go',
     default_input: 'quick.banner.default_input_action',
   };
+  /** 原麦不在 / 没记下原麦：一键恢复不可用，标签改说「打开声音设置」，动作仍是后端给的同一个 cmd。 */
+  const goLabel = $derived(
+    kind === 'default_input' && (defaultInputOriginal === 'gone' || defaultInputOriginal === 'unknown')
+      ? 'quick.banner.default_input_open_settings'
+      : kind
+        ? GO[kind]
+        : GO.perm,
+  );
   // 票 133 的「知道了」是本会话收起（不是普通的“稍后”）；其余种类沿用“稍后”。
   const LATER: Record<GuideKind, MessageKey> = {
     perm: 'quick.guide.later',
@@ -77,7 +87,7 @@
       </ol>
     {/if}
     {#snippet actions()}
-      <Button size="sm" variant="secondary" data-testid="banner-guide-go" onclick={go}>{t(GO[kind])}</Button>
+      <Button size="sm" variant="secondary" data-testid="banner-guide-go" onclick={go}>{t(goLabel)}</Button>
       <Button size="sm" variant="ghost" data-testid="banner-guide-later" onclick={later}>{t(LATER[kind])}</Button>
     {/snippet}
   </Alert>

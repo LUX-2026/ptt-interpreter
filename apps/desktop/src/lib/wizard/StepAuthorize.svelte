@@ -108,12 +108,17 @@
 
   const stateOf = (k: PermKind): PermState => perms.find((p) => p.kind === k)?.state ?? 'not_determined';
   const isDenied = (s: PermState) => s === 'denied' || s === 'needs_system_settings';
+  // 票 132：含发言（麦克风为必需项）时系统声音的后果句多一句「但说话照常」；只听态只说「字幕将不可用」。
+  // 快照还没回来时按含发言处理（与 PERM-9「读不到按含发言」一致）。
+  const speakRequired = $derived(perms.length === 0 || perms.some((p) => p.kind === 'microphone' && p.required));
+  const consequenceOf = (row: (typeof ROWS)[number]): MessageKey =>
+    row.kind === 'system_audio' && !speakRequired ? 'wizard.perm.sys_consequence_subtitle_only' : row.consequence;
   // 票 132 PERM-8：行只按权限快照自带的 `required` 取舍（Rust `required_perms` 是唯一来源）；
   // 快照还没回来时两行都先占位为「读取中」，不凭用途猜。
   const rows = $derived(perms.length === 0 ? ROWS : ROWS.filter((r) => perms.some((p) => p.kind === r.kind && p.required)));
 </script>
 
-<section class="flex flex-col gap-3" data-testid="wizard-step-2">
+<section class="flex flex-col gap-2" data-testid="wizard-step-2">
   <Card padded={false} data-testid="wizard-perms">
     {#each rows as row (row.kind)}
       {@const st = stateOf(row.kind)}
@@ -130,7 +135,7 @@
             </span>
             <span class="text-small text-[var(--ink-2)]">{t(row.desc)}</span>
             {#if !ok && !unknown}
-              <span class="text-small text-[var(--ink-2)]" data-testid="wizard-perm-consequence-{row.kind}">{t(row.consequence)}</span>
+              <span class="text-small text-[var(--ink-2)]" data-testid="wizard-perm-consequence-{row.kind}">{t(consequenceOf(row))}</span>
             {/if}
           </div>
           {#if unknown}
@@ -172,8 +177,7 @@
         {/if}
         {#if row.kind === 'system_audio'}
           <div class="px-3.5 pb-3">
-            <span class="block text-small text-[var(--ink-2)]">{t('wizard.perm.sys_name_hint')}</span>
-            <span class="block text-small text-[var(--ink-2)]">{t('wizard.perm.sys_no_video')}</span>
+            <span class="block text-small text-[var(--ink-2)]" data-testid="wizard-perm-sys-note">{t('wizard.perm.sys_name_hint')}</span>
           </div>
         {/if}
       </div>
@@ -274,7 +278,7 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 12px 14px;
+    padding: 10px 14px;
   }
   .row-wrap + .row-wrap,
   :global(.srow + .srow) {

@@ -1067,7 +1067,7 @@ describe('设备设反提醒（票 07）', () => {
       }),
     );
     expect(screen.getByTestId('panel-device-warning-system_input_is_virtual')).toHaveTextContent(
-      '系统的麦克风被设成了虚拟设备',
+      '系统的麦克风被设成了同传箱麦克风',
     );
     const fix = screen.getByTestId('panel-device-warning-fix-system_input_is_virtual');
     await fireEvent.click(fix);

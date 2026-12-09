@@ -98,7 +98,9 @@
   );
   const standby = $derived(runOn && !subtitleOn && !voiceOn && !home.rec && !minutesOn);
   // N-1165：运行开、待命、从没用过字幕 → 一次性带路（只讲发现性，不启动采集/翻译）。
-  const showSubtitleNudge = $derived(runOn && standby && !home.hintSeen('subtitle_discovery'));
+  // 票 134 6.1：点过「不用了」也在本窗口内立即收起。
+  let nudgeDismissed = $state(false);
+  const showSubtitleNudge = $derived(runOn && standby && !nudgeDismissed && !home.hintSeen('subtitle_discovery'));
   const mine = $derived(cfgStr(config, 'lang.mine') ?? 'zh');
   const peerBase = $derived(cfgStr(config, 'lang.peer') ?? 'en');
   // 票 08：自动识别由 `per_sentence` 派生（旧 peer='auto' 同样视为自动识别），首页与设置/面板同源。
@@ -237,6 +239,11 @@
   function openSubtitleFromNudge(): void {
     void home.markHint('subtitle_discovery');
     void home.patchConfig({ subtitle: { enabled: true } });
+  }
+  /** 票 134 6.1：「不用了」只记 (hint id, version)，不改任何配置；读不到版本时本次先收起。 */
+  function dismissSubtitleNudge(): void {
+    nudgeDismissed = true;
+    void home.markHint('subtitle_discovery');
   }
   // 用户从任何入口打开过字幕后，这条带路就不再出现（即使后来又把字幕关了）。
   $effect(() => {
@@ -379,6 +386,9 @@
           <span>{t('home.run.subtitle_nudge.text')}</span>
           <button type="button" class="link" data-testid="run-subtitle-nudge-action" onclick={openSubtitleFromNudge}>
             {t('home.run.subtitle_nudge.action')}
+          </button>
+          <button type="button" class="link quiet" data-testid="run-subtitle-nudge-dismiss" onclick={dismissSubtitleNudge}>
+            {t('home.run.subtitle_nudge.dismiss')}
           </button>
         </p>
       {/if}

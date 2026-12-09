@@ -96,7 +96,7 @@ describe('四项地基与 done / done-degraded（WA-1 / WA-3 / G13）', () => {
     expect(permFoundation([], 'microphone')).toBe(false);
   });
 
-  it('「已走 N/4」按实际到达步数，越界收敛到 1..4', () => {
+  it('「第 N 步，共 4 步」按实际到达步数，越界收敛到 1..4', () => {
     expect(reachedStep(1)).toBe(1);
     expect(reachedStep(3)).toBe(3);
     expect(reachedStep(4)).toBe(4);

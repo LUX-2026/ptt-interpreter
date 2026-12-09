@@ -98,7 +98,7 @@
   let modelLater = $state(false);
 
   let step = $state<WizardStepNo>(1);
-  /** 「已走 N/4」：本次实际到达的最远步。 */
+  /** 「第 N 步，共 4 步」：本次实际到达的最远步。 */
   let maxReached = $state<WizardStepNo>(1);
   /** 完成页（不占步骤编号）。 */
   let onCompletion = $state(false);
@@ -1512,6 +1512,26 @@
   const trap = (node: HTMLElement) => trapFocus(node, { initial: true });
 
   const progress = $derived(tf('wizard.step.progress', { n: String(reachedStep(maxReached)), total: String(WIZARD_TOTAL_STEPS) }));
+  // 票 132：只听态标题不提「说」；快照没回来时按含发言处理（PERM-9）。
+  const speakRequired = $derived(perms.length === 0 || perms.some((p) => p.kind === 'microphone' && p.required));
+  // 票 132：最小窗口下内容仍溢出时，正文底部给渐隐（不加第二条滚动条）；滚到底即撤掉。
+  let bodyEl = $state<HTMLElement | null>(null);
+  let bodyMore = $state(false);
+  function syncBodyFade(): void {
+    const el = bodyEl;
+    if (!el) return;
+    bodyMore = el.scrollHeight - el.clientHeight - el.scrollTop > 4;
+  }
+  $effect(() => {
+    void step;
+    void onCompletion;
+    void perms;
+    void permsLoading;
+    void vmicStatus;
+    void modelBlockKind;
+    const id = setTimeout(syncBodyFade, 0);
+    return () => clearTimeout(id);
+  });
   /** 步骤内容按步重挂（14 票）：换步时播放 150ms 淡入，不把上一步的浮层状态带进来。 */
   const stepKey = $derived(onCompletion ? 'done' : step);
   const titles: Record<WizardStepNo, MessageKey> = {
@@ -1541,7 +1561,7 @@
       <!-- 第 1 步的标题在正文 hero 里，页头不再重复产品名（票 22）；第 2–4 步与完成页保持左上标题。 -->
       {#if onCompletion || step > 1}
         <h2 id="wiz-title" class="m-0 mt-2 text-display font-semibold" tabindex="-1" data-testid="wizard-title">
-          {t(onCompletion ? COMPLETION_HEADING : titles[step])}
+          {t(onCompletion ? COMPLETION_HEADING : step === 2 && !speakRequired ? 'wizard.perm.heading_listen' : titles[step])}
         </h2>
         {#if !onCompletion}
           <p class="m-0 text-body text-[var(--ink-2)]">{t(descs[step])}</p>
@@ -1551,6 +1571,9 @@
 
     <div
       class="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden break-words px-6 py-4 {!onCompletion && step === 1 ? 'flex flex-col' : ''}"
+      class:body-fade={bodyMore}
+      bind:this={bodyEl}
+      onscroll={syncBodyFade}
       data-testid="wizard-body"
     >
       {#if notice}
@@ -1711,6 +1734,10 @@
   /* 换步内容 160ms 淡入上移 4px；prefers-reduced-motion 由全局规则关闭。 */
   .step-panel {
     animation: wizard-step-in var(--dur) var(--ease) both;
+  }
+  /* 票 132：正文还有内容在视口下方时，底部渐隐提示可继续滚动；滚到底自动撤掉。 */
+  .body-fade {
+    mask-image: linear-gradient(to bottom, black calc(100% - 28px), transparent);
   }
   @keyframes wizard-step-in {
     from {

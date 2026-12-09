@@ -88,15 +88,16 @@ describe('BannerGuide', () => {
 });
 
 describe('票 133：系统默认输入被虚拟麦占用（MIC-2 / MIC-5）', () => {
-  function stuck(gone = false) {
+  function stuck(original: 'ready' | 'gone' | 'unknown' = 'ready') {
     const f = fakeQuick();
     const navigate = vi.fn();
     const c = new QuickController(f.api, f.events, { navigate });
     c.state.applyTray({
       ...(trayMeeting as unknown as TrayState),
+      default_input: { state: 'stuck', original },
       banner: {
         kind: 'default_input',
-        text: zh[gone ? 'quick.banner.default_input_gone' : 'quick.banner.default_input'],
+        text: zh[original === 'gone' ? 'quick.banner.default_input_gone' : 'quick.banner.default_input'],
         action: { label: zh['quick.banner.default_input_action'], cmd: 'cmd.auto_default.restore' },
       },
     });
@@ -147,9 +148,16 @@ describe('票 133：系统默认输入被虚拟麦占用（MIC-2 / MIC-5）', ()
     expect(screen.queryByTestId('banner-guide')).toBeNull();
   });
 
-  it('原麦不在了：横幅文案说明要去系统声音设置', async () => {
-    const s = stuck(true);
+  it('原麦不在了：横幅文案说明要去系统声音设置，动作标签改为「打开声音设置」', async () => {
+    const s = stuck('gone');
     render(BannerGuide, { controller: s.c });
     expect(screen.getByTestId('banner-guide')).toHaveTextContent(zh['quick.banner.default_input_gone']);
+    expect(screen.getByTestId('banner-guide-go')).toHaveTextContent(zh['quick.banner.default_input_open_settings']);
+  });
+
+  it('没记下原麦（unknown）：动作标签同样是「打开声音设置」', async () => {
+    const s = stuck('unknown');
+    render(BannerGuide, { controller: s.c });
+    expect(screen.getByTestId('banner-guide-go')).toHaveTextContent(zh['quick.banner.default_input_open_settings']);
   });
 });

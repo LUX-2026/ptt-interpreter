@@ -555,6 +555,29 @@ describe('N-1165：待命时的一次性带路「打开字幕窗」', () => {
     s.detach();
   });
 
+  it('票 #134 6.1：「不用了」只记已看过，不改字幕配置且立即收起', async () => {
+    const s = await setup();
+    await waitFor(() => expect(screen.getByTestId('run-subtitle-nudge')).toBeInTheDocument());
+    const dismiss = screen.getByTestId('run-subtitle-nudge-dismiss');
+    expect(dismiss).toHaveTextContent('不用了');
+    await fireEvent.click(dismiss);
+    await waitFor(() =>
+      expect(s.h.api.uiStateSet).toHaveBeenCalledWith({ hints_seen: [{ id: 'subtitle_discovery', version: '1.0.0' }] }),
+    );
+    expect(s.q.api.setConfig).not.toHaveBeenCalledWith({ subtitle: { enabled: true } });
+    await waitFor(() => expect(screen.queryByTestId('run-subtitle-nudge')).toBeNull());
+    s.detach();
+  });
+
+  it('票 #134 6.1：读不到版本时点「不用了」本次收起，但不写 hints_seen', async () => {
+    const s = await setup({ appVersion: null });
+    await waitFor(() => expect(screen.getByTestId('run-subtitle-nudge')).toBeInTheDocument());
+    await fireEvent.click(screen.getByTestId('run-subtitle-nudge-dismiss'));
+    await waitFor(() => expect(screen.queryByTestId('run-subtitle-nudge')).toBeNull());
+    expect(s.h.api.uiStateSet).not.toHaveBeenCalledWith(expect.objectContaining({ hints_seen: expect.anything() }));
+    s.detach();
+  });
+
   it('票 #134 6.2：读不到版本时不写 hints_seen（缺省版本等于“所有版本都看过”）', async () => {
     const s = await setup({ appVersion: null });
     await waitFor(() => expect(screen.getByTestId('run-subtitle-nudge')).toBeInTheDocument());

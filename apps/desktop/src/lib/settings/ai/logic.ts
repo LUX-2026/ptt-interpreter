@@ -322,7 +322,7 @@ export function translateLine(name: string | null | undefined): string {
 }
 
 
-/** 翻译服务行的内联真值（票 76）：三态互斥——还没填 Key / 没用通 / 现在用：{模型}。 */
+/** 翻译服务行的内联真值（票 76）：三态互斥——还没填密钥 / 没用通 / 现在用：{模型}。 */
 export type TranslateInlineState = { kind: 'missing_key' | 'unusable' | 'in_use'; text: string };
 
 /** 某个服务商当前配置的模型名；没有配置返回空串（不猜默认值）。 */
@@ -362,7 +362,7 @@ function cloudCoverageText(config: ConfigView | null | undefined): { coverage: T
 
 /**
  * 翻译服务行的唯一真值。`failed` 来自本轮检查（设备状态 / 首页），未知时按可用处理。
- * 配置尚未加载（`null` 或不含 `llm` 段）返回 `null`；已加载但未配置或云服务商没填 Key → 还没填 Key；
+ * 配置尚未加载（`null` 或不含 `llm` 段）返回 `null`；已加载但未配置或云服务商没填 Key → 还没填密钥；
  * 已配置但检查失败 → 没用通；否则 → 现在用：{模型}。
  *
  * 方案维度（N-1298）：双方向云端实时 → 本地 LLM 不是必设项，固定 in_use 且不判 missing_key；
