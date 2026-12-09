@@ -116,6 +116,9 @@ struct DiarSlot {
     /// 不能改/摘新尝试的槽（否则会把旧标签贴到这一句上）。
     attempt: u64,
     tag: Option<SpeakerTag>,
+    /// 标签**产生**的时刻（标注任务给出结果的瞬间）。只有不晚于窗口截止的标签能进提示词；
+    /// 消息什么时候被 actor 处理不参与判断（慢机器上的调度顺序不能改变决定）。
+    tag_at: Option<Instant>,
     finished: bool,
     final_seen: bool,
     /// 本句的翻译已为等标注让过一次路（只等一次，重试/补发起不再等）。
@@ -126,6 +129,22 @@ struct DiarSlot {
 /// 标注未开启时第一个条件即返回，翻译路径不产生任何等待。
 fn should_wait_for_diar(tagger_on: bool, slot: Option<&DiarSlot>) -> bool {
     tagger_on && slot.is_some_and(|d| !d.prompt_waited && d.tag.is_none() && !d.finished)
+}
+
+/// 提示词里的说话人**决定**（AC-03）：定下后不再改变。
+///
+/// 窗口到期仍无标签就把 [`PromptSpeaker::NoLabel`] 写死；此后再到的标签只能上屏/补 patch。
+/// 翻译请求只读这个快照，**绝不读 `Utt::speaker`**——后者是显示值，会随后到的标签变化，
+/// 读它会让「超时后到的标签」从排队/重试路径漏进提示词。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum PromptSpeaker {
+    /// 还没决定（本句尚未请求翻译）。
+    #[default]
+    Pending,
+    /// 已封口：提示词不带说话人。
+    NoLabel,
+    /// 窗口内等到的标签。
+    Label(String),
 }
 
 /// 定稿释放位的 1.5s 逃生口检查周期（01c:21）：≤200ms，保证前句译文在途时
@@ -183,6 +202,8 @@ pub(super) enum Msg {
         utt: u64,
         /// 这次标注尝试的序号（见 [`DiarSlot::attempt`]）。
         attempt: u64,
+        /// 标注**实际给出结果**的时刻：判断是否赶在 200ms 窗口内，只看它，不看消息到达顺序。
+        at: Instant,
         res: DiarResult,
     },
     /// 用户要求重新识别某句（G18 `asr_retry`，N-286）。
@@ -347,6 +368,9 @@ struct Utt {
     store_id: Option<i64>,
     /// 翻译发起时刻（延迟分段计时用；含等翻译并发许可的时间）。
     tr_t0: Option<Instant>,
+    /// 本句「可以开始翻译」的时刻（识别完成）。等标注的 200ms 窗口从这里起算：
+    /// 用请求翻译的时刻算，调度/名额造成的迟到会把窗口整体推后，迟到的标签就挤得进来。
+    translatable_at: Instant,
     /// 是否已记过「首译上屏」（第一段译文草稿真的出现在屏幕；不是定稿到达）。
     tr_first_shown: bool,
     /// 逐句判方向（`lang.per_sentence`）判定这句已是我的语言：不调翻译，原文直接作译文。
@@ -366,9 +390,9 @@ struct Utt {
     forced: bool,
     /// 这一句在被打断时收尾（卡 20）：新语音起点已到来、本句尚在识别；已识别部分照常定稿，不丢弃。
     interrupted: bool,
-    /// 翻译前等标注的 200ms 已超时：提示词按**无标签**发起（决定固定在超时那一刻）。
-    /// 之后标签再到只上屏/补 patch，不回头改提示词（spec 08b）。
-    diar_prompt_timeout: bool,
+    /// 提示词里的说话人快照（AC-03）：发起翻译时定死，排队/重试/晚到的标签都改不了它。
+    /// 超时封口 = [`PromptSpeaker::NoLabel`]；显示用的 `speaker` 照常随后到的标签更新。
+    prompt_speaker: PromptSpeaker,
     /// 落盘补识别后回填的句子（ORD-4）：以 `subtitle_final{late:true}` 发出，不参与“严格递增”规则。
     late: bool,
 }
@@ -1053,7 +1077,11 @@ pub(super) struct Actor {
     diar: HashMap<u64, DiarSlot>,
     /// 标注尝试序号发号器（每起一次标注 +1）。
     diar_seq: u64,
-    /// 正在为等标注而推迟翻译的句（AC-03 major b）：`utt` → 开始等的时刻（只用于超时日志）。
+    /// 正在为等标注而推迟翻译的句（AC-03 major b）：`utt` → 窗口起点（= 该句的
+    /// `translatable_at`，截止 = 起点 + `DIAR_PROMPT_WAIT`；只用于超时日志）。
+    ///
+    /// 等标注的句子在等待期间**占着一个翻译名额**（见 [`Self::translate_in_use`]）：
+    /// 名额不够的句子不会等，而是在排队那一刻就把提示词说话人定死。
     diar_wait: HashMap<u64, Instant>,
     /// 最近放行的房间句（`KEEP_MS` 内；晚到的系统句据此判重，N-1291）。
     released_room: VecDeque<ReleasedRoom>,
@@ -1534,6 +1562,7 @@ impl Actor {
                 epoch,
                 utt,
                 attempt,
+                at,
                 res,
             } => {
                 // 同一句可能因重识别重起标注：只认当前槽的这次尝试；旧尝试的结果（哪怕 epoch 未变）一律丢弃，
@@ -1547,8 +1576,9 @@ impl Actor {
                 } else {
                     DiarResult::Stale(epoch)
                 };
-                self.on_diar_done(utt, res);
+                self.on_diar_done(utt, at, res);
                 // 标注先到：正在为它让路的翻译立刻发起，不等满 200ms。
+                // 是否算「窗口内到达」由标签产生时刻与截止时刻比较，消息处理顺序不参与判断。
                 self.resume_diar_prompt_wait(utt, false);
             }
             Msg::DiarPromptWaitDone { epoch, utt } => {
@@ -3368,6 +3398,7 @@ impl Actor {
                 attempts: 0,
                 store_id: None,
                 tr_t0: None,
+                translatable_at: Instant::now(),
                 tr_first_shown: false,
                 same_lang: false,
                 engine: None,
@@ -3378,7 +3409,7 @@ impl Actor {
                 merge_count: 1,
                 forced: s.forced,
                 interrupted: false,
-                diar_prompt_timeout: false,
+                prompt_speaker: PromptSpeaker::Pending,
                 late: false,
             },
         );
@@ -3918,6 +3949,8 @@ impl Actor {
                     tokio::task::spawn_blocking(move || tagger.tag_ex(utt, &dpcm)),
                 )
                 .await;
+                // 结果**产生**的时刻（不是消息被 actor 处理的时刻）：窗口内/外只看这个。
+                let at = Instant::now();
                 let res = match r {
                     Ok(Ok(Some(tag))) => DiarResult::Ok(tag),
                     Ok(Ok(None)) => DiarResult::None,
@@ -3927,6 +3960,7 @@ impl Actor {
                     epoch: depoch,
                     utt,
                     attempt,
+                    at,
                     res,
                 });
             });
@@ -4071,6 +4105,7 @@ impl Actor {
                     attempts: 0,
                     store_id: None,
                     tr_t0: None,
+                    translatable_at: Instant::now(),
                     tr_first_shown: false,
                     same_lang: false,
                     engine: None,
@@ -4081,7 +4116,7 @@ impl Actor {
                     merge_count: 1,
                     forced: false,
                     interrupted: false,
-                    diar_prompt_timeout: false,
+                    prompt_speaker: PromptSpeaker::Pending,
                     late: false,
                 },
             );
@@ -4262,6 +4297,8 @@ impl Actor {
             );
         if let Some(u) = self.utts.get_mut(&utt) {
             u.phase = UttPhase::Translating;
+            // 等标注窗口从「这句可以翻译了」起算（识别完成），不从请求翻译/拿到名额起算。
+            u.translatable_at = Instant::now();
             u.raw.clone_from(&text);
             u.same_lang = same_lang;
         }
@@ -4897,9 +4934,19 @@ impl Actor {
         if self.tr_inflight.contains(&utt) {
             return;
         }
+        // 已在等标注的句子已占住名额（见 [`Self::translate_in_use`]），不重复排队。
+        if self.diar_wait.contains_key(&utt) {
+            return;
+        }
         // `pipeline.translate_queue_max`：名额满时不丢句，先按原文上屏并 FIFO 等发起；
         // 采集与识别不受影响，每完成一句由 [`Self::pump_translate_queue`] 补发起下一句。
-        if self.tr_inflight.len() >= self.cfg.translate_queue_max {
+        //
+        // 口径含「等标注」的句子：它马上就要翻译，先占住名额。否则所有待翻句会同时等满 200ms
+        // 再一起冲进队列，`translate_queue_max` 形同虚设，排队顺序也随之变成调度噪声。
+        if self.translate_in_use() >= self.cfg.translate_queue_max {
+            // 排队期间不延长等标注窗口：**此刻封口**（有窗口内标签用标签，否则无标签）。
+            // 之后标签再到只上屏/补 patch——提示词在出队时只读这个快照（spec 08b「不回头补」）。
+            self.decide_prompt_speaker(utt);
             if !self.tr_deferred.contains(&utt) {
                 self.tr_deferred.push_back(utt);
             }
@@ -4912,35 +4959,65 @@ impl Actor {
             );
             return;
         }
+        // AC-03：让路最多 200ms；到期/标签到达由 `resume_diar_prompt_wait` 重新发起。
+        if self.begin_diar_prompt_wait(utt) {
+            return;
+        }
         self.spawn_translate_now(utt);
+    }
+
+    /// 占用的翻译名额：在途翻译 + 正在等标注的句子（后者已预留名额，稍后直接发起）。
+    fn translate_in_use(&self) -> usize {
+        self.tr_inflight.len()
+            + self
+                .diar_wait
+                .keys()
+                .filter(|utt| self.utts.contains_key(utt))
+                .count()
+    }
+
+    /// 开启本句的等标注窗口（只开一次）：返回 true = 现在还不能发起翻译。
+    ///
+    /// 窗口**从识别完成**（`translatable_at`）起算，与名额、调度无关：请求翻译或拿到名额时
+    /// 窗口若已过期就直接封口，不把迟到的窗口补回来。到期/标签到达由
+    /// [`Self::resume_diar_prompt_wait`] 重新发起；标注未开启或不需要让路时返回 false。
+    fn begin_diar_prompt_wait(&mut self, utt: u64) -> bool {
+        if self.diar_wait.contains_key(&utt) {
+            return true;
+        }
+        if !should_wait_for_diar(self.diar_on(), self.diar.get(&utt)) {
+            return false;
+        }
+        let now = Instant::now();
+        let started = self.utts.get(&utt).map_or(now, |u| u.translatable_at);
+        let deadline = started + DIAR_PROMPT_WAIT;
+        if now >= deadline {
+            // 识别完成到现在已经超过 200ms（调度/名额迟到）：窗口不延长，直接按「无标签」封口。
+            self.decide_prompt_speaker(utt);
+            return false;
+        }
+        if let Some(slot) = self.diar.get_mut(&utt) {
+            slot.prompt_waited = true;
+        }
+        self.diar_wait.insert(utt, started);
+        let (tx, epoch) = (self.tx.clone(), self.epoch);
+        let wait = deadline.saturating_duration_since(now);
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            let _ = tx.send(Msg::DiarPromptWaitDone { epoch, utt });
+        });
+        true
     }
 
     /// 名额已确认后的真正发起（调用方保证 `utt` 在 `utts` 且不在暂缓队列）。
     fn spawn_translate_now(&mut self, utt: u64) {
-        // 已在本句的等标注窗口里：到期/标注到达由 `resume_diar_prompt_wait` 重新发起。
-        if self.diar_wait.contains_key(&utt) {
-            return;
-        }
-        // AC-03 major b：标注未到时最多等 `DIAR_PROMPT_WAIT`，让提示词带上说话人；超时按无标签继续。
-        // 只有真正开启标注才进这个分支；未开启时零等待。
-        if should_wait_for_diar(self.diar_on(), self.diar.get(&utt)) {
-            if let Some(slot) = self.diar.get_mut(&utt) {
-                slot.prompt_waited = true;
-            }
-            self.diar_wait.insert(utt, Instant::now());
-            let (tx, epoch) = (self.tx.clone(), self.epoch);
-            tokio::spawn(async move {
-                tokio::time::sleep(DIAR_PROMPT_WAIT).await;
-                let _ = tx.send(Msg::DiarPromptWaitDone { epoch, utt });
-            });
-            return;
-        }
+        // 提示词只读发起前定死的快照：排队/重试/晚到的标签都改不了它。
+        self.decide_prompt_speaker(utt);
         let Some((raw, speaker)) = self.utts.get(&utt).map(|u| {
-            // 等标注超时的句子：提示词按无标签发起（之后到的标签只上屏/补 patch）。
-            let speaker = if u.diar_prompt_timeout {
-                String::new()
-            } else {
-                u.speaker.clone()
+            let speaker = match &u.prompt_speaker {
+                PromptSpeaker::Label(label) => label.clone(),
+                // `Pending` 不该出现在这里（发起前必已决定）；真出现也按无标签，绝不回读显示值。
+                PromptSpeaker::NoLabel | PromptSpeaker::Pending => String::new(),
             };
             (u.raw.clone(), speaker)
         }) else {
@@ -4984,38 +5061,71 @@ impl Actor {
         });
     }
 
-    /// 等标注到期（或标注先到）：按当前标签发起翻译；只有超时且仍无标签时记一条日志。
+    /// 等标注窗口结束（到期或标注已出结果）：把提示词的说话人**定死**，再直接发起翻译
+    /// （等待期间本句一直占着名额，见 [`Self::translate_in_use`]，不会再被别的句抢走）。
+    ///
+    /// 是否算「窗口内到达」在 [`Self::prompt_tag_in_window`] 里按**标签产生时刻**判定，
+    /// 不看到期/标签哪条消息先被处理：慢机器上到期消息可能排在标签消息之后，按到达顺序
+    /// 会把超时后才产生的标签当成窗口内结果塞进提示词（CI 48193051812 的回归）。
     fn resume_diar_prompt_wait(&mut self, utt: u64, timed_out: bool) {
-        let Some(t0) = self.diar_wait.remove(&utt) else {
+        let Some(w) = self.diar_wait.remove(&utt) else {
             return;
         };
         if !self.utts.contains_key(&utt) {
             // 等的过程里这句被取消/摘除：不再发起翻译。
             return;
         }
-        if timed_out && self.diar.get(&utt).and_then(|d| d.tag.as_ref()).is_none() {
-            // 提示词决定固定在超时这一刻（无标签）。即使这句随后因名额不足排队、
-            // 标签在排队期间到达，发起时也不得把标签补进提示词（spec 08b：「不回头补」）。
-            if let Some(u) = self.utts.get_mut(&utt) {
-                u.diar_prompt_timeout = true;
-            }
-            let waited_ms = u32::try_from(t0.elapsed().as_millis()).unwrap_or(u32::MAX);
+        // 按截止时刻统一判定（标签产生时刻 ≤ 截止才算窗口内）：不看到期/标签哪条消息先被处理。
+        self.decide_prompt_speaker(utt);
+        let tag_in_window = self
+            .utts
+            .get(&utt)
+            .is_some_and(|u| matches!(u.prompt_speaker, PromptSpeaker::Label(_)));
+        if timed_out {
+            let waited_ms = u32::try_from(w.elapsed().as_millis()).unwrap_or(u32::MAX);
             tracing::info!(
                 target: "ptt::listen",
                 kind = "diar_prompt_wait_timeout",
                 utt,
                 waited_ms,
+                tag_in_window,
                 "diar prompt wait timed out"
             );
         }
-        // 等标注的这段时间里名额可能被别的句占了：重新走 `spawn_translate` 的名额/去重检查，
-        // 不再直接 `spawn_translate_now`（`prompt_waited` 已置位，不会再等第二次）。
-        self.spawn_translate(utt);
+        // 本句已预留名额（等标注期间占着，见 `translate_in_use`）：直接发起，不再排队。
+        self.spawn_translate_now(utt);
+    }
+
+    /// 发起翻译前把提示词的说话人定死（只写一次，之后的标签改不了它）：
+    /// **只有产生时刻不晚于窗口截止的标签**才进提示词（`translatable_at + DIAR_PROMPT_WAIT`）；
+    /// 其余一律封口为无标签。绝不回读显示用的 `Utt::speaker`。
+    fn decide_prompt_speaker(&mut self, utt: u64) {
+        let Some(u) = self.utts.get(&utt) else {
+            return;
+        };
+        if u.prompt_speaker != PromptSpeaker::Pending {
+            return;
+        }
+        let deadline = u.translatable_at + DIAR_PROMPT_WAIT;
+        let label = self.prompt_tag_in_window(utt, deadline);
+        if let Some(u) = self.utts.get_mut(&utt) {
+            u.prompt_speaker = label.map_or(PromptSpeaker::NoLabel, PromptSpeaker::Label);
+        }
+    }
+
+    /// 窗口内产生的标签（标签任务的产出时刻 ≤ `deadline`）；没有/迟到 = `None`。
+    fn prompt_tag_in_window(&self, utt: u64, deadline: Instant) -> Option<String> {
+        let slot = self.diar.get(&utt)?;
+        let tag = slot.tag.as_ref()?;
+        if slot.tag_at.is_none_or(|at| at > deadline) || tag.label.is_empty() {
+            return None;
+        }
+        Some(tag.label.clone())
     }
 
     /// 完成/取消一句后按 FIFO 补发起，直到名额用完；已取消的句直接跳过。
     fn pump_translate_queue(&mut self) {
-        while self.tr_inflight.len() < self.cfg.translate_queue_max {
+        while self.translate_in_use() < self.cfg.translate_queue_max {
             let Some(utt) = self.tr_deferred.pop_front() else {
                 break;
             };
@@ -5365,7 +5475,7 @@ impl Actor {
 
     /// 说话人标注晚到（AC-03）：`subtitle_final` 已经发出，只补一条 `subtitle_patch{field:"speaker"}`；
     /// 不改写原文/译文、不重新翻译、不碰已生成的纪要。空标签不发 patch。
-    fn on_diar_done(&mut self, utt: u64, res: DiarResult) {
+    fn on_diar_done(&mut self, utt: u64, at: Instant, res: DiarResult) {
         match res {
             DiarResult::Stale(epoch) => {
                 // 会话/代际已变：迟到的标注不落到新会话的任何一行上。
@@ -5407,6 +5517,7 @@ impl Actor {
                     uncertain: tag.uncertain,
                     degraded: None,
                 });
+                slot.tag_at = Some(at);
                 let patch = slot.final_seen;
                 if patch {
                     self.diar.remove(&utt);
@@ -5528,10 +5639,15 @@ impl Actor {
                 self.backfill.pop_front();
                 tracing::warn!(target: "ptt::listen", count = BACKFILL_MAX, "backfill queue full, oldest dropped");
             }
+            // 补译沿用发起时定死的提示词快照（08b「不回头补」），不读显示用的 `Utt::speaker`。
+            let speaker = match &u.prompt_speaker {
+                PromptSpeaker::Label(label) => label.clone(),
+                PromptSpeaker::NoLabel | PromptSpeaker::Pending => String::new(),
+            };
             self.backfill.push_back(BackfillItem {
                 utt,
                 raw: u.raw,
-                speaker: u.speaker,
+                speaker,
                 store_id: u.store_id,
                 fails: 0,
             });
@@ -6376,6 +6492,7 @@ mod helper_tests {
             attempts: 0,
             store_id: None,
             tr_t0: None,
+            translatable_at: Instant::now(),
             tr_first_shown: false,
             same_lang: false,
             engine: None,
@@ -6386,7 +6503,7 @@ mod helper_tests {
             merge_count: 1,
             forced: false,
             interrupted: false,
-            diar_prompt_timeout: false,
+            prompt_speaker: PromptSpeaker::Pending,
             late: false,
         }
     }

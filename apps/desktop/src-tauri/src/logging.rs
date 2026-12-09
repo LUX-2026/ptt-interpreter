@@ -98,6 +98,8 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     "second_required",
     // 票 06：系统腿是否启用按应用过滤（bool，不装文本）。
     "per_app",
+    // AC-03：等标注超时日志里标签是否在 200ms 窗口内产生（bool，不装文本/密钥）。
+    "tag_in_window",
     "level",
     "location",
     "log.target",
@@ -1075,6 +1077,13 @@ mod tests {
         // `tts_underrun` 的 `ahead_ms`/`waited_ms` 是 u64 毫秒（不装文本/密钥）；不在白名单则整条日志被丢，e2e 统计恒 0。
         assert!(ALLOWED_FIELDS.contains(&"ahead_ms"));
         assert!(ALLOWED_FIELDS.contains(&"waited_ms"));
+    }
+
+    #[test]
+    fn diar_prompt_wait_field_is_whitelisted() {
+        // AC-03：`diar_prompt_wait_timeout` 的 `tag_in_window` 是 bool（不装文本/密钥）；
+        // 不在白名单则整条日志被丢，慢机器上的窗口判定无从排查。
+        assert!(ALLOWED_FIELDS.contains(&"tag_in_window"));
     }
 
     #[test]
