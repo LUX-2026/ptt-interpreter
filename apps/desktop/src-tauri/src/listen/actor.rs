@@ -131,6 +131,13 @@ fn should_wait_for_diar(tagger_on: bool, slot: Option<&DiarSlot>) -> bool {
     tagger_on && slot.is_some_and(|d| !d.prompt_waited && d.tag.is_none() && !d.finished)
 }
 
+/// 一次等标注窗口（AC-03）：`started` 只用于超时日志；`attempt` 是开启窗口时的**识别尝试代际**，
+/// 定时器消息带回它——旧尝试的定时器不得放行新尝试的翻译（#128、#129）。
+struct DiarWait {
+    started: Instant,
+    attempt: u64,
+}
+
 /// 提示词里的说话人**决定**（AC-03）：定下后不再改变。
 ///
 /// 窗口到期仍无标签就把 [`PromptSpeaker::NoLabel`] 写死；此后再到的标签只能上屏/补 patch。
@@ -312,9 +319,11 @@ pub(super) enum Msg {
         text: String,
     },
     /// 翻译前等标注到期（AC-03 major b）：按无标签继续发起翻译。
+    /// `attempt` = 开启这个窗口时的识别尝试代际；旧尝试的定时器一律作废（#128、#129）。
     DiarPromptWaitDone {
         epoch: u64,
         utt: u64,
+        attempt: u64,
     },
     /// 测试专用：查询某句的标注槽是否还在（`#[cfg(test)]`，不进发布构建）。
     #[cfg(test)]
@@ -439,6 +448,9 @@ struct Utt {
     /// 提示词里的说话人快照（AC-03）：发起翻译时定死，排队/重试/晚到的标签都改不了它。
     /// 超时封口 = [`PromptSpeaker::NoLabel`]；显示用的 `speaker` 照常随后到的标签更新。
     prompt_speaker: PromptSpeaker,
+    /// 识别尝试代际（#128）：每次进入 ASR 自增。等标注窗口与提示词快照都属于一次尝试，
+    /// 上一尝试的定时器消息带回旧代际后一律作废。
+    asr_attempt: u64,
     /// 落盘补识别后回填的句子（ORD-4）：以 `subtitle_final{late:true}` 发出，不参与“严格递增”规则。
     late: bool,
 }
@@ -1123,12 +1135,11 @@ pub(super) struct Actor {
     diar: HashMap<u64, DiarSlot>,
     /// 标注尝试序号发号器（每起一次标注 +1）。
     diar_seq: u64,
-    /// 正在为等标注而推迟翻译的句（AC-03 major b）：`utt` → 窗口起点（= 该句的
-    /// `translatable_at`，截止 = 起点 + `DIAR_PROMPT_WAIT`；只用于超时日志）。
+    /// 正在为等标注而推迟翻译的句（AC-03 major b）：`utt` → 窗口起点与所属识别尝试。
     ///
     /// 等标注的句子在等待期间**占着一个翻译名额**（见 [`Self::translate_in_use`]）：
     /// 名额不够的句子不会等，而是在排队那一刻就把提示词说话人定死。
-    diar_wait: HashMap<u64, Instant>,
+    diar_wait: HashMap<u64, DiarWait>,
     /// 最近放行的房间句（`KEEP_MS` 内；晚到的系统句据此判重，N-1291）。
     released_room: VecDeque<ReleasedRoom>,
     room_hold_gen: u64,
@@ -1660,11 +1671,16 @@ impl Actor {
                 self.on_diar_done(utt, at, res);
                 // 标注先到：正在为它让路的翻译立刻发起，不等满 200ms。
                 // 是否算「窗口内到达」由标签产生时刻与截止时刻比较，消息处理顺序不参与判断。
-                self.resume_diar_prompt_wait(utt, false);
+                self.resume_diar_prompt_wait(utt, None, false);
             }
-            Msg::DiarPromptWaitDone { epoch, utt } => {
+            Msg::DiarPromptWaitDone {
+                epoch,
+                utt,
+                attempt,
+            } => {
                 if epoch == self.epoch {
-                    self.resume_diar_prompt_wait(utt, true);
+                    // 定时器属于开启窗口的那次识别尝试；旧尝试的消息不得放行新尝试的翻译。
+                    self.resume_diar_prompt_wait(utt, Some(attempt), true);
                 }
             }
             Msg::RetryAsr(utt) => self.on_retry_asr(utt),
@@ -3491,6 +3507,7 @@ impl Actor {
                 forced: s.forced,
                 interrupted: false,
                 prompt_speaker: PromptSpeaker::Pending,
+                asr_attempt: 0,
                 late: false,
             },
         );
@@ -3987,6 +4004,34 @@ impl Actor {
         self.d.tagger.as_ref().is_some_and(|t| t.enabled())
     }
 
+    /// 进入一次新的识别尝试（#128）：提示词快照、可翻译状态与等标注窗口都属于**这次**尝试。
+    ///
+    /// 同一句的重新识别沿用同一段音频：标注槽里**已经产出的标签**保留（它产生于新尝试的截止
+    /// 之前，按封口规则仍有效，`should_wait_for_diar` 见到标签就不再让路）；只把「让过路 /
+    /// 标注已结束 / 已定稿」的标记复位，让新尝试按自己的窗口重新判断。
+    fn begin_asr_attempt(&mut self, utt: u64) {
+        if let Some(u) = self.utts.get_mut(&utt) {
+            u.asr_attempt = u.asr_attempt.wrapping_add(1);
+            u.phase = UttPhase::Asr;
+            // 新尝试的原文尚未产出：清掉上一尝试的，任何翻译路径都不能读到它。
+            u.raw.clear();
+            u.dst = None;
+            u.attempts = 0;
+            u.tr_t0 = None;
+            u.tr_first_shown = false;
+            u.same_lang = false;
+            u.start_requested = false;
+            u.prompt_speaker = PromptSpeaker::Pending;
+        }
+        // 上一尝试的定时器即使已经入队，也会因代际不符被丢弃（见 `resume_diar_prompt_wait`）。
+        self.diar_wait.remove(&utt);
+        if let Some(slot) = self.diar.get_mut(&utt) {
+            slot.prompt_waited = false;
+            slot.finished = false;
+            slot.final_seen = false;
+        }
+    }
+
     /// 起一次识别任务（识别与说话人嵌入并行）。失败时把音频带回，供落盘保留。
     ///
     /// `gated` = 这句在 `AsrSpill.live` 里，进入识别前必须等顺序闸门轮到它；落盘补识别
@@ -3998,21 +4043,36 @@ impl Actor {
         asr: Arc<Mutex<Box<dyn ListenAsr>>>,
         gated: bool,
     ) {
+        // 每次进入 ASR 都是一次新的识别尝试（#128）：重置提示词快照与等标注窗口，
+        // 上一尝试的标注槽只在**本句已有标签**时保留——同段音频的标签对新尝试仍然有效。
+        self.begin_asr_attempt(utt);
         // 关标注时既不建槽也不起标注任务（`tag_ex` 本来就直接返回 None）。
         let tagger = self.d.tagger.clone().filter(|_| self.diar_on());
         let attempt = if tagger.is_some() {
-            self.diar_seq = self.diar_seq.wrapping_add(1);
-            self.diar.insert(
-                utt,
-                DiarSlot {
-                    attempt: self.diar_seq,
-                    ..DiarSlot::default()
-                },
-            );
-            self.diar_seq
+            match self.diar.get(&utt) {
+                Some(slot) => slot.attempt,
+                None => {
+                    self.diar_seq = self.diar_seq.wrapping_add(1);
+                    self.diar.insert(
+                        utt,
+                        DiarSlot {
+                            attempt: self.diar_seq,
+                            ..DiarSlot::default()
+                        },
+                    );
+                    self.diar_seq
+                }
+            }
         } else {
             0
         };
+        // 已有标签就不必重跑标注（新尝试的窗口会直接用它）；否则重跑一次，
+        // 让新尝试也有机会在自己的窗口内拿到标签。
+        let tagger = tagger.filter(|_| {
+            self.diar
+                .get(&utt)
+                .is_none_or(|slot| slot.tag.is_none())
+        });
         let (tx, epoch) = (self.tx.clone(), self.epoch);
         let gate = Arc::clone(&self.shared.gate);
         // 切句完成 → 识别任务发起：状态机处理 + 调度的间隔（`ms` 距“说完”）。
@@ -4198,6 +4258,7 @@ impl Actor {
                     forced: false,
                     interrupted: false,
                     prompt_speaker: PromptSpeaker::Pending,
+                    asr_attempt: 0,
                     late: false,
                 },
             );
@@ -5105,12 +5166,18 @@ impl Actor {
         if let Some(slot) = self.diar.get_mut(&utt) {
             slot.prompt_waited = true;
         }
-        self.diar_wait.insert(utt, started);
+        // 窗口属于当前识别尝试：定时器带回代际，重识别后旧定时器自然失效。
+        let attempt = self.utts.get(&utt).map_or(0, |u| u.asr_attempt);
+        self.diar_wait.insert(utt, DiarWait { started, attempt });
         let (tx, epoch) = (self.tx.clone(), self.epoch);
         let wait = deadline.saturating_duration_since(now);
         tokio::spawn(async move {
             tokio::time::sleep(wait).await;
-            let _ = tx.send(Msg::DiarPromptWaitDone { epoch, utt });
+            let _ = tx.send(Msg::DiarPromptWaitDone {
+                epoch,
+                utt,
+                attempt,
+            });
         });
         true
     }
@@ -5173,7 +5240,17 @@ impl Actor {
     /// 是否算「窗口内到达」在 [`Self::prompt_tag_in_window`] 里按**标签产生时刻**判定，
     /// 不看到期/标签哪条消息先被处理：慢机器上到期消息可能排在标签消息之后，按到达顺序
     /// 会把超时后才产生的标签当成窗口内结果塞进提示词（CI 48193051812 的回归）。
-    fn resume_diar_prompt_wait(&mut self, utt: u64, timed_out: bool) {
+    ///
+    /// `attempt = Some(a)`：定时器消息，只有它属于当前窗口的识别尝试才生效（#128、#129）；
+    /// `None`：标注结果驱动的提前放行（结果已按槽的代际校验过）。
+    fn resume_diar_prompt_wait(&mut self, utt: u64, attempt: Option<u64>, timed_out: bool) {
+        if let Some(a) = attempt {
+            match self.diar_wait.get(&utt) {
+                Some(w) if w.attempt == a => {}
+                // 旧尝试的定时器：什么都不做——不放行翻译，也不动新尝试的窗口。
+                _ => return,
+            }
+        }
         let Some(w) = self.diar_wait.remove(&utt) else {
             return;
         };
@@ -5188,7 +5265,7 @@ impl Actor {
             .get(&utt)
             .is_some_and(|u| matches!(u.prompt_speaker, PromptSpeaker::Label(_)));
         if timed_out {
-            let waited_ms = u32::try_from(w.elapsed().as_millis()).unwrap_or(u32::MAX);
+            let waited_ms = u32::try_from(w.started.elapsed().as_millis()).unwrap_or(u32::MAX);
             tracing::info!(
                 target: "ptt::listen",
                 kind = "diar_prompt_wait_timeout",
@@ -6610,6 +6687,7 @@ mod helper_tests {
             forced: false,
             interrupted: false,
             prompt_speaker: PromptSpeaker::Pending,
+            asr_attempt: 0,
             late: false,
         }
     }
