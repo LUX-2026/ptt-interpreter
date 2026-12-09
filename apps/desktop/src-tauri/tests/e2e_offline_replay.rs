@@ -1,0 +1,861 @@
+//! 离线回放验收（票 #135，OFF-1…OFF-8）：生成 WAV + 能量 VAD + 假识别/翻译，无设备、无模型。
+//!
+//! 边界口径：回放与实时走同一个 `ptt_audio::Segmenter`，同一 PCM + 同一 `VadConfig`
+//! 必须逐样本一致（OFF-3 是硬断言，不允许“差异可接受”）。
+//! 长音频用流式生成/流式读取，测试进程的 RSS 由 `ps` 采样（OFF-7）。
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::f32::consts::PI;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use ptt_app::listen::fakes::{EnergyVad, EnergyVadFactory};
+use ptt_app::listen::ports::{AsrFactory, AsrOut, ListenAsr};
+use ptt_app::replay::{
+    discard_outputs, probe_recording, read_transcript, run_replay, PcmStream, ReplayControl,
+    ReplayDisabled, ReplayError, ReplayHub, ReplayLine, ReplayMode, ReplayRecognizer,
+    ReplayRunRequest, ReplaySettings, ReplayState, ReplayTranslateInput, ReplayTranslator,
+    WavSegments, REPLAY_SAMPLE_RATE,
+};
+use ptt_asr::AsrError;
+use ptt_audio::{Segment, Segmenter, VadConfig};
+use ptt_translate::fake::FakeTranslator;
+use tempfile::TempDir;
+
+const SR: u32 = REPLAY_SAMPLE_RATE;
+/// 实时链路的采集块（100 ms），OFF-3 的“实时侧”按它喂分段器。
+const LIVE_CHUNK: usize = 1600;
+
+// ───────────── WAV / PCM 夹具 ─────────────
+
+fn spec() -> hound::WavSpec {
+    hound::WavSpec {
+        channels: 1,
+        sample_rate: SR,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    }
+}
+
+fn quant(x: f32) -> i16 {
+    (x * 32767.0).round().clamp(-32768.0, 32767.0) as i16
+}
+
+fn write_pcm_wav(path: &Path, pcm: &[f32]) {
+    let mut w = hound::WavWriter::create(path, spec()).expect("create wav");
+    for &x in pcm {
+        w.write_sample(quant(x)).expect("write sample");
+    }
+    w.finalize().expect("finalize wav");
+}
+
+/// 流式写“0.8 s 语音 + 1.2 s 静音”循环，避免长录音在测试里先占一份大 Vec。
+fn write_pattern_wav(path: &Path, total_ms: u32) {
+    let mut w = hound::WavWriter::create(path, spec()).expect("create wav");
+    let mut t = 0u32;
+    let mut idx: u64 = 0;
+    while t < total_ms {
+        let burst = (total_ms - t).min(800);
+        for _ in 0..burst * 16 {
+            let x = 0.3 * (2.0 * PI * 300.0 * idx as f32 / SR as f32).sin();
+            w.write_sample(quant(x)).expect("write speech");
+            idx += 1;
+        }
+        t += burst;
+        let gap = (total_ms - t).min(1200);
+        for _ in 0..gap * 16 {
+            w.write_sample(0i16).expect("write silence");
+            idx += 1;
+        }
+        t += gap;
+    }
+    w.finalize().expect("finalize wav");
+}
+
+/// `(幅度, 毫秒)`：幅度 0 = 静音。
+fn pcm_of(parts: &[(f32, u32)]) -> Vec<f32> {
+    let mut out = Vec::new();
+    let mut idx: u64 = 0;
+    for &(amp, ms) in parts {
+        for _ in 0..ms * 16 {
+            let x = if amp == 0.0 {
+                0.0
+            } else {
+                amp * (2.0 * PI * 300.0 * idx as f32 / SR as f32).sin()
+            };
+            out.push(x);
+            idx += 1;
+        }
+    }
+    out
+}
+
+/// 用回放自己的流式读取器读回整段 PCM：实时侧与回放侧因此拿到逐样本相同的输入。
+fn read_pcm(path: &Path) -> Vec<f32> {
+    let mut st = PcmStream::open(path).expect("open wav");
+    let mut all = Vec::new();
+    loop {
+        let n = st.next_into_buf().expect("read");
+        if n == 0 {
+            break;
+        }
+        all.extend_from_slice(st.buf());
+    }
+    all
+}
+
+fn shape(segs: &[Segment]) -> Vec<(u64, Vec<f32>, bool)> {
+    segs.iter()
+        .map(|s| (s.start_sample, s.samples.clone(), s.forced))
+        .collect()
+}
+
+/// 实时侧口径：与采集一样按 100 ms 块推入分段器。
+fn live_segments(pcm: &[f32], cfg: &VadConfig) -> Vec<(u64, Vec<f32>, bool)> {
+    let mut seg = Segmenter::new(EnergyVad, cfg.clone()).expect("segmenter");
+    let mut out = Vec::new();
+    for chunk in pcm.chunks(LIVE_CHUNK) {
+        out.extend(seg.push(chunk).expect("push"));
+    }
+    out.extend(seg.flush());
+    shape(&out)
+}
+
+/// 回放侧口径：`run_replay` 用的就是 `WavSegments`。
+fn replay_segments(wav: &Path, cfg: &VadConfig) -> Vec<(u64, Vec<f32>, bool)> {
+    let mut it = WavSegments::new(wav, EnergyVad, cfg.clone()).expect("wav segments");
+    let mut out = Vec::new();
+    while let Some(s) = it.next_segment().expect("next segment") {
+        out.push(s);
+    }
+    shape(&out)
+}
+
+// ───────────── 端口替身 ─────────────
+
+struct CountingAsr {
+    calls: Arc<AtomicU64>,
+    sleep: Duration,
+}
+
+impl ReplayRecognizer for CountingAsr {
+    fn recognize(&mut self, _samples: &[f32]) -> Result<String, ReplayError> {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        if !self.sleep.is_zero() {
+            std::thread::sleep(self.sleep);
+        }
+        Ok(format!("sentence {n}"))
+    }
+}
+
+/// 翻译-only 回放若进入 ASR 就直接失败（OFF-2）。
+struct NeverAsr;
+
+impl ReplayRecognizer for NeverAsr {
+    fn recognize(&mut self, _samples: &[f32]) -> Result<String, ReplayError> {
+        panic!("翻译-only 回放不得进入 ASR");
+    }
+}
+
+struct MapTranslator {
+    calls: Mutex<Vec<ReplayTranslateInput>>,
+}
+
+impl MapTranslator {
+    fn new() -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn inputs(&self) -> Vec<ReplayTranslateInput> {
+        self.calls.lock().expect("lock").clone()
+    }
+}
+
+impl ReplayTranslator for MapTranslator {
+    fn translate(&self, input: &ReplayTranslateInput) -> Result<String, ReplayError> {
+        self.calls.lock().expect("lock").push(input.clone());
+        Ok(format!("T({})", input.text))
+    }
+}
+
+/// 长跑用：译文随句生成、不保存调用记录（保持内存平稳）。
+struct EchoTranslator;
+
+impl ReplayTranslator for EchoTranslator {
+    fn translate(&self, input: &ReplayTranslateInput) -> Result<String, ReplayError> {
+        Ok(input.text.clone())
+    }
+}
+
+// ───────────── 请求 / 目录 ─────────────
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as i64
+}
+
+fn settings() -> ReplaySettings {
+    ReplaySettings::default()
+}
+
+fn request(dir: &Path, wav: &Path, mode: ReplayMode, run: &str) -> ReplayRunRequest {
+    ReplayRunRequest {
+        run_id: run.to_string(),
+        wav: wav.to_path_buf(),
+        mode,
+        transcript: None,
+        vad: VadConfig::default(),
+        settings: settings(),
+        now_ms: now_ms(),
+        output_jsonl: dir.join(format!("{run}.replay-{run}.jsonl")),
+        output_meta: dir.join(format!("{run}.replay-{run}.meta.json")),
+        resume: None,
+    }
+}
+
+fn tmp(name: &str) -> TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("ptt-replay-{name}-"))
+        .tempdir()
+        .expect("tempdir")
+}
+
+fn jsonl_lines(path: &Path) -> Vec<serde_json::Value> {
+    fs::read_to_string(path)
+        .expect("read jsonl")
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("jsonl line"))
+        .collect()
+}
+
+// ───────────── OFF-1 ─────────────
+
+/// 5 分钟录音回放出转写与译文；原文件之后逐字节相同。
+#[test]
+fn e2e_offline_replay_off1_five_minutes_keeps_original() {
+    let dir = tmp("off1");
+    let wav = dir.path().join("meeting.wav");
+    write_pattern_wav(&wav, 5 * 60 * 1000);
+    let before = fs::read(&wav).expect("read original");
+
+    let rig = hub_rig(Duration::from_millis(1));
+    let start = Instant::now();
+    let run = rig
+        .hub
+        .start(
+            wav.clone(),
+            ReplayMode::RecognizeTranslate,
+            None,
+            settings(),
+        )
+        .expect("start replay");
+    let status = rig.wait(&run.run_id, Duration::from_secs(60), |s| {
+        s.state != "running"
+    });
+    assert_eq!(status.state, "complete", "回放应正常跑完：{status:?}");
+    assert!(
+        start.elapsed() < Duration::from_secs(60),
+        "5 分钟录音不应慢于 1 分钟"
+    );
+    assert!(
+        status.done >= 100,
+        "5 分钟按 2 秒一句应产出一百多句，实际 {}",
+        status.done
+    );
+    assert!(
+        status
+            .lines
+            .iter()
+            .all(|l| !l.raw.is_empty() && !l.translated.is_empty()),
+        "每句都要有转写与译文"
+    );
+
+    // 输出在原文件旁边，不覆盖原文件。
+    let out_dir = Path::new(&run.output_jsonl).parent().expect("parent");
+    assert_eq!(out_dir, wav.parent().expect("wav parent"));
+    assert!(run.output_jsonl.contains(".replay-"), "输出必须带回放标记");
+    let after = fs::read(&wav).expect("read original again");
+    assert_eq!(before, after, "原录音必须逐字节不变");
+
+    // 元数据带时间与本次所用设置（Work item 3）。
+    let meta: serde_json::Value =
+        serde_json::from_slice(&fs::read(&run.output_meta).expect("read meta")).expect("meta json");
+    assert!(meta["created_at_ms"].as_i64().unwrap_or(0) > 0);
+    assert_eq!(meta["mode"], "recognize_translate");
+    assert_eq!(meta["state"], "complete");
+    let min_silence = meta["vad"]["min_silence_s"]
+        .as_f64()
+        .expect("min_silence_s");
+    assert!(
+        (min_silence - 0.4).abs() < 1e-6,
+        "VAD 快照应为默认值：{min_silence}"
+    );
+    assert_eq!(meta["vad"]["end_grace_ms"], 400);
+    assert_eq!(meta["lang"]["src"], "en");
+    assert_eq!(meta["lang"]["dst"], "zh");
+    assert_eq!(meta["context"]["turns"], 8);
+    assert_eq!(meta["context"]["max_chars"], 1200);
+}
+
+// ───────────── OFF-2 ─────────────
+
+/// 翻译-only 复用上次的识别文本，且一次都不进入 ASR。
+#[test]
+fn e2e_offline_replay_off2_translate_only_skips_asr() {
+    let dir = tmp("off2");
+    let wav = dir.path().join("talk.wav");
+    write_pcm_wav(&wav, &pcm_of(&[(0.3, 800), (0.0, 1000)]));
+    let transcript = dir.path().join("prior.replay-old.jsonl");
+    fs::write(
+        &transcript,
+        concat!(
+            r#"{"index":0,"start_ms":0,"end_ms":800,"raw":"hello","translated":""}"#,
+            "\n",
+            r#"{"index":1,"start_ms":1800,"end_ms":2600,"raw":"world","translated":""}"#,
+            "\n"
+        ),
+    )
+    .expect("write transcript");
+
+    let translator = MapTranslator::new();
+    let mut req = request(dir.path(), &wav, ReplayMode::TranslateOnly, "off2");
+    req.transcript = Some(transcript.clone());
+    let control = ReplayControl::default();
+    let mut lines = Vec::new();
+    let mut never = NeverAsr;
+    let out = run_replay(
+        &req,
+        None,
+        Some(&mut never),
+        &translator,
+        None,
+        &control,
+        &mut |l: &ReplayLine| lines.push(l.clone()),
+    )
+    .expect("translate-only replay");
+
+    assert_eq!(out.state, ReplayState::Complete);
+    assert_eq!(out.lines_written, 2);
+    let inputs = translator.inputs();
+    assert_eq!(
+        inputs.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
+        vec!["hello", "world"],
+        "翻译输入必须来自存储的识别文本"
+    );
+    assert_eq!(
+        lines.iter().map(|l| l.raw.as_str()).collect::<Vec<_>>(),
+        vec!["hello", "world"]
+    );
+    assert_eq!(lines[0].translated, "T(hello)");
+    // 上次的 .jsonl 只读，不被改写。
+    let stored = read_transcript(&transcript).expect("transcript still readable");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].raw, "hello");
+}
+
+// ───────────── OFF-3 ─────────────
+
+/// 同一 PCM + 同一 `VadConfig`：回放分段与实时逐样本一致（含强切段）。
+#[test]
+fn e2e_offline_replay_off3_boundaries_match_live_exactly() {
+    let dir = tmp("off3");
+    let wav = dir.path().join("boundaries.wav");
+    // 短句 + 长句（16 秒连续语音必然触发 max_speech 强切）。
+    let pcm = pcm_of(&[
+        (0.3, 800),
+        (0.0, 1000),
+        (0.25, 500),
+        (0.0, 900),
+        (0.3, 16_000),
+        (0.0, 1000),
+    ]);
+    write_pcm_wav(&wav, &pcm);
+    let decoded = read_pcm(&wav);
+    let cfg = VadConfig::default();
+
+    let live = live_segments(&decoded, &cfg);
+    let replay = replay_segments(&wav, &cfg);
+    assert!(
+        live.len() >= 4,
+        "夹具应切出多段（含强切），实际 {}",
+        live.len()
+    );
+    assert!(live.iter().any(|(_, _, forced)| *forced), "夹具应触发强切");
+    assert_eq!(replay, live, "OFF-3：回放与实时的段边界/内容必须逐样本相同");
+
+    // 执行器写的句子起点也要落在实时边界上。
+    let translator = MapTranslator::new();
+    let control = ReplayControl::default();
+    let calls = Arc::new(AtomicU64::new(0));
+    let mut lines = Vec::new();
+    let req = request(dir.path(), &wav, ReplayMode::RecognizeTranslate, "off3");
+    run_replay(
+        &req,
+        Some(Box::new(EnergyVad)),
+        Some(&mut CountingAsr {
+            calls: Arc::clone(&calls),
+            sleep: Duration::ZERO,
+        }),
+        &translator,
+        None,
+        &control,
+        &mut |l: &ReplayLine| lines.push(l.clone()),
+    )
+    .expect("replay");
+    let live_starts: Vec<u64> = live
+        .iter()
+        .map(|(s, _, _)| s * 1000 / u64::from(SR))
+        .collect();
+    let got: Vec<u64> = lines.iter().map(|l| l.start_ms).collect();
+    assert_eq!(got, live_starts, "回放句子起点必须与实时分段一致");
+}
+
+// ───────────── OFF-4 ─────────────
+
+/// 用改过的 `VadConfig` 回放时，并发跑的实时分段不受影响，全局默认值也不被改。
+#[test]
+fn e2e_offline_replay_off4_modified_vad_leaves_live_untouched() {
+    let dir = tmp("off4");
+    let wav = dir.path().join("concurrent.wav");
+    let pcm = pcm_of(&[
+        (0.3, 800),
+        (0.0, 700),
+        (0.3, 500),
+        (0.0, 900),
+        (0.3, 12_000),
+        (0.0, 1000),
+    ]);
+    write_pcm_wav(&wav, &pcm);
+    let decoded = read_pcm(&wav);
+    let snapshot = VadConfig::default();
+    let baseline = live_segments(&decoded, &snapshot);
+
+    let modified = VadConfig {
+        min_silence_s: 0.1,
+        end_grace_ms: 0,
+        speech_pad_s: 0.0,
+        max_speech_s: 4.0,
+        min_speech_s: 0.1,
+        force_window_s: 0.5,
+        ..VadConfig::default()
+    };
+
+    let mut req = request(dir.path(), &wav, ReplayMode::RecognizeTranslate, "off4");
+    req.vad = modified.clone();
+    let calls = Arc::new(AtomicU64::new(0));
+    let replay = std::thread::spawn(move || {
+        let translator = EchoTranslator;
+        let control = ReplayControl::default();
+        run_replay(
+            &req,
+            Some(Box::new(EnergyVad)),
+            Some(&mut CountingAsr {
+                calls,
+                sleep: Duration::from_millis(2),
+            }),
+            &translator,
+            None,
+            &control,
+            &mut |_: &ReplayLine| {},
+        )
+    });
+
+    // 回放在另一线程跑的同一时刻，实时侧继续按默认配置分段。
+    let during = live_segments(&decoded, &VadConfig::default());
+    replay.join().expect("join replay").expect("replay");
+
+    assert_eq!(during, baseline, "OFF-4：实时分段必须与回放前完全一致");
+    assert_eq!(
+        VadConfig::default(),
+        snapshot,
+        "OFF-4：回放不得改动全局默认 VAD 配置"
+    );
+    let with_modified = replay_segments(&wav, &modified);
+    assert_ne!(
+        with_modified, baseline,
+        "改过的配置必须真的生效，否则本用例证明不了隔离"
+    );
+}
+
+// ───────────── OFF-5 ─────────────
+
+/// 中断保留已产出的句子；续跑从断点接着写，序号连续无重复。
+#[test]
+fn e2e_offline_replay_off5_interrupt_keeps_partial_and_resumes() {
+    let dir = tmp("off5");
+    let wav = dir.path().join("interrupt.wav");
+    write_pattern_wav(&wav, 10_000);
+    let cfg = VadConfig::default();
+    let total = live_segments(&read_pcm(&wav), &cfg).len();
+    assert!(total >= 3, "夹具应至少切出 3 段，实际 {total}");
+
+    let translator = MapTranslator::new();
+    let req = request(dir.path(), &wav, ReplayMode::RecognizeTranslate, "off5");
+    let control = Arc::new(ReplayControl::default());
+    let stopper = Arc::clone(&control);
+    let calls = Arc::new(AtomicU64::new(0));
+    let mut seen = 0u64;
+    let mut lines = Vec::new();
+    let out = run_replay(
+        &req,
+        Some(Box::new(EnergyVad)),
+        Some(&mut CountingAsr {
+            calls,
+            sleep: Duration::ZERO,
+        }),
+        &translator,
+        None,
+        &control,
+        &mut |l: &ReplayLine| {
+            lines.push(l.clone());
+            seen += 1;
+            if seen == 2 {
+                stopper.cancel();
+            }
+        },
+    )
+    .expect("interrupted replay");
+    assert_eq!(out.state, ReplayState::Interrupted);
+    assert_eq!(out.lines_written, 2);
+    assert_eq!(
+        jsonl_lines(&req.output_jsonl).len(),
+        2,
+        "中断要保留已写出的两句"
+    );
+    let meta: serde_json::Value =
+        serde_json::from_slice(&fs::read(&req.output_meta).expect("meta")).expect("meta json");
+    assert_eq!(meta["state"], "interrupted");
+    assert_eq!(meta["next_index"], 2);
+
+    // 续跑：从第 2 句接着写同一份输出。
+    let mut resume = request(dir.path(), &wav, ReplayMode::RecognizeTranslate, "off5");
+    resume.output_jsonl = req.output_jsonl.clone();
+    resume.output_meta = req.output_meta.clone();
+    resume.resume = Some(ptt_app::replay::ReplayResume { next_index: 2 });
+    let translator2 = MapTranslator::new();
+    let control2 = ReplayControl::default();
+    let out = run_replay(
+        &resume,
+        Some(Box::new(EnergyVad)),
+        Some(&mut CountingAsr {
+            calls: Arc::new(AtomicU64::new(0)),
+            sleep: Duration::ZERO,
+        }),
+        &translator2,
+        None,
+        &control2,
+        &mut |_: &ReplayLine| {},
+    )
+    .expect("resume replay");
+    assert_eq!(out.state, ReplayState::Complete);
+    let rows = jsonl_lines(&req.output_jsonl);
+    assert_eq!(rows.len(), total, "续跑后应有完整结果");
+    let indexes: Vec<u64> = rows
+        .iter()
+        .map(|r| r["index"].as_u64().expect("index"))
+        .collect();
+    assert_eq!(
+        indexes,
+        (0..total as u64).collect::<Vec<_>>(),
+        "序号连续无重复"
+    );
+    let raw: Vec<&str> = rows
+        .iter()
+        .map(|r| r["raw"].as_str().expect("raw"))
+        .collect();
+    assert_eq!(raw[0], "sentence 0", "中断前的结果不得被重写");
+
+    // 丢弃：只删回放产物，原录音还在。
+    discard_outputs(&req.output_jsonl, &req.output_meta).expect("discard");
+    assert!(!req.output_jsonl.exists());
+    assert!(!req.output_meta.exists());
+    assert!(wav.exists(), "丢弃不得碰原录音");
+    // 误传原录音路径时必须拒绝且不删。
+    assert!(matches!(
+        discard_outputs(&wav, &req.output_meta),
+        Err(ReplayError::BadState)
+    ));
+    assert!(wav.exists(), "拒绝时也不得删除原录音");
+}
+
+/// 服务层：取消 → 中断 → 续跑 → 丢弃（`replay_cancel/resume/discard` 的真实路径）。
+#[test]
+fn e2e_offline_replay_off5_hub_cancel_resume_discard() {
+    let dir = tmp("off5hub");
+    let wav = dir.path().join("hub.wav");
+    write_pattern_wav(&wav, 10_000);
+    let rig = hub_rig(Duration::from_millis(120));
+    let run = rig
+        .hub
+        .start(
+            wav.clone(),
+            ReplayMode::RecognizeTranslate,
+            None,
+            settings(),
+        )
+        .expect("start");
+    rig.wait(&run.run_id, Duration::from_secs(10), |s| s.done >= 1);
+    rig.hub.cancel(&run.run_id).expect("cancel");
+    let interrupted = rig.wait(&run.run_id, Duration::from_secs(10), |s| {
+        s.state == "interrupted"
+    });
+    assert!(
+        interrupted.next_index >= 1,
+        "中断点应停在某句边界：{interrupted:?}"
+    );
+    assert!(
+        std::path::Path::new(&run.output_jsonl).exists(),
+        "中断也要保留部分结果"
+    );
+    let kept = jsonl_lines(Path::new(&run.output_jsonl)).len() as u64;
+    assert_eq!(kept, interrupted.next_index);
+
+    rig.hub.resume(&run.run_id).expect("resume");
+    let done = rig.wait(&run.run_id, Duration::from_secs(30), |s| {
+        s.state != "running"
+    });
+    assert_eq!(done.state, "complete", "{done:?}");
+    assert!(done.done > kept, "续跑应补齐剩余句子");
+
+    rig.hub.discard(&run.run_id).expect("discard");
+    assert!(!Path::new(&run.output_jsonl).exists());
+    assert!(!Path::new(&run.output_meta).exists());
+    assert!(wav.exists(), "丢弃不得碰原录音");
+    assert!(matches!(
+        rig.hub.status(&run.run_id),
+        Err(ReplayError::NotFound)
+    ));
+}
+
+// ───────────── OFF-6 ─────────────
+
+/// 超过保留期的录音：探活禁用并给出理由，启动被拒。
+#[test]
+fn e2e_offline_replay_off6_expired_disabled_with_reason() {
+    let dir = tmp("off6");
+    let wav = dir.path().join("old.wav");
+    write_pcm_wav(&wav, &pcm_of(&[(0.3, 500)]));
+    let now = now_ms();
+    let fresh = probe_recording(&wav, None, ReplayMode::RecognizeTranslate, 24, now);
+    assert!(fresh.enabled, "新录音应可回放");
+    assert!(fresh.expires_at_ms > now);
+
+    // 恰在到期时刻即视为过期（半个样本都不多给）。
+    let expired = probe_recording(
+        &wav,
+        None,
+        ReplayMode::RecognizeTranslate,
+        24,
+        fresh.expires_at_ms,
+    );
+    assert!(!expired.enabled);
+    assert_eq!(expired.reason, Some(ReplayDisabled::Expired));
+    let msg = expired.message.expect("禁用必须带理由");
+    assert!(
+        msg.contains("保留期") && msg.contains("24"),
+        "理由要点明保留期：{msg}"
+    );
+    assert_eq!(expired.duration_ms, 0, "禁用时不给误导性的时长");
+}
+
+// ───────────── OFF-7 ─────────────
+
+#[cfg(unix)]
+fn rss_kb() -> u64 {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .expect("ps");
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .expect("rss number")
+}
+
+/// 20 分钟录音回放：第 1 分钟与结束时的 RSS 都报出来，增长 ≤ 50 MB。
+/// 只在 unix 上跑：RSS 采样用 `ps -o rss=`。
+#[cfg(unix)]
+#[test]
+fn e2e_offline_replay_off7_twenty_minutes_rss_bounded() {
+    let dir = tmp("off7");
+    let wav = dir.path().join("long.wav");
+    write_pattern_wav(&wav, 20 * 60 * 1000);
+    let req = request(dir.path(), &wav, ReplayMode::RecognizeTranslate, "off7");
+    let control = Arc::new(ReplayControl::default());
+    // 20 分钟音频约 600 句；每句识别占 110 ms，保证完整跑过 1 分钟（测量点才有意义）。
+    let lines = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&lines);
+    let started = Instant::now();
+    let worker = std::thread::spawn(move || {
+        let translator = EchoTranslator;
+        run_replay(
+            &req,
+            Some(Box::new(EnergyVad)),
+            Some(&mut CountingAsr {
+                calls: Arc::new(AtomicU64::new(0)),
+                sleep: Duration::from_millis(110),
+            }),
+            &translator,
+            None,
+            &control,
+            &mut |_: &ReplayLine| {
+                counter.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+    });
+
+    let mut at_1min = None;
+    while !worker.is_finished() {
+        std::thread::sleep(Duration::from_millis(250));
+        if at_1min.is_none() && started.elapsed() >= Duration::from_secs(60) {
+            at_1min = Some(rss_kb());
+        }
+    }
+    let out = worker.join().expect("join").expect("20 分钟回放应成功");
+    let end = rss_kb();
+    let base = at_1min.expect("回放必须跑过 1 分钟，否则 OFF-7 的测量点不成立");
+    let growth = end.saturating_sub(base);
+    eprintln!(
+        "OFF-7 RSS：1 分钟 {base} KB，结束 {end} KB，增长 {growth} KB（阈值 51200 KB）；句数 {}，耗时 {:?}",
+        lines.load(Ordering::SeqCst),
+        started.elapsed()
+    );
+    assert_eq!(out.state, ReplayState::Complete);
+    assert!(out.lines_written >= 500, "20 分钟应有数百句");
+    assert!(
+        growth <= 50 * 1024,
+        "OFF-7：第一分钟后 RSS 增长 {growth} KB 超过 50 MB（1min={base} KB end={end} KB）"
+    );
+}
+
+// ───────────── OFF-8 ─────────────
+
+/// 非 WAV 与不合规 WAV 都被拒绝，消息点名支持的格式；不产出任何文件。
+#[test]
+fn e2e_offline_replay_off8_rejects_non_wav_naming_format() {
+    let dir = tmp("off8");
+    let mp3 = dir.path().join("talk.mp3");
+    fs::write(&mp3, b"ID3 not really audio").expect("write mp3");
+    let probe = probe_recording(&mp3, None, ReplayMode::RecognizeTranslate, 24, now_ms());
+    assert!(!probe.enabled);
+    assert_eq!(probe.reason, Some(ReplayDisabled::UnsupportedFormat));
+    let msg = probe.message.expect("拒绝要带消息");
+    assert!(msg.contains("WAV"), "消息必须点名 WAV：{msg}");
+    assert!(msg.contains("mp3"), "消息应带上实际收到的格式：{msg}");
+
+    let req = request(dir.path(), &mp3, ReplayMode::RecognizeTranslate, "off8");
+    let err = run_replay(
+        &req,
+        Some(Box::new(EnergyVad)),
+        Some(&mut NeverAsr),
+        &EchoTranslator,
+        None,
+        &ReplayControl::default(),
+        &mut |_: &ReplayLine| {},
+    )
+    .expect_err("压缩音频不得回放");
+    match &err {
+        ReplayError::UnsupportedFormat(m) => {
+            assert!(m.contains("WAV"), "错误消息必须点名 WAV：{m}")
+        }
+        other => panic!("应报不支持的格式，实际 {other:?}"),
+    }
+    assert!(!req.output_jsonl.exists(), "被拒绝时不得产出结果文件");
+    assert!(!req.output_meta.exists(), "被拒绝时不得产出元数据");
+
+    // 名字是 .wav 但布局不合规（48 kHz）同样拒绝。
+    let mut bad = spec();
+    bad.sample_rate = 48_000;
+    let bad_wav = dir.path().join("48k.wav");
+    let mut w = hound::WavWriter::create(&bad_wav, bad).expect("create 48k");
+    w.write_sample(0i16).expect("sample");
+    w.finalize().expect("finalize");
+    let probe = probe_recording(&bad_wav, None, ReplayMode::RecognizeTranslate, 24, now_ms());
+    assert_eq!(probe.reason, Some(ReplayDisabled::UnsupportedFormat));
+    let msg = probe.message.expect("消息");
+    assert!(msg.contains("48000"), "消息应带上实际采样率：{msg}");
+}
+
+// ───────────── 服务层测试台 ─────────────
+
+struct AlwaysAsr {
+    calls: Arc<AtomicU64>,
+    sleep: Duration,
+}
+
+impl ListenAsr for AlwaysAsr {
+    fn transcribe(&mut self, _pcm: &[f32], _sample_rate: u32) -> Result<AsrOut, AsrError> {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        if !self.sleep.is_zero() {
+            std::thread::sleep(self.sleep);
+        }
+        Ok(AsrOut {
+            text: format!("line {n}"),
+            lang: Some("en".to_string()),
+        })
+    }
+}
+
+struct AlwaysAsrFactory {
+    calls: Arc<AtomicU64>,
+    sleep: Duration,
+}
+
+impl AsrFactory for AlwaysAsrFactory {
+    fn create(&self) -> Result<Box<dyn ListenAsr>, AsrError> {
+        Ok(Box::new(AlwaysAsr {
+            calls: Arc::clone(&self.calls),
+            sleep: self.sleep,
+        }))
+    }
+}
+
+struct HubRig {
+    hub: ReplayHub,
+    _rt: tokio::runtime::Runtime,
+}
+
+impl HubRig {
+    fn wait(
+        &self,
+        run_id: &str,
+        timeout: Duration,
+        mut pred: impl FnMut(&ptt_app::replay::ReplayStatusDto) -> bool,
+    ) -> ptt_app::replay::ReplayStatusDto {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let st = self.hub.status(run_id).expect("status");
+            if pred(&st) {
+                return st;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "等回放状态超时，最后状态：{st:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+fn hub_rig(sleep: Duration) -> HubRig {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let hub = ReplayHub::new(
+        Arc::new(AlwaysAsrFactory {
+            calls: Arc::new(AtomicU64::new(0)),
+            sleep,
+        }) as Arc<dyn AsrFactory>,
+        Arc::new(EnergyVadFactory) as Arc<dyn ptt_app::listen::ports::VadFactory>,
+        Arc::new(FakeTranslator::new(Vec::new())) as Arc<dyn ptt_translate::Translator>,
+        None,
+        rt.handle().clone(),
+    );
+    HubRig { hub, _rt: rt }
+}

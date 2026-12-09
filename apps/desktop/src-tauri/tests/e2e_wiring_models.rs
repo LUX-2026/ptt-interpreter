@@ -559,6 +559,41 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
     call!("speak_undo", ptt_app::ipc::speak_undo(app.state()));
     call!("replay_last", ptt_app::ipc::replay_last(app.state()));
     call!("tts_replay", ptt_app::ipc::tts_replay(app.state(), 1));
+    // —— 离线回放（票 135）：不存在的路径 / 运行 id → 结构化拒绝，不起线程、不落盘 ——
+    call!(
+        "replay_probe",
+        ptt_app::ipc_replay::replay_probe(
+            app.state(),
+            "/nonexistent/ptt-replay.wav".into(),
+            "recognize_translate".into(),
+            None
+        )
+    );
+    call!(
+        "replay_start",
+        ptt_app::ipc_replay::replay_start(
+            app.state(),
+            "/nonexistent/ptt-replay.wav".into(),
+            "recognize_translate".into(),
+            None
+        )
+    );
+    call!(
+        "replay_status",
+        ptt_app::ipc_replay::replay_status(app.state(), "no-such-run".into())
+    );
+    call!(
+        "replay_cancel",
+        ptt_app::ipc_replay::replay_cancel(app.state(), "no-such-run".into())
+    );
+    call!(
+        "replay_resume",
+        ptt_app::ipc_replay::replay_resume(app.state(), "no-such-run".into())
+    );
+    call!(
+        "replay_discard",
+        ptt_app::ipc_replay::replay_discard(app.state(), "no-such-run".into())
+    );
     call!(
         "subtitle_listen",
         ptt_app::ipc::subtitle_listen(app.state(), 1, "listen".into(), "你好".into())
