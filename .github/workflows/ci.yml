@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    # A `ci:*` label decides what this pull request's next run skips, so applying or removing one
+    # A `SKIP_*` label decides what this pull request's next run skips, so applying or removing one
     # must re-run it; without `labeled`/`unlabeled` a label would only take effect on the next push.
     # The other four are GitHub's own defaults for this event.
     types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
@@ -33,14 +33,16 @@ jobs:
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
-    # One job decides what runs; every other job only reads its outputs, so the ci:* labels, the
+    # One job decides what runs; every other job only reads its outputs, so the SKIP_* labels, the
     # merge-queue rule and the main-push backfill are applied in exactly one place.
     timeout-minutes: 5
     permissions:
       contents: read
       # A push to main looks the pull request it merged up, to tell whether that PR skipped a
-      # group. See "Labels of the pull request this push merged" below.
+      # group. See "Labels of the pull request this push merged" below. A pull request run reads
+      # the issue timeline to find who applied each SKIP_* label.
       pull-requests: read
+      issues: read
     outputs:
       run_mac: ${{ steps.policy.outputs.mac }}
       run_frontend: ${{ steps.policy.outputs.frontend }}
@@ -76,7 +78,7 @@ jobs:
           # duplicate push build has been measured holding a waiting PR's Rust job for ten minutes
           # (see docs/pitfalls.md #28). The macOS job is dropped here; the ubuntu jobs stay as a
           # cheap post-merge sentinel. `scripts/ci_policy.py` separately pulls a full round back in
-          # when the PR that landed carried `ci:skip-mac`: that tree never saw macOS at all.
+          # when the PR that landed carried `SKIP_MAC`: that tree never saw macOS at all.
           # It matches `refs/heads/main` exactly; the `on.push.branches` list keeps other branches
           # out. Tag pushes (release's `workflow_call`) and dispatch still run everything.
           if [ "$EVENT" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
@@ -152,6 +154,25 @@ jobs:
           # missing backfill is visible rather than silent.
           labels="$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[].labels[].name] | unique | join(",")' 2>/dev/null || true)"
           echo "labels=$labels" >> "$GITHUB_OUTPUT"
+      - name: Who applied the skip labels
+        id: actors
+        # GitHub does not put an author on a label itself, but the issue timeline does: every
+        # `labeled` event names the actor. Take the most recent one per label so a label stays
+        # attributed after the run that applied it is gone.
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          # One `label=actor` pair per label, the most recent `labeled` event winning. Any failure
+          # leaves this empty; the policy then only trusts the label event's own sender, so a label
+          # whose author cannot be read simply does not skip anything.
+          actors="$(gh api --paginate "repos/$REPO/issues/$NUMBER/timeline" \
+            --jq '.[] | select(.event == "labeled") | "\(.label.name)=\(.actor.login)"' 2>/dev/null \
+            | awk -F= 'NF == 2 { last[$1] = $2 } END { n = 0; for (k in last) { printf "%s%s", (n++ ? "," : ""), k "=" last[k] } }' \
+            || true)"
+          echo "actors=$actors" >> "$GITHUB_OUTPUT"
       - name: CI policy
         id: policy
         # Which groups run this time. The rules themselves live in scripts/ci_policy.py so they can
@@ -162,6 +183,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           LABELS: ${{ github.event_name == 'push' && steps.merged.outputs.labels || join(github.event.pull_request.labels.*.name, ',') }}
+          LABEL_ACTORS: ${{ steps.actors.outputs.actors }}
           LABEL_CHANGED: ${{ github.event.label.name }}
           SENDER: ${{ github.event.sender.login }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
@@ -177,6 +199,7 @@ jobs:
           python3 -I "$policy" \
             --event "${EVENT:-}" \
             --labels "${LABELS:-}" \
+            --label-actors "${LABEL_ACTORS:-}" \
             --sender "${SENDER:-}" \
             --label-changed "${LABEL_CHANGED:-}" \
             --rust "${RUST_CHANGED:-true}" \
@@ -353,7 +376,7 @@ jobs:
   # ~15 minutes is cancelled without ever getting a runner.
   # A push to `main` runs no Rust job by default: the pull request already ran it on the same tree,
   # and repeating it would only take a macOS slot from a PR still waiting. The exception is a PR that
-  # carried `ci:skip-mac` — scripts/ci_policy.py then pulls a full round back in on the push. Tag
+  # carried `SKIP_MAC` — scripts/ci_policy.py then pulls a full round back in on the push. Tag
   # pushes (the release workflow calls this file) and `workflow_dispatch` run both profiles.
   rust:
     name: Rust checks and tests (macOS)
@@ -528,7 +551,7 @@ jobs:
       - name: Say what the policy skipped
         # A skipped job reports `skipped`, which the gate above accepts, so nothing blocks — but a
         # green `CI OK` would then look like everything ran. Say what did not, and why, and record
-        # which label decided it and who applied it: this summary is the audit trail for `ci:*`
+        # which label decided it and who applied it: this summary is the audit trail for `SKIP_*`
         # labels, since they are a shortcut, not a permission boundary.
         if: always()
         env:
