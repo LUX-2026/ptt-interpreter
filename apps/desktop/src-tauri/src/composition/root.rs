@@ -1006,6 +1006,7 @@ pub fn compose(deps: RootDeps<'_>) -> Root {
             room_mic: Arc::clone(&platform.room_mic),
             aec_eligible,
             perms: Arc::clone(&platform.perms),
+            system_audio_perm: Arc::clone(&platform.system_audio_perm),
             gate: Arc::clone(&services.echo_gate),
             asr: asr_hub.listen_factory(),
             vad: Arc::clone(&engines.vad),

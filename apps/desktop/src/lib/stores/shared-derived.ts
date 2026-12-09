@@ -49,6 +49,8 @@ export interface SharedDerivedInput {
   vmicMissing: boolean;
   /** `both` 听源下房间影子腿运行时失效（`tray_state.room_leg.state === "failed"`，N-1293）。 */
   roomLegFailed?: boolean;
+  /** 系统腿没在收、房间麦兜底（#153）：在听行写「在听（麦克风）」；`room` 听源不算。 */
+  micFallback?: boolean;
   problems: ProblemSignals;
 }
 
@@ -108,6 +110,7 @@ export const EMPTY_SHARED_INPUT: SharedDerivedInput = {
   speakMode: 'off',
   vmicMissing: false,
   roomLegFailed: false,
+  micFallback: false,
   problems: {
     sharing: false,
     restricted: false,
@@ -127,7 +130,9 @@ function deriveListen(input: SharedDerivedInput): ListenDerivation {
     return { active: false, reasons, text: t('listen.text.off') };
   }
   const labels = reasons.map((c) => t(REASON_KEY[c])).join('、');
-  return { active: true, reasons, text: tf('listen.text.on', { reasons: labels }) };
+  // #153：麦克风兜底仍是「在听」，但必须带来源；room 听源是用户自己选的，不加括注。
+  const key = input.micFallback ? 'listen.text.on_mic' : 'listen.text.on';
+  return { active: true, reasons, text: tf(key, { reasons: labels }) };
 }
 
 function deriveConclusion(problems: ProblemSignals): ConclusionDerivation {
@@ -220,6 +225,14 @@ export interface BackendTray {
   readonly banner?: { readonly kind?: string } | null;
   /** `both` 房间腿运行时状态（N-1293）；非 both / 采集未跑时省略。 */
   readonly room_leg?: { readonly state?: string; readonly reason?: string | null } | null;
+  /** #153 听状态快照：权限 / 实际来源腿 / 来源腿帧事实；没在听时整组省略。 */
+  readonly permission?: { readonly system_audio?: string } | null;
+  readonly source?: string | null;
+  readonly stream?: {
+    readonly frames_1s?: number;
+    readonly silent_ms?: number | null;
+    readonly silent_frames_after_ms?: number;
+  } | null;
 }
 
 export interface BackendSnapshot {
@@ -235,6 +248,90 @@ const CAPTURE_BLOCKED: ReadonlySet<ListenHealth> = new Set([
   'asr_down',
   'capture_failed',
 ]);
+
+/** #153 权限快照的取值（Rust `SystemAudioPermission`）。 */
+export type SystemAudioPermissionState =
+  | 'granted'
+  | 'denied'
+  | 'not_determined'
+  | 'unknown'
+  | 'not_applicable';
+
+/** #153 实际在收的来源腿（Rust `ListenSourceActual`）。 */
+export type ListenSourceState = 'system_audio' | 'microphone' | 'none';
+
+export interface ListenStatusFacts {
+  /** 快照是否携带权限/来源；旧快照为 false，前端维持旧行为。 */
+  present: boolean;
+  permission: SystemAudioPermissionState | null;
+  source: ListenSourceState | null;
+  /** 系统腿没在收、也不存在麦克风兜底：S2「听不到系统声音」+ 去授权。 */
+  permissionMissing: boolean;
+  /** 权限未知/缺失（含麦克风兜底）：接 `permissionUnknown`，兜底时结论「还差一步」。 */
+  permissionUnknown: boolean;
+  /** `both` 兜底：系统腿没在收、房间麦在收（`room` 听源不算）。 */
+  micFallback: boolean;
+  /** 解析出来的来源腿在收（未越静音阈值 / 未中断）。`restricted = !captureOk || micDenied`。 */
+  captureOk: boolean;
+}
+
+const PERMISSIONS: ReadonlySet<string> = new Set([
+  'granted',
+  'denied',
+  'not_determined',
+  'unknown',
+  'not_applicable',
+]);
+const SOURCES: ReadonlySet<string> = new Set(['system_audio', 'microphone', 'none']);
+
+/**
+ * #153：只读 `tray_state` 的 permission / source / stream，给 HUD 与派生层同一份判据。
+ * 不在同一界面混读第二个权限信号（`perm_ok(SystemAudio)`）。
+ */
+export function listenStatusOf(tray: BackendTray): ListenStatusFacts {
+  const permission =
+    typeof tray.permission?.system_audio === 'string' &&
+    PERMISSIONS.has(tray.permission.system_audio)
+      ? (tray.permission.system_audio as SystemAudioPermissionState)
+      : null;
+  const source =
+    typeof tray.source === 'string' && SOURCES.has(tray.source)
+      ? (tray.source as ListenSourceState)
+      : null;
+  const present = permission !== null || source !== null;
+  // `room` 听源固定 not_applicable：永远不算权限缺失、也不算兜底。
+  const micFallback = source === 'microphone' && permission !== 'not_applicable';
+  const missingBySnapshot =
+    (permission === 'denied' || permission === 'not_determined' || permission === 'unknown') &&
+    source !== 'system_audio';
+  // S2 权限行：只有“系统腿没在收且没有麦克风兜底”时出现；兜底时换兜底句。
+  const permissionMissing = missingBySnapshot && !micFallback;
+  // 结论层的 permissionUnknown：兜底也成立（S4「还差一步 · 去确认权限」）。
+  const permissionUnknown = missingBySnapshot;
+
+  let captureOk: boolean;
+  if (!present || source === 'system_audio' || permission === 'not_applicable') {
+    // 旧快照 / 系统腿主腿 / room 主腿：health 就是这条腿的健康态。
+    captureOk = !CAPTURE_BLOCKED.has(tray.health);
+  } else if (source === 'microphone') {
+    // `both` 兜底：health 只喂系统腿，房间麦的静音只能看来源腿的 `silent_ms`。
+    const threshold = tray.stream?.silent_frames_after_ms;
+    const silent = tray.stream?.silent_ms;
+    captureOk = silent == null || threshold == null || silent < threshold;
+  } else {
+    captureOk = false;
+  }
+
+  return {
+    present,
+    permission,
+    source,
+    permissionMissing,
+    permissionUnknown,
+    micFallback,
+    captureOk,
+  };
+}
 
 function pick(raw: unknown, path: string): unknown {
   let cur: unknown = raw;
@@ -260,7 +357,9 @@ function speakModeOf(raw: string | undefined): 'off' | 'hold' | 'auto' {
  */
 export function fromBackend(snapshot: BackendSnapshot): SharedDerivedInput {
   const { tray, config } = snapshot;
-  const captureOk = !CAPTURE_BLOCKED.has(tray.health);
+  // #153：captureOk / 权限缺失 / 麦克风兜底都从同一份听状态快照派生（旧快照维持旧行为）。
+  const status = listenStatusOf(tray);
+  const captureOk = status.captureOk;
   const listenIntent = cfgBool(config, 'listen.enabled', false);
   const listenVoice = cfgBool(config, 'listen.voice', false);
   const minutes = cfgBool(config, 'llm.tasks.minutes.enabled', false);
@@ -285,11 +384,13 @@ export function fromBackend(snapshot: BackendSnapshot): SharedDerivedInput {
     vmicMissing: tray.banner?.kind === 'vmic',
     // N-1293：房间腿运行时失效是事实字段，不在前端按错误码或横幅猜。
     roomLegFailed: tray.room_leg?.state === 'failed',
+    // #153：系统腿没在收、房间麦兜底 → 在听行带「（麦克风）」。
+    micFallback: status.micFallback,
     problems: {
       sharing: tray.health === 'sharing_hidden',
       restricted: !captureOk || micDenied,
-      // `tray_state` 目前没有「权限无法确认」的独立字段；不自行发明，恒为 false（缺字段已登记为后续评估）。
-      permissionUnknown: false,
+      // #153：原来的保留常量接上快照；`not_determined` / `unknown` 同一句文案，快照仍区分。
+      permissionUnknown: status.permissionUnknown,
       translateDown: tray.degraded?.reason === 'translate_down',
       setupIncomplete: tray.ai_unconfigured === true,
     },

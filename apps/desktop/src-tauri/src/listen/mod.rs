@@ -36,6 +36,7 @@ pub mod ports;
 mod save_guard;
 pub mod signal;
 mod spill;
+pub mod status;
 pub mod terms;
 #[cfg(test)]
 mod tests;
@@ -83,6 +84,8 @@ pub struct ListenDeps {
     pub aec_eligible: Arc<dyn Fn() -> bool + Send + Sync>,
     /// 权限事实（房间麦运行中疑似失效时回读 `Microphone` 二次确认；T-0035 无声≠未授权）。
     pub perms: Arc<dyn PermissionManager>,
+    /// “系统音频录制”权限探测（#153）：采集启动时读 preflight/tap，tick 时再读 `live_signal_seen()`。
+    pub system_audio_perm: Arc<dyn ptt_platform::SystemAudioPermProbe>,
     /// 回声门控（与发言链路共享同一实例，见 `Services::echo_gate`）。
     pub gate: Arc<EchoGate>,
     pub asr: Arc<dyn AsrFactory>,

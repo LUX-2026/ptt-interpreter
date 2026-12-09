@@ -280,6 +280,22 @@ describe('单顶栏（D2 / 票 05）', () => {
     expect(fact).toHaveTextContent(zh['overlay.status.translate_broken']);
     expect(fact.parentElement).toBe(screen.getByTestId('subtitle-topbar'));
   });
+
+  // 契约 v7 §4：「只收麦克风」是新 fact kind，不复用 unavailable，状态行不进来来源。
+  it('AUD-4：麦克风兜底时 fact 槽渲染「只收麦克风」，状态行仍是「在听」且不出现来源', () => {
+    mount({
+      translateOn: true,
+      slots: [{ kind: 'mic_only', text: zh['overlay.status.mic_only'] }],
+    });
+    const fact = screen.getByTestId('topbar-fact');
+    expect(fact).toHaveTextContent('只收麦克风');
+    expect(fact).toHaveAttribute('data-kind', 'mic_only');
+    expect(fact.className).not.toContain('bad');
+    const status = screen.getByTestId('subtitle-top-status');
+    expect(status).toHaveTextContent(`${zh['overlay.status.listening']} · ${zh['overlay.switch.translate']}`);
+    expect(status.textContent).not.toContain('只收麦克风');
+    expect(status.textContent).not.toContain('麦克风');
+  });
 });
 
 describe('收起按钮类名（ui-refresh 01：不与 Tailwind .collapse 撞名）', () => {

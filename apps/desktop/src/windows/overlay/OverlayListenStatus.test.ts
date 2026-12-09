@@ -1,0 +1,118 @@
+// #153 契约 v7 的 HUD 两处表面：
+// S1 顶栏 fact（受限 / 只收麦克风）与 S2 常驻受限行（权限缺失句 / 麦克风兜底句 + 去授权）。
+// 只读 `tray_state` 的听状态快照，不在组件里另读第二份权限信号。
+import zh from '$lib/i18n/zh-CN.json';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
+import { tick } from 'svelte';
+import { chains } from '$lib/stores/chains.svelte';
+import { fakeQuick } from '$lib/quick/testkit';
+import type { SceneList, TrayState } from '$lib/quick/types';
+import trayIdle from '../../../../../tests/fixtures/quick/tray_state.idle.json';
+import sceneListFx from '../../../../../tests/fixtures/quick/scene_list.json';
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}), emit: vi.fn(), once: vi.fn(), emitTo: vi.fn() }));
+
+import OverlayWindow from './OverlayWindow.svelte';
+import { createOverlayQuick } from './quick';
+import { OverlayStore } from './store.svelte';
+
+const base = trayIdle as unknown as TrayState;
+const config = { listen: { enabled: true } };
+
+async function setup(tray: Partial<TrayState>) {
+  const f = fakeQuick({ tray: { ...base, ...tray }, config, scenes: sceneListFx as unknown as SceneList });
+  const quick = createOverlayQuick(f.api, f.events);
+  render(OverlayWindow, { store: new OverlayStore({ clock: () => 0 }), quick });
+  await waitFor(() => expect(f.api.trayState).toHaveBeenCalled());
+  await tick();
+  await tick();
+  return f;
+}
+
+beforeEach(() => chains.reset());
+afterEach(cleanup);
+
+describe('#153 S1 / S2：系统音频权限缺失', () => {
+  it('AUD-1：not_determined + 0 帧 → 顶栏「受限」、状态「没在听」、常驻行「听不到系统声音」+ 去授权', async () => {
+    await setup({
+      health: 'ok',
+      permission: { system_audio: 'not_determined' },
+      source: 'none',
+      stream: { frames_1s: 0, silent_ms: null, silent_frames_after_ms: 60_000, last_frame_at: null, nonzero_rms_1s: 0 },
+    });
+
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.not_listening']);
+    const fact = screen.getByTestId('topbar-fact');
+    expect(fact).toHaveTextContent(zh['overlay.status.restricted']);
+    expect(fact).toHaveAttribute('data-kind', 'unusable');
+
+    const line = screen.getByTestId('subtitle-restricted-fact');
+    expect(line).toHaveTextContent('听不到系统声音');
+    expect(screen.getByTestId('subtitle-restricted-action')).toHaveTextContent('去授权');
+    expect(screen.queryByText('只收麦克风')).toBeNull();
+    expect(screen.getByTestId('subtitle-top-status').textContent).not.toContain(
+      `${zh['overlay.status.listening']} ·`,
+    );
+  });
+
+  // AUD-6：not_determined / unknown 快照不同，界面同一句 + 同一个动作。
+  it('AUD-1 / AUD-6：unknown 与 not_determined 渲染同一句、同一个动作', async () => {
+    await setup({ health: 'ok', permission: { system_audio: 'unknown' }, source: 'none' });
+    expect(screen.getByTestId('subtitle-restricted-fact')).toHaveTextContent('听不到系统声音');
+    expect(screen.getByTestId('subtitle-restricted-action')).toHaveTextContent('去授权');
+    cleanup();
+
+    await setup({ health: 'ok', permission: { system_audio: 'not_determined' }, source: 'none' });
+    expect(screen.getByTestId('subtitle-restricted-fact')).toHaveTextContent('听不到系统声音');
+    expect(screen.getByTestId('subtitle-restricted-action')).toHaveTextContent('去授权');
+  });
+
+  it('AUD-2：已授权 + 静音超阈值 → 受限但不出现「听不到系统声音」、不出现去授权', async () => {
+    await setup({
+      health: 'silent_frames',
+      permission: { system_audio: 'granted' },
+      source: 'system_audio',
+      stream: { frames_1s: 10, silent_ms: 70_000, silent_frames_after_ms: 60_000, last_frame_at: 1, nonzero_rms_1s: 0 },
+    });
+    expect(screen.getByTestId('topbar-fact')).toHaveTextContent(zh['overlay.status.restricted']);
+    // 静音行由既有 health 提示承载；权限行与去授权都不得出现。
+    expect(screen.queryByTestId('subtitle-restricted-fact')).toBeNull();
+    expect(screen.queryByText('去授权')).toBeNull();
+  });
+});
+
+describe('#153 S1 / S2：麦克风兜底（both）', () => {
+  it('AUD-4：顶栏「只收麦克风」、状态「在听」、常驻行「系统声音没在录，现在只收麦克风」+ 去授权，且不出现「受限」', async () => {
+    await setup({
+      health: 'ok',
+      permission: { system_audio: 'denied' },
+      source: 'microphone',
+      stream: { frames_1s: 5, silent_ms: 1_000, silent_frames_after_ms: 60_000, last_frame_at: 2, nonzero_rms_1s: 0.2 },
+    });
+
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.listening']);
+    const fact = screen.getByTestId('topbar-fact');
+    expect(fact).toHaveTextContent('只收麦克风');
+    expect(fact).toHaveAttribute('data-kind', 'mic_only');
+    // 与受限互斥：顶栏只能有一个 fact。
+    expect(screen.getAllByTestId('topbar-fact')).toHaveLength(1);
+    expect(screen.queryByText(zh['overlay.status.restricted'])).toBeNull();
+
+    expect(screen.getByTestId('subtitle-restricted-fact')).toHaveTextContent('系统声音没在录，现在只收麦克风');
+    expect(screen.getByTestId('subtitle-restricted-action')).toHaveTextContent('去授权');
+  });
+
+  it('AUD-4：兜底时来源腿自己静音超阈值 → 回到「没在听 + 受限」，兜底行让位给受限', async () => {
+    await setup({
+      health: 'silent_frames',
+      permission: { system_audio: 'denied' },
+      source: 'microphone',
+      stream: { frames_1s: 5, silent_ms: 70_000, silent_frames_after_ms: 60_000, last_frame_at: 3, nonzero_rms_1s: 0 },
+    });
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.not_listening']);
+    expect(screen.getByTestId('topbar-fact')).toHaveTextContent(zh['overlay.status.restricted']);
+    expect(screen.queryByText('只收麦克风')).toBeNull();
+  });
+});

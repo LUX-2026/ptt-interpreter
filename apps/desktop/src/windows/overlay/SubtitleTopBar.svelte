@@ -113,8 +113,8 @@
   /** 票 134 6.1：状态行「字幕：开|关 · 相位」。字幕开 = 在听且翻译字幕开着（运行关 / 受限时一律关）。 */
   const subtitleOn = $derived(listenActive && translateOn);
   // 只读降级 / 受限事实：在听原因已由四开关派生，这里不再重复「记录中 / 在听」，
-  // 只保留旧顶栏里「能不能用」的那一项（翻译服务断了 / 受限）。
-  const facts = $derived(slots.filter((s) => s.kind === 'unusable'));
+  // 只保留旧顶栏里「能不能用」的那一项（翻译服务断了 / 受限）与 票 153 的「只收麦克风」。
+  const facts = $derived(slots.filter((s) => s.kind === 'unusable' || s.kind === 'mic_only'));
 
   /** 量一次顶栏：宽态下状态被挤扁 → 收进「⋯」；窄态下换回四开关仍放得下 → 恢复宽态。 */
   function measureTopbar(): void {
@@ -457,6 +457,10 @@
   }
   .fact.bad {
     /* 状态色不用于文字（令牌 §2.3）：颜色由状态点承担，事实文字保持中性。 */
+    color: var(--hud-ink-2);
+  }
+  /* 票 153「只收麦克风」：独立的 fact kind，不复用 .bad，免得与「受限」串样式。 */
+  .fact[data-kind='mic_only'] {
     color: var(--hud-ink-2);
   }
   /* 阶段行只读、单行；不抢「在听」与方案标识的宽度。 */

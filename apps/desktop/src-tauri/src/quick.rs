@@ -770,6 +770,62 @@ impl RoomLegSnap {
     }
 }
 
+/// `permission.system_audio`（#153）：由 preflight / tap / “是否见过非零信号”判定，不由零帧数推断。
+///
+/// 与 `ptt_platform::PermState` 分开：后者没有 `unknown` / `not_applicable`，且
+/// `MacPermissionManager::state_of` 会让历史信号把 `Denied` 升级为 `Granted`（#155 刻意不统一）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemAudioPermission {
+    Granted,
+    Denied,
+    /// 只有 preflight `NotDetermined` 会产出：这是唯一还能弹系统框的状态。
+    NotDetermined,
+    /// 读不到且没有证据（preflight 不可用、tap 未验证/失败、从未见过非零信号）。
+    #[default]
+    Unknown,
+    /// 听源 `room`：用户主动选麦克风，不需要系统音频权限。
+    NotApplicable,
+}
+
+/// 实际在收的来源腿（#153）。系统腿是否“在收”只看 `permission.system_audio == granted`，
+/// 不看有没有帧：被拒的 tap 仍会送全零帧。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ListenSourceActual {
+    SystemAudio,
+    Microphone,
+    #[default]
+    None,
+}
+
+/// `permission` 快照（#153）：外层按 issue 的 `permission.system_audio` 命名。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PermissionSnap {
+    pub system_audio: SystemAudioPermission,
+}
+
+/// 来源腿最近一秒的帧事实（#153）。`stream` 只描述解析出来的来源腿，不是双腿合并；
+/// `silent_ms` 是“距最近一次非零样本”，从未有过非零时从第一帧起算；还没有任何帧时才是 `None`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct StreamSnap {
+    pub last_frame_at: Option<u64>,
+    pub frames_1s: u32,
+    /// 最近一秒内非零帧的 RMS（没有非零帧 = 0）。
+    pub nonzero_rms_1s: f32,
+    pub silent_ms: Option<u64>,
+    /// 现有静音阈值（`SILENT_FRAMES_AFTER_MS`）：前端直接比较 `silent_ms`，不再维护第二份常量。
+    pub silent_frames_after_ms: u64,
+}
+
+/// 一条听状态快照（#153）：intent 仍由 `tray_state.listen` 承载，这里只补权限 / 来源 / 流。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct ListenStatusSnap {
+    pub permission: PermissionSnap,
+    pub source: ListenSourceActual,
+    pub stream: StreamSnap,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct UndoSnap {
     pub op_id: u64,
@@ -822,6 +878,15 @@ pub struct TrayState {
     pub can_replay: bool,
     pub onboarding: OnboardingSnap,
     pub health: ListenHealth,
+    /// `permission.system_audio`（#153）：系统音频权限状态；旧快照缺省 = 前端维持旧行为。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<PermissionSnap>,
+    /// 实际在收的来源腿（#153）：`system_audio` / `microphone` / `none`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ListenSourceActual>,
+    /// 来源腿的帧事实（#153）；采集未跑时缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<StreamSnap>,
     /// `both` 听源下房间影子腿的运行时状态（N-1293）：`active` / `failed` + 原因；
     /// 非 both 或采集未跑时缺省（不序列化）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
