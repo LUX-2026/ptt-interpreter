@@ -499,7 +499,7 @@ DOCS_TOUCHED_LABEL = re.compile(
     r"(?im)^[ \t>]*(?:"
     r"#{1,6}[ \t]*docs[ \t]+touched[ \t]*\*{0,2}[ \t]*[:：]?"
     r"|(?:[-*+][ \t]+)?\*{1,2}[ \t]*docs[ \t]+touched[ \t]*\*{0,2}[ \t]*[:：]?[ \t]*\*{0,2}"
-    r"|docs[ \t]+touched[ \t]*[:：]"
+    r"|(?:[-*+][ \t]+)?docs[ \t]+touched[ \t]*[:：]"
     r")[ \t]*(.*)$"
 )
 DOCS_TOUCHED_ITEM = re.compile(r"^`([^`\n]+)`[ \t]*(?:[（(].*)?[。.]?$")
@@ -507,6 +507,31 @@ DOCS_TOUCHED_LIST = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+`([^`\n]+)`[ \t]*
 DOCS_TOUCHED_BARE = re.compile(r"^[ \t]*`([^`\n]+)`[ \t]*[。.]?$")
 DOCS_TOUCHED_HEADING = re.compile(r"^[ \t]*#{1,6}[ \t]")
 DOCS_TOUCHED_EMPTY = {"", "无", "none", "n/a", "不涉及", "没有"}
+DOCS_TOUCHED_SUFFIX = re.compile(
+    r"\.(?:md|mdx|markdown|json|jsonc|toml|ya?ml|py|sh|rs|ts|tsx|js|jsx|svelte|css|html|"
+    r"txt|lock|cfg|ini|conf|sql|proto|csv|png|jpg|svg)$",
+    re.IGNORECASE,
+)
+
+
+def _fenced_spans(body: str) -> list[tuple[int, int]]:
+    """Character ranges inside ``` fences: an example in a fence is not the real label."""
+    spans: list[tuple[int, int]] = []
+    start: int | None = None
+    for line_match in re.finditer(r"(?im)^.*$", body):
+        if line_match.group(0).strip().startswith("```"):
+            if start is None:
+                start = line_match.start()
+            else:
+                spans.append((start, line_match.end()))
+                start = None
+    if start is not None:
+        spans.append((start, len(body)))
+    return spans
+
+
+def _in_fence(pos: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start <= pos < end for start, end in spans)
 
 
 def _docs_touched_none(rest: str) -> bool:
@@ -515,14 +540,22 @@ def _docs_touched_none(rest: str) -> bool:
     return text.lower() in DOCS_TOUCHED_EMPTY
 
 
-def _looks_like_path(token: str) -> bool:
-    """A listed item is a path, not an identifier: `EnableIO` in prose must not become one."""
-    return "/" in token or bool(re.search(r"\.[A-Za-z0-9]+$", token)) or bool(
-        re.fullmatch(r"[A-Z][A-Z0-9_-]*", token)
+def _looks_like_path(token: str, known: set[str]) -> bool:
+    """A listed item is a file, not an identifier or a version: `EnableIO` and `v1.2` are neither.
+
+    "Contains a slash" alone would accept a directory, and "ends with a dot-something" would
+    accept `v1.2`, so the test is: a real suffix, a name that appears in this diff, an all-caps
+    file name (LICENSE, NOTICE), or a bare file name matching a path in the diff.
+    """
+    return (
+        token in known
+        or bool(DOCS_TOUCHED_SUFFIX.search(token))
+        or bool(re.fullmatch(r"[A-Z][A-Z0-9_-]*", token))
+        or any(path.endswith("/" + token) for path in known)
     )
 
 
-def _docs_touched_items(lines: list[str], rest: str) -> tuple[list[str], bool]:
+def _docs_touched_items(lines: list[str], rest: str, known: set[str]) -> tuple[list[str], bool]:
     """Items on the label line, else the plain list directly under it.
 
     A path followed by a parenthesised note keeps the path and drops the note, so a body may
@@ -544,7 +577,7 @@ def _docs_touched_items(lines: list[str], rest: str) -> tuple[list[str], bool]:
         if not segment:
             continue
         match = DOCS_TOUCHED_ITEM.match(segment)
-        if match:
+        if match and _looks_like_path(match.group(1), known):
             items.append(match.group(1))
         elif "`" in segment:
             unreadable = True
@@ -555,7 +588,7 @@ def _docs_touched_items(lines: list[str], rest: str) -> tuple[list[str], bool]:
             break
         match = DOCS_TOUCHED_LIST.match(line) or DOCS_TOUCHED_BARE.match(line)
         if match:
-            if _looks_like_path(match.group(1)):
+            if _looks_like_path(match.group(1), known):
                 items.append(match.group(1))
             else:
                 unreadable = True
@@ -580,12 +613,25 @@ def docs_touched_findings(body: str, changes: Changes) -> tuple[list[str], list[
     """
     listed: list[str] = []
     unparsed = False
-    for match in DOCS_TOUCHED_LABEL.finditer(body):
+    known = set(changes.paths()) | set(changes.origin.values())
+    fences = _fenced_spans(body)
+    labels = [
+        match for match in DOCS_TOUCHED_LABEL.finditer(body) if not _in_fence(match.start(), fences)
+    ]
+    for match in labels:
         rest = match.group(1)
-        items, blocked = _docs_touched_items(body[match.end():].splitlines(), rest)
+        items, blocked = _docs_touched_items(body[match.end():].splitlines(), rest, known)
         if blocked or (not items and not (rest.strip() and _docs_touched_none(rest))):
             unparsed = True
         listed.extend(items)
+    # A mention we could not read is a shape we do not know yet. Warn rather than skip it:
+    # silent misses are how this gate would stop working without anyone noticing.
+    seen = {match.start() for match in labels}
+    for line_match in re.finditer(r"(?im)^.*$", body):
+        if line_match.start() in seen or _in_fence(line_match.start(), fences):
+            continue
+        if re.search(r"(?i)docs[ \t]+touched", line_match.group(0)):
+            unparsed = True
     if not listed:
         if not unparsed:
             return [], []
@@ -593,7 +639,6 @@ def docs_touched_findings(body: str, changes: Changes) -> tuple[list[str], list[
             "`Docs touched` 解析不出路径：写成行内逗号分隔（`a.md`, `b.md`）或以 `- ` 开头的列表，"
             "否则这条清单不会被校验"
         ]
-    known = set(changes.paths()) | set(changes.origin.values())
     stray = [path for path in dict.fromkeys(listed) if path not in known]
     warnings: list[str] = []
     if unparsed:
@@ -903,6 +948,49 @@ def selftest() -> int:
         docs_change,
         0,
         1,
+    )
+    # Bullets in front of a plain label, and a version/directory that is not a file.
+    for marker in ("-", "+", "*"):
+        case(
+            f"docs touched: '{marker} Docs touched:' is parsed",
+            GOOD_BODY + f"\n{marker} Docs touched: `docs/a.md`, `docs/from-main.md`\n",
+            docs_change,
+            1,
+        )
+    case(
+        "docs touched: a version is not a file",
+        GOOD_BODY + "\n**Docs touched:**\n\n`v1.2`\n",
+        docs_change,
+        0,
+        1,
+    )
+    case(
+        "docs touched: a directory is not a file",
+        GOOD_BODY + "\n**Docs touched:**\n\n`core/audio`\n",
+        docs_change,
+        0,
+        1,
+    )
+    case(
+        "docs touched: a bare file name that is in the diff counts",
+        GOOD_BODY + "\n**Docs touched:**\n\n- `Makefile`\n",
+        Changes(status={"Makefile": "M"}),
+        0,
+        0,
+    )
+    case(
+        "docs touched: a mention the parser cannot read warns",
+        GOOD_BODY + "\n顺带一提，Docs touched 这一项见上。\n",
+        docs_change,
+        0,
+        1,
+    )
+    case(
+        "docs touched: an example inside a fence is not the label",
+        GOOD_BODY + "\n```\nDocs touched: `docs/from-main.md`\n```\n",
+        docs_change,
+        0,
+        0,
     )
     # "无" ends the list: a bare identifier later in the section is prose, not an entry.
     case(
