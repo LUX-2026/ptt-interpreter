@@ -14,6 +14,9 @@ What it enforces:
     deleted tests) without a stated reason;
   * the evidence section carries a command, not just a verdict.
 
+It also warns, without blocking, when a changed documentation path is missing from the
+body's `Docs touched:` list.
+
 Usage:
   python3 -I scripts/pr-body-check.py                       # reads GITHUB_EVENT_PATH and git
   python3 -I scripts/pr-body-check.py --base SHA --head REF
@@ -638,32 +641,38 @@ def _docs_touched_items(lines: list[str], rest: str, known: set[str]) -> tuple[l
     return items, unreadable
 
 
-def docs_touched_findings(body: str, changes: Changes) -> tuple[list[str], list[str]]:
-    """A `Docs touched:` list may only name files this diff actually changes.
+def known_paths(changes: Changes) -> set[str]:
+    """Every path the diff mentions: new names and a rename's old name."""
+    return set(changes.paths()) | set(changes.origin.values())
 
-    The list is written by hand, so it drifts: a two-dot diff — or a branch that has not
-    merged the base yet — makes files added on the base branch look like changes this PR
-    makes, and those land in the list. Checking one way, "every listed path must appear in
-    the three-dot diff", catches exactly that. Completeness is deliberately not checked:
-    `docs-manifest` already gates the paths that matter, and demanding equality would flap
-    after every rebase as the base moves.
 
-    A label whose list cannot be read at all warns instead of passing silently: a parse that
-    quietly matches nothing would turn this gate off for whoever writes the list differently.
+@dataclass
+class DocsTouched:
+    listed: list[str] = field(default_factory=list)
+    unparsed: bool = False
+    has_label: bool = False
+
+
+def parse_docs_touched(body: str, changes: Changes) -> DocsTouched:
+    """Read every `Docs touched:` list in the body.
+
+    `unparsed` marks a list the reader could not fully understand; `has_label` says a
+    readable label exists at all, so a changed doc with no label can be reported as such
+    instead of looking like an empty list.
     """
-    listed: list[str] = []
-    unparsed = False
-    known = set(changes.paths()) | set(changes.origin.values())
+    parsed = DocsTouched()
+    known = known_paths(changes)
     fences = _fenced_spans(body)
     labels = [
         match for match in DOCS_TOUCHED_LABEL.finditer(body) if not _in_fence(match.start(), fences)
     ]
+    parsed.has_label = bool(labels)
     for match in labels:
         rest = match.group(1)
         items, blocked = _docs_touched_items(body[match.end():].splitlines(), rest, known)
         if blocked or (not items and not (rest.strip() and _docs_touched_none(rest))):
-            unparsed = True
-        listed.extend(items)
+            parsed.unparsed = True
+        parsed.listed.extend(items)
     # A mention we could not read is a shape we do not know yet. Warn rather than skip it:
     # silent misses are how this gate would stop working without anyone noticing.
     seen = {match.start() for match in labels}
@@ -671,21 +680,105 @@ def docs_touched_findings(body: str, changes: Changes) -> tuple[list[str], list[
         if line_match.start() in seen or _in_fence(line_match.start(), fences):
             continue
         if re.search(r"(?i)docs[ \t]+touched", line_match.group(0)):
-            unparsed = True
+            parsed.unparsed = True
+    return parsed
+
+
+GENERATED_DOC_FILES = frozenset(
+    {"THIRD_PARTY_LICENSES.md", "THIRD_PARTY_LICENSES.generated.json", "CHANGELOG.md"}
+)
+
+
+def is_doc_path(path: str) -> bool:
+    """A documentation path: `spec/`, `docs/`, any `README.md`, and CONTRIBUTING."""
+    return (
+        path.startswith("spec/")
+        or path.startswith("docs/")
+        or path == "CONTRIBUTING.md"
+        or path == "README.md"
+        or path.endswith("/README.md")
+    )
+
+
+def missing_docs(changes: Changes, listed: list[str]) -> list[str]:
+    """Changed documentation paths the list does not name, already formatted for the message.
+
+    A rename counts when either side is named: the body may list the old or the new path.
+    A deleted doc still counts — the PR touched it — and keeps a marker so the message says
+    so instead of pretending the file is still there.
+    """
+    named = set(listed)
+    missing: list[str] = []
+    for path in changes.paths():
+        if path in GENERATED_DOC_FILES:
+            continue
+        status = changes.status.get(path, "")
+        old = changes.origin.get(path)
+        if not (is_doc_path(path) or (old is not None and is_doc_path(old))):
+            continue
+        if path in named or (status in ("R", "C") and old in named):
+            continue
+        name = path if is_doc_path(path) else old
+        missing.append(f"`{name}`（已删除）" if status == "D" else f"`{name}`")
+    return missing
+
+
+def docs_touched_completeness(parsed: DocsTouched, changes: Changes) -> list[str]:
+    """Warn — never block — when a changed doc is absent from `Docs touched:`.
+
+    The list is hand-written and only the stray direction blocks; a missing entry is a hint
+    that the author forgot to update the list, not proof that the PR is wrong.
+    """
+    missing = missing_docs(changes, parsed.listed)
+    if not parsed.has_label:
+        if not missing:
+            return []
+        return [
+            "本次 diff 改了文档，但正文没有可读的 `Docs touched` 清单；"
+            "请加一行 `Docs touched:` 列出改动的文档"
+        ]
+    if not missing:
+        return []
+    return [
+        "`Docs touched` 漏了本次 diff 改动的文档："
+        + "、".join(missing)
+        + "。清单按 merge-base 的三点 diff 生成，请补齐"
+    ]
+
+
+def docs_touched_findings(body: str, changes: Changes) -> tuple[list[str], list[str]]:
+    """A `Docs touched:` list may only name files this diff actually changes.
+
+    The list is written by hand, so it drifts: a two-dot diff — or a branch that has not
+    merged the base yet — makes files added on the base branch look like changes this PR
+    makes, and those land in the list. Checking one way, "every listed path must appear in
+    the three-dot diff", catches exactly that.
+
+    Completeness is checked too, but only as a warning: the diff's documentation paths that
+    the list omits are named in one line. Generated files and a rename's other side are
+    exempt. A label whose list cannot be read at all also warns instead of passing
+    silently: a parse that quietly matches nothing would turn this gate off for whoever
+    writes the list differently.
+    """
+    parsed = parse_docs_touched(body, changes)
+    listed, unparsed = parsed.listed, parsed.unparsed
+    completeness = docs_touched_completeness(parsed, changes)
     if not listed:
         if not unparsed:
-            return [], []
+            return [], completeness
         return [], [
             "`Docs touched` 解析不出路径：写成行内逗号分隔（`a.md`, `b.md`）或以 `- ` 开头的列表，"
-            "否则这条清单不会被校验"
+            "否则这条清单不会被校验",
+            *completeness,
         ]
-    stray = [path for path in dict.fromkeys(listed) if path not in known]
+    stray = [path for path in dict.fromkeys(listed) if path not in known_paths(changes)]
     warnings: list[str] = []
     if unparsed:
         warnings.append(
             "`Docs touched` 有读不出的项（表格、或句子里夹带的路径）；这些不会被校验，"
             "改写为行内逗号分隔或 `- ` 列表更稳妥"
         )
+    warnings.extend(completeness)
     if not stray:
         return [], warnings
     return [
@@ -943,7 +1036,8 @@ def selftest() -> int:
     global REPO_OVERRIDE
     REPO_OVERRIDE = "LUX-2026/ptt-interpreter"
 
-    clean = Changes(status={"README.md": "M"})
+    # A non-doc change: documentation completeness must not add warnings to unrelated cases.
+    clean = Changes(status={"crates/core/src/lib.rs": "M"})
     case("good body", GOOD_BODY, clean, 0)
     case("untouched template", "## 意图\n\n<!-- hint -->\n\n## 改动内容\n", clean, 8)
 
@@ -980,14 +1074,14 @@ def selftest() -> int:
         GOOD_BODY + "\n**Docs touched:** 见下\n",
         docs_change,
         0,
-        1,
+        2,
     )
     case(
         "docs touched: a table is not silently skipped",
         GOOD_BODY + "\n**Docs touched:**\n\n| 文件 |\n| --- |\n| `docs/from-main.md` |\n",
         docs_change,
         0,
-        1,
+        2,
     )
     # Bullets in front of a plain label, and a version/directory that is not a file.
     for marker in ("-", "+", "*"):
@@ -1002,14 +1096,14 @@ def selftest() -> int:
         GOOD_BODY + "\n**Docs touched:**\n\n`v1.2`\n",
         docs_change,
         0,
-        1,
+        2,
     )
     case(
         "docs touched: a directory is not a file",
         GOOD_BODY + "\n**Docs touched:**\n\n`core/audio`\n",
         docs_change,
         0,
-        1,
+        2,
     )
     # Extensions this repository really uses must still block, on the label line and in a list.
     for name, text in (
@@ -1031,14 +1125,14 @@ def selftest() -> int:
         GOOD_BODY + "\n顺带一提，Docs touched 这一项见上。\n",
         docs_change,
         0,
-        1,
+        2,
     )
     case(
         "docs touched: an example inside a fence is not the label",
         GOOD_BODY + "\n```\nDocs touched: `docs/from-main.md`\n```\n",
         docs_change,
         0,
-        0,
+        1,
     )
     # "无" ends the list: a bare identifier later in the section is prose, not an entry.
     case(
@@ -1046,7 +1140,7 @@ def selftest() -> int:
         GOOD_BODY + "\n**Docs touched:** 无\n\n`EnableIO`\n",
         docs_change,
         0,
-        0,
+        1,
     )
     for name, text in (("无。", "无。"), ("不涉及（未改文档）", "不涉及（未改文档）")):
         case(
@@ -1054,7 +1148,7 @@ def selftest() -> int:
             GOOD_BODY + f"\n**Docs touched:** {text}\n",
             docs_change,
             0,
-            0,
+            1,
         )
     # A path inside a sentence is not silently dropped, and not a blocker either.
     case(
@@ -1062,7 +1156,7 @@ def selftest() -> int:
         GOOD_BODY + "\n**Docs touched:** `docs/a.md`, 以及 `docs/from-main.md` 也改了\n",
         docs_change,
         0,
-        1,
+        2,
     )
     # A fence closes only on its own marker and length: a ``` example inside a ```` block is
     # still an example, and a ~~~ block is a fence as much as a ``` one.
@@ -1071,14 +1165,14 @@ def selftest() -> int:
         GOOD_BODY + "\n````text\n```\nDocs touched: `docs/from-main.md`\n```\n````\n",
         docs_change,
         0,
-        0,
+        1,
     )
     case(
         "docs touched: a ~~~ block is a fence",
         GOOD_BODY + "\n~~~\nDocs touched: `docs/from-main.md`\n~~~\n",
         docs_change,
         0,
-        0,
+        1,
     )
     # Separators inside a parenthesised note do not start a new entry.
     case(
@@ -1086,7 +1180,7 @@ def selftest() -> int:
         GOOD_BODY + "\n**Docs touched:** `docs/a.md`（未动：`docs/b.md`, `docs/c.md`）\n",
         docs_change,
         0,
-        0,
+        1,
     )
     # A list wrapped in one pair of parentheses is still a list, and an empty rest is not
     # "none": both used to pass silently, which is the one outcome this check must not have.
@@ -1095,14 +1189,14 @@ def selftest() -> int:
         GOOD_BODY + "\n**Docs touched:** (`docs/phantom.md`)\n",
         docs_change,
         1,
-        0,
+        1,
     )
     case(
         "docs touched: a parenthesised rest that reads nothing warns",
         GOOD_BODY + "\n**Docs touched:** (见下)\n",
         docs_change,
         0,
-        1,
+        2,
     )
     # An unclosed fence is not a fence: a broken body must not switch the gate off.
     case(
@@ -1110,7 +1204,7 @@ def selftest() -> int:
         GOOD_BODY + "\n```\n**Docs touched:** `docs/phantom.md`\n",
         docs_change,
         1,
-        0,
+        1,
     )
     # A dotted identifier is not a file name: it warns instead of blocking.
     case(
@@ -1118,7 +1212,7 @@ def selftest() -> int:
         GOOD_BODY + "\n**Docs touched:**\n\n`Utt.translatable_at`\n",
         docs_change,
         0,
-        1,
+        2,
     )
     renamed = Changes(status={"docs/new.md": "R"}, origin={"docs/new.md": "docs/old.md"})
     case(
@@ -1126,7 +1220,56 @@ def selftest() -> int:
         GOOD_BODY + "\n**Docs touched:** `docs/old.md`\n",
         renamed,
         0,
+        0,
     )
+    # Completeness is a warning, never a blocker: the list is hand-written and the base moves.
+    spec_body = GOOD_BODY.replace("不涉及。", "`spec/ipc.md` 更新说明。")
+    case(
+        "docs touched: a changed spec missing from the list warns",
+        spec_body + "\n**Docs touched:** `docs/a.md`\n",
+        Changes(status={"docs/a.md": "M", "spec/ipc.md": "M"}),
+        0,
+        1,
+    )
+    case(
+        "docs touched: a listed spec does not warn",
+        spec_body + "\n**Docs touched:** `docs/a.md`, `spec/ipc.md`\n",
+        Changes(status={"docs/a.md": "M", "spec/ipc.md": "M"}),
+        0,
+        0,
+    )
+    case(
+        "docs touched: a generated license list never warns",
+        GOOD_BODY,
+        Changes(status={"THIRD_PARTY_LICENSES.md": "M"}),
+        0,
+        0,
+    )
+    case(
+        "docs touched: a code path does not warn",
+        GOOD_BODY,
+        Changes(status={"crates/core/src/lib.rs": "M"}),
+        0,
+        0,
+    )
+    case(
+        "docs touched: no label with a changed spec warns, not errors",
+        spec_body,
+        Changes(status={"spec/ipc.md": "M"}),
+        0,
+        1,
+    )
+    deleted_body = spec_body + "\n**Docs touched:** 无\n"
+    case(
+        "docs touched: a deleted doc still counts",
+        deleted_body,
+        Changes(status={"spec/ipc.md": "D"}),
+        0,
+        1,
+    )
+    deleted_report = analyze(deleted_body, Changes(status={"spec/ipc.md": "D"}))
+    if not any("已删除" in warning for warning in deleted_report.warnings):
+        failures.append("docs touched: 删除的文档没有在警告里标注「已删除」")
 
     visual = Changes(status={"apps/desktop/src/home/Home.svelte": "M"})
     case("visual without screenshot", GOOD_BODY, visual, 1)

@@ -322,6 +322,7 @@ PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模
 | 截图用本机路径或外链 | 把图拖进 PR 后粘贴 `https://github.com/user-attachments/assets/…`，写成 `![页面名](…)`；没有浏览器会话时用 `gh release upload <tag> <图>`，粘贴本仓 `…/releases/download/<tag>/<image>` 同样有效（只认本仓、只认图片后缀）。用 release 附件时，PR 存续期间不得删除或覆盖该附件与 tag——删了证据就断链，检查脚本看不出来 |
 | 改了 `apps/desktop/src` 下的 `.svelte` / `.css` 或 `apps/desktop/src/windows/*/index.html` 却没截图 | `## UI` 每页一张，标题写页面名 |
 | 改了 `spec/` 但 `Contract Changes` 没点名 | 在 `Contract Changes` 列出受影响的 `spec/` 路径 |
+| 改了文档（`spec/`、`docs/`、`README.md`、`CONTRIBUTING.md`）但 `Docs touched:` 没列全 | 补全清单；漏列按 merge-base 三点 diff 只警告、不阻塞 |
 | 为过 CI 加 `#[allow(clippy::…)]`、裸 `#[ignore]`、`.only`、收窄选组或删测试 | 先补测试；确需放宽就写 `Test changes: <放开什么、为什么、哪条测试补上>` |
 
 ### 合并前会跑什么
