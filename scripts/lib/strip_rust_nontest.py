@@ -12,17 +12,19 @@
 
 跳过规则（保守、按块结构配平）：
   1. #[cfg(test)] 之后可能还有其它属性行、空行、注释，然后才是 item；这些等待行与 item 一起丢弃。
-  2. item 从 mod/fn/impl/static/const/struct/enum/trait/use 关键字开始（可带 pub/pub(...) 与 unsafe/async
-     修饰）。**只认这几个关键字**：若 #[cfg(test)] 修饰的是字段/参数（如 `_serial: MutexGuard<..>`），
-     后面不以这些关键字开头，就不进入跳过逻辑，原样输出这些行（不吞生产代码）。
-  3. 以 `;` 结束且没有 `{` 的单行 item（mod tests; / use a::b; / static X: T = f();）只丢该行。
-  4. 有 `{` 的 item 按花括号配平丢弃，直到回到 0 层。字符串、字符字面量、行注释、块注释（可嵌套）、
+  2. item 从 mod/fn/impl/static/const/struct/enum/trait/use/extern/union/macro_rules 关键字开始
+     （可带 pub/pub(...) 与 unsafe/async 修饰）。**只认这几个关键字**：若 #[cfg(test)] 修饰的是
+     字段/参数（如 `_serial: MutexGuard<..>`），后面不以这些关键字开头，就不进入跳过逻辑，原样输出
+     这些行（不吞生产代码）。
+  3. `#[cfg(test)]` 也可以修饰一个块语句（`#[cfg(test)] { ... }`，可出现在函数体里）：`{` 开头同样
+     进入跳过逻辑，整块按花括号配平丢弃（#121）。
+  4. 以 `;` 结束且没有 `{` 的单行 item（mod tests; / use a::b; / static X: T = f();）只丢该行。
+  5. 有 `{` 的 item 按花括号配平丢弃，直到回到 0 层。字符串、字符字面量、行注释、块注释（可嵌套）、
      raw string（r".." / r#".."#）里的花括号不计入配平。
 
 已知局限（最小可靠处理，遇到再补）：
   - 只在「一行以 #[cfg(test)] 开头」时识别属性；多行属性里写 cfg(test)、或在多行字符串/注释内部出现
     行首 #[cfg(test)] 的极端写法识别不到。
-  - union / extern / macro_rules! 等不在保守关键字表里的 item 不会被跳过（宁可多输出，不吞生产代码）。
   - 字符串前缀仅处理 r/b/r# 的常见形态；b'..' 字节字符按普通字符字面量处理。
 """
 
@@ -30,7 +32,20 @@ import sys
 
 _SEP = "\x1e"
 
-_ITEM_KEYWORDS = ("mod", "fn", "impl", "static", "const", "struct", "enum", "trait", "use")
+_ITEM_KEYWORDS = (
+    "mod",
+    "fn",
+    "impl",
+    "static",
+    "const",
+    "struct",
+    "enum",
+    "trait",
+    "use",
+    "extern",
+    "union",
+    "macro_rules",
+)
 _CFG_TEST = "#[cfg(test)]"
 
 
@@ -218,7 +233,23 @@ def strip_stream(lines, out):
             if _is_noise(stripped):
                 buffered.append(line)
                 continue
-            if _starts_item(_strip_leading_attrs(stripped)):
+            candidate = _strip_leading_attrs(stripped)
+            if candidate.startswith("{"):
+                # 块形态的 #[cfg(test)]（可出现在函数体里）：属性等待行与整块一起丢弃。
+                buffered = []
+                buffering = False
+                scanner = _Scanner()
+                depth = 0
+                opened = False
+                delta, saw_open = scanner.feed(line)
+                if saw_open:
+                    opened = True
+                depth += delta
+                if opened and depth <= 0:
+                    continue  # 单行块已闭合
+                skipping = True
+                continue
+            if _starts_item(candidate):
                 buffered = []
                 buffering = False
                 scanner = _Scanner()
@@ -246,6 +277,19 @@ def strip_stream(lines, out):
             if remainder == "" or remainder.startswith("//"):
                 buffering = True
                 buffered = [line]
+                continue
+            if remainder.startswith("{"):
+                # 同行块形态（#[cfg(test)] { ... }）：按花括号配平整块丢弃。
+                scanner = _Scanner()
+                depth = 0
+                opened = False
+                delta, saw_open = scanner.feed(line)
+                if saw_open:
+                    opened = True
+                depth += delta
+                if opened and depth <= 0:
+                    continue
+                skipping = True
                 continue
             if _starts_item(remainder):
                 scanner = _Scanner()

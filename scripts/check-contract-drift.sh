@@ -54,13 +54,14 @@ END { flush() }
 AWK
 }
 
-# 门禁自检（#107）：文件中部一个字段形态的 #[cfg(test)] 之后，R5 仍必须看到该文件的配置键读者。
+# 门禁自检（#107/#121）：字段形态与块形态的 #[cfg(test)] 之后，R5 仍必须看到生产代码里的配置键读者；
+# 块形态里的读者不得被当成生产读者（否则是假绿）。
 selftest() {
   local w got
   w="$(mktemp -d)"
   trap 'rm -r "$w"' RETURN
   write_ts_typed_awk "$w/ts_typed.awk"
-  printf 'speak.max_record_s\tspeak\tmax_record\tmax_record_s\n' > "$w/keys"
+  printf 'speak.max_record_s\tspeak\tmax_record\tmax_record_s\nspeak.block_only_s\tspeak\tblock\tblock_only_s\n' > "$w/keys"
   cat > "$w/fixture.rs" <<'RS'
 use ptt_config::speak;
 
@@ -70,6 +71,12 @@ struct Guard {
 }
 
 fn read(c: &Cfg) {
+    // 块形态的 #[cfg(test)]：整块是测试代码，里面的 block_only_s 不算生产读者。
+    #[cfg(test)]
+    {
+        let _ = c.speak.max_record_s;
+        let _ = c.speak.block_only_s;
+    }
     let _ = c.speak.max_record_s;
 }
 RS
@@ -78,7 +85,11 @@ RS
     echo "FAIL: 自检未通过——字段形态 #[cfg(test)] 之后的读者没有被 R5 计入（实际输出：${got:-空}）" >&2
     return 1
   fi
-  echo "check-contract-drift selftest: OK（中段 #[cfg(test)] 之后的读者仍被计入）"
+  if printf '%s\n' "$got" | grep -qx 'speak.block_only_s'; then
+    echo "FAIL: 自检未通过——块形态 #[cfg(test)] 里的读者被当成生产读者（实际输出：${got:-空}）" >&2
+    return 1
+  fi
+  echo "check-contract-drift selftest: OK（中段字段形态与块形态 #[cfg(test)] 均按测试代码处理）"
 }
 
 cd "$ROOT" || die "无法进入 $ROOT"
