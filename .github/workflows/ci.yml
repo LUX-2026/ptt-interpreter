@@ -38,10 +38,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      # A push to main looks the pull request it merged up, to tell whether that PR skipped a
-      # group. See "Labels of the pull request this push merged" below. A pull request run reads
-      # the issue timeline to find who applied each SKIP_* label.
-      pull-requests: read
+      # A pull request run reads the issue timeline to find who applied each SKIP_* label.
+      # The post-merge backfill lives in `.github/workflows/ci-backfill.yml` and needs no scope here.
       issues: read
     outputs:
       run_mac: ${{ steps.policy.outputs.mac }}
@@ -137,29 +135,6 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Labels of the pull request this push merged
-        id: merged
-        # The merge queue is gone, so nothing re-runs a skipped group on main. This push looks the
-        # pull request up by the commit it landed as: if that PR skipped mac, the tree reaches main
-        # without a single macOS run, and a full round is pulled back in here. A PR that skipped
-        # only frontend or e2e gets nothing extra — the push already runs both.
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-        run: |
-          # A squash merge keeps the PR attached to the commit it landed as. A failed lookup is
-          # reported as failed, not as "no labels": the policy then runs a full round instead of
-          # guessing, and the warning says why.
-          if labels="$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[].labels[].name] | unique | join(",")' 2>/dev/null)"; then
-            echo "lookup=ok" >> "$GITHUB_OUTPUT"
-          else
-            labels=""
-            echo "lookup=failed" >> "$GITHUB_OUTPUT"
-            echo "::warning title=Backfill lookup failed::Could not read the pull requests of ${SHA}; this push runs a full round rather than assume nothing was skipped."
-          fi
-          echo "labels=$labels" >> "$GITHUB_OUTPUT"
       - name: Who applied the skip labels
         id: actors
         # GitHub does not put an author on a label itself, but the issue timeline does: every
@@ -190,14 +165,13 @@ jobs:
         # checkout's copy.
         env:
           EVENT: ${{ github.event_name }}
-          LABELS: ${{ github.event_name == 'push' && steps.merged.outputs.labels || join(github.event.pull_request.labels.*.name, ',') }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           LABEL_ACTORS: ${{ steps.actors.outputs.actors }}
           LABEL_CHANGED: ${{ github.event.label.name }}
           SENDER: ${{ github.event.sender.login }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           RUST_CHANGED: ${{ steps.diff.outputs.rust }}
           FRONTEND_CHANGED: ${{ steps.diff.outputs.frontend }}
-          MERGED_LOOKUP: ${{ steps.merged.outputs.lookup }}
         run: |
           policy=scripts/ci_policy.py
           if [ -n "${BASE_SHA:-}" ] && git cat-file -e "$BASE_SHA:$policy" 2>/dev/null; then
@@ -213,7 +187,6 @@ jobs:
             --label-changed "${LABEL_CHANGED:-}" \
             --rust "${RUST_CHANGED:-true}" \
             --frontend "${FRONTEND_CHANGED:-true}" \
-            --merged-lookup "${MERGED_LOOKUP:-ok}" \
             --github-output "$GITHUB_OUTPUT"
 
   static:

@@ -101,7 +101,6 @@ def decide(
     sender: str = "",
     rust_changed: bool = True,
     frontend_changed: bool = True,
-    merged_lookup: str = "ok",
 ) -> Decision:
     """按事件、标签、贴标签的人与改动分类给出本轮要跑的作业组。"""
     reasons: list[str] = []
@@ -112,35 +111,10 @@ def decide(
         return _assert_full(Decision(True, True, True, ["merge queue: always full"]), "merge_group")
 
     if not event or event == "push":
-        # A push carries the tree a merged PR landed. By default it runs no mac: the PR already ran
-        # it on the same tree, and repeating it would take a slot from a PR still queued.
-        # If that PR skipped mac, this is the one place the tree can still get a macOS run — the
-        # merge queue is gone — so the whole round comes back. Only mac: a PR that skipped just
-        # frontend or e2e is already covered by this push.
-        # The actor is not re-checked here: the label was checked when the PR ran, and a backfill
-        # that should not have happened only costs a run, while a missing one lands untested code.
-        if merged_lookup == "failed":
-            # The labels could not be read at all, so "nothing skipped" would be a guess. A full
-            # round is the safe side of that guess, and the summary says why it ran.
-            return _assert_full(
-                Decision(
-                    True,
-                    True,
-                    True,
-                    ["push: could not read the merged pull request's labels, ran a full round"],
-                ),
-                "push backfill",
-            )
-        if LABEL_SKIP_MAC in set(labels):
-            return _assert_full(
-                Decision(
-                    True,
-                    True,
-                    True,
-                    [f"push: the merged PR carried {LABEL_SKIP_MAC}, ran a full round"],
-                ),
-                "push backfill",
-            )
+        # A push carries the tree a merged PR landed. It runs no mac: the PR already ran it on the
+        # same tree, and repeating it would take a slot from a PR still queued. A PR that skipped
+        # mac is covered by `backfill_needed` in its own workflow, not here — a main run can be
+        # replaced by the next push while it waits, and that would silently drop the backfill.
         # `rust_changed` is false on a push to main (the diff step says so); keeping it in the
         # decision keeps a push to any other branch honest if one is ever added.
         return Decision(
@@ -194,6 +168,16 @@ def decide(
         reasons.append("E2E layer: runs")
 
     return Decision(mac, frontend, e2e, reasons)
+
+
+def backfill_needed(merged_labels: list[str], lookup: str = "ok") -> tuple[bool, str]:
+    """main push 是否要补跑一整轮全量（在 `.github/workflows/ci-backfill.yml` 里用）。"""
+    if lookup != "ok":
+        # 读不出标签就不敢说「没跳过」：补跑是安全的一侧。
+        return True, "could not read the merged pull request's labels"
+    if LABEL_SKIP_MAC in set(merged_labels):
+        return True, f"the merged pull request carried {LABEL_SKIP_MAC}"
+    return False, "the merged pull request skipped nothing"
 
 
 # --- 自检 ---------------------------------------------------------------------
@@ -293,10 +277,11 @@ def _selftest() -> int:
 
     # 主分支 push（改动分类已判 rust=false）：默认不跑 mac；合入的 PR 跳过过 mac 就补跑全量。
     check("main push", decide("push", [], {}, "", "", rust_changed=False), False, True, True)
+    # 带 SKIP_MAC 的 main push 由 backfill 另跑一整轮，decide 这里仍是「不跑 mac」。
     check(
-        "main push + 跳过过 mac",
+        "main push + 跳过过 mac（补跑另算）",
         decide("push", [LABEL_SKIP_MAC], {}, "", "", rust_changed=False),
-        True,
+        False,
         True,
         True,
     )
@@ -307,18 +292,21 @@ def _selftest() -> int:
         True,
         True,
     )
-    # 反查标签失败：按全量跑，不能靠猜。
-    check(
-        "main push + 反查失败",
-        decide("push", [], {}, "", "", rust_changed=False, merged_lookup="failed"),
-        True,
-        True,
-        True,
-    )
     # 其它分支的 push（以后若加）仍由改动分类决定 mac。
     check("非 main push + rust 有改动", decide("push", [], {}, "", "", rust_changed=True), True, True, True)
     check("workflow_dispatch", decide("workflow_dispatch", [], {}, "", ""), True, True, True)
     check("workflow_call", decide("workflow_call", [], {}, "", ""), True, True, True)
+
+    # 补跑判定：只有「读到了标签且带 SKIP_MAC」才真跳过；读不到一律补跑。
+    for name, labels, lookup, want in (
+        ("补跑：带 SKIP_MAC", [LABEL_SKIP_MAC], "ok", True),
+        ("补跑：只跳了 frontend", [LABEL_SKIP_FRONTEND], "ok", False),
+        ("补跑：没有标签", [], "ok", False),
+        ("补跑：读不到标签", [], "failed", True),
+    ):
+        got, _ = backfill_needed(labels, lookup)
+        if got != want:
+            failures.append(f"{name}: 期望 {want}，实际 {got}")
 
     # 输出格式：布尔值必须是 GitHub Actions 认的 true/false，摘要里要看得到是谁贴的。
     outputs = decide(
@@ -350,13 +338,23 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--sender", default="", help="github.event.sender.login")
     parser.add_argument("--rust", default="true", help="改动分类是否命中 Rust（true/false）")
     parser.add_argument("--frontend", default="true", help="改动分类是否命中前端（true/false）")
-    parser.add_argument("--merged-lookup", default="ok", help="push 时反查合入 PR 标签是否成功（ok/failed）")
+    parser.add_argument("--backfill", action="store_true", help="只算 main push 是否需要补跑全量")
+    parser.add_argument("--merged-labels", default="", help="合入的 PR 的标签，逗号分隔")
+    parser.add_argument("--merged-lookup", default="ok", help="反查合入 PR 是否成功（ok/failed）")
     parser.add_argument("--github-output", default="", help="写入 $GITHUB_OUTPUT 的文件")
     parser.add_argument("--selftest", action="store_true", help="跑离线自检")
     args = parser.parse_args(argv)
 
     if args.selftest:
         return _selftest()
+
+    if args.backfill:
+        needed, reason = backfill_needed(split_labels(args.merged_labels), args.merged_lookup)
+        if args.github_output:
+            with open(args.github_output, "a", encoding="utf-8") as handle:
+                handle.write(f"backfill={'true' if needed else 'false'}\nreason={reason}\n")
+        print(f"backfill={needed} :: {reason}")
+        return 0
 
     decision = decide(
         event=args.event,
@@ -366,7 +364,6 @@ def main(argv: list[str]) -> int:
         sender=args.sender,
         rust_changed=_parse_bool(args.rust),
         frontend_changed=_parse_bool(args.frontend),
-        merged_lookup=args.merged_lookup,
     )
     if args.github_output:
         with open(args.github_output, "a", encoding="utf-8") as handle:
