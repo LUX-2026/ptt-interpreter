@@ -423,6 +423,66 @@ fn listen_inflight_counter_balances() {
     assert_eq!(s.inflight, 0);
 }
 
+/// #163 major 2(a)：`both` 下系统音频失权（`perm_ok=false`、`perm_stopped=false`）后休眠再唤醒，
+/// 房间麦克风兜底腿必须恢复——系统音频权限不是 `both` 兜底恢复的前提。
+/// 没有这条，唤醒后 `perm_ok=false` 让恢复整段跳过，兜底一直停到用户手动继续。
+#[test]
+fn listen_wake_resumes_both_fallback_without_system_audio_permission() {
+    let h = cfg_with(|c| c.listen_source = ListenSource::Both);
+    let mut s = lst(Phase::Capturing, 0);
+    s.perm_ok = false;
+    assert!(
+        !s.perm_stopped,
+        "both 下失权不停采集，也就不置 perm_stopped"
+    );
+    let t = step(&s, Event::SystemSleep, &h);
+    assert!(t.state.resume_after_wake && t.state.sleeping);
+
+    let w = step(&t.state, Event::SystemWake, &h);
+    assert!(w.handled);
+    assert_eq!(
+        w.state.phase,
+        Phase::Capturing,
+        "both 兜底在睡眠前在收，唤醒后必须恢复"
+    );
+    assert!(
+        w.actions.contains(&Action::ResumeSession) && w.actions.contains(&Action::StartCapture),
+        "唤醒恢复必须重新拉起采集：{:?}",
+        w.actions
+    );
+    assert!(!w.state.perm_ok, "失权事实不因唤醒被改写");
+}
+
+/// #163 major 2(b)：唤醒后系统音频授权恢复（链上仍在 Capturing）不得把 `both` 兜底关掉，
+/// 也不得重建一条没被中断的采集腿（`perm_stopped` 在 both 下从未置位）。
+#[test]
+fn listen_grant_after_both_wake_keeps_fallback_capturing() {
+    let h = cfg_with(|c| c.listen_source = ListenSource::Both);
+    let mut s = lst(Phase::Capturing, 0);
+    s.perm_ok = false;
+    let (woke, _) = drive(&s, vec![Event::SystemSleep, Event::SystemWake], &h);
+    assert_eq!(woke.phase, Phase::Capturing);
+
+    let g = step(
+        &woke,
+        Event::PermChanged {
+            kind: PermKind::SysAudio,
+            granted: true,
+        },
+        &h,
+    );
+    assert!(g.handled);
+    assert_eq!(g.state.phase, Phase::Capturing, "授权恢复不得停下兜底");
+    assert!(g.state.perm_ok);
+    assert!(!g.state.perm_stopped);
+    assert!(
+        !g.actions.contains(&Action::StartCapture),
+        "采集没被中断，授权恢复不得重建：{:?}",
+        g.actions
+    );
+    assert!(!g.actions.contains(&Action::StopCapture));
+}
+
 #[test]
 fn listen_sleep_wake_resumes_capture_once() {
     let t = step(&lst(Phase::Capturing, 0), Event::SystemSleep, &d());
