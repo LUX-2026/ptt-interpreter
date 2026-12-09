@@ -5,8 +5,13 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  # The merge queue re-runs this file on the group commit it is about to merge. `CI OK` is a
-  # required check, so without this trigger a queued group would never get a verdict.
+    # A `ci:*` label decides what this pull request's next run skips, so applying or removing one
+    # must re-run it; without `labeled`/`unlabeled` a label would only take effect on the next push.
+    # The other four are GitHub's own defaults for this event.
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+  # Kept although the merge queue is no longer enabled: if it is turned back on, a queued group
+  # still needs to run this file to produce its verdict, and scripts/ci_policy.py already forces a
+  # full build for that event.
   merge_group:
   workflow_dispatch:
   workflow_call:
@@ -18,12 +23,9 @@ concurrency:
   # Include the workflow name so a release dry run's reusable CI (caller: release, ref: main) does
   # not share a group with the main-push CI; the two used to wait on each other and cancel each
   # other's long macOS jobs. Pull requests still supersede their own previous run.
-  # A merge-queue build groups by its base branch, not by its own ref: every queue entry has a
-  # different `gh-readonly-queue/...` ref, and a per-entry group would let several group builds run
-  # at once and take every macOS runner. One group per base branch serializes them instead.
-  # The event category is part of the group because a new run in a group also replaces a *pending*
-  # run there (independent of `cancel-in-progress`): without it, a main push and a queue build —
-  # both on `refs/heads/main` — would cancel each other while waiting.
+  # The merge-queue branch keeps its old shape in case the queue comes back: every queue entry has
+  # a different `gh-readonly-queue/...` ref, so such a run groups by its base branch and by its own
+  # event, and a main push and a queue build never cancel each other while waiting.
   group: ci-${{ github.workflow }}-${{ github.event.merge_group.base_ref || github.ref }}-${{ github.event_name == 'merge_group' && 'queue' || 'branch' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -31,10 +33,21 @@ jobs:
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
+    # One job decides what runs; every other job only reads its outputs, so the ci:* labels, the
+    # merge-queue rule and the main-push backfill are applied in exactly one place.
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # A push to main looks the pull request it merged up, to tell whether that PR skipped a
+      # group. See "Labels of the pull request this push merged" below.
+      pull-requests: read
     outputs:
-      rust: ${{ steps.diff.outputs.rust }}
-      frontend: ${{ steps.diff.outputs.frontend }}
+      run_mac: ${{ steps.policy.outputs.mac }}
+      run_frontend: ${{ steps.policy.outputs.frontend }}
+      run_e2e: ${{ steps.policy.outputs.e2e }}
+      # Which labels took effect and who applied them, for the `CI OK` summary: the audit trail.
+      # The label allowlist is not a permission boundary; see the policy step.
+      switch_note: ${{ steps.policy.outputs.note }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,19 +68,17 @@ jobs:
           # commit instead: a rule change takes effect from the next PR after it merges. The diff stays relative to
           # the merge base, so only the PR's own commits are classified.
           #
-          # A merge_group run is classified the same way, against `merge_group.base_sha..HEAD`: without this,
-          # every queued group — a docs-only batch included — started the full Rust job. The base commit also
-          # supplies the config and the script, so a queued PR cannot classify away its own checks.
-          # A push to `main` only ever carries a merge the queue made: the branch's ruleset requires
-          # the merge queue, and HEADGREEN validates the group's merge result — the tree the pushed
-          # tip contains. Its macOS run would therefore repeat the same job on the same tree, while
-          # the account's macOS concurrency is as low as 2 (a duplicate push build was measured
-          # holding a queued PR's Rust job for ten minutes; see docs/pitfalls.md #28), so the macOS
-          # job is dropped here. The ubuntu jobs stay as a cheap post-merge sentinel.
-          # This rests on main taking merges only through the queue: a direct push's tree was never
-          # gated, so the change that drops that requirement must delete this branch too. It matches
-          # `refs/heads/main` exactly; the `on.push.branches` list is what keeps other branches out.
-          # Tag pushes (release's `workflow_call`) and dispatch still run everything.
+          # A merge_group run (the queue is no longer enabled, but the branch stays) is classified the same
+          # way, against `merge_group.base_sha..HEAD`. The base commit also supplies the config and the
+          # script, so a queued PR cannot classify away its own checks.
+          # A push to `main` carries the tree a pull request already ran on, so its macOS run would
+          # only repeat the same job — and the account's macOS concurrency is as low as 2, so a
+          # duplicate push build has been measured holding a waiting PR's Rust job for ten minutes
+          # (see docs/pitfalls.md #28). The macOS job is dropped here; the ubuntu jobs stay as a
+          # cheap post-merge sentinel. `scripts/ci_policy.py` separately pulls a full round back in
+          # when the PR that landed carried `ci:skip-mac`: that tree never saw macOS at all.
+          # It matches `refs/heads/main` exactly; the `on.push.branches` list keeps other branches
+          # out. Tag pushes (release's `workflow_call`) and dispatch still run everything.
           if [ "$EVENT" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
             {
               echo "rust=false"
@@ -124,6 +135,54 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Labels of the pull request this push merged
+        id: merged
+        # The merge queue is gone, so nothing re-runs a skipped group on main. This push looks the
+        # pull request up by the commit it landed as: if that PR skipped mac, the tree reaches main
+        # without a single macOS run, and a full round is pulled back in here. A PR that skipped
+        # only frontend or e2e gets nothing extra — the push already runs both.
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          # A squash merge keeps the PR attached to the commit it landed as. Any failure means no
+          # labels, which the policy reads as "nothing skipped"; the `CI OK` summary says so, so a
+          # missing backfill is visible rather than silent.
+          labels="$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[].labels[].name] | unique | join(",")' 2>/dev/null || true)"
+          echo "labels=$labels" >> "$GITHUB_OUTPUT"
+      - name: CI policy
+        id: policy
+        # Which groups run this time. The rules themselves live in scripts/ci_policy.py so they can
+        # be unit-tested; read it from the base commit when that commit has it, so a policy change
+        # takes effect from the next pull request instead of inside the one that makes it — the same
+        # rule as the diff classification above. The PR that first adds the file falls back to the
+        # checkout's copy.
+        env:
+          EVENT: ${{ github.event_name }}
+          LABELS: ${{ github.event_name == 'push' && steps.merged.outputs.labels || join(github.event.pull_request.labels.*.name, ',') }}
+          LABEL_CHANGED: ${{ github.event.label.name }}
+          SENDER: ${{ github.event.sender.login }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          RUST_CHANGED: ${{ steps.diff.outputs.rust }}
+          FRONTEND_CHANGED: ${{ steps.diff.outputs.frontend }}
+        run: |
+          policy=scripts/ci_policy.py
+          if [ -n "${BASE_SHA:-}" ] && git cat-file -e "$BASE_SHA:$policy" 2>/dev/null; then
+            dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ci-policy.XXXXXX")"
+            git show "$BASE_SHA:$policy" > "$dir/ci_policy.py"
+            policy="$dir/ci_policy.py"
+          fi
+          python3 -I "$policy" \
+            --event "${EVENT:-}" \
+            --labels "${LABELS:-}" \
+            --sender "${SENDER:-}" \
+            --label-changed "${LABEL_CHANGED:-}" \
+            --rust "${RUST_CHANGED:-true}" \
+            --frontend "${FRONTEND_CHANGED:-true}" \
+            --github-output "$GITHUB_OUTPUT"
+
   static:
     name: Static checks
     runs-on: ubuntu-latest
@@ -172,7 +231,7 @@ jobs:
   frontend:
     name: Frontend
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    if: needs.changes.outputs.run_frontend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -193,8 +252,8 @@ jobs:
         run: pnpm -C apps/desktop test
       - name: Restore the built frontend
         # The macOS Rust job embeds `apps/desktop/dist`. A push to `main` builds it here and
-        # saves the default-branch entry, which every pull request and merge-queue run can
-        # read; the key expression must stay identical to .github/actions/rust-env/action.yml.
+        # saves the default-branch entry, which every pull request run can read; the key
+        # expression must stay identical to .github/actions/rust-env/action.yml.
         id: dist
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -221,7 +280,7 @@ jobs:
   ui-smoke:
     name: UI smoke (Playwright)
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    if: needs.changes.outputs.run_frontend == 'true'
     runs-on: ubuntu-latest
     # Above the 10-minute install and the 4-minute smoke, so the step caps fail first and the job
     # reports which step ran out of time instead of being killed whole.
@@ -267,6 +326,7 @@ jobs:
     name: E2E L1 (pure Python)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    if: needs.changes.outputs.run_e2e == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install locked Python dependencies
@@ -291,15 +351,16 @@ jobs:
   # and a PR asks for one macOS runner instead of two. That number is what decides whether a PR is
   # validated at all: the account's macOS concurrency is as low as 2, and a job queued more than
   # ~15 minutes is cancelled without ever getting a runner.
-  # A push to `main` runs no Rust job at all: the merge queue already gated that tree (see the
-  # `changes` step), and repeating it would only take a macOS slot from a PR still waiting. Tag
+  # A push to `main` runs no Rust job by default: the pull request already ran it on the same tree,
+  # and repeating it would only take a macOS slot from a PR still waiting. The exception is a PR that
+  # carried `ci:skip-mac` — scripts/ci_policy.py then pulls a full round back in on the push. Tag
   # pushes (the release workflow calls this file) and `workflow_dispatch` run both profiles.
   rust:
     name: Rust checks and tests (macOS)
     needs: changes
     # `rust`, not a lint-specific key: since the contract scripts moved to the ubuntu `contracts` job,
     # the lint steps compile like the tests, so a change either needs the toolchain or needs none.
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.run_mac == 'true'
     # macOS 26 SDK: the system-mt Swift helper uses its Translation APIs.
     runs-on: macos-26
     # The two test profiles were measured at 75 and 60 minutes when they ran as separate jobs;
@@ -355,14 +416,14 @@ jobs:
 
   # The only consumer of the evidence produced above. It runs on Ubuntu, reads the three artifacts,
   # and recomputes the verdict with `ptt_e2e.gate --ci`; a missing, short or red artifact fails it.
-  # Runs wherever the Rust job runs (PRs, merge queue, tag pushes, dispatch). A main push carries the
-  # tree the queue already gated and runs no Rust job, so it skips this rather than failing on absent
-  # evidence.
+  # Runs wherever the Rust job runs (PRs, tag pushes, dispatch) and is skipped when it does not, so a
+  # main push that runs no Rust job skips this rather than failing on absent evidence.
   e2e-gate:
     name: E2E evidence gate
     needs: [changes, e2e-l1, rust]
     if: >-
-      always() && needs.changes.outputs.rust == 'true'
+      always() && needs.changes.outputs.run_mac == 'true'
+      && needs.changes.outputs.run_e2e == 'true'
       && (github.event_name != 'push' || github.ref != 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -464,3 +525,30 @@ jobs:
                 [ -n "$job" ] || continue
                 echo "::error title=Job cancelled mid-run::$job was cancelled after it started. Check the steps of that job: a step or the job exceeded its time budget. This is not a test failure. Recover with: gh run rerun $RUN_ID --failed"
               done
+      - name: Say what the policy skipped
+        # A skipped job reports `skipped`, which the gate above accepts, so nothing blocks — but a
+        # green `CI OK` would then look like everything ran. Say what did not, and why, and record
+        # which label decided it and who applied it: this summary is the audit trail for `ci:*`
+        # labels, since they are a shortcut, not a permission boundary.
+        if: always()
+        env:
+          MAC: ${{ needs.changes.outputs.run_mac }}
+          FRONTEND: ${{ needs.changes.outputs.run_frontend }}
+          E2E: ${{ needs.changes.outputs.run_e2e }}
+          NOTE: ${{ needs.changes.outputs.switch_note }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          skipped=""
+          [ "$MAC" = "false" ] && skipped="$skipped mac"
+          [ "$FRONTEND" = "false" ] && skipped="$skipped frontend"
+          [ "$E2E" = "false" ] && skipped="$skipped e2e"
+          if [ -n "$skipped" ]; then
+            echo "Groups not run:$skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "Groups not run:$skipped"
+          else
+            echo "Every group ran (event: $EVENT)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "${NOTE:-}" ]; then
+            echo "CI policy: $NOTE" >> "$GITHUB_STEP_SUMMARY"
+            echo "CI policy: $NOTE"
+          fi

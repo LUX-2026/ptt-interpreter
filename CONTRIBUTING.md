@@ -11,6 +11,7 @@
 | 跑 Rust 测试 | `cargo nextest run`（没有 nextest 时用 `cargo test`；全量需先准备模型与 `scripts/gen-fixtures.sh`，CI 会跳过依赖本机环境的用例） |
 | 跑前端测试 / 冒烟 | `pnpm -C apps/desktop test`；冒烟先 `pnpm -C apps/desktop exec playwright install chromium`，再 `pnpm -C apps/desktop exec playwright test --grep @smoke` |
 | 提交前检查 | `bash scripts/check.sh --full` |
+| 少跑一组 CI（mac / 前端 / E2E） | PR 上贴 `ci:skip-mac` / `ci:skip-frontend` / `ci:skip-e2e`；见下文「CI 开关」 |
 | 本地自查 PR 正文 / 截图 / 门禁放宽 | `python3 scripts/pr-body-check.py --body-file <正文文件> --base origin/main --head HEAD` |
 | 检查契约 / 平台隔离 / 配置真值 | `bash scripts/check-contracts.sh`、`bash scripts/check-platform-isolation.sh`、`bash scripts/check-config-truth.sh` |
 | 拉取 / 校验模型 | `bash scripts/fetch-models.sh`、`bash scripts/verify-models.sh` |
@@ -325,7 +326,7 @@ PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模
 
 ### 合并前会跑什么
 
-必需检查由仓库规则集定义（不在 git 里），当前是这四条（从 `Rust` 作业合并那次起）；那条 `Rust real-time bounds, run alone (macOS)` 已随作业合并移除并在同一窗口开了合并队列：旧必需检查在合并后的 CI 里不再产生，留着它所有 PR 都会永久停在 `Expected`；靠 skipped 过关也不行，skipped 不等于验过。
+必需检查由仓库规则集定义（不在 git 里），当前是这四条（从 `Rust` 作业合并那次起）；那条 `Rust real-time bounds, run alone (macOS)` 已随作业合并移除：旧必需检查在合并后的 CI 里不再产生，留着它所有 PR 都会永久停在 `Expected`；靠 skipped 过关也不行，skipped 不等于验过。
 
 | 必需检查 | 拦什么 | 本地复现 |
 |---|---|---|
@@ -334,13 +335,30 @@ PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模
 | `PR self-check` | 正文必填小节、`Fixes #N` / `Refs #N` 或 `No issue: <reason>`、界面截图、spec 路径、门禁放宽是否已由 `Test changes:` 说明 | `gh pr view --json body --jq .body > /tmp/pr.md`，再 `python3 scripts/pr-body-check.py --body-file /tmp/pr.md --base origin/main --head HEAD` |
 | `Conventional PR title` | 标题为 `type(scope?): 摘要`，类型表在 [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml) | 按该 workflow 的 `types` 人工核对 |
 
-### 合并队列
+### 合并
 
-必需检查在 PR 上全绿后进入合并队列：队列把排队的改动合成组提交，用 `merge_group` 事件再验一次必需检查，通过才合入。队列不为凑批而等待：一个 PR 入队就开始验证（`min_entries_to_merge: 1`、等待 0 分钟），两个恰好同时就绪时可能并成一组；分组策略 HEADGREEN 下验的是组头那一个合并提交。不必手动把分支更新到 main，同步由队列负责；队列要等前面的条目跑完，等待是正常的。
+必需检查在 PR 上全绿后用 squash 合入（规则集只允许 squash）：没有合并队列，也不再重跑一次组提交，PR 自己那一轮就是唯一的门；分支不必手动更新到 main，规则集不要求分支最新。合入之间互不影响，没必要为凑批等待。
 
-遇到容量取消（`runner_name` 为空、`cancelled`）或被踢出队列，可以重跑一次；同一根因连续两次红就停下，开 issue 写清现场，别反复重试。`rust` 作业把 `ci` 与 `realtime` 顺序跑在同一个 runner 上，单个 PR 约 24 分钟。
+`rust` 作业把 `ci` 与 `realtime` 顺序跑在同一个 runner 上，单个 PR 约 24 分钟。遇到容量取消（`runner_name` 为空、`cancelled`）可以重跑一次；同一根因连续两次红就停下，开 issue 写清现场，别反复重试。
 
 还没开 PR 时，把打算写的正文存成文件，用同一命令自查。`PR self-check` 由 `pull_request` 触发，但从 **base 提交**取检查器，所以同一个 PR 里改检查逻辑不会改变它自己的判定；改 `pr-check.yml` 或 `pr-body-check.py` 需要维护者加 `docs-approved`。`bash scripts/check.sh --full` 不覆盖 PR 正文，正文、截图与门禁放宽只能靠上表自查。
+
+### CI 开关
+
+默认照常：mac、前端、E2E 跑什么由改动分类决定，与没有标签时完全一致；只有 PR 上贴了标签才跳过。
+
+| 标签 | 效果 |
+|---|---|
+| `ci:skip-mac` | 这张 PR 不跑 macOS 的 Rust 作业 |
+| `ci:skip-frontend` | 不跑前端与 UI 冒烟 |
+| `ci:skip-e2e` | 不跑 E2E 层 |
+| `ci:force-full` | 压过上面任何一个 skip，三组都跑 |
+
+贴或摘标签会重跑本 PR（`labeled` / `unlabeled` 触发），不必推空提交。判定只有一处：`scripts/ci_policy.py`，`changes` 作业调它，其余作业只读它的输出。主分支不受标签影响：`merge_group` 事件永远全量（规则集里已没有合并队列，这段判定留着，队列回来时仍然成立）。
+
+跳过 mac 的 PR 合入后，`push` 触发的那一轮会按合入提交反查 PR，带 `ci:skip-mac` 就补跑一整轮全量：跳过的东西在合入时补回来，没跳过就不多跑一轮。
+
+标签只对允许名单内的人生效（`ALLOWED_ACTORS`，当前为维护者账号）；名单外的人贴 `ci:*` 标签会给出一条 warning 并按默认跑——不可信的标签只能让 CI 更严。本仓 bot 与维护者同用一个账号，所以这层挡的是外部协作者，不是权限边界。每次运行实际生效的标签、贴标签的人、跳过了哪几组，都写在 `CI OK` 作业的 step summary 里（`labeled` / `unlabeled` 那次能记到人，之后的重跑只记标签在）。
 
 自动评审：CodeRabbit 在 PR 打开时自动评审一次并留下代码级评论。它的意见不是必需检查，但未解决的 thread 会挡住合并（规则集要求解决所有 thread），所以阻塞级意见必须处理，非阻塞的由作者汇总回复后一次性 resolve。之后推送修复不会再自动评审，需要再看一轮时在 PR 里评论 `@coderabbitai review`。
 

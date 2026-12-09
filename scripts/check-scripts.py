@@ -24,6 +24,7 @@ SELFTESTS = [
     ("design tokens", ["python3", "scripts/check-tokens.py", "--selftest"], 120),
     ("command coverage", ["python3", "scripts/check-command-coverage.py", "--selftest"], 120),
     ("ci selection", ["bash", "scripts/ci-changed-groups.sh", "--selftest"], 180),
+    ("ci policy", ["python3", "-I", "scripts/ci_policy.py", "--selftest"], 60),
     ("license list", ["bash", "scripts/gen-licenses.sh", "--selftest"], 180),
     ("PR body", ["python3", "-I", "scripts/pr-body-check.py", "--selftest"], 120),
     ("hardcoded UI text", ["python3", "-I", "scripts/py/check_hardcoded_cn.py", "--selftest"], 120),
