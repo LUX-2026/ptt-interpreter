@@ -13,6 +13,8 @@
   import SettingGroup from '../../SettingGroup.svelte';
   import { provideDefaultsScope } from '../../defaultsScope.svelte';
   import { t, type MessageKey } from '$lib/i18n';
+  import { onMount } from 'svelte';
+  import { commands, events, type TapCapsDto } from '$lib/bindings';
   import type { QuickController } from '$lib/quick/controller.svelte';
   import SettingRow from '../../SettingRow.svelte';
   import NumberField from '../../NumberField.svelte';
@@ -61,6 +63,52 @@
   const opacity = $derived(Math.min(1, Math.max(0.7, Number(getPath(view, 'subtitle.opacity') ?? 0.82))));
   let opacityDraft = $state<number | null>(null);
   const opacityShown = $derived(opacityDraft ?? opacity);
+
+  /** AC-01：tap 声道探测。null = 还没读到；`probe_ok=false` 时隐藏开关并说明不支持检测。 */
+  let tapCaps = $state<TapCapsDto | null>(null);
+  const trimAvailable = $derived(tapCaps?.probe_ok === true);
+  /** 读命令的在途序号：`tap_caps` 事件到达即 +1，作废旧读取，慢响应不会盖掉后到的事件。 */
+  let tapCapsSeq = 0;
+
+  async function refreshTapCaps(): Promise<void> {
+    const seq = ++tapCapsSeq;
+    try {
+      const r = await commands.getTapCaps();
+      if (seq === tapCapsSeq) tapCaps = r.status === 'ok' ? r.data : null;
+    } catch {
+      if (seq === tapCapsSeq) tapCaps = null;
+    }
+  }
+
+  onMount(() => {
+    void refreshTapCaps();
+    const unlisteners: (() => void)[] = [];
+    let disposed = false;
+    const bind = (p: Promise<() => void>) => {
+      void p
+        .then((un) => {
+          if (disposed) un();
+          else unlisteners.push(un);
+        })
+        .catch(() => {
+          // 事件通道不可用（例如浏览器测试）：保留首读结果。
+        });
+    };
+    // 设备变更先读一次（重建中会读到 `probe_ok=false`）；探测完成再由 `tap_caps` 事件给出最终结果，
+    // 否则那次读取落在重建中途后，成功的探测结果要等重挂页面才看得到（AC-01）。
+    bind(events.deviceChanged.listen(() => void refreshTapCaps()));
+    bind(
+      events.tapCaps.listen((e) => {
+        // 事件是更新的探测结论：作废在途的命令读取，避免它的慢响应把结果改回去。
+        tapCapsSeq += 1;
+        tapCaps = e.payload.data;
+      }),
+    );
+    return () => {
+      disposed = true;
+      for (const un of unlisteners) un();
+    };
+  });
 
   function flag(path: string, fallback = false): boolean {
     const v = getPath(view, path);
@@ -205,6 +253,40 @@
           ]}
           onchange={(e) => patch('speak.incremental_asr', e.currentTarget.value, 'set-adv-subtitle-incremental')}
           data-testid="set-adv-subtitle-incremental-select"
+        />
+      </SettingRow>
+      <SettingRow
+        title={t('settings.sub.trim_mic.row')}
+        help={t('settings.sub.trim_mic.help')}
+        testid="set-subtitle-trim-mic"
+        path="link.listen.trim_output_mic_channels"
+        applies="next"
+      >
+        {#if tapCaps !== null && !trimAvailable}
+          <span class="text-small" style="color: var(--ink-2)" data-testid="set-subtitle-trim-mic-unsupported-note">
+            {t('settings.sub.trim_mic.unsupported')}
+          </span>
+        {:else if trimAvailable}
+          <Switch
+            label={t('settings.sub.trim_mic.row')}
+            checked={flag('link.listen.trim_output_mic_channels')}
+            {disabled}
+            onchange={(v) => patch('link.listen.trim_output_mic_channels', v, 'set-subtitle-trim-mic')}
+          />
+        {/if}
+      </SettingRow>
+      <SettingRow
+        title={t('settings.sub.aec.row')}
+        help={t('settings.sub.aec.help')}
+        testid="set-subtitle-aec"
+        path="link.listen.aec"
+        applies="next"
+      >
+        <Switch
+          label={t('settings.sub.aec.row')}
+          checked={flag('link.listen.aec')}
+          {disabled}
+          onchange={(v) => patch('link.listen.aec', v, 'set-subtitle-aec')}
         />
       </SettingRow>
     </SettingGroup>

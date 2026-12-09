@@ -460,6 +460,8 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
     // 平台只读事实（卡 05 / 06）：读不到是成功返回的降级（readable=false），不是错误。
     call!("mic_routing_facts", ptt_app::ipc_auto::mic_routing_facts().await);
     call!("system_audio_apps", ptt_app::ipc_auto::system_audio_apps().await);
+    // AC-01：声道探测是只读事实；未打开采集时 probe_ok=false 也是成功返回。
+    call!("get_tap_caps", ptt_app::ipc_auto::get_tap_caps());
     call!("tray_state_get", ptt_app::ipc::tray_state_get(app.state()));
     // 同网络看字幕（ADR-0022，票 07）：只读命令可直接调；开关命令核心由专用装配用例覆盖。
     call!(

@@ -514,6 +514,7 @@ pub(crate) fn run_loopback(
     let mut rx = mic.frames();
     let Ok(handle) = mic.start(MicOpts {
         device: Some(device),
+        aec: false,
     }) else {
         return LoopbackResult::Silent;
     };

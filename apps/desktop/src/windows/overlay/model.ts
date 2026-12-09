@@ -328,6 +328,18 @@ export class SubtitleModel {
     this.settle(now);
   }
 
+  /** 说话人标签晚到（AC-03）：按 `utt_id` 原位插入，只改称呼与不确定标记，原文/译文/阶段不变。 */
+  speaker(id: string, label: string, uncertain: boolean, now: number): void {
+    const u = this.utts.get(id);
+    if (!u) return;
+    u.speaker = label;
+    u.uncertain = uncertain;
+    if (u.stage === 'final') u.late = true;
+    u.updatedAtMs = now;
+    this.touchActivity(now);
+    this.settle(now);
+  }
+
   /**
    * 回填通道的失败终态（`subtitle_patch.status="failed"`）：逃生口先行定稿的句子最终没有译文。
    * 清掉「待补」并落成「这句没翻成」，**不写正文**；未知 id 忽略。

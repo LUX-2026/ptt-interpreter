@@ -176,6 +176,11 @@ value = 60000
 op = "<="
 basis = "e2e L4 C3 首跑前无基线（2026-12-01）：从播放夹具到首条英文字幕的墙钟毫秒（本地 ASR + magpie 回环）；用例以 record_only 调用，先积累数据。"
 
+[ac3a.final_extra_ms]
+value = 500
+op = "<="
+basis = "AC-03 AC3-a（2026-12-09）：标注与定稿解耦后，开启说话人区分（`perf.diarization=high`）的「句尾→定稿」延迟不得比关闭（`off`）多 500 ms。L2 假 diar 延迟 3 s 用例（`e2e_wiring_speaker_labels.rs`，`DIAR_FINAL_MARGIN_MS=500`）用同一余量；L3 真机首次基线尚未采集（本批未执行 L3），先按假层同一判据登记，取得 off/high 成对样本后改用「基线 + 3σ」。"
+
 # ───────────── 性能（每条 L3 用例都记；只记录不判定，见 perf.py） ─────────────
 # 数据来源优先级：sys_stats（1Hz，spec/ipc/01）→ 缺失时退回 ps 采样被测进程（source=ps）。
 # `Thresholds.judge(..., record_only=True)` 强制只记录，性能数据永远不会让用例 FAIL/退出码非 0；

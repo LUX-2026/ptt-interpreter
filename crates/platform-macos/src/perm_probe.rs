@@ -73,6 +73,7 @@ impl<B: TapBackend> SystemAudioPermProbe for MacSystemAudioPermProbe<B> {
         let opened = b.open(&CaptureOpts {
             exclude_self: true,
             apps: Vec::new(),
+            trim_output_mic_channels: false,
         })?;
         b.close(opened.session);
         // 局限：无“系统音频录制”权限时 tap 也可能创建成功（只是数据全零），
@@ -90,6 +91,7 @@ impl<B: TapBackend> SystemAudioPermProbe for MacSystemAudioPermProbe<B> {
         let Ok(mut opened) = b.open(&CaptureOpts {
             exclude_self: true,
             apps: Vec::new(),
+            trim_output_mic_channels: false,
         }) else {
             return false;
         };
@@ -140,6 +142,9 @@ mod tests {
                 session: (),
                 sample_rate: 48_000,
                 channels: 2,
+                tap_channels: 2,
+                mic_channels: 0,
+                probe_ok: false,
                 ring: ring(16).1,
                 callbacks: Arc::new(AtomicU64::new(0)),
             })
@@ -247,6 +252,9 @@ mod tests {
                     session: (),
                     sample_rate: 48_000,
                     channels: 2,
+                    tap_channels: 2,
+                    mic_channels: 0,
+                    probe_ok: false,
                     ring: c,
                     callbacks: Arc::new(AtomicU64::new(0)),
                 })

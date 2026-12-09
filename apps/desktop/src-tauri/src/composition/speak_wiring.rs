@@ -108,7 +108,7 @@ impl SpeakEvents for SpeakEventsSlot {
                 .push((code, detail)),
         }
     }
-    fn perf_warning(&self, kind: &'static str, value: f64, threshold: Option<f64>) {
+    fn perf_warning(&self, kind: &'static str, value: Option<f64>, threshold: Option<f64>) {
         if let Some(s) = self.get() {
             s.perf_warning(kind, value, threshold);
         }
@@ -296,7 +296,9 @@ impl SpeakEvents for AppSpeakEvents {
                 PatchField::Translated => ListenPatchField::Translated,
             },
             text: Secret(e.text.clone()),
+            // 发言链不产出说话人补丁；发言定稿没有逃生口，patch 恒为回填成功。
             status: PatchStatus::Done,
+            speaker_uncertain: None,
             ext: crate::listen::ports::SubtitleExtras::default(),
         };
         self.listen_out(|env| ev::patch_event(env, p));
@@ -316,7 +318,7 @@ impl SpeakEvents for AppSpeakEvents {
         (self.send)(&self.state.error_out(code, Some(detail)));
     }
 
-    fn perf_warning(&self, kind: &'static str, value: f64, threshold: Option<f64>) {
+    fn perf_warning(&self, kind: &'static str, value: Option<f64>, threshold: Option<f64>) {
         let hint = None;
         let out = self.state.global_out(|env| {
             ev::UiOut::PerfWarning(ev::PerfWarningEvent::new(

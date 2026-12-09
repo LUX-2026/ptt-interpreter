@@ -10,7 +10,7 @@
     "x86_64-apple-darwin"
   ],
   "scope": "production dependencies (normal+build); unique by name+version; workspace members excluded",
-  "package_count": 506,
+  "package_count": 507,
   "packages": [
     {
       "name": "Inflector",
@@ -1309,6 +1309,11 @@
     },
     {
       "name": "objc2-application-services",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT"
+    },
+    {
+      "name": "objc2-audio-toolbox",
       "version": "0.3.2",
       "license": "Zlib OR Apache-2.0 OR MIT"
     },

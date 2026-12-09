@@ -105,11 +105,15 @@ pub struct SubtitleFinalData {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct SubtitlePatchData {
     pub utt_id: u64,
-    /// `raw` | `translated`
+    /// `raw` | `translated` | `speaker`
     pub field: String,
+    /// `field=speaker` 时是稳定标签 `spkN`；其余字段是回填文本。
     pub text: String,
     /// `done` | `failed`：`failed` 只用于逃生口先行定稿的句子最终没有译文（回填通道的失败终态）
     pub status: String,
+    /// `field=speaker` 时：归属不确定（界面标 `?`）；其余字段不序列化。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_uncertain: Option<bool>,
     /// 双同传方案字段（ADR-0020；缺省 = 本地腿旧行为，不序列化）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<u32>,
@@ -397,7 +401,9 @@ pub struct OverlayMinutesModeData {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct PerfWarningData {
     pub kind: String,
-    pub value: f64,
+    /// 指标值；`None` = 这条提示没有数值（如 `diar_degraded` / `aec_degraded`）。
+    /// NaN 绝不出现在 JSON 里。
+    pub value: Option<f64>,
     pub threshold: Option<f64>,
     /// 白话说明（可直接显示）。
     pub hint: Option<String>,
@@ -759,6 +765,9 @@ event_struct!(MicVoicedEvent, "mic_voiced", MicVoicedData);
 event_struct!(SysStatsEvent, "sys_stats", SysStatsData);
 event_struct!(PermChangedEvent, "perm_changed", PermChangedData);
 event_struct!(DeviceChangedEvent, "device_changed", DeviceChangedData);
+// 系统声音 tap 的声道探测完成（AC-01）：载荷与 `get_tap_caps` 同形。每次打开 tap 后发一次，
+// 成功与失败都发（失败即 `probe_ok=false`，设置页保持“当前设备不支持检测”）。
+event_struct!(TapCapsEvent, "tap_caps", crate::ipc_auto::TapCapsDto);
 event_struct!(
     DownloadProgressEvent,
     "download_progress",
@@ -808,6 +817,7 @@ pub fn pending_wizard_route() -> &'static PendingOpenRoute {
 pub enum UiOut {
     PermChanged(PermChangedEvent),
     DeviceChanged(DeviceChangedEvent),
+    TapCaps(TapCapsEvent),
     DownloadProgress(DownloadProgressEvent),
     BenchStep(BenchStepEvent),
     PhraseCache(PhraseCacheEvent),
@@ -869,6 +879,7 @@ impl UiOut {
         match self {
             UiOut::PermChanged(e) => e.emit(app),
             UiOut::DeviceChanged(e) => e.emit(app),
+            UiOut::TapCaps(e) => e.emit(app),
             UiOut::DownloadProgress(e) => e.emit(app),
             UiOut::BenchStep(e) => e.emit(app),
             UiOut::PhraseCache(e) => e.emit(app),
@@ -1115,10 +1126,12 @@ pub fn patch_event(env: Env, p: SubtitlePatch) -> UiOut {
             field: match p.field {
                 PatchField::Raw => "raw",
                 PatchField::Translated => "translated",
+                PatchField::Speaker => "speaker",
             }
             .into(),
             text: p.text.0,
             status: p.status.as_str().into(),
+            speaker_uncertain: p.speaker_uncertain,
             origin,
         },
     ))
@@ -1380,6 +1393,17 @@ pub fn device_changed_event(
             removed,
             default_in,
             default_out,
+        },
+    ))
+}
+
+pub fn tap_caps_event(env: Env, c: ptt_platform::TapCaps) -> UiOut {
+    UiOut::TapCaps(TapCapsEvent::new(
+        env,
+        crate::ipc_auto::TapCapsDto {
+            tap_channels: c.tap_channels,
+            mic_channels: c.mic_channels,
+            probe_ok: c.probe_ok,
         },
     ))
 }
@@ -1664,6 +1688,25 @@ mod tests {
     }
 
     #[test]
+    fn perf_warning_without_value_serializes_as_null_and_never_nan() {
+        // AC-02：`aec_degraded` 没有数值；NaN 绝不出现在 JSON 里（旧 `diar_degraded` 的 NaN 也改 None）。
+        let e = PerfWarningEvent::new(
+            env(),
+            PerfWarningData {
+                kind: "aec_degraded".into(),
+                value: None,
+                threshold: None,
+                hint: Some("hint".into()),
+            },
+        );
+        let s = serde_json::to_string(&e).unwrap();
+        assert!(!s.contains("NaN"), "{s}");
+        let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+        assert!(v["data"]["value"].is_null(), "{s}");
+        assert_eq!(v["data"]["kind"], "aec_degraded");
+    }
+
+    #[test]
     fn tts_listen_failed_event_is_sentence_scoped() {
         // `subtitle_listen` 失败只报这一句（字幕窗就地提示），消息体只带 utt_id，不带全局横幅字段。
         let UiOut::TtsListenFailed(e) = tts_listen_failed_event(env(), 42) else {
@@ -1688,6 +1731,7 @@ mod tests {
                 field: PatchField::Translated,
                 text: Secret(String::new()),
                 status: PatchStatus::Failed,
+                speaker_uncertain: None,
                 ext: SubtitleExtras::default(),
             },
         );
@@ -1705,6 +1749,7 @@ mod tests {
                 field: PatchField::Translated,
                 text: Secret("补上".into()),
                 status: PatchStatus::Done,
+                speaker_uncertain: None,
                 ext: SubtitleExtras::default(),
             },
         );

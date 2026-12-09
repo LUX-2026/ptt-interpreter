@@ -346,9 +346,17 @@
 
   function onPatch(d) {
     if (!d || typeof d.utt_id === 'undefined' || d.utt_id === null) return;
-    if (d.field !== 'translated') return;
     var rec = rows.get(String(d.utt_id));
     if (!rec) return;
+    if (d.field === 'speaker') {
+      var label = typeof d.text === 'string' ? d.text : '';
+      if (label.trim() === '') return;
+      var name = speakerText(rec.chain, label, d.speaker_uncertain === true);
+      rec.speakerEl.textContent = name;
+      rec.metaEl.hidden = name === '';
+      return;
+    }
+    if (d.field !== 'translated') return;
     // 逃生口句最终没有译文（回填通道的失败终态）：把「翻译中」落成「这句没翻成」，不写正文。
     if (d.status === 'failed') {
       var keepFailed = nearBottom();

@@ -91,10 +91,61 @@ const L5_AFTER_S: u32 = 30;
 /// 补译失败/排队后多久自动重试一次（X-08：熔断/LLM 故障恢复后无“联网边沿”触发，靠定时重试；熔断的半开探测也由这次调用承担）。
 /// `tick` 的倍数（生产 500ms×30 = 15s）。
 const BACKFILL_RETRY_TICKS: u32 = 30;
+/// 说话人标注等待上限（AC-03）：超时按 `Failed` 丢弃结果，字幕定稿不等待；标注迟到也不改写文本。
+const DIAR_TIMEOUT: Duration = Duration::from_secs(5);
+/// 翻译发起前等标注的上限（AC-03 major b）：标注未到时最多等这么久；超时按无标签发起，
+/// 之后标签到达只补 `subtitle_patch`，不回填提示词与译文。
+const DIAR_PROMPT_WAIT: Duration = Duration::from_millis(200);
 
 /// 短段合并兜底定时器在窗口剩余部分之外额外留的时间：正常由音频推进释放，
 /// 只有采集停摆（不再来帧）时才靠它避免暂缓句永远不翻。
 const MERGE_STALL_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// 一次说话人标注的结果（AC-03）。`Stale(epoch)` = 会话/代际已变，结果按过期丢弃。
+pub(super) enum DiarResult {
+    Ok(SpeakerTag),
+    None,
+    Failed,
+    Stale(u64),
+}
+
+/// 一句已识别文本的标注等待槽：`tag` 晚到，`final_seen` = `subtitle_final` 已发出（之后的标注只能发 patch）。
+#[derive(Default)]
+struct DiarSlot {
+    /// 本次标注尝试的序号：同一句可能因重识别重起标注，旧尝试晚到的结果必须丢弃，
+    /// 不能改/摘新尝试的槽（否则会把旧标签贴到这一句上）。
+    attempt: u64,
+    tag: Option<SpeakerTag>,
+    /// 标签**产生**的时刻（标注任务给出结果的瞬间）。只有不晚于窗口截止的标签能进提示词；
+    /// 消息什么时候被 actor 处理不参与判断（慢机器上的调度顺序不能改变决定）。
+    tag_at: Option<Instant>,
+    finished: bool,
+    final_seen: bool,
+    /// 本句的翻译已为等标注让过一次路（只等一次，重试/补发起不再等）。
+    prompt_waited: bool,
+}
+
+/// 该句的翻译是否该先让标注一步：标注开启、槽在、还没有标签、标注没结束，且本句没让过。
+/// 标注未开启时第一个条件即返回，翻译路径不产生任何等待。
+fn should_wait_for_diar(tagger_on: bool, slot: Option<&DiarSlot>) -> bool {
+    tagger_on && slot.is_some_and(|d| !d.prompt_waited && d.tag.is_none() && !d.finished)
+}
+
+/// 提示词里的说话人**决定**（AC-03）：定下后不再改变。
+///
+/// 窗口到期仍无标签就把 [`PromptSpeaker::NoLabel`] 写死；此后再到的标签只能上屏/补 patch。
+/// 翻译请求只读这个快照，**绝不读 `Utt::speaker`**——后者是显示值，会随后到的标签变化，
+/// 读它会让「超时后到的标签」从排队/重试路径漏进提示词。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum PromptSpeaker {
+    /// 还没决定（本句尚未请求翻译）。
+    #[default]
+    Pending,
+    /// 已封口：提示词不带说话人。
+    NoLabel,
+    /// 窗口内等到的标签。
+    Label(String),
+}
 
 /// 定稿释放位的 1.5s 逃生口检查周期（01c:21）：≤200ms，保证前句译文在途时
 /// 后句最多等 `ORDER_WAIT_MS` 再加一个周期；只在「有阻塞且后句已 ready」时才排队。
@@ -110,6 +161,8 @@ pub(super) enum Msg {
     LiveStarted,
     SessionEnded,
     Panic,
+    /// 房间麦 AEC 起不来（AC-02）：最多上报一次 `aec_degraded`。
+    AecDegraded,
     /// 采集已订阅（阻塞线程刚拿到帧/事件接收端，tap 可能还没开）：actor 立即开始收帧，避免广播缓冲吞掉开头。
     CaptureSubscribed {
         gen: u64,
@@ -123,6 +176,8 @@ pub(super) enum Msg {
         src: CapSrc,
         /// 本次启动因云端接管而延迟本地 ASR/VAD 加载（M7）。
         deferred: bool,
+        /// 本次房间麦是否请求了 AEC（AC-02）：成功打开即表示回声由平台消除，播报不再暂停送帧。
+        aec: bool,
         result: Result<CaptureHandle, AppError>,
     },
     /// 识别/VAD/草稿引擎已装载（冷启动时 tap 已先开，期间的帧在 `startup_buf` 里等它）。
@@ -137,9 +192,19 @@ pub(super) enum Msg {
     AsrDone {
         epoch: u64,
         utt: u64,
-        res: Result<(AsrOut, Option<SpeakerTag>), AppError>,
+        res: Result<AsrOut, AppError>,
         /// 识别失败时带回这一句的音频（落盘保留，供“重新识别”，N-286）；成功恒 `None`。
         pcm: Option<Vec<f32>>,
+    },
+    /// 说话人标注晚到（AC-03）：字幕定稿已先行，`Ok` 只补 `subtitle_patch{field:"speaker"}`。
+    DiarDone {
+        epoch: u64,
+        utt: u64,
+        /// 这次标注尝试的序号（见 [`DiarSlot::attempt`]）。
+        attempt: u64,
+        /// 标注**实际给出结果**的时刻：判断是否赶在 200ms 窗口内，只看它，不看消息到达顺序。
+        at: Instant,
+        res: DiarResult,
     },
     /// 用户要求重新识别某句（G18 `asr_retry`，N-286）。
     RetryAsr(u64),
@@ -203,6 +268,8 @@ pub(super) enum Msg {
     /// 同室双路（both）房间腿：设备已打开（或启动失败）。失败只停房间腿，系统声音腿继续。
     RoomStarted {
         gen: u64,
+        /// 本次房间麦是否请求了 AEC（AC-02）。
+        aec: bool,
         result: Result<CaptureHandle, AppError>,
     },
     /// 同室双路（both）房间腿的 VAD 引擎已创建。
@@ -243,6 +310,17 @@ pub(super) enum Msg {
     EditContext {
         raw: String,
         text: String,
+    },
+    /// 翻译前等标注到期（AC-03 major b）：按无标签继续发起翻译。
+    DiarPromptWaitDone {
+        epoch: u64,
+        utt: u64,
+    },
+    /// 测试专用：查询某句的标注槽是否还在（`#[cfg(test)]`，不进发布构建）。
+    #[cfg(test)]
+    QueryDiar {
+        utt: u64,
+        reply: tokio::sync::oneshot::Sender<bool>,
     },
 }
 
@@ -290,6 +368,9 @@ struct Utt {
     store_id: Option<i64>,
     /// 翻译发起时刻（延迟分段计时用；含等翻译并发许可的时间）。
     tr_t0: Option<Instant>,
+    /// 本句「可以开始翻译」的时刻（识别完成）。等标注的 200ms 窗口从这里起算：
+    /// 用请求翻译的时刻算，调度/名额造成的迟到会把窗口整体推后，迟到的标签就挤得进来。
+    translatable_at: Instant,
     /// 是否已记过「首译上屏」（第一段译文草稿真的出现在屏幕；不是定稿到达）。
     tr_first_shown: bool,
     /// 逐句判方向（`lang.per_sentence`）判定这句已是我的语言：不调翻译，原文直接作译文。
@@ -309,6 +390,9 @@ struct Utt {
     forced: bool,
     /// 这一句在被打断时收尾（卡 20）：新语音起点已到来、本句尚在识别；已识别部分照常定稿，不丢弃。
     interrupted: bool,
+    /// 提示词里的说话人快照（AC-03）：发起翻译时定死，排队/重试/晚到的标签都改不了它。
+    /// 超时封口 = [`PromptSpeaker::NoLabel`]；显示用的 `speaker` 照常随后到的标签更新。
+    prompt_speaker: PromptSpeaker,
     /// 落盘补识别后回填的句子（ORD-4）：以 `subtitle_final{late:true}` 发出，不参与“严格递增”规则。
     late: bool,
 }
@@ -593,6 +677,10 @@ struct Cfg {
     room_mic: Option<String>,
     /// `link.listen.apps`（票 A6）：只采这些应用（bundle id）；空 = 全部应用（自身始终排除）。
     apps: Vec<String>,
+    /// `link.listen.trim_output_mic_channels`（AC-01）：tap 输出混进麦克风声道时裁掉。
+    trim_output_mic_channels: bool,
+    /// `link.listen.aec`（AC-02）：房间麦回声消除；实际是否启用还要看输出是不是耳机类。
+    aec: bool,
 }
 
 /// 一条对方热词：`term` 用于识别后校正与翻译提示词命中，`target` 为期望译法（可空）。
@@ -760,8 +848,6 @@ struct HeldRoom {
     gen: u64,
     heard: echo_match::Heard,
     lang: Lang,
-    spk: String,
-    uncertain: bool,
 }
 
 /// 已放行（不再等系统句）的房间句：晚到的系统句据此判断是否同句重复（N-1291）。
@@ -837,6 +923,10 @@ impl Cfg {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned),
             apps: parse_listen_apps(c),
+            trim_output_mic_channels: c
+                .get_bool("link.listen.trim_output_mic_channels")
+                .unwrap_or(false),
+            aec: c.get_bool("link.listen.aec").unwrap_or(false),
         }
     }
 }
@@ -879,6 +969,7 @@ fn platform_err(e: &PlatformError) -> AppError {
         PlatformError::DriverMissing => ErrorCode::DriverAbsent,
         PlatformError::Unsupported
         | PlatformError::DeviceNotReady
+        | PlatformError::AecUnavailable
         | PlatformError::Os(_)
         | PlatformError::SystemMtPack
         | PlatformError::SystemMtUnsupported
@@ -966,6 +1057,8 @@ pub(super) struct Actor {
     src_dirty: bool,
     /// 房间麦权限失联已上报（一次运行只报一次，避免同一次撤销刷屏）。
     room_perm_reported: bool,
+    /// AEC 起不来已上报（AC-02：一次运行只报一次，不刷屏）。
+    aec_degraded_sent: bool,
     /// `both` 的影子房间腿（票 A3）；`None` = 未运行（system/room 单路行为不变）。
     room: Option<RoomLeg>,
     /// 房间腿代际：每次起/停自增，过期订阅/启动/VAD 结果丢弃。
@@ -980,6 +1073,16 @@ pub(super) struct Actor {
     recent_system: VecDeque<echo_match::Heard>,
     /// 等系统句的房间句（`HOLD` 内到期放行）。
     held_room: Vec<HeldRoom>,
+    /// 进行中的说话人标注（AC-03）：`subtitle_final` 不等它；晚到的标签只发 patch。
+    diar: HashMap<u64, DiarSlot>,
+    /// 标注尝试序号发号器（每起一次标注 +1）。
+    diar_seq: u64,
+    /// 正在为等标注而推迟翻译的句（AC-03 major b）：`utt` → 窗口起点（= 该句的
+    /// `translatable_at`，截止 = 起点 + `DIAR_PROMPT_WAIT`；只用于超时日志）。
+    ///
+    /// 等标注的句子在等待期间**占着一个翻译名额**（见 [`Self::translate_in_use`]）：
+    /// 名额不够的句子不会等，而是在排队那一刻就把提示词说话人定死。
+    diar_wait: HashMap<u64, Instant>,
     /// 最近放行的房间句（`KEEP_MS` 内；晚到的系统句据此判重，N-1291）。
     released_room: VecDeque<ReleasedRoom>,
     room_hold_gen: u64,
@@ -1216,6 +1319,10 @@ impl Actor {
             last_in: BacklogInput::default(),
             hint_gate: LangHintGate::new(),
             vad_banner_sent: false,
+            aec_degraded_sent: false,
+            diar: HashMap::new(),
+            diar_seq: 0,
+            diar_wait: HashMap::new(),
             vad_fail_streak: 0,
             vad_ok_pushes: 0,
             vad_retry_at: None,
@@ -1396,6 +1503,11 @@ impl Actor {
                 }
             }
             Msg::VadRebuilt(r) => self.on_vad_rebuilt(r),
+            #[cfg(test)]
+            Msg::QueryDiar { utt, reply } => {
+                // 允许丢弃：测试查询通道，接收方（用例）可能已退出；查询结果本身不影响 actor。
+                let _ = reply.send(self.diar.contains_key(&utt));
+            }
             Msg::RoomSubscribed {
                 gen,
                 frames,
@@ -1406,7 +1518,13 @@ impl Actor {
                     self.room_events = Some(events);
                 }
             }
-            Msg::RoomStarted { gen, result } => self.on_room_started(gen, result),
+            Msg::RoomStarted { gen, aec, result } => self.on_room_started(gen, aec, result),
+            Msg::AecDegraded => {
+                if !self.aec_degraded_sent {
+                    self.aec_degraded_sent = true;
+                    self.d.sink.aec_degraded();
+                }
+            }
             Msg::RoomVadReady { gen, vad } => self.on_room_vad_ready(gen, vad),
             Msg::RoomHoldDue { utt, gen } => self.on_room_hold_due(utt, gen),
             Msg::Panic => self.stop_voice(true),
@@ -1419,8 +1537,9 @@ impl Actor {
                 gen,
                 src,
                 deferred,
+                aec,
                 result,
-            } => self.on_capture_started(gen, src, deferred, result),
+            } => self.on_capture_started(gen, src, deferred, aec, result),
             Msg::EnginesReady(e) => self.on_engines_ready(*e),
             Msg::DraftText {
                 gen,
@@ -1439,6 +1558,34 @@ impl Actor {
                 res,
                 pcm,
             } if epoch == self.epoch => self.on_asr_done(utt, res, pcm),
+            Msg::DiarDone {
+                epoch,
+                utt,
+                attempt,
+                at,
+                res,
+            } => {
+                // 同一句可能因重识别重起标注：只认当前槽的这次尝试；旧尝试的结果（哪怕 epoch 未变）一律丢弃，
+                // 否则会把旧标签贴到这一句、甚至摘掉新尝试的槽让它真正的标签无处可落。
+                if self.diar.get(&utt).is_none_or(|d| d.attempt != attempt) {
+                    tracing::debug!(target: "ptt::listen", utt, "superseded diarization result dropped");
+                    return;
+                }
+                let res = if epoch == self.epoch {
+                    res
+                } else {
+                    DiarResult::Stale(epoch)
+                };
+                self.on_diar_done(utt, at, res);
+                // 标注先到：正在为它让路的翻译立刻发起，不等满 200ms。
+                // 是否算「窗口内到达」由标签产生时刻与截止时刻比较，消息处理顺序不参与判断。
+                self.resume_diar_prompt_wait(utt, false);
+            }
+            Msg::DiarPromptWaitDone { epoch, utt } => {
+                if epoch == self.epoch {
+                    self.resume_diar_prompt_wait(utt, true);
+                }
+            }
             Msg::RetryAsr(utt) => self.on_retry_asr(utt),
             Msg::RetrySystemMt { utt, reply } => {
                 let _ = reply.send(self.on_retry_system_mt(utt));
@@ -1992,6 +2139,9 @@ impl Actor {
         }
         let (src, room_uid) = self.target_src();
         let system_apps = self.system_apps();
+        let trim_mic_channels = self.cfg.trim_output_mic_channels;
+        let aec_cfg = self.cfg.aec;
+        let aec_eligible = Arc::clone(&self.d.aec_eligible);
         self.active_target = Some(target);
         self.active_apps = system_apps.clone();
         self.room = None;
@@ -2044,6 +2194,8 @@ impl Actor {
         self.vad_ok_pushes = 0;
         self.vad_retry_at = None;
         tokio::task::spawn_blocking(move || {
+            // AEC 是否真的启用：配置开着，且实际输出不是耳机类（AC-02）。
+            let aec = aec_cfg && aec_eligible();
             // 订阅先于启动：不丢首帧。接收端立刻交回 actor，设备打开期间就开始收帧。
             let (frames, events) = match src {
                 CapSrc::System => (capture.frames(), capture.events()),
@@ -2067,14 +2219,21 @@ impl Actor {
                     .start(CaptureOpts {
                         exclude_self: true,
                         apps: system_apps,
+                        trim_output_mic_channels: trim_mic_channels,
                     })
                     .map_err(|e| platform_err(&e)),
                 CapSrc::Room => match room_uid.clone() {
                     Some(uid) => room_mic
                         .start(MicOpts {
                             device: Some(DeviceId(uid)),
+                            aec,
                         })
-                        .map_err(|e| room_err(&e, source_cfg)),
+                        .map_err(|e| {
+                            if matches!(e, PlatformError::AecUnavailable) {
+                                let _ = tx.send(Msg::AecDegraded);
+                            }
+                            room_err(&e, source_cfg)
+                        }),
                     // 不可达（外层已拦截未选）；保守兜底也绝不把 None 交给平台（那是系统默认输入）。
                     None => Err(AppError::new(ErrorCode::ListenRoomUnset)),
                 },
@@ -2087,6 +2246,7 @@ impl Actor {
                     gen,
                     src,
                     deferred: defer_engines,
+                    aec,
                     result: opened,
                 })
                 .is_err()
@@ -2282,7 +2442,10 @@ impl Actor {
             Arc::clone(&self.d.vad),
             self.tx.clone(),
         );
+        let aec_cfg = self.cfg.aec;
+        let aec_eligible = Arc::clone(&self.d.aec_eligible);
         tokio::task::spawn_blocking(move || {
+            let aec = aec_cfg && aec_eligible();
             // 订阅先于启动：不丢首帧（与主腿同序）。
             let (frames, events) = (room_mic.frames(), room_mic.events());
             if tx
@@ -2298,12 +2461,19 @@ impl Actor {
             let opened = room_mic
                 .start(MicOpts {
                     device: Some(DeviceId(uid)),
+                    aec,
                 })
-                .map_err(|e| room_err(&e, ListenSource::Both));
+                .map_err(|e| {
+                    if matches!(e, PlatformError::AecUnavailable) {
+                        let _ = tx.send(Msg::AecDegraded);
+                    }
+                    room_err(&e, ListenSource::Both)
+                });
             let ok = opened.is_ok();
             if tx
                 .send(Msg::RoomStarted {
                     gen,
+                    aec,
                     result: opened,
                 })
                 .is_err()
@@ -2316,7 +2486,7 @@ impl Actor {
         });
     }
 
-    fn on_room_started(&mut self, gen: u64, result: Result<CaptureHandle, AppError>) {
+    fn on_room_started(&mut self, gen: u64, aec: bool, result: Result<CaptureHandle, AppError>) {
         if gen != self.room_gen || self.room.is_none() || self.cloud_engaged() {
             // 已停/已重建或云端已接管/挂起：迟到的句柄交回房间麦采集实例。
             if let Ok(h) = result {
@@ -2331,12 +2501,15 @@ impl Actor {
         }
         match result {
             Ok(h) => {
+                // AEC 已启用：房间腿播报期间照常送帧（回声由平台消除），见 AC-02。
+                self.room_echo.set_aec_active(aec);
                 if let Some(r) = self.room.as_mut() {
                     r.cap = CapState::Warming(h);
                 }
             }
             Err(e) => {
                 // 打开失败（未选已在外层拦；此处是丢失/被占用/无权限）：只停房间腿，系统腿继续。
+                self.room_echo.set_aec_active(false);
                 self.room = None;
                 self.room_frames = None;
                 self.room_events = None;
@@ -2414,7 +2587,8 @@ impl Actor {
             | CaptureEvent::Idle
             | CaptureEvent::Silence
             | CaptureEvent::Snapshot
-            | CaptureEvent::Recovered => {}
+            | CaptureEvent::Recovered
+            | CaptureEvent::TapCaps(_) => {}
         }
     }
 
@@ -2587,6 +2761,7 @@ impl Actor {
         gen: u64,
         src: CapSrc,
         deferred: bool,
+        aec: bool,
         result: Result<CaptureHandle, AppError>,
     ) {
         if gen != self.cap_gen {
@@ -2609,6 +2784,8 @@ impl Actor {
                 self.engines_loading = false;
                 self.cap = CapState::Idle;
                 self.want_capture = false;
+                // 本次没开起来：不留下“AEC 已启用”的旧结论，重试时按新实例重判。
+                self.echo.set_aec_active(false);
                 self.fb(Event::CaptureFailed(e));
             }
             Ok(handle) => {
@@ -2627,9 +2804,11 @@ impl Actor {
                         .set_listen_self_loop(!handle.effective_exclude_self);
                 }
                 // GA-3：平台做不到进程级排除时，播报期间暂停送帧（spec/audio-pipeline §5.1 退化路径）。
-                // 房间麦天然排除不了本进程输出（listen 朗读会被它听到），同样走这条暂停路径。
+                // 房间麦天然排除不了本进程输出（listen 朗读会被它听到），同样走这条暂停路径；
+                // 但 AEC 已启用时回声由平台消除，**不再整帧暂停**，否则对方的话也被一起丢掉（AC-02）。
                 self.echo
                     .set_exclude_self_effective(handle.effective_exclude_self);
+                self.echo.set_aec_active(src == CapSrc::Room && aec);
                 // 能否排除本进程声音决定是否进入自环保护（耳机模式）。
                 self.fb(Event::SelfCheckDone {
                     excluded: handle.effective_exclude_self,
@@ -2812,6 +2991,9 @@ impl Actor {
                 let c = self.health.on_capture_recovered(self.d.clock.now_ms());
                 self.emit_health(c);
             }
+            // 一次声道探测完成（成功或失败）：转给前端刷新裁剪开关，不必再看 `device_changed`
+            // 时那次可能落在重建中途的读取（AC-01）。
+            CaptureEvent::TapCaps(caps) => self.d.sink.tap_caps(caps.clone()),
         }
     }
 
@@ -2819,7 +3001,8 @@ impl Actor {
     fn on_room_capture_event(&mut self, e: &CaptureEvent) {
         match e {
             // 房间麦后端不监听默认输入变化（设备由配置 UID 固定，ADR-0023）；拔出由 5s 无数据 + 重建兜底。
-            CaptureEvent::DeviceChanged | CaptureEvent::Idle => {}
+            // TapCaps 只由系统声音 tap 的探测发出，房间麦没有这条事件。
+            CaptureEvent::DeviceChanged | CaptureEvent::Idle | CaptureEvent::TapCaps(_) => {}
             // 看着像全零且从未有过声音：**疑似**失权，回读权限事实二次确认后才报（T-0035：无声≠未授权）。
             CaptureEvent::PermissionLost => {
                 let denied = matches!(
@@ -3215,6 +3398,7 @@ impl Actor {
                 attempts: 0,
                 store_id: None,
                 tr_t0: None,
+                translatable_at: Instant::now(),
                 tr_first_shown: false,
                 same_lang: false,
                 engine: None,
@@ -3225,6 +3409,7 @@ impl Actor {
                 merge_count: 1,
                 forced: s.forced,
                 interrupted: false,
+                prompt_speaker: PromptSpeaker::Pending,
                 late: false,
             },
         );
@@ -3715,7 +3900,13 @@ impl Actor {
         }
     }
 
-    /// 起一次识别任务（说话人嵌入与识别并行）。失败时把音频带回，供落盘保留。
+    /// 标注是否**真的**开着（`perf.diarization != off`）。生产总会构造 `Some(DiarTagger)`（off 档也构造成功），
+    /// 只判 `is_some()` 会让关标注的用户丢掉短段合并、并在每句翻译前白等 200ms。
+    fn diar_on(&self) -> bool {
+        self.d.tagger.as_ref().is_some_and(|t| t.enabled())
+    }
+
+    /// 起一次识别任务（识别与说话人嵌入并行）。失败时把音频带回，供落盘保留。
     ///
     /// `gated` = 这句在 `AsrSpill.live` 里，进入识别前必须等顺序闸门轮到它；落盘补识别
     /// （`next_catchup` 已要求 `live` 为空）不走闸门。
@@ -3726,7 +3917,21 @@ impl Actor {
         asr: Arc<Mutex<Box<dyn ListenAsr>>>,
         gated: bool,
     ) {
-        let tagger = self.d.tagger.clone();
+        // 关标注时既不建槽也不起标注任务（`tag_ex` 本来就直接返回 None）。
+        let tagger = self.d.tagger.clone().filter(|_| self.diar_on());
+        let attempt = if tagger.is_some() {
+            self.diar_seq = self.diar_seq.wrapping_add(1);
+            self.diar.insert(
+                utt,
+                DiarSlot {
+                    attempt: self.diar_seq,
+                    ..DiarSlot::default()
+                },
+            );
+            self.diar_seq
+        } else {
+            0
+        };
         let (tx, epoch) = (self.tx.clone(), self.epoch);
         let gate = Arc::clone(&self.shared.gate);
         // 切句完成 → 识别任务发起：状态机处理 + 调度的间隔（`ms` 距“说完”）。
@@ -3734,7 +3939,34 @@ impl Actor {
             u32::try_from(u.ended.elapsed().as_millis()).unwrap_or(u32::MAX)
         });
         tracing::info!(target: "ptt::listen", stage = "latency_asr_start", utt, ms = since_end, "latency");
+        let pcm = Arc::new(pcm);
+        // 标注独立成任务：最多等 `DIAR_TIMEOUT`，超时按失败丢弃；结果按 epoch 过期丢弃。
+        if let Some(tagger) = tagger {
+            let (dtx, depoch, dpcm) = (tx.clone(), epoch, Arc::clone(&pcm));
+            tokio::spawn(async move {
+                let r = tokio::time::timeout(
+                    DIAR_TIMEOUT,
+                    tokio::task::spawn_blocking(move || tagger.tag_ex(utt, &dpcm)),
+                )
+                .await;
+                // 结果**产生**的时刻（不是消息被 actor 处理的时刻）：窗口内/外只看这个。
+                let at = Instant::now();
+                let res = match r {
+                    Ok(Ok(Some(tag))) => DiarResult::Ok(tag),
+                    Ok(Ok(None)) => DiarResult::None,
+                    Ok(Err(_)) | Err(_) => DiarResult::Failed,
+                };
+                let _ = dtx.send(Msg::DiarDone {
+                    epoch: depoch,
+                    utt,
+                    attempt,
+                    at,
+                    res,
+                });
+            });
+        }
         tokio::spawn(async move {
+            let asr_pcm = Arc::clone(&pcm);
             // 测试钩子：模拟「识别任务已起跑但还没开始识别」（ORD-3）。
             #[cfg(test)]
             admission::pass(utt).await;
@@ -3745,31 +3977,17 @@ impl Actor {
             }
             let res = tokio::task::spawn_blocking(move || {
                 let queued = Instant::now();
-                // 说话人嵌入与识别**并行**（原先识别完才开始嵌入，出字要多等一个嵌入耗时）。结果与顺序执行等价：
-                // 同一句同一份 PCM；识别失败时丢弃标注结果（与原行为一致：失败句不带标注）。
-                let (out, spk) = std::thread::scope(|s| {
-                    let tag = tagger.as_ref().map(|t| {
-                        s.spawn(|| {
-                            let t0 = Instant::now();
-                            let r = t.tag_ex(utt, &pcm);
-                            tracing::info!(target: "ptt::listen", stage = "latency_diar_tag", utt, ms = ms_since(t0), "latency");
-                            r
-                        })
-                    });
-                    let out = {
-                        let mut g = asr
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        tracing::info!(target: "ptt::listen", stage = "latency_asr_lock_wait", utt, ms = ms_since(queued), "latency");
-                        let t0 = Instant::now();
-                        let r = g.transcribe(&pcm, ASR_RATE);
-                        tracing::info!(target: "ptt::listen", stage = "latency_asr_infer", utt, ms = ms_since(t0), "latency");
-                        r
-                    };
-                    let spk = tag.and_then(|h| h.join().ok()).flatten();
-                    (out, spk)
-                });
-                (out.map(|o| (o, spk)), pcm)
+                let out = {
+                    let mut g = asr
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    tracing::info!(target: "ptt::listen", stage = "latency_asr_lock_wait", utt, ms = ms_since(queued), "latency");
+                    let t0 = Instant::now();
+                    let r = g.transcribe(&asr_pcm, ASR_RATE);
+                    tracing::info!(target: "ptt::listen", stage = "latency_asr_infer", utt, ms = ms_since(t0), "latency");
+                    r
+                };
+                (out, asr_pcm)
             })
             .await;
             let (res, pcm) = match res {
@@ -3777,7 +3995,7 @@ impl Actor {
                 // 错误只带固定标签，不带引擎文本。
                 Ok((Err(_), pcm)) => (
                     Err(AppError::with_detail(ErrorCode::AsrFail, "asr")),
-                    Some(pcm),
+                    Some(Arc::try_unwrap(pcm).unwrap_or_else(|a| a.to_vec())),
                 ),
                 Err(_) => (Err(AppError::with_detail(ErrorCode::AsrFail, "asr")), None),
             };
@@ -3887,6 +4105,7 @@ impl Actor {
                     attempts: 0,
                     store_id: None,
                     tr_t0: None,
+                    translatable_at: Instant::now(),
                     tr_first_shown: false,
                     same_lang: false,
                     engine: None,
@@ -3897,6 +4116,7 @@ impl Actor {
                     merge_count: 1,
                     forced: false,
                     interrupted: false,
+                    prompt_speaker: PromptSpeaker::Pending,
                     late: false,
                 },
             );
@@ -3950,12 +4170,7 @@ impl Actor {
         self.refresh_asr_depth();
     }
 
-    fn on_asr_done(
-        &mut self,
-        utt: u64,
-        res: Result<(AsrOut, Option<SpeakerTag>), AppError>,
-        pcm: Option<Vec<f32>>,
-    ) {
+    fn on_asr_done(&mut self, utt: u64, res: Result<AsrOut, AppError>, pcm: Option<Vec<f32>>) {
         let was_catchup = self.catching == Some(utt);
         if was_catchup {
             self.catching = None;
@@ -3996,12 +4211,13 @@ impl Actor {
         self.pump_catchup();
     }
 
-    fn finish_asr(&mut self, utt: u64, res: Result<(AsrOut, Option<SpeakerTag>), AppError>) {
+    fn finish_asr(&mut self, utt: u64, res: Result<AsrOut, AppError>) {
         let shadow = self.is_shadow(utt);
-        let (out, speaker) = match res {
+        let out = match res {
             Ok(v) => v,
             Err(e) => {
                 self.utts.remove(&utt);
+                self.diar.remove(&utt);
                 // 终态（无 final）：推进定稿释放位。
                 self.final_done(utt);
                 if shadow {
@@ -4031,6 +4247,7 @@ impl Actor {
         let text = out.text.trim().to_string();
         if text.is_empty() {
             self.utts.remove(&utt);
+            self.diar.remove(&utt);
             // 终态（无 final）：推进定稿释放位。
             self.final_done(utt);
             if shadow {
@@ -4078,17 +4295,12 @@ impl Actor {
                 &self.cfg.mine,
                 self.cfg.uncertain,
             );
-        // 说话人区分运行期降级：只提示一次（标注器自己去重），字幕/翻译照常（V2-07）。
-        if let Some(reason) = speaker.as_ref().and_then(|t| t.degraded) {
-            self.d.sink.diar_degraded(reason);
-        }
-        let (spk, uncertain) = speaker.map_or((String::new(), false), |t| (t.label, t.uncertain));
         if let Some(u) = self.utts.get_mut(&utt) {
             u.phase = UttPhase::Translating;
+            // 等标注窗口从「这句可以翻译了」起算（识别完成），不从请求翻译/拿到名额起算。
+            u.translatable_at = Instant::now();
             u.raw.clone_from(&text);
             u.same_lang = same_lang;
-            u.speaker.clone_from(&spk);
-            u.speaker_uncertain = uncertain;
         }
         // 同室双路去重（票 A3）：影子句先与系统腿比对；判定回声 → 静默摘除（不落库、不翻译、无字幕）；
         // 系统腿刚刚/正在说话 → 最多等 `HOLD` 让系统句先到；否则作为房间原声放行。
@@ -4104,23 +4316,27 @@ impl Actor {
                 return;
             }
             if self.system_heard_near(&heard) {
-                self.hold_shadow(utt, heard, lang, spk, uncertain);
+                self.hold_shadow(utt, heard, lang);
                 return;
             }
         } else if self.dedupe_late_system_line(utt) {
             // both（N-1291）：晚到的系统句与已放行的房间句同句 → 该句已被去重抑制。
             return;
         }
-        self.accept_asr(utt, lang, spk, uncertain);
+        self.accept_asr(utt, lang);
     }
 
     /// 一句识别文本进入翻译链：提示语种、喂串音比对、主腿短段合并/字幕草稿、系统句登记（both）。
-    fn accept_asr(&mut self, utt: u64, lang: Lang, spk: String, uncertain: bool) {
-        let Some((text, chars, shadow)) = self
-            .utts
-            .get(&utt)
-            .map(|u| (u.raw.clone(), u.raw.chars().count(), u.leg == Leg::Shadow))
-        else {
+    fn accept_asr(&mut self, utt: u64, lang: Lang) {
+        let Some((text, chars, shadow, spk, uncertain)) = self.utts.get(&utt).map(|u| {
+            (
+                u.raw.clone(),
+                u.raw.chars().count(),
+                u.leg == Leg::Shadow,
+                u.speaker.clone(),
+                u.speaker_uncertain,
+            )
+        }) else {
             return;
         };
         // 对方说的语种与 `lang.peer` 不符：只提示（30s 冷却），绝不自动切换。
@@ -4152,13 +4368,15 @@ impl Actor {
             return;
         }
         // 短段合并：段尾无句末标点先不翻译，等下一段（窗口内、同说话人）合起来只翻一次。
+        // 说话人区分开启时**不合并**（AC-03）：每段独立成行，标注晚到也不会改写已定稿文本。
         // 必须在 `fb(Event::AsrOk)` 之前设置 `held`，否则状态机的 `StartTranslate` 会先到。
+        let diar_on = self.diar_on();
         // 补录（`late`）是旧句的迟到结果，不参与合并/暂缓：按原 id 直接定稿。
         let late = self.utts.get(&utt).is_some_and(|u| u.late);
-        let merged = !late && self.try_merge_with_pending(utt);
+        let merged = !late && !diar_on && self.try_merge_with_pending(utt);
         if !merged {
             // 提前切句切出的 forced 段已经是用户要的一行：不再等下一段合并（切出来就应立刻定稿）。
-            if !late && !self.utts.get(&utt).is_some_and(|u| u.forced) {
+            if !late && !diar_on && !self.utts.get(&utt).is_some_and(|u| u.forced) {
                 self.hold_if_unpunctuated(utt);
             }
             self.d.sink.subtitle_draft(SubtitleDraft {
@@ -4237,14 +4455,7 @@ impl Actor {
     }
 
     /// 房间句挂起等系统句（最长 `HOLD`）；到期仍未被抑制 → 作为房间原声放行。
-    fn hold_shadow(
-        &mut self,
-        utt: u64,
-        heard: echo_match::Heard,
-        lang: Lang,
-        spk: String,
-        uncertain: bool,
-    ) {
+    fn hold_shadow(&mut self, utt: u64, heard: echo_match::Heard, lang: Lang) {
         self.room_hold_gen = self.room_hold_gen.wrapping_add(1);
         let gen = self.room_hold_gen;
         self.held_room.push(HeldRoom {
@@ -4252,8 +4463,6 @@ impl Actor {
             gen,
             heard,
             lang,
-            spk,
-            uncertain,
         });
         tracing::info!(target: "ptt::listen", stage = "both_dedup_hold", utt, "shadow line waits for system line");
         let tx = self.tx.clone();
@@ -4280,12 +4489,13 @@ impl Actor {
             return;
         }
         // 到期仍未被系统句覆盖：房间腿放行（房间里有、系统没听到的话不能丢）。
-        self.accept_asr(utt, h.lang, h.spk, h.uncertain);
+        self.accept_asr(utt, h.lang);
     }
 
     /// 静默摘除一条房间句：无横幅、无字幕、不落库、不翻译（state 机的 `AsrSuppressed` 只摘在途）。
     fn suppress_shadow(&mut self, utt: u64, reason: &'static str) {
         self.held_room.retain(|h| h.utt != utt);
+        self.diar.remove(&utt);
         if self.utts.remove(&utt).is_some() {
             // 终态（无 final）：推进定稿释放位。
             self.final_done(utt);
@@ -4350,6 +4560,8 @@ impl Actor {
         // 系统句登记供后续房间句去重，再静默摘除（不翻译、不落库、无第二行）。
         self.remember_system_line(utt);
         self.cancel_draft(utt);
+        // 标注槽与句一起摘：这句不会定稿，晚到的标签没有行可补；漏摘会一直留到会话结束（同 `suppress_shadow`）。
+        self.diar.remove(&utt);
         self.utts.remove(&utt);
         // 终态（无 final）：推进定稿释放位。
         self.final_done(utt);
@@ -4722,9 +4934,19 @@ impl Actor {
         if self.tr_inflight.contains(&utt) {
             return;
         }
+        // 已在等标注的句子已占住名额（见 [`Self::translate_in_use`]），不重复排队。
+        if self.diar_wait.contains_key(&utt) {
+            return;
+        }
         // `pipeline.translate_queue_max`：名额满时不丢句，先按原文上屏并 FIFO 等发起；
         // 采集与识别不受影响，每完成一句由 [`Self::pump_translate_queue`] 补发起下一句。
-        if self.tr_inflight.len() >= self.cfg.translate_queue_max {
+        //
+        // 口径含「等标注」的句子：它马上就要翻译，先占住名额。否则所有待翻句会同时等满 200ms
+        // 再一起冲进队列，`translate_queue_max` 形同虚设，排队顺序也随之变成调度噪声。
+        if self.translate_in_use() >= self.cfg.translate_queue_max {
+            // 排队期间不延长等标注窗口：**此刻封口**（有窗口内标签用标签，否则无标签）。
+            // 之后标签再到只上屏/补 patch——提示词在出队时只读这个快照（spec 08b「不回头补」）。
+            self.decide_prompt_speaker(utt);
             if !self.tr_deferred.contains(&utt) {
                 self.tr_deferred.push_back(utt);
             }
@@ -4737,16 +4959,68 @@ impl Actor {
             );
             return;
         }
+        // AC-03：让路最多 200ms；到期/标签到达由 `resume_diar_prompt_wait` 重新发起。
+        if self.begin_diar_prompt_wait(utt) {
+            return;
+        }
         self.spawn_translate_now(utt);
+    }
+
+    /// 占用的翻译名额：在途翻译 + 正在等标注的句子（后者已预留名额，稍后直接发起）。
+    fn translate_in_use(&self) -> usize {
+        self.tr_inflight.len()
+            + self
+                .diar_wait
+                .keys()
+                .filter(|utt| self.utts.contains_key(utt))
+                .count()
+    }
+
+    /// 开启本句的等标注窗口（只开一次）：返回 true = 现在还不能发起翻译。
+    ///
+    /// 窗口**从识别完成**（`translatable_at`）起算，与名额、调度无关：请求翻译或拿到名额时
+    /// 窗口若已过期就直接封口，不把迟到的窗口补回来。到期/标签到达由
+    /// [`Self::resume_diar_prompt_wait`] 重新发起；标注未开启或不需要让路时返回 false。
+    fn begin_diar_prompt_wait(&mut self, utt: u64) -> bool {
+        if self.diar_wait.contains_key(&utt) {
+            return true;
+        }
+        if !should_wait_for_diar(self.diar_on(), self.diar.get(&utt)) {
+            return false;
+        }
+        let now = Instant::now();
+        let started = self.utts.get(&utt).map_or(now, |u| u.translatable_at);
+        let deadline = started + DIAR_PROMPT_WAIT;
+        if now >= deadline {
+            // 识别完成到现在已经超过 200ms（调度/名额迟到）：窗口不延长，直接按「无标签」封口。
+            self.decide_prompt_speaker(utt);
+            return false;
+        }
+        if let Some(slot) = self.diar.get_mut(&utt) {
+            slot.prompt_waited = true;
+        }
+        self.diar_wait.insert(utt, started);
+        let (tx, epoch) = (self.tx.clone(), self.epoch);
+        let wait = deadline.saturating_duration_since(now);
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            let _ = tx.send(Msg::DiarPromptWaitDone { epoch, utt });
+        });
+        true
     }
 
     /// 名额已确认后的真正发起（调用方保证 `utt` 在 `utts` 且不在暂缓队列）。
     fn spawn_translate_now(&mut self, utt: u64) {
-        let Some((raw, speaker)) = self
-            .utts
-            .get(&utt)
-            .map(|u| (u.raw.clone(), u.speaker.clone()))
-        else {
+        // 提示词只读发起前定死的快照：排队/重试/晚到的标签都改不了它。
+        self.decide_prompt_speaker(utt);
+        let Some((raw, speaker)) = self.utts.get(&utt).map(|u| {
+            let speaker = match &u.prompt_speaker {
+                PromptSpeaker::Label(label) => label.clone(),
+                // `Pending` 不该出现在这里（发起前必已决定）；真出现也按无标签，绝不回读显示值。
+                PromptSpeaker::NoLabel | PromptSpeaker::Pending => String::new(),
+            };
+            (u.raw.clone(), speaker)
+        }) else {
             return;
         };
         // 每句定稿翻译前刷新标题/会中纪要（票 10）：纪要条目会中持续增长。
@@ -4787,9 +5061,71 @@ impl Actor {
         });
     }
 
+    /// 等标注窗口结束（到期或标注已出结果）：把提示词的说话人**定死**，再直接发起翻译
+    /// （等待期间本句一直占着名额，见 [`Self::translate_in_use`]，不会再被别的句抢走）。
+    ///
+    /// 是否算「窗口内到达」在 [`Self::prompt_tag_in_window`] 里按**标签产生时刻**判定，
+    /// 不看到期/标签哪条消息先被处理：慢机器上到期消息可能排在标签消息之后，按到达顺序
+    /// 会把超时后才产生的标签当成窗口内结果塞进提示词（CI 48193051812 的回归）。
+    fn resume_diar_prompt_wait(&mut self, utt: u64, timed_out: bool) {
+        let Some(w) = self.diar_wait.remove(&utt) else {
+            return;
+        };
+        if !self.utts.contains_key(&utt) {
+            // 等的过程里这句被取消/摘除：不再发起翻译。
+            return;
+        }
+        // 按截止时刻统一判定（标签产生时刻 ≤ 截止才算窗口内）：不看到期/标签哪条消息先被处理。
+        self.decide_prompt_speaker(utt);
+        let tag_in_window = self
+            .utts
+            .get(&utt)
+            .is_some_and(|u| matches!(u.prompt_speaker, PromptSpeaker::Label(_)));
+        if timed_out {
+            let waited_ms = u32::try_from(w.elapsed().as_millis()).unwrap_or(u32::MAX);
+            tracing::info!(
+                target: "ptt::listen",
+                kind = "diar_prompt_wait_timeout",
+                utt,
+                waited_ms,
+                tag_in_window,
+                "diar prompt wait timed out"
+            );
+        }
+        // 本句已预留名额（等标注期间占着，见 `translate_in_use`）：直接发起，不再排队。
+        self.spawn_translate_now(utt);
+    }
+
+    /// 发起翻译前把提示词的说话人定死（只写一次，之后的标签改不了它）：
+    /// **只有产生时刻不晚于窗口截止的标签**才进提示词（`translatable_at + DIAR_PROMPT_WAIT`）；
+    /// 其余一律封口为无标签。绝不回读显示用的 `Utt::speaker`。
+    fn decide_prompt_speaker(&mut self, utt: u64) {
+        let Some(u) = self.utts.get(&utt) else {
+            return;
+        };
+        if u.prompt_speaker != PromptSpeaker::Pending {
+            return;
+        }
+        let deadline = u.translatable_at + DIAR_PROMPT_WAIT;
+        let label = self.prompt_tag_in_window(utt, deadline);
+        if let Some(u) = self.utts.get_mut(&utt) {
+            u.prompt_speaker = label.map_or(PromptSpeaker::NoLabel, PromptSpeaker::Label);
+        }
+    }
+
+    /// 窗口内产生的标签（标签任务的产出时刻 ≤ `deadline`）；没有/迟到 = `None`。
+    fn prompt_tag_in_window(&self, utt: u64, deadline: Instant) -> Option<String> {
+        let slot = self.diar.get(&utt)?;
+        let tag = slot.tag.as_ref()?;
+        if slot.tag_at.is_none_or(|at| at > deadline) || tag.label.is_empty() {
+            return None;
+        }
+        Some(tag.label.clone())
+    }
+
     /// 完成/取消一句后按 FIFO 补发起，直到名额用完；已取消的句直接跳过。
     fn pump_translate_queue(&mut self) {
-        while self.tr_inflight.len() < self.cfg.translate_queue_max {
+        while self.translate_in_use() < self.cfg.translate_queue_max {
             let Some(utt) = self.tr_deferred.pop_front() else {
                 break;
             };
@@ -4936,6 +5272,18 @@ impl Actor {
 
     // ───────────── 字幕定稿 / 落库 / 补译 ─────────────
 
+    /// 标注若已先到，定稿直接带上；未到就不等，之后由 `DiarDone` 补 `subtitle_patch{field:"speaker"}`（AC-03）。
+    fn apply_diar_tag(&mut self, utt: u64) {
+        if let Some(tag) = self.diar.get(&utt).and_then(|d| d.tag.clone()) {
+            if let Some(u) = self.utts.get_mut(&utt) {
+                if u.speaker.is_empty() {
+                    u.speaker = tag.label;
+                    u.speaker_uncertain = tag.uncertain;
+                }
+            }
+        }
+    }
+
     /// 定稿事件到达：`late` 原位即发；普通 final 进入有序释放队列。
     fn final_ready(&mut self, utt: u64) {
         // 已走 1.5s 逃生口（前句译文待补先定稿）：这次迟到的定稿只补译文，不再发第二条 final。
@@ -4953,6 +5301,7 @@ impl Actor {
             }
             return;
         }
+        self.apply_diar_tag(utt);
         let Some(u) = self.utts.get(&utt) else {
             // 句子已被摘除（终态路径）：推进释放位，别让后面的句子永远等。
             self.final_order.done(utt);
@@ -5053,6 +5402,7 @@ impl Actor {
             field: PatchField::Translated,
             text: Secret(text.to_string()),
             status: PatchStatus::Done,
+            speaker_uncertain: None,
             ext: SubtitleExtras::default(),
         });
     }
@@ -5067,11 +5417,12 @@ impl Actor {
             field: PatchField::Translated,
             text: Secret(String::new()),
             status: PatchStatus::Failed,
+            speaker_uncertain: None,
             ext: SubtitleExtras::default(),
         });
     }
 
-    fn emit_final(&self, utt: u64) {
+    fn emit_final(&mut self, utt: u64) {
         let Some(u) = self.utts.get(&utt) else {
             return;
         };
@@ -5091,7 +5442,7 @@ impl Actor {
     /// 发一条 `subtitle_final`。`late` = 补录（落盘补识别后回填），不参与严格递增；
     /// `translation_pending` = 1.5s 逃生口先定稿（译文还在路上），仅这条路径为 `true`。
     fn emit_pending_final(
-        &self,
+        &mut self,
         utt: u64,
         p: &PendingFinal,
         late: bool,
@@ -5113,6 +5464,80 @@ impl Actor {
             translation_pending,
             ext: SubtitleExtras::default(),
         });
+        // 定稿后槽只等晚到的标签（用来发 patch）；标签已到或标注已结束即可清掉。
+        if let Some(slot) = self.diar.get_mut(&utt) {
+            slot.final_seen = true;
+            if slot.finished || slot.tag.is_some() {
+                self.diar.remove(&utt);
+            }
+        }
+    }
+
+    /// 说话人标注晚到（AC-03）：`subtitle_final` 已经发出，只补一条 `subtitle_patch{field:"speaker"}`；
+    /// 不改写原文/译文、不重新翻译、不碰已生成的纪要。空标签不发 patch。
+    fn on_diar_done(&mut self, utt: u64, at: Instant, res: DiarResult) {
+        match res {
+            DiarResult::Stale(epoch) => {
+                // 会话/代际已变：迟到的标注不落到新会话的任何一行上。
+                tracing::debug!(target: "ptt::listen", utt, epoch, "stale speaker label dropped");
+                self.diar.remove(&utt);
+            }
+            DiarResult::None | DiarResult::Failed => {
+                if let Some(slot) = self.diar.get_mut(&utt) {
+                    slot.finished = true;
+                    if slot.final_seen {
+                        self.diar.remove(&utt);
+                    }
+                }
+            }
+            DiarResult::Ok(tag) => {
+                // 定稿前这一句已被回声/去重摘除：没有行可补，槽一并清掉（否则迟到标签会留到会话结束）。
+                // 已定稿的句子不再依赖 `utts`（定稿后会移出），仍要按 `final_seen` 补 patch。
+                let final_seen = self.diar.get(&utt).is_some_and(|d| d.final_seen);
+                if !final_seen && !self.utts.contains_key(&utt) {
+                    self.diar.remove(&utt);
+                    return;
+                }
+                let Some(slot) = self.diar.get_mut(&utt) else {
+                    return;
+                };
+                if let Some(reason) = tag.degraded {
+                    self.d.sink.diar_degraded(reason);
+                }
+                let label = tag.label.trim().to_string();
+                if label.is_empty() {
+                    slot.finished = true;
+                    if slot.final_seen {
+                        self.diar.remove(&utt);
+                    }
+                    return;
+                }
+                slot.tag = Some(SpeakerTag {
+                    label: label.clone(),
+                    uncertain: tag.uncertain,
+                    degraded: None,
+                });
+                slot.tag_at = Some(at);
+                let patch = slot.final_seen;
+                if patch {
+                    self.diar.remove(&utt);
+                } else if let Some(u) = self.utts.get_mut(&utt) {
+                    // 定稿还没发出：直接写进这一句，定稿事件自带标签，不必再发 patch。
+                    u.speaker = label.clone();
+                    u.speaker_uncertain = tag.uncertain;
+                }
+                if patch {
+                    self.d.sink.subtitle_patch(SubtitlePatch {
+                        utt_id: utt,
+                        field: PatchField::Speaker,
+                        text: Secret(label),
+                        status: PatchStatus::Done,
+                        speaker_uncertain: Some(tag.uncertain),
+                        ext: SubtitleExtras::default(),
+                    });
+                }
+            }
+        }
     }
 
     /// 写库结果入账：状态迁移时上报“保存暂停/恢复”（横幅由出口负责）；暂停后只有探测写才会走到这里。
@@ -5214,10 +5639,15 @@ impl Actor {
                 self.backfill.pop_front();
                 tracing::warn!(target: "ptt::listen", count = BACKFILL_MAX, "backfill queue full, oldest dropped");
             }
+            // 补译沿用发起时定死的提示词快照（08b「不回头补」），不读显示用的 `Utt::speaker`。
+            let speaker = match &u.prompt_speaker {
+                PromptSpeaker::Label(label) => label.clone(),
+                PromptSpeaker::NoLabel | PromptSpeaker::Pending => String::new(),
+            };
             self.backfill.push_back(BackfillItem {
                 utt,
                 raw: u.raw,
-                speaker: u.speaker,
+                speaker,
                 store_id: u.store_id,
                 fails: 0,
             });
@@ -5669,6 +6099,10 @@ impl Actor {
             .cancel();
         if lock {
             self.gate_closed = true;
+            // 一键全停：状态机已把在途句作废（gen+1），但它拦不住 actor 侧的标注结果与等标注定时器。
+            // 这里一并作废标注槽与等待表，否则停后仍会给已作废的句子补 speaker patch / 补发翻译。
+            self.diar.clear();
+            self.diar_wait.clear();
         }
         // 队列已清空/全略过：积压不再存在，倍速回到 1.0 并通知前端撤下“朗读正在加速追赶”
         // （暂停/会话结束/全停时在途句的完成回调会被 epoch 作废，不能指望它来复位，否则提示会一直挂着）。
@@ -5683,6 +6117,8 @@ impl Actor {
         self.job.cancel();
         self.job = CancellationToken::new();
         self.utts.clear();
+        self.diar.clear();
+        self.diar_wait.clear();
         self.pcm_for.clear();
         self.tr_inflight.clear();
         self.tr_deferred.clear();
@@ -5945,6 +6381,31 @@ pub(crate) mod admission {
 mod helper_tests {
     use super::*;
 
+    /// AC-03 major b：未开启标注时零等待（第一个条件即 false，不进等待分支）；
+    /// 没有槽/已有标签/标注已结束都不等；只有「槽在、无标签、未结束、没等过」才让路。
+    #[test]
+    fn should_wait_for_diar_only_for_a_pending_unwaited_slot() {
+        let mut slot = DiarSlot::default();
+        assert!(
+            !should_wait_for_diar(false, Some(&slot)),
+            "未开启标注不得等待"
+        );
+        assert!(!should_wait_for_diar(true, None), "没有槽不等");
+        assert!(should_wait_for_diar(true, Some(&slot)), "槽在且无标签才等");
+        slot.prompt_waited = true;
+        assert!(!should_wait_for_diar(true, Some(&slot)), "等过一次不再等");
+        slot.prompt_waited = false;
+        slot.finished = true;
+        assert!(!should_wait_for_diar(true, Some(&slot)), "标注已结束不等");
+        slot.finished = false;
+        slot.tag = Some(SpeakerTag {
+            label: "spk1".into(),
+            uncertain: false,
+            degraded: None,
+        });
+        assert!(!should_wait_for_diar(true, Some(&slot)), "标签已到不等");
+    }
+
     /// 整次调用上限必须大于单次超时×尝试次数，否则外层会掐断路由器内部重试。
     #[test]
     fn tr_call_deadline_leaves_room_for_retries() {
@@ -6031,6 +6492,7 @@ mod helper_tests {
             attempts: 0,
             store_id: None,
             tr_t0: None,
+            translatable_at: Instant::now(),
             tr_first_shown: false,
             same_lang: false,
             engine: None,
@@ -6041,6 +6503,7 @@ mod helper_tests {
             merge_count: 1,
             forced: false,
             interrupted: false,
+            prompt_speaker: PromptSpeaker::Pending,
             late: false,
         }
     }

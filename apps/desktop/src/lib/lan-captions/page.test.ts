@@ -189,6 +189,39 @@ describe('手机页面（随包静态资源）', () => {
     expect(rows()).toHaveLength(0);
   });
 
+  it('说话人晚到（AC-03）：speaker patch 只改称呼与不确定标记，原文/译文不动，空标签忽略', () => {
+    const { es, rows, row } = load();
+    es().open();
+    es().emit('subtitle_final', final({ utt_id: 'ac3', raw: 'Hello', translated: '你好' }));
+    expect(row('ac3')?.textContent).toContain('对方');
+    expect(row('ac3')?.textContent).toContain('Hello');
+    expect(row('ac3')?.textContent).toContain('你好');
+
+    es().emit('subtitle_patch', {
+      utt_id: 'ac3',
+      field: 'speaker',
+      text: 'Alice',
+      speaker_uncertain: true,
+    });
+    expect(rows()).toHaveLength(1);
+    expect(row('ac3')?.textContent).toContain('Alice ?');
+    expect(row('ac3')?.textContent).toContain('Hello');
+    expect(row('ac3')?.textContent).toContain('你好');
+
+    // 空标签不得把已有称呼擦掉（实现不发空标签 patch，页面也须忽略）。
+    es().emit('subtitle_patch', { utt_id: 'ac3', field: 'speaker', text: '  ' });
+    expect(row('ac3')?.textContent).toContain('Alice ?');
+
+    es().emit('subtitle_patch', {
+      utt_id: 'ac3',
+      field: 'speaker',
+      text: 'spk7',
+      speaker_uncertain: false,
+    });
+    expect(row('ac3')?.textContent).toContain('对方');
+    expect(rows()).toHaveLength(1);
+  });
+
   it('同语种：只上原文 + 固定说明，不显示译文行；发言链「我」+ 翻译中', () => {
     const { es, row } = load();
     es().open();

@@ -54,6 +54,7 @@ function handlers() {
     onDraft: vi.fn(),
     onFinal: vi.fn(),
     onTranslation: vi.fn(),
+    onSpeaker: vi.fn(),
     onTranslationFailed: vi.fn(),
     onBacklog: vi.fn(),
     onUnspoken: vi.fn(),
@@ -211,6 +212,19 @@ describe('overlay feed：后端事件 → SubtitleModel 输入', () => {
       data: { utt_id: 8, field: 'raw', text: '补识别', status: 'done' },
     });
     expect(h.onTranslation).toHaveBeenCalledTimes(1);
+  });
+
+  it('说话人晚到（AC-03）：speaker patch 只更新称呼与不确定标记，不碰译文', async () => {
+    const { src, fire } = source();
+    const h = handlers();
+    await createSubtitleFeed(src, { now: () => 0 }).subscribe(h);
+    fire<SubtitlePatchEvent>('subtitlePatch', {
+      ...env(1),
+      type: 'subtitle_patch',
+      data: { utt_id: 9, field: 'speaker', text: 'spk2', status: 'done', speaker_uncertain: true },
+    });
+    expect(h.onSpeaker).toHaveBeenCalledWith('9', 'spk2', true);
+    expect(h.onTranslation).not.toHaveBeenCalled();
   });
 
   it('积压与语种提示', async () => {

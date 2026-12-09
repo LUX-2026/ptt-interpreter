@@ -22,7 +22,19 @@
 | H6 自动自测抑制 | `PTT_E2E_NO_SELFTEST=1` | 两路都挡：① `selftest/trigger.rs::AppHost::start` 直接拒绝**后端自动**触发（启动/设备变化/唤醒）；② `get_platform_caps` 返回 `e2e_no_selftest=true`，前端据此**跳过首页/会前准备卡的 `if_stale` 自动自测**（`MainWindow.svelte` 挂载时直接 `selftest_start{trigger:'manual'}`，不经过后端自动闸门）。明确的手动入口（诊断卡“重新自测”、向导、`?selftest=run`、H2 `selftest_start`）不受影响。原因：自动自测会探测麦克风、往虚拟麦写自测音、跑翻译往返，与用例的录回和播放时序抢资源（实测同一 R2 用例的 `tts_underrun` 在 0～5 之间抖动）；自测另有独立用例覆盖。e2e L3 公共驱动在用例结束（`AppDriver.__exit__`）断言**未出现任何 `selftest_*` 事件**（S1 显式豁免）。 |
 | H7 朗读输出指定 | `PTT_E2E_TTS_OUT=<输出设备名>` | 把旁听朗读的实际播放目标强制指定为该名字的输出设备，**并绕过“耳机类 / 非虚拟”安全闸**（`pick_headphone_target` 的拒绝与 `PauseSpeakQueue`），也**允许指定虚拟麦本身**。原因：M2 要录回朗读音，而平台写入端只接受 **2 声道**输出，本机唯一可录回的 2 声道回环正是虚拟麦 BlackHole 2ch（BlackHole 16ch 是 16 声道，打不开）；产品规则又禁止普通构建把朗读送到虚拟/非耳机输出（`devices.tts_out` 禁止虚拟麦、虚拟/聚合设备判 `self_loop`、非耳机发 `E_DEVICE_SAME` 并暂停朗读），M2 因此无法自动验证。仅 `e2e-hooks` 特性 + `PTT_E2E=1` 下生效；设备名不存在时按原规则解析（不静默改成别的设备）。 |
 
-H5（窗口几何 `e2e_windows`）属 P2，本版未实现；H6/H7 是后续新增，编号不复用 H5。
+| H8 房间麦 AEC（**未实现，待真机**） | 计划变量：`PTT_E2E_ROOM_AEC=1` + `PTT_E2E_ROOM_AEC_TTS_WAV=<wav>` + `PTT_E2E_ROOM_AEC_MIC_WAV=<wav>` | **未实现（待真机）**：仓库没有读取这些变量的代码，也没有自动化用例；`tests/e2e/thresholds.toml` 不再登记 `[aec.*]`（不留无人消费的数字）。原因：该钩子要证伪的是真 VPIO/真设备上的回声路径，CI 假层跑通不能代表 AEC 正确。真机回答下面两个问题后，再按下表落地钩子与判据；真机验收在发布前的真机走查中跟踪（含下面两问）。 |
+
+**H8 待真机的问题**：① 纯输入设备上用 `kAudioOutputUnitProperty_CurrentDevice` 指定设备后，VPIO 能否 `AudioUnitStart`（没有可用输出侧时启动是否失败）；② 参考信号灌入输出元素后，VPIO 会不会把参考二次播放到扬声器（若会，参考抽头会变成自激）。
+
+**H8 待真机的判据**（当前无实现、无消费者，只作真机验收口径）：
+
+| 指标 | 计划判据 | 状态 |
+|---|---|---|
+| 参考回声衰减 | ≥12 dB | 待真机，当前无消费者 |
+| 对方语音保留度 | ≥0.9 | 待真机，当前无消费者 |
+| 房间 CER | 不劣于 AEC-off 基线 | 待真机，当前无消费者 |
+
+H5（窗口几何 `e2e_windows`）属 P2，本版未实现；H6/H7/H8 是后续新增，编号不复用 H5。
 
 **引擎打点（日志而非事件）**：`PTT_E2E=1` 时，每次真正合成前记一条 `stage="tts_engine"` 日志，字段只有 `lang`（`zh`/`en`/…）与 `engine`（解析后的槽来源：`melo`/`vctk`/`kokoro`/`system`，全部不可用记 `none`）。`lang`/`engine` 已在 `logging.rs` 字段白名单内；两者都不含识别/翻译文本。e2e 报告在每个 L3 场景块写 `tts.engine.zh` / `tts.engine.en`（`auto` 已解析成具体引擎；同场景中途换源记为 `a,b`），用例据此断言默认槽实际生效（中文=melo、英文=vctk）。声音试听（`voice_preview`）不走该打点。
 

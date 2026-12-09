@@ -7,7 +7,7 @@ use crate::logic::*;
 use crate::ring::RingConsumer;
 use ptt_platform::{
     AudioFrame, CaptureCaps, CaptureEvent, CaptureHandle, CaptureOpts, FrameSource, PResult,
-    PlatformError, SystemAudioCapture, EVENT_CHANNEL_CAP, FRAME_CHANNEL_CAP,
+    PlatformError, SystemAudioCapture, TapCaps, EVENT_CHANNEL_CAP, FRAME_CHANNEL_CAP,
 };
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -21,6 +21,12 @@ pub struct OpenedTap<S> {
     pub session: S,
     pub sample_rate: u32,
     pub channels: u16,
+    /// tap 自报的 `mChannelsPerFrame`（C，AC-01 声道探测）。
+    pub tap_channels: u16,
+    /// 默认输出设备输入域的声道数（N）；读不到 = 0 且 `probe_ok=false`。
+    pub mic_channels: u16,
+    /// C/N 两项都已读到。
+    pub probe_ok: bool,
     /// 环的消费端（生产端由后端的实时回调独占）。
     pub ring: RingConsumer,
     /// 实时回调每次触发 +1；worker 据此判断“有无数据”
@@ -108,6 +114,8 @@ pub struct Capture<B: TapBackend> {
     /// 环形缓冲满而丢弃的样本累计（整帧丢弃；只计数，不含音频内容）
     dropped: Arc<AtomicU64>,
     caps: CaptureCaps,
+    /// 最近一次成功 open 的声道探测结果（AC-01）：`get_tap_caps` 读取。
+    tap_caps: Arc<Mutex<TapCaps>>,
     /// 发布帧的来源标记（系统声音为 `SystemMix`；麦克风复用同一监督逻辑时为 `Mic`）。
     source: FrameSource,
 }
@@ -130,6 +138,7 @@ impl<B: TapBackend> Capture<B> {
                 per_app: false,
                 sample_rates: Vec::new(),
             },
+            tap_caps: Arc::new(Mutex::new(TapCaps::default())),
             source: FrameSource::SystemMix,
         }
     }
@@ -205,6 +214,10 @@ impl<B: TapBackend> SystemAudioCapture for Capture<B> {
         self.caps.clone()
     }
 
+    fn tap_caps(&self) -> TapCaps {
+        self.tap_caps.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
     fn start(&self, opts: CaptureOpts) -> PResult<CaptureHandle> {
         // A-03：有界等待孤儿归还 backend 期间不能占着 `running` 锁，否则 `stop()` 最长被拖 `start_timeout`。
         // 用 `starting` 串行化 start，`running` 只在“检查是否已在跑”和“登记成功句柄”时短暂持有。
@@ -227,6 +240,7 @@ impl<B: TapBackend> SystemAudioCapture for Capture<B> {
             stop: stop.clone(),
             last_error: self.last_error.clone(),
             dropped: self.dropped.clone(),
+            tap_caps: self.tap_caps.clone(),
             source: self.source,
         };
         let slot = self.backend.clone();
@@ -312,6 +326,8 @@ struct Worker<B: TapBackend> {
     stop: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<PlatformError>>>,
     dropped: Arc<AtomicU64>,
+    /// 最近一次成功 open 的 C/N 探测结果（AC-01）。
+    tap_caps: Arc<Mutex<TapCaps>>,
     source: FrameSource,
 }
 
@@ -351,6 +367,10 @@ impl<B: TapBackend> Worker<B> {
                 // 1. 设备切换：立即重建
                 if self.backend.take_device_changed() {
                     self.teardown(&mut live);
+                    // 旧设备的 C/N 已失效：重建成功前 `get_tap_caps` 报未探测（AC-01）。
+                    if let Ok(mut g) = self.tap_caps.lock() {
+                        g.probe_ok = false;
+                    }
                     let _ = self.events.send(CaptureEvent::DeviceChanged);
                     let d = recovery.on_trigger(Trigger::DeviceChanged);
                     retry_at = self.schedule(d);
@@ -456,7 +476,27 @@ impl<B: TapBackend> Worker<B> {
         // 清掉 start 前/退避期间累积的设备变化标志，避免拆掉刚建好的 tap
         let _ = self.backend.take_device_changed();
         let tap = self.backend.open(&self.opts)?;
-        let chunker = Chunker::new(tap.sample_rate, tap.channels);
+        // 探测结果如实落盘：`probe_ok=false`（读不到 N）时设置页隐藏裁剪开关。
+        let caps = TapCaps {
+            tap_channels: tap.tap_channels,
+            mic_channels: tap.mic_channels,
+            probe_ok: tap.probe_ok,
+        };
+        if let Ok(mut g) = self.tap_caps.lock() {
+            *g = caps.clone();
+        }
+        // 探测完成即公布（成功与失败都发）：设备变更后在设置页发起的那次 `get_tap_caps` 可能落在
+        // 重建中途读到 `probe_ok=false`，没有这条事件，成功的探测结果要等重挂页面才看得到（AC-01）。
+        let _ = self.events.send(CaptureEvent::TapCaps(caps));
+        let keep = if self.opts.trim_output_mic_channels
+            && tap.probe_ok
+            && tap.tap_channels > tap.mic_channels
+        {
+            crate::logic::select_output_channels(tap.tap_channels, tap.mic_channels)
+        } else {
+            0..usize::from(tap.channels)
+        };
+        let chunker = Chunker::with_keep(tap.sample_rate, tap.channels, keep);
         Ok(Live {
             last_cb: tap.callbacks.load(Ordering::Relaxed),
             tap,
@@ -531,7 +571,6 @@ mod tests {
     /// 测试喂数据用的（环生产端, 回调计数）。
     type Fed = (Arc<Mutex<RingProducer>>, Arc<AtomicU64>);
 
-    #[derive(Default)]
     struct Shared {
         opens: AtomicU64,
         closes: AtomicU64,
@@ -550,6 +589,28 @@ mod tests {
         /// 下一次 open 阻塞到 `release_open` 收到消息（T-05：模拟 open 卡在 OS 调用里）。
         block_open: AtomicBool,
         release_open: Mutex<Option<mpsc::Receiver<()>>>,
+        /// 预置的声道探测（AC-01）：tap 声道 / 设备输入声道 / 是否探测成功。
+        probe: Mutex<(u16, u16, bool)>,
+    }
+
+    impl Default for Shared {
+        fn default() -> Self {
+            Self {
+                opens: AtomicU64::new(0),
+                closes: AtomicU64::new(0),
+                device_changed: AtomicBool::new(false),
+                plan: Mutex::new(VecDeque::new()),
+                last: Mutex::new(None),
+                open_times: Mutex::new(Vec::new()),
+                excludes: Mutex::new(Vec::new()),
+                stale_flag_seen: AtomicBool::new(false),
+                format_changed: AtomicBool::new(false),
+                block_open: AtomicBool::new(false),
+                release_open: Mutex::new(None),
+                // 既有用例默认立体声、C==N（不裁剪）；AC-01 用例自行改写。
+                probe: Mutex::new((2, 2, true)),
+            }
+        }
     }
 
     struct Fake(Arc<Shared>);
@@ -589,10 +650,18 @@ mod tests {
             if let Ok(mut l) = self.0.last.lock() {
                 *l = Some((producer, cbs.clone()));
             }
+            let (tap_channels, mic_channels, probe_ok) = *self
+                .0
+                .probe
+                .lock()
+                .map_err(|_| PlatformError::Os("probe lock".into()))?;
             Ok(OpenedTap {
                 session: (),
                 sample_rate: 48_000,
-                channels: 2,
+                channels: tap_channels,
+                tap_channels,
+                mic_channels,
+                probe_ok,
                 ring: consumer,
                 callbacks: cbs,
             })
@@ -658,13 +727,15 @@ mod tests {
         assert!(cap
             .start(CaptureOpts {
                 exclude_self: true,
-                apps: Vec::new()
+                apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .is_err());
         let h = cap
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap();
         assert!(h.effective_exclude_self);
@@ -681,12 +752,14 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap();
         assert!(cap
             .start(CaptureOpts {
                 exclude_self: true,
-                apps: Vec::new()
+                apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .is_err());
         let bogus = CaptureHandle {
@@ -706,6 +779,7 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap();
         feed(&sh, 0.25, 1920 * 2 + 100);
@@ -730,6 +804,7 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap();
         // 数据一直在来（排除“5s 无数据”类触发），只有采样率标志能引起重建。
@@ -759,6 +834,7 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap();
         sh.device_changed.store(true, Ordering::SeqCst);
@@ -779,6 +855,7 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap();
         std::thread::sleep(Duration::from_millis(100));
@@ -796,6 +873,7 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap();
         // 不喂数据 → 超时 → 退避期间置位设备变化标志
@@ -817,6 +895,7 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: false,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap();
         assert_eq!(sh.excludes.lock().unwrap().as_slice(), &[false]);
@@ -849,6 +928,7 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap();
         let l = vec![0.5f32; 1920];
@@ -871,6 +951,7 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap();
         feed(&sh, 0.3, 1920 * 2); // 先有信号
@@ -890,6 +971,7 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap();
         let (ring, cbs) = sh.last.lock().unwrap().clone().unwrap();
@@ -914,6 +996,7 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap();
         let waited = Instant::now();
@@ -959,6 +1042,7 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap();
         // 没有输出流时 tap 不出帧（真机探针 A3）：应报 idle，且不重建、不关闭、不放弃
@@ -989,6 +1073,7 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap();
         // 之后所有重建都失败（足够多，确保观察窗口内一直在慢轮询）
@@ -1041,6 +1126,7 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap_err();
         assert!(format!("{e:?}").contains("timed out"), "{e:?}");
@@ -1050,6 +1136,7 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap_err();
         assert!(format!("{e2:?}").contains("busy"), "{e2:?}");
@@ -1061,6 +1148,7 @@ mod tests {
             match cap.start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             }) {
                 Ok(h) => {
                     cap.stop(h).unwrap();
@@ -1090,6 +1178,7 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap_err();
         assert!(format!("{e:?}").contains("timed out"), "{e:?}");
@@ -1103,6 +1192,7 @@ mod tests {
         let started = cap.start(CaptureOpts {
             exclude_self: true,
             apps: Vec::new(),
+            trim_output_mic_channels: false,
         });
         assert!(
             started.is_ok(),
@@ -1137,6 +1227,7 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap_err();
         assert!(format!("{e:?}").contains("timed out"), "{e:?}");
@@ -1146,6 +1237,7 @@ mod tests {
             c2.start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
         });
         std::thread::sleep(Duration::from_millis(100));
@@ -1176,6 +1268,7 @@ mod tests {
             .start(CaptureOpts {
                 exclude_self: true,
                 apps: Vec::new(),
+                trim_output_mic_channels: false,
             })
             .unwrap();
         feed(&sh, 0.0, 1920 * 8); // 160ms 全零
@@ -1194,10 +1287,148 @@ mod tests {
                 .start(CaptureOpts {
                     exclude_self: true,
                     apps: Vec::new(),
+                    trim_output_mic_channels: false,
                 })
                 .unwrap();
             cap.stop(h).unwrap();
         }
         assert_eq!(sh.closes.load(Ordering::SeqCst), 2);
+    }
+
+    fn feed_raw(sh: &Shared, data: &[f32]) {
+        let g = sh.last.lock().ok().and_then(|g| g.clone());
+        let (ring, cbs) = g.expect("opened");
+        if let Ok(mut r) = ring.lock() {
+            r.push_slice(data);
+        }
+        cbs.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn start_with_trim(cap: &Capture<Fake>, trim: bool) -> CaptureHandle {
+        cap.start(CaptureOpts {
+            exclude_self: true,
+            apps: Vec::new(),
+            trim_output_mic_channels: trim,
+        })
+        .expect("start")
+    }
+
+    /// AC1-a：C=4、N=1 时丢掉第 0 个麦克风声道，其余声道逐样本不变；探测结果经 `tap_caps` 可读。
+    #[test]
+    fn trims_leading_mic_channels_and_keeps_rest_sample_exact() {
+        let sh = Arc::new(Shared::default());
+        *sh.probe.lock().unwrap() = (4, 1, true);
+        let cap = make(&sh);
+        let mut rx = cap.frames();
+        let h = start_with_trim(&cap, true);
+        let mut data = Vec::new();
+        for _ in 0..(1920 + 50) {
+            data.extend([0.9_f32, 0.1, 0.2, 0.3]);
+        }
+        feed_raw(&sh, &data);
+        wait_until("trimmed frame", || !rx.is_empty());
+        let f = rx.try_recv().unwrap();
+        assert_eq!(f.channels, 3, "裁掉 1 个麦克风声道后应为 3 声道");
+        assert_eq!(f.samples.len() % 3, 0);
+        assert!(
+            f.samples
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .all(|fr| *fr == [0.1, 0.2, 0.3]),
+            "只丢第 0 声道，其余必须逐样本一致"
+        );
+        assert_eq!(
+            cap.tap_caps(),
+            TapCaps {
+                tap_channels: 4,
+                mic_channels: 1,
+                probe_ok: true
+            }
+        );
+        cap.stop(h).unwrap();
+    }
+
+    /// AC-01：每次打开 tap 后都公布一次探测结果（成功与失败都发）；设置页靠这条事件刷新
+    /// 裁剪开关，而不是只看 `device_changed` 时那次可能落在重建中途的读取。
+    #[test]
+    fn probe_completion_is_published_on_open() {
+        for probe in [(4, 1, true), (2, 0, false)] {
+            let sh = Arc::new(Shared::default());
+            *sh.probe.lock().unwrap() = probe;
+            let cap = make(&sh);
+            let mut ev = cap.events();
+            let h = start_with_trim(&cap, true);
+            // open 在 `start` 返回前完成，事件已进广播缓冲。
+            let mut got = None;
+            wait_until("tap_caps event", || {
+                while let Ok(e) = ev.try_recv() {
+                    if let CaptureEvent::TapCaps(c) = e {
+                        got = Some(c);
+                        return true;
+                    }
+                }
+                false
+            });
+            let c = got.expect("open 后必须公布探测结果");
+            assert_eq!(
+                (c.tap_channels, c.mic_channels, c.probe_ok),
+                probe,
+                "公布的就是本次实测结果（失败也如实公布）"
+            );
+            cap.stop(h).unwrap();
+        }
+    }
+
+    /// AC1-a：C == N 与 N == 0 时即便开关打开也不裁剪。
+    #[test]
+    fn does_not_trim_when_tap_channels_do_not_exceed_mic_channels() {
+        for probe in [(2, 2, true), (2, 0, true)] {
+            let sh = Arc::new(Shared::default());
+            *sh.probe.lock().unwrap() = probe;
+            let cap = make(&sh);
+            let mut rx = cap.frames();
+            let h = start_with_trim(&cap, true);
+            let mut data = Vec::new();
+            for _ in 0..(1920 + 50) {
+                data.extend([0.5_f32, -0.5]);
+            }
+            feed_raw(&sh, &data);
+            wait_until("untrimmed frame", || !rx.is_empty());
+            let f = rx.try_recv().unwrap();
+            assert_eq!(f.channels, 2, "probe={probe:?} 不应裁剪");
+            assert!(f
+                .samples
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|fr| *fr == [0.5, -0.5]));
+            cap.stop(h).unwrap();
+        }
+    }
+
+    /// AC1-a 反向：开关关闭时输出与基线逐字节一致（仍 4 声道）。
+    #[test]
+    fn switch_off_is_byte_identical_to_baseline() {
+        let sh = Arc::new(Shared::default());
+        *sh.probe.lock().unwrap() = (4, 1, true);
+        let cap = make(&sh);
+        let mut rx = cap.frames();
+        let h = start_with_trim(&cap, false);
+        let mut data = Vec::new();
+        for _ in 0..(1920 + 50) {
+            data.extend([0.9_f32, 0.1, 0.2, 0.3]);
+        }
+        feed_raw(&sh, &data);
+        wait_until("untrimmed frame", || !rx.is_empty());
+        let f = rx.try_recv().unwrap();
+        assert_eq!(f.channels, 4);
+        assert!(f
+            .samples
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|fr| *fr == [0.9, 0.1, 0.2, 0.3]));
+        cap.stop(h).unwrap();
     }
 }

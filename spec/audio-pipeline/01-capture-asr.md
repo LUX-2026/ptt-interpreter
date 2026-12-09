@@ -38,10 +38,11 @@
   2. **文本相似度**：切分为「单元」——中日韩每字一个单元，其它语言按字母/数字连续串成词，标点 / 空白不计；房间句 ≤2 个单元时只有与某系统句**完全一致**才算重复（保护 “OK / 对” 类短应答）；否则取房间句的相邻词对，被附近系统句词对覆盖的比例 ≥0.6（`CONTAINED`）即重复。
   3. **质量判据**：重复时**保留系统声音腿**（数字 tap 无房间声学与回声，质量更好）。房间句先到、系统句尚未返回时先**保持** 2.5s（`HOLD`，Cicada `EchoMatch.hold`）等系统句；期满仍判不准则作为独立句放行——去重判不准时宁可保留系统一路，**不重复优先**。**晚到的系统句**：房间句已放行后，同一句的系统句若在放行之后才完成识别，按先行房间句是否已上屏二选一——尚未上屏（译文未到、房间句仍在途）→ 抑制房间句，系统句成为唯一一行；已上屏 → 抑制晚到的系统句（**不撤回已显示字幕**、不产生第二行），该句文本仍记入判重供给后续句。
   4. **抑制语义**：被判重复的房间句发内部事件 `AsrSuppressed`（`crates/core` 只摘在途句）：**不翻译、不产生可见定稿 / 字幕行、不落库**；用户无感，无横幅、无重试入口。系统腿句子不受影响——唯一例外是上一条的「晚到的系统句」：先行房间句已上屏时，同一 `AsrSuppressed` 语义摘除该在途系统句，不出第二行。`system` / `room` 单腿不做跨句去重，`room` 独有句照常放行。
-  5. **播放回声**：朗读播放期间房间腿沿用第二个 `CaptureEchoGuard`（`effective_exclude_self=false`）暂停送帧；系统腿按自己的采集结论不受影响。
+  5. **播放回声**：按**实际启用**的 AEC 分流（开关 `link.listen.aec=true` **且**实际输出不是耳机类才算启用，见下面「AEC 启用条件」）。未启用（开关关，或开关开着但输出是耳机类）时，朗读播放期间房间腿沿用第二个 `CaptureEchoGuard`（`effective_exclude_self=false`）暂停整帧；系统腿按自己的采集结论不受影响。启用时房间腿**不再暂停整帧**（`room_echo.accepts_frames()` 恒为真），改由平台层回声明除：播放端抽头（虚拟麦写入含直通、自听、试听、提示音）把 24kHz 单声道参考交给 `MicCapture::push_reference`，VoiceProcessingIO 以 24k 单声道 f32 输入/输出做 AEC，输出再经平台共用 `PcmResampler` 降到 16k 交给同一条 `MicCapture::frames`。系统腿不变。
 - **自适应噪声门（仅房间腿；Cicada `RoomMic.swift` 的 `VoiceGate` 跨语言重实现）**：门限 = 最近 30 秒「每秒最静 RMS」的第 1/5 分位 ×2，夹在 0.0015–0.01；不足 3 秒用热身门限 0.004。低于门限的帧**就地置零**（时间轴保持连续）再进同一个 VAD；不叠加第二套振幅滞回（Cicada `VoiceActivity.swift:82` 对自适应门取 `hold=1`），开关抖动由 VAD 既有概率滞回（threshold 0.5 / hysteresis 0.15）承担。噪声门不改变音频时长、不落盘、不产生识别请求。
 - **热切换**：听源 / 房间麦改动在下一个句边界生效，在途句按原源完成；room/both 期间发言采集一律不开始（state-machine「听源与同室收音」）。实现：旁听 actor 只在 `Segmenter` 已收句且 `in_speech()==false` 时停旧采集、按新配置重建（`CaptureStopped` 触发），`Starting`/`Warming` 期间不打断。
-- **落地**：`room` 与 `both` 的旁听采集都重建为房间麦一路（`PlatformServices.room_mic`，独立的 `MicCapture` 实例；只以 `MicOpts{device:Some(uid)}` 启动，**绝不传 `None`**）。**`both`**： 同时起系统声音主腿与房间麦影子腿；未选房间麦时系统腿继续并报一次 `E_LISTEN_ROOM_UNSET`，不再等同 `room`。
+- **AEC 启用条件（AC-02）**：`link.listen.aec=true` **且**实际输出不是耳机类才启用。实际输出按 `devices.tts_out_uid → devices.tts_out → 系统默认输出` 解析（`PreferredOutput::find`），再用 `ptt_platform::device_events::is_headphone` 分类；耳机类 = 不启用（`MicOpts.aec=false`），无法确认（设备清单读不到）按「没有耳机」启用。VPIO 起不来时返回 `PlatformError::AecUnavailable`：本次房间麦启动失败并只发一次 `perf_warning{kind:"aec_degraded"}`，**没有运行期自动回退**（无 CER 基线）；由用户关开关或下次启动恢复。**自动化阈值与真机记录都未实现（待真机）**：`tests/e2e/thresholds.toml` 不登记 `[aec.*]`（不留无人消费的数字），`tests/e2e/l3` 没有 AEC 用例；判据与钩子见 `spec/ipc/18-e2e-hooks.md` H8。
+- **落地**：`room` 与 `both` 的旁听采集都重建为房间麦一路（`PlatformServices.room_mic`，独立的 `MicCapture` 实例；只以 `MicOpts{device:Some(uid), aec}` 启动，**绝不传 `None`**）。**`both`**： 同时起系统声音主腿与房间麦影子腿；未选房间麦时系统腿继续并报一次 `E_LISTEN_ROOM_UNSET`，不再等同 `room`。
 - **健康与错误**：房间腿的无帧 / 恒零按 §1a / §1c 的麦克风语义处理（录音期间 5s 无数据 = 故障，退避重建；恒零 = 「没有声音进来」，不伪造波形）。`both` 下房间腿停而系统腿在：系统腿继续，不把整条链路标成失败，错误只报一次；用内部 `Event::ListenRoomLegFailed` 只弹一次横幅、**不** `StopCapture`。「只听电脑声音」的听源状态展示由界面读取。错误码见 `spec/errors.md`。
 - **云端方案互斥（M6）**：云端接管（`connecting`/`live`/`reconnecting`）或挂起（`suspended`，含 `fallback_local=false` 降级或首次告知未确认）期间，`both` 房间影子腿不得启动或继续送帧，也不上报 `E_LISTEN_ROOM_UNSET`；已有房间腿的 `Segmenter` 冻结，待去重保持中的影子句予以抑制，禁止在云端接管或挂起期间产出本地 `SubtitleFinal` 或落库。回本地时再恢复起腿并按需 flush。
 - **云端旁听与本地模型就绪门禁（M7）**：云端旁听方向启动采音时不要求本地 ASR/VAD 模型就绪，跳过本地引擎预加载；仅当实际以本地方案启动或由云端回落本地时才按需加载并校验，缺失时按 `ErrorCode::ModelMissing`（`E_MODEL_MISSING`）报错并停采集。`run.enabled=false` 总闸优先，两端均不启动。
@@ -55,3 +56,10 @@
 - **运行中修改**：与听源切换同口径——下一个句边界生效（`Segmenter` 已收句且不在语音中），在途句按原范围完成；`Starting`/`Warming` 期间不打断。
 - **失败**：打开过滤 tap 时读不到进程对象列表 → 与普通 tap 打开失败同路径（退避、`Snapshot` 慢轮询），不静默退回全局采集；列表命令读不到只降级设置页的列表，不影响采集与已保存的选择。
 
+
+### 1f. tap 输出的麦克风声道裁剪（AC-01）
+
+- **前提是探测，不是猜测**：部分设备会把本机麦克风混进系统输出；tap 自报的声道数 C 与默认输出设备输入域的声道数 N 在启动与默认输出设备变化时各读一次，存 `tap_channels` / `mic_channels` / `probe_ok`，经 `get_tap_caps` 与 `tap_caps` 事件对外（每次打开 tap 后公布一次，成功与失败都发；设置页以事件为重建后的最终结果）。未探测或读不到 N 时 `probe_ok=false`，设置页隐藏开关并写「当前设备不支持检测」。
+- **判据**：纯函数 `select_output_channels(C, N)`：`C > N` 时 `N..C`（丢掉前 N 个麦克风声道），否则整段保留。信号是否非零不参与判定（只作诊断）。开关 `link.listen.trim_output_mic_channels` 默认 `false`；关闭时输出与基线逐字节一致。
+- **裁剪点**：20ms 切帧器按保留区间重排交错样本；只有开关打开、`probe_ok=true` 且 `C > N` 时输出声道数 = `C − N`，其余情况整段保留、输出 `C`。不新增第二条采集链路、不改 `CaptureCaps`（不是能力位）。
+- **真机证据（AC1-b，不进 CI）**：扬声器 / 有线耳机 / 外置 USB / 蓝牙四类设备的 C/N 与裁剪前后能量记入设备矩阵；未执行前不得写成已验收。

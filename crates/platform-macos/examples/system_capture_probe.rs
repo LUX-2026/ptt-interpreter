@@ -26,6 +26,7 @@ fn main() {
     let h = match cap.start(CaptureOpts {
         exclude_self,
         apps: Vec::new(),
+        trim_output_mic_channels: false,
     }) {
         Ok(h) => h,
         Err(e) => {

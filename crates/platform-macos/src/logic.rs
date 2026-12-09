@@ -172,21 +172,39 @@ pub fn pick_rate(tap_rate: u32, agg_rate: f64) -> u32 {
 }
 
 /// 原生采样率/声道的 20ms 切帧器（交错 f32）。不重采样：规范化到 16k mono 由 audio crate 完成。
+///
+/// `keep` 是每帧保留的声道区间（AC-01）：输入按 `src_channels` 交错，输出按 `keep.len()` 交错。
+/// 默认保留全部声道，行为与旧版一致。
 #[derive(Debug, Clone)]
 pub struct Chunker {
     sample_rate: u32,
+    /// 输入帧的声道数。
+    src_channels: u16,
+    /// 输出帧的声道数（`keep.len()`）。
     channels: u16,
+    keep: std::ops::Range<usize>,
     chunk_len: usize,
     pending: Vec<f32>,
 }
 
 impl Chunker {
     pub fn new(sample_rate: u32, channels: u16) -> Self {
+        let ch = usize::from(channels.max(1));
+        Self::with_keep(sample_rate, channels, 0..ch)
+    }
+
+    /// 只保留每帧的 `keep` 声道区间（AC-01：`C > N` 时裁掉前 N 个麦克风声道）。
+    pub fn with_keep(sample_rate: u32, channels: u16, keep: std::ops::Range<usize>) -> Self {
+        let src = usize::from(channels.max(1));
+        let keep = keep.start.min(src)..keep.end.min(src).max(keep.start.min(src));
+        let out = keep.len().max(1);
         let frames = (sample_rate as usize * FRAME_MS as usize) / 1000;
         Self {
             sample_rate,
-            channels,
-            chunk_len: frames.max(1) * channels.max(1) as usize,
+            src_channels: channels,
+            channels: u16::try_from(out).unwrap_or(u16::MAX),
+            keep,
+            chunk_len: frames.max(1) * out,
             pending: Vec::new(),
         }
     }
@@ -203,7 +221,14 @@ impl Chunker {
 
     /// 追加样本，对每个满 20ms 的块调用 `emit`。
     pub fn push(&mut self, data: &[f32], mut emit: impl FnMut(&[f32])) {
-        self.pending.extend_from_slice(data);
+        if self.keep.len() == usize::from(self.src_channels.max(1)) {
+            self.pending.extend_from_slice(data);
+        } else {
+            let src = usize::from(self.src_channels.max(1));
+            for fr in data.chunks_exact(src) {
+                self.pending.extend_from_slice(&fr[self.keep.clone()]);
+            }
+        }
         let mut start = 0;
         while self.pending.len() - start >= self.chunk_len {
             emit(&self.pending[start..start + self.chunk_len]);
@@ -330,5 +355,31 @@ mod tests {
     fn chunker_44100_mono() {
         let c = Chunker::new(44_100, 1);
         assert_eq!(c.chunk_len(), 882);
+    }
+}
+
+/// tap 声道裁剪：设备把麦克风混进输出时（tap 声道 C 多于设备输入声道 N），
+/// 丢掉前 N 个麦克风声道、保留其余；否则保留全部。判断只看 C/N，与信号是否非零无关。
+pub fn select_output_channels(tap_channels: u16, mic_channels: u16) -> std::ops::Range<usize> {
+    let c = usize::from(tap_channels);
+    let n = usize::from(mic_channels).min(c);
+    if c > n {
+        n..c
+    } else {
+        0..c
+    }
+}
+
+#[cfg(test)]
+mod select_output_channels_tests {
+    use super::select_output_channels;
+
+    #[test]
+    fn drops_leading_mic_channels_only_when_tap_has_more() {
+        assert_eq!(select_output_channels(4, 1), 1..4);
+        assert_eq!(select_output_channels(2, 2), 0..2);
+        assert_eq!(select_output_channels(2, 0), 0..2);
+        // 防御：N > C 时不越界，保留全部。
+        assert_eq!(select_output_channels(1, 3), 0..1);
     }
 }

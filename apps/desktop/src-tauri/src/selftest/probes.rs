@@ -130,7 +130,7 @@ pub fn run_mic_probe(
 ) -> MicProbe {
     let _self_use = crate::meeting_detect::SelfMicGuard::acquire();
     let mut rx = mic.frames();
-    let handle = match mic.start(MicOpts { device }) {
+    let handle = match mic.start(MicOpts { device, aec: false }) {
         Ok(h) => h,
         Err(e) => {
             return MicProbe::OpenFailed {
@@ -182,6 +182,7 @@ pub fn run_capture_probe(
     let handle = match capture.start(CaptureOpts {
         exclude_self: false,
         apps: Vec::new(),
+        trim_output_mic_channels: false,
     }) {
         Ok(h) => h,
         Err(e) => {

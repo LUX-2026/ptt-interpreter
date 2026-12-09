@@ -19,6 +19,7 @@ fn capture_start_stop_and_exclude_self() {
         .start(CaptureOpts {
             exclude_self: true,
             apps: Vec::new(),
+            trim_output_mic_channels: false,
         })
         .unwrap();
     assert!(handle.effective_exclude_self);
@@ -31,6 +32,7 @@ fn capture_start_stop_and_exclude_self() {
         .start(CaptureOpts {
             exclude_self: true,
             apps: Vec::new(),
+            trim_output_mic_channels: false,
         })
         .unwrap();
     assert!(!handle.effective_exclude_self);

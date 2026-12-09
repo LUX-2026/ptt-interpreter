@@ -32,6 +32,11 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["s
 objc2 = "0.6"
 objc2-core-audio = "0.3"
 objc2-core-audio-types = "0.3"
+# 房间麦回声消除（AC-02）：VoiceProcessingIO AudioUnit 的 C API（AudioComponent/AudioUnit/AudioOutputUnit）。
+# C16：madsmtm/objc2 官方绑定，Zlib OR Apache-2.0 OR MIT（deny.toml 允许 Zlib）；版本锁 0.3.2，
+# objc2 >=0.6.2,<0.8.0 与仓库的 objc2 0.6 兼容。default-features=false：只要 AudioUnit C API 与 std，
+# 不拉 AUAudioUnit/AVFAudio 等 Objective-C 封装。
+objc2-audio-toolbox = { version = "=0.3.2", default-features = false, features = ["std", "AudioComponent", "AUComponent", "AudioOutputUnit", "AudioUnitProperties", "objc2-core-audio-types"] }
 objc2-core-foundation = "0.3"
 objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSNotification", "NSOperation", "NSString", "NSDictionary", "NSArray", "NSURL", "NSDate", "NSRunLoop", "NSData", "NSValue", "NSRange", "block2"] }
 # 以下均为 madsmtm/objc2 系成熟绑定（C16：MIT/Apache-2.0/Zlib，随 objc2 同步发布；cpal/tauri 同生态）。

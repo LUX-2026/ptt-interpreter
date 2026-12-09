@@ -99,6 +99,7 @@ pub fn map_open_error(e: &PlatformError) -> (ErrorCode, &'static str) {
         PlatformError::DriverMissing
         | PlatformError::DeviceNotReady
         | PlatformError::Unsupported
+        | PlatformError::AecUnavailable
         | PlatformError::Os(_)
         | PlatformError::SystemMtPack
         | PlatformError::SystemMtUnsupported
@@ -166,7 +167,13 @@ async fn forward_events(
                 tracing::info!(target: "ptt::app", "mic capture recovered");
             }
             // Idle 只由系统混音来源发出；麦克风侧无数据仍按 DATA_TIMEOUT 重建。
-            Ok(CaptureEvent::DeviceChanged | CaptureEvent::Silence | CaptureEvent::Idle) => {}
+            // TapCaps 只由系统声音 tap 的探测完成发出，与这里（发言/常开麦）无关。
+            Ok(
+                CaptureEvent::DeviceChanged
+                | CaptureEvent::Silence
+                | CaptureEvent::Idle
+                | CaptureEvent::TapCaps(_),
+            ) => {}
             Err(RecvError::Lagged(n)) => {
                 note_lagged(&drops, "events", n);
             }
@@ -222,7 +229,7 @@ impl Worker {
         // 先订阅再开设备：不丢第一帧。
         let frames = self.mic.frames();
         let events = self.mic.events();
-        match self.mic.start(MicOpts { device }) {
+        match self.mic.start(MicOpts { device, aec: false }) {
             Ok(handle) => {
                 tracing::info!(target: "ptt::app", "mic capture started");
                 let fwd = self.rt.spawn(forward_frames(

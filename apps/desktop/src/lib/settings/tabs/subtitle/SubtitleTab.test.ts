@@ -8,6 +8,25 @@ import { SETTING_DEFAULTS } from '../../defaultsScope.svelte';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
 
+// AC-01：`tap_caps` 事件与 `get_tap_caps` 命令的先后顺序（慢响应不得覆盖后到的事件）。
+const { commands, events, tapCapsListeners } = vi.hoisted(() => {
+  const tapCapsListeners: ((e: { payload: { data: unknown } }) => void)[] = [];
+  return {
+    commands: { getTapCaps: vi.fn() },
+    events: {
+      deviceChanged: { listen: vi.fn(async () => () => {}) },
+      tapCaps: {
+        listen: vi.fn(async (cb: (e: { payload: { data: unknown } }) => void) => {
+          tapCapsListeners.push(cb);
+          return () => {};
+        }),
+      },
+    },
+    tapCapsListeners,
+  };
+});
+vi.mock('$lib/bindings', () => ({ commands, events }));
+
 afterEach(cleanup);
 
 const cfg = (over: Record<string, unknown> = {}): ConfigView => ({
@@ -135,6 +154,31 @@ describe('字幕标签：写入键与 rowId', () => {
     const rows = [...document.querySelectorAll<HTMLElement>('[data-setting-row][data-setting-path]')];
     expect(rows.length).toBeGreaterThan(10);
     for (const r of rows) expect(r.dataset.settingRow).toBe(r.dataset.testid ?? r.getAttribute('data-testid'));
+  });
+});
+
+describe('字幕标签：AC-01 tap 探测结果', () => {
+  it('tap_caps 事件先到、get_tap_caps 慢响应后到：旧结果不得把开关换回“不支持”', async () => {
+    let resolveRead: (v: unknown) => void = () => {};
+    commands.getTapCaps.mockClear();
+    commands.getTapCaps.mockImplementationOnce(
+      () => new Promise((res) => (resolveRead = res)),
+    );
+    mount(cfg());
+    await waitFor(() => expect(commands.getTapCaps).toHaveBeenCalled());
+    await waitFor(() => expect(tapCapsListeners.length).toBeGreaterThan(0));
+
+    // 探测完成（新的结论）：probe_ok=true → 出现裁剪开关。
+    tapCapsListeners.at(-1)!({ payload: { data: { tap_channels: 2, mic_channels: 1, probe_ok: true } } });
+    await waitFor(() =>
+      expect(within(screen.getByTestId('set-subtitle-trim-mic')).getByRole('switch')).toBeInTheDocument(),
+    );
+
+    // 重建中途发出的读取（旧结论 probe_ok=false）此刻才返回：不覆盖事件结果。
+    resolveRead({ status: 'ok', data: { tap_channels: 2, mic_channels: 1, probe_ok: false } });
+    await new Promise((r) => setTimeout(r, 0)); // 让命令响应与 Svelte 刷新都落地
+    expect(screen.queryByTestId('set-subtitle-trim-mic-unsupported-note')).toBeNull();
+    expect(within(screen.getByTestId('set-subtitle-trim-mic')).getByRole('switch')).toBeInTheDocument();
   });
 });
 

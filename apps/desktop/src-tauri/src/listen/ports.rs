@@ -11,7 +11,7 @@ use ptt_asr::AsrError;
 use ptt_audio::{VadEngine, VadError};
 use ptt_core::backlog::BacklogLevel;
 use ptt_core::{AppError, Event, Lang};
-use ptt_platform::BoxFuture;
+use ptt_platform::{BoxFuture, TapCaps};
 use tokio_util::sync::CancellationToken;
 
 /// 包装文本：`Debug` 只显示字符数。
@@ -84,6 +84,8 @@ pub struct SubtitleFinal {
 pub enum PatchField {
     Raw,
     Translated,
+    /// 说话人标签晚到（AC-03）：`text` = 稳定 `spkN`，`speaker_uncertain` 带归属是否不确定。
+    Speaker,
 }
 
 /// `subtitle_patch.status`：`done` = 回填成功；`failed` = 逃生口定稿的句子最终没有译文
@@ -112,6 +114,8 @@ pub struct SubtitlePatch {
     pub utt_id: u64,
     pub field: PatchField,
     pub text: Secret,
+    /// `field=speaker` 时：归属不确定（界面在称呼后标 `?`）；其余字段恒 `None`。
+    pub speaker_uncertain: Option<bool>,
     pub status: PatchStatus,
     /// 双同传方案字段（ADR-0020，见 [`SubtitleExtras`]）。
     pub ext: SubtitleExtras,
@@ -207,6 +211,11 @@ pub trait ListenSink: Send + Sync {
     /// 说话人区分运行期降级（V2-07；`reason` = `extractor_unavailable` | `extract_failures`，同一原因只调一次）。
     /// 生产 = `perf_warning{kind:"diar_degraded", hint}`。默认忽略。
     fn diar_degraded(&self, _reason: &'static str) {}
+    /// 房间麦 AEC 起不来（AC-02；只调一次）。生产 = `perf_warning{kind:"aec_degraded", hint}`。默认忽略。
+    fn aec_degraded(&self) {}
+    /// 系统声音 tap 的声道探测已完成（AC-01；每次打开 tap 后一次，成功与失败都调）。
+    /// 生产 = `tap_caps` 事件，设置页据此刷新裁剪开关。默认忽略。
+    fn tap_caps(&self, _caps: TapCaps) {}
     /// 识别进入落盘补识别（ORD-4）：`depth` = 当时的识别队列深度。同一积压期只调一次
     /// （`live` 空且无待补后复位）。生产 = `perf_warning{kind:"asr_backlog", hint}`；本票不做界面。默认忽略。
     fn asr_backlog(&self, _depth: u32) {}
@@ -277,6 +286,12 @@ impl ListenSink for SinkSlot {
     }
     fn diar_degraded(&self, reason: &'static str) {
         self.with(|s| s.diar_degraded(reason));
+    }
+    fn aec_degraded(&self) {
+        self.with(|s| s.aec_degraded());
+    }
+    fn tap_caps(&self, caps: TapCaps) {
+        self.with(|s| s.tap_caps(caps));
     }
     fn asr_backlog(&self, depth: u32) {
         self.with(|s| s.asr_backlog(depth));
@@ -611,6 +626,13 @@ pub trait SchemeSource: Send + Sync {
 pub trait SpeakerTagger: Send + Sync {
     /// 标签恒为账本里的稳定 `label`（`spkN`）；显示名/“对方 A”由前端解析（X-20：不能把显示名当 label 写库）。
     fn tag(&self, utt_id: u64, pcm_16k: &[f32]) -> Option<String>;
+
+    /// 标注是否**真的开着**（配置档位非 `off`）。生产恒构造 `Some(DiarTagger)`（off 档也构造成功），
+    /// actor 只判 `is_some()` 会让关标注的用户也失去短段合并、并每句白等 200ms（AC-03）。
+    /// 默认 `true`；必须无锁（actor 主循环每句都问）。
+    fn enabled(&self) -> bool {
+        true
+    }
 
     /// 带“不确定”标志的标注（V2-04）。默认实现按“确定”处理；`DiarTagger` 覆盖它带出聚类器的 `uncertain`。
     fn tag_ex(&self, utt_id: u64, pcm_16k: &[f32]) -> Option<SpeakerTag> {

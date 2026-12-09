@@ -20,6 +20,7 @@ SKIP_DIRS = {".git", ".personal", "target", "node_modules", ".cache", "dist", ".
 # 离线自检：(名字, 命令, 超时秒)。命令相对仓库根执行。
 SELFTESTS = [
     ("config truth", ["bash", "scripts/check-config-truth.sh", "--selftest"], 120),
+    ("contract drift", ["bash", "scripts/check-contract-drift.sh", "--selftest"], 120),
     ("design tokens", ["python3", "scripts/check-tokens.py", "--selftest"], 120),
     ("command coverage", ["python3", "scripts/check-command-coverage.py", "--selftest"], 120),
     ("ci selection", ["bash", "scripts/ci-changed-groups.sh", "--selftest"], 180),

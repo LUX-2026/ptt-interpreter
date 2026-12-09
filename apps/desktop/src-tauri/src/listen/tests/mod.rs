@@ -106,6 +106,7 @@ impl Translator for Gated {
 mod apps;
 mod both;
 mod chain;
+mod diar_prompt;
 mod engine_race;
 mod health;
 mod lang_stream;
@@ -113,6 +114,8 @@ mod merge;
 mod queue;
 mod room;
 mod selfheal;
+mod speaker;
 mod spill;
 mod storage;
+mod tap_caps;
 mod translate_queue;

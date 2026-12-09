@@ -618,6 +618,30 @@ pub async fn system_audio_apps() -> Res<SystemAudioAppsDto> {
     Ok(build_system_audio_apps(apps))
 }
 
+// ───────────── get_tap_caps（AC-01） ─────────────
+
+/// 系统声音 tap 的声道探测结果（只读事实）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TapCapsDto {
+    /// tap 自报的声道数（C）。
+    pub tap_channels: u16,
+    /// 默认输出设备输入域的声道数（N）。
+    pub mic_channels: u16,
+    /// 两项都读到了；false = 未探测/读取失败，设置页隐藏裁剪开关。
+    pub probe_ok: bool,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_tap_caps() -> Res<TapCapsDto> {
+    let c = crate::platform::services().capture.tap_caps();
+    Ok(TapCapsDto {
+        tap_channels: c.tap_channels,
+        mic_channels: c.mic_channels,
+        probe_ok: c.probe_ok,
+    })
+}
+
 // ───────────── translate_route_status ─────────────
 
 /// 翻译路由此刻的实际状态（N-360 A1d）：读后端真实生效值，不是配置期望值。

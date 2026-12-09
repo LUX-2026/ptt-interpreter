@@ -1,5 +1,6 @@
 //! VirtualMicProvider 实现（泛型于设备表，系统调用在 `coreaudio_vmic.rs`）与写入端（环形缓冲）。
 
+use crate::resample::PcmResampler;
 use crate::ring::{ring, RingConsumer, RingProducer};
 use crate::vmic_logic::*;
 use ptt_platform::vmic_guide::{is_blackhole_target, probe, VirtualMicState, VirtualMicTarget};

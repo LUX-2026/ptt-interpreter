@@ -208,6 +208,8 @@ pub struct CollectSink {
     pub rates: Mutex<Vec<f32>>,
     /// `diar_degraded` 的每次调用（V2-07）。
     pub diar_degrades: Mutex<Vec<&'static str>>,
+    /// `tap_caps` 的每次调用（AC-01 声道探测完成）。
+    pub caps: Mutex<Vec<ptt_platform::TapCaps>>,
     /// `asr_backlog` 每次调用带的队列深度（ORD-4）。
     pub asr_backlogs: Mutex<Vec<u32>>,
 }
@@ -263,6 +265,9 @@ impl CollectSink {
     pub fn playback(&self) -> Vec<(usize, Vec<u64>)> {
         snap(&self.playback)
     }
+    pub fn tap_caps_events(&self) -> Vec<ptt_platform::TapCaps> {
+        snap(&self.caps)
+    }
     pub fn asr_backlogs(&self) -> Vec<u32> {
         snap(&self.asr_backlogs)
     }
@@ -309,6 +314,9 @@ impl ListenSink for CollectSink {
     fn diar_degraded(&self, reason: &'static str) {
         push(&self.diar_degrades, reason);
     }
+    fn tap_caps(&self, caps: ptt_platform::TapCaps) {
+        push(&self.caps, caps);
+    }
     fn asr_backlog(&self, depth: u32) {
         push(&self.asr_backlogs, depth);
     }
@@ -323,7 +331,55 @@ impl SpeakerTagger for FixedTagger {
     }
 }
 
+/// 说话人标注：恒返回「无标签」，并记录被标注过的句（AC-03 去重清槽用例据此查槽）。
+#[derive(Default)]
+pub struct NoneTagger {
+    seen: Mutex<Vec<u64>>,
+}
+
+impl NoneTagger {
+    /// 收到过的句 id（按标注调用顺序）。
+    pub fn seen(&self) -> Vec<u64> {
+        self.seen.lock().map(|v| v.clone()).unwrap_or_default()
+    }
+}
+
+impl SpeakerTagger for NoneTagger {
+    fn tag(&self, utt_id: u64, _: &[f32]) -> Option<String> {
+        push(&self.seen, utt_id);
+        None
+    }
+}
+
+/// 说话人标注：`Some(..)` 存在但档位是 `off`（`enabled() == false`）——生产 `perf.diarization="off"` 的真实形态
+/// （`Diarizer::new` 成功，所以 tagger 恒 `Some(DiarTagger)`）。用于证明关标注时合并窗口与零等待照旧。
+#[derive(Default)]
+pub struct OffTagger;
+
+impl SpeakerTagger for OffTagger {
+    fn tag(&self, _: u64, _: &[f32]) -> Option<String> {
+        None
+    }
+
+    fn enabled(&self) -> bool {
+        false
+    }
+}
+
 /// 说话人标注：固定返回“不确定”标签，并在第一次带一个降级原因（测试 V2-04/V2-07 的整条链）。
+/// 说话人标注故意慢返回（AC3-a）：阻塞 `delay` 后给固定标签，用来证明定稿不等标注。
+pub struct DelayedTagger {
+    pub label: &'static str,
+    pub delay: Duration,
+}
+
+impl SpeakerTagger for DelayedTagger {
+    fn tag(&self, _: u64, _: &[f32]) -> Option<String> {
+        std::thread::sleep(self.delay);
+        Some(self.label.to_string())
+    }
+}
+
 pub struct UncertainTagger(pub &'static str, pub std::sync::atomic::AtomicBool);
 
 impl SpeakerTagger for UncertainTagger {
@@ -603,6 +659,8 @@ impl Rig {
         let deps = ListenDeps {
             capture: caps.capture.clone(),
             room_mic: caps.room_mic.clone(),
+            // 测试默认按“输出不是耳机”处理；要测耳机分支的用例自行覆盖。
+            aec_eligible: Arc::new(|| true),
             perms: caps.perms.clone(),
             gate: Arc::clone(&svc.echo_gate),
             asr: Arc::from(o.asr),
@@ -697,6 +755,10 @@ impl Rig {
             fn diar_degraded(&self, reason: &'static str) {
                 self.collect.diar_degraded(reason);
                 self.inner.diar_degraded(reason);
+            }
+            fn tap_caps(&self, caps: ptt_platform::TapCaps) {
+                self.collect.tap_caps(caps.clone());
+                self.inner.tap_caps(caps);
             }
             fn asr_backlog(&self, depth: u32) {
                 self.collect.asr_backlog(depth);

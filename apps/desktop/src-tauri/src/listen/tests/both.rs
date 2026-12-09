@@ -11,7 +11,9 @@ use ptt_audio::{VadEngine, VadError};
 use ptt_translate::fake::{FakeTranslator, Step};
 use ptt_translate::{BoxFuture, Sleeper};
 
-use crate::listen::fakes::{ok_steps, tone_stream, wait_until, OnceAsrFactory, Rig, RigOpts};
+use crate::listen::fakes::{
+    ok_steps, tone_stream, wait_until, NoneTagger, OnceAsrFactory, Rig, RigOpts,
+};
 use crate::listen::ports::{AsrFactory, AsrOut, ListenAsr, Secret, VadFactory};
 
 fn both_patch(uid: Option<&str>) -> serde_json::Value {
@@ -116,6 +118,58 @@ async fn late_system_line_is_suppressed_after_the_room_line_was_shown() {
         Secret("Same sentence.".into()),
         "已显示的房间句保持不动"
     );
+    rig.state.session_end();
+}
+
+#[tokio::test]
+async fn late_system_line_suppression_clears_the_diar_slot() {
+    // AC-03 minor 2：晚到系统句被静默摘除时，标注槽必须一起清掉。标注已结束（None）而句又不在在途表时
+    // 槽不会自行消失；漏摘会一直留到会话结束（`suppress_shadow` 已清，这条路径漏了）。
+    let tagger = Arc::new(NoneTagger::default());
+    let rig = Rig::new(RigOpts {
+        config_patch: Some(both_patch(Some("uid-both"))),
+        tagger: Some(tagger.clone()),
+        ..RigOpts::new(
+            Box::new(OnceAsrFactory::scripted(vec![
+                Ok("Same sentence."),
+                Ok("Same sentence."),
+            ])),
+            ok_steps(2),
+        )
+    });
+    rig.state.session_start().expect("session_start");
+    assert!(
+        rig.wait_room_ready().await,
+        "both 两条腿都应启动，房间腿应为 active；实际 {:?}",
+        rig.sink.room_legs()
+    );
+    let audio = tone_stream(1, 1000, 1200);
+    rig.play_room(&audio).await;
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 1).await,
+        "房间句应先出定稿；实际 {:?}",
+        rig.sink.finals()
+    );
+    rig.play(&audio).await;
+    assert!(
+        wait_until(5, || tagger.seen().len() >= 2).await,
+        "两条腿的句子都应起过标注；实际 {:?}",
+        tagger.seen()
+    );
+    // 等 DiarDone(None) 回到 actor 被处理完：此后再查槽，晚到的 None 不会再清任何东西。
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        rig.sink.finals().len(),
+        1,
+        "被摘除的系统句不得出第二行；实际 {:?}",
+        rig.sink.finals()
+    );
+    for utt in tagger.seen() {
+        assert!(
+            !rig.pipeline.diar_has(utt).await,
+            "句 {utt} 的标注槽应已清掉（不许留到会话结束）"
+        );
+    }
     rig.state.session_end();
 }
 

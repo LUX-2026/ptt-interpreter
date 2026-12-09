@@ -78,6 +78,9 @@ pub struct ListenDeps {
     pub capture: Arc<dyn SystemAudioCapture>,
     /// 房间麦克风采集（同室收音，ADR-0023 / 票 A2）：听源 room/both 时替掉 `capture`；独立实例，不与发言麦共用。
     pub room_mic: Arc<dyn MicCapture>,
+    /// 现在是否该给房间麦开 AEC（AC-02）：由装配层按实际输出设备判定（耳机类 = false）。
+    /// 只在 `link.listen.aec=true` 时被读取；判定本身可能阻塞（枚举设备），调用点在阻塞任务里。
+    pub aec_eligible: Arc<dyn Fn() -> bool + Send + Sync>,
     /// 权限事实（房间麦运行中疑似失效时回读 `Microphone` 二次确认；T-0035 无声≠未授权）。
     pub perms: Arc<dyn PermissionManager>,
     /// 回声门控（与发言链路共享同一实例，见 `Services::echo_gate`）。
@@ -352,6 +355,16 @@ impl ListenPipeline {
     fn send(&self, m: Msg) {
         // 链路已退出（运行时关闭）时静默丢弃。
         let _ = self.tx.send(m);
+    }
+
+    /// 测试专用：某句的标注槽是否还在（AC-03 去重清槽用例）。
+    #[cfg(test)]
+    pub(crate) async fn diar_has(&self, utt: u64) -> bool {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if self.tx.send(Msg::QueryDiar { utt, reply: tx }).is_err() {
+            return false;
+        }
+        rx.await.unwrap_or(false)
     }
 }
 

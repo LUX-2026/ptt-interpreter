@@ -24,6 +24,10 @@ pub enum PlatformError {
     DeviceNotReady,
     #[error("os error: {0}")]
     Os(String),
+    /// 房间麦回声消除无法启用（VPIO 初始化/启动失败，AC-02）。**不是**设备故障：
+    /// 调用方据此发一次 `aec_degraded`，由用户关开关或下次启动恢复，不在运行期静默退回普通采集。
+    #[error("room-mic AEC unavailable")]
+    AecUnavailable,
     /// 系统翻译语言包未安装（框架支持但未下载）。
     #[error("system mt language pack not installed")]
     SystemMtPack,
@@ -165,6 +169,16 @@ pub struct CaptureCaps {
     pub per_app: bool,
     pub sample_rates: Vec<u32>,
 }
+/// 系统声音 tap 的声道探测结果（AC-01）。
+///
+/// `tap_channels` = tap 自报的 `mChannelsPerFrame`（C）；`mic_channels` = 默认输出设备输入域的声道数（N）；
+/// `probe_ok` = 两项都读到了。未探测/读取失败时 `probe_ok=false`，设置页据此隐藏裁剪开关。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TapCaps {
+    pub tap_channels: u16,
+    pub mic_channels: u16,
+    pub probe_ok: bool,
+}
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaptureOpts {
     /// 在 tap 源头排除本进程输出（GA-3）。为真时 `CaptureHandle.effective_exclude_self` 也应为真。
@@ -172,6 +186,9 @@ pub struct CaptureOpts {
     /// 只采集这些应用（bundle id；票 A6）。空 = 全部应用（本应用自身仍排除）。
     /// 非空但当前没有匹配的进程对象时，平台**不得**回退全局采集：保持空 tap（无帧 → Idle）。
     pub apps: Vec<String>,
+    /// 裁掉 tap 输出里混进的麦克风声道（`link.listen.trim_output_mic_channels`，AC-01）。
+    /// 仅在探测到 `C > N` 时生效；纯配置开关，不是能力位。
+    pub trim_output_mic_channels: bool,
 }
 /// 麦克风采集帧的统一格式：16kHz 单声道 f32（`MicCapture::frames` 保证，平台内部已做降混与重采样）。
 pub const MIC_FRAME_RATE: u32 = 16_000;
@@ -180,6 +197,9 @@ pub const MIC_FRAME_RATE: u32 = 16_000;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MicOpts {
     pub device: Option<DeviceId>,
+    /// 房间麦回声消除（`link.listen.aec`，AC-02）：只对房间腿生效；调用方已按输出是否耳机类做过判断。
+    /// 平台无法启用（VPIO 起不来）时返回 [`PlatformError::AecUnavailable`]，**不得**静默退回普通采集。
+    pub aec: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureHandle {
@@ -198,6 +218,9 @@ pub enum CaptureEvent {
     Snapshot,
     /// 降级慢轮询重新打开成功：采集已恢复（订阅者清除“正在自动重试”提示）。
     Recovered,
+    /// 一次声道探测已完成（每次打开 tap 后发一次，成功与失败都发）：设置页据此刷新裁剪开关。
+    /// 失败时载荷仍是 `probe_ok=false`（保持“当前设备不支持检测”），不是“未知/加载中”。
+    TapCaps(TapCaps),
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceEvent {

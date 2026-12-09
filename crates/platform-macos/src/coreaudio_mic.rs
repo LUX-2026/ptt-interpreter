@@ -161,6 +161,9 @@ impl TapBackend for MacMicBackend {
             session: MicSession { dev, proc_id, ctx },
             sample_rate,
             channels,
+            tap_channels: channels,
+            mic_channels: 0,
+            probe_ok: false,
             ring: consumer,
             callbacks,
         })

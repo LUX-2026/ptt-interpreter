@@ -36,6 +36,8 @@ L2 = {
     "MT-11": ("e2e_wiring_minutes_topics", "MT-11 导出 md/txt 与共享 fixture 逐字一致，未归属排最后（Rust 与 TS 两端对拍）"),
     "MT-12": ("e2e_wiring_minutes_topics", "MT-12 13 个话题合并最旧两个，条目数不变"),
     "MT-13": ("e2e_wiring_minutes_topics", "MT-13 纪要关闭：enabled=false 且不写库"),
+    "AC3-a": ("e2e_wiring_speaker_labels", "AC3-a 假 diar 延迟 3 s：定稿不等待标注，晚到只补 speaker patch"),
+    "AC3-f": ("e2e_wiring_speaker_labels", "AC3-f 开启说话人区分时两句各自成行（不合并、不暂缓）"),
 }
 # L2 里的 TS 侧对拍：scenario → Vitest 规格文件。MT-11 的 Rust 与 TS 读同一份 fixture
 # （crates/minutes/tests/fixtures/minutes_export_topics.json），只跑 Rust 端会让 TS 侧漂移不被发现，

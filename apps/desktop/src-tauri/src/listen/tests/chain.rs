@@ -515,7 +515,7 @@ async fn slow_asr_spills_then_backfills_every_sentence_with_one_warning() {
         })
         .collect();
     assert_eq!(warns.len(), 1, "同一积压期只提示一次");
-    assert_eq!(warns[0].data.value, 1.0);
+    assert_eq!(warns[0].data.value, Some(1.0));
     assert!(warns[0]
         .data
         .hint

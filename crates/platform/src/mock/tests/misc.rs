@@ -91,6 +91,7 @@ fn mic_only_delivers_frames_while_started_and_records_device() {
         .mic
         .start(MicOpts {
             device: Some(DeviceId("42".into())),
+            aec: false,
         })
         .unwrap();
     assert!(h.mic.is_active());
@@ -159,4 +160,61 @@ fn mock_mic_routing_is_settable_and_counts_calls() {
         PlatformError::Unsupported
     );
     assert_eq!(h.mic_routing.calls(), 3);
+}
+
+/// AC2-a：假 AEC 的固定行为——参考帧到达、开关值到达平台、参考成分整帧被衰减 12 dB。
+/// 只证明接线与开关传播；真实回声衰减由 AC2-b/AC2-c 与 L3 真机记录证明。
+#[test]
+fn aec_reference_is_attenuated_and_mode_reaches_platform() {
+    let (_s, h) = build();
+    let mic = &h.room_mic;
+    let handle = mic
+        .start(MicOpts {
+            device: None,
+            aec: true,
+        })
+        .unwrap();
+    assert!(mic.aec_mode(), "开关值必须到达平台（AC2-a 第 2 条）");
+
+    // 20ms 的 24k 参考（480 样本）降到 16k 是 320 样本，正好覆盖一帧 20ms 麦克风（320 样本）。
+    // 麦克风帧 = 语音 0.1 + 回声 0.4；衰减后残差 = 0.1 + 0.4·gain。
+    let reference = vec![0.4_f32; 480];
+    mic.push_reference(&reference);
+    assert!(
+        mic.reference_frames() > 0,
+        "假采集必须收到参考帧（第 1 条）"
+    );
+
+    let mut rx = mic.frames();
+    assert!(mic.push_samples(vec![0.5_f32; 320]));
+    let out = rx.try_recv().unwrap();
+    let speech = 0.1_f32;
+    // 固定 −12 dB：按契约直接断言衰减量，不重算假实现自己的增益。
+    for i in [0usize, 160, 319] {
+        let residual = out.samples[i] - speech;
+        let got_db = 20.0 * (residual / 0.4).log10();
+        assert!(
+            (got_db + 12.0).abs() < 0.5,
+            "第 {i} 个样本的参考成分应是 −12 dB（实际 {got_db:.2} dB）：参考要覆盖整帧，不能只消开头"
+        );
+    }
+    mic.stop(handle).unwrap();
+
+    // 关着时不收参考、不衰减（旧行为不变）。
+    let handle = mic
+        .start(MicOpts {
+            device: None,
+            aec: false,
+        })
+        .unwrap();
+    mic.push_reference(&reference);
+    assert_eq!(mic.reference_frames(), 0, "AEC 关：参考被忽略");
+    let mut rx = mic.frames();
+    assert!(mic.push_samples(vec![0.5_f32; 320]));
+    let off = rx.try_recv().unwrap();
+    assert!(
+        (off.samples[319] - 0.5).abs() < 1e-6,
+        "AEC 关时整帧原样（含帧尾）"
+    );
+    mic.stop(handle).unwrap();
 }

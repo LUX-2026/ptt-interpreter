@@ -14,7 +14,7 @@ use ptt_app::composition::Services;
 use ptt_app::ipc::{Applied, ChainTag, Outbound, PhaseDto};
 use ptt_app::ipc_events::UiOut;
 use ptt_app::listen::fakes::{tone_stream, wait_until, EnergyVadFactory, LangAsr};
-use ptt_app::listen::ports::{AsrFactory, AsrOut, ListenAsr, VadFactory};
+use ptt_app::listen::ports::{AsrFactory, AsrOut, ListenAsr, SpeakerTagger, VadFactory};
 use ptt_app::speak::hotkeys::HK_HOLD;
 use ptt_models::roots::ModelRoots;
 use ptt_platform::mock::{self, MockHandles};
@@ -393,6 +393,8 @@ pub struct Opts {
     pub asr: Option<Arc<dyn AsrFactory>>,
     /// 自定义 VAD 工厂（缺省 = `EnergyVadFactory`；A3 噪声门用例需要更低的触发阈值）。
     pub vad: Option<Arc<dyn VadFactory>>,
+    /// 说话人标注器（缺省 = 不标注；AC-03 用延迟标注入例验证定稿不等标注）。
+    pub tagger: Option<Arc<dyn SpeakerTagger>>,
     /// 草稿（流式）工厂（缺省 = 无草稿通道）。
     pub draft: Option<Arc<dyn ptt_app::listen::ports::DraftFactory>>,
     /// 与草稿工厂共享的运行时调参（缺省自建一个；`compose` 会绑定真实读数）。
@@ -445,6 +447,7 @@ impl Default for Opts {
             patch: json!({}),
             asr: None,
             vad: None,
+            tagger: None,
             draft: None,
             tune: None,
             bare: false,
@@ -674,7 +677,7 @@ pub async fn rig(o: Opts) -> Rig {
             vad: o.vad.clone().unwrap_or_else(|| Arc::new(EnergyVadFactory)),
             draft: o.draft.clone(),
             tune: o.tune.clone().unwrap_or_default(),
-            tagger: None,
+            tagger: o.tagger.clone(),
             listen_voice: None,
             vmic: opener.clone(),
             headphone: hp_opener.clone(),

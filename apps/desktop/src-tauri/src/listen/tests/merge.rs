@@ -95,6 +95,38 @@ async fn unpunctuated_short_segments_merge_into_one_translation() {
     );
 }
 
+/// AC-03 回归：`perf.diarization="off"` 时生产仍然构造 `Some(DiarTagger)`（`Diarizer::new` off 档也成功）。
+/// 只看 `tagger.is_some()` 会误判「标注开着」，把必须合并的短段拆开各翻一次；关标注必须保留配置的合并窗口。
+#[tokio::test]
+async fn labeling_off_keeps_short_segment_merge() {
+    let mut o = RigOpts::new(
+        Box::new(script(&["hello world", "again here"])),
+        ok_steps(1),
+    );
+    o.tagger = Some(Arc::new(crate::listen::fakes::OffTagger));
+    o.config_patch = Some(serde_json::json!({"listen": {"merge_gap_ms": 1_000}}));
+    let rig = Rig::new(o);
+    rig.start_session().await;
+    rig.play(&pcm(&[
+        (0.0, 300),
+        (0.3, 700),
+        (0.0, 1_200),
+        (0.3, 700),
+        (0.0, 1_600),
+    ]))
+    .await;
+    assert!(
+        wait_until(5, || rig.sink.finals().len() == 1).await,
+        "关标注不得关掉短段合并；实际 {:?}",
+        rig.sink.finals()
+    );
+    assert_eq!(rig.tr.calls(), 1, "合并后只翻一次");
+    assert_eq!(
+        rig.sink.finals()[0].raw,
+        Secret("hello world again here".into())
+    );
+}
+
 /// N-1112：间隔超过合并窗口（>1s）→ 不合并，两句各翻一次。
 #[tokio::test]
 async fn unpunctuated_segments_beyond_window_do_not_stick() {

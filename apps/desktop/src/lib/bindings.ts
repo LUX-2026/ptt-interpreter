@@ -244,6 +244,7 @@ export const commands = {
 	audioDevicesList: () => typedError<AudioDevicesDto, AppErrorDto>(__TAURI_INVOKE("audio_devices_list")),
 	micRoutingFacts: () => typedError<MicRoutingFactsDto, AppErrorDto>(__TAURI_INVOKE("mic_routing_facts")),
 	systemAudioApps: () => typedError<SystemAudioAppsDto, AppErrorDto>(__TAURI_INVOKE("system_audio_apps")),
+	getTapCaps: () => typedError<TapCapsDto, AppErrorDto>(__TAURI_INVOKE("get_tap_caps")),
 	translateRouteStatus: () => typedError<TranslateRouteDto, AppErrorDto>(__TAURI_INVOKE("translate_route_status")),
 	translateRouteReset: () => typedError<RouteResetDto, AppErrorDto>(__TAURI_INVOKE("translate_route_reset")),
 	systemMtStatus: () => typedError<SystemMtStatusDto, AppErrorDto>(__TAURI_INVOKE("system_mt_status")),
@@ -603,6 +604,7 @@ export const events = {
 	subtitlePatch: makeEvent<SubtitlePatchEvent, SubtitlePatchEvent>("subtitle_patch"),
 	subtitleUnread: makeEvent<SubtitleUnreadEvent, SubtitleUnreadEvent>("subtitle_unread"),
 	sysStats: makeEvent<SysStatsEvent, SysStatsEvent>("sys_stats"),
+	tapCaps: makeEvent<TapCapsEvent, TapCapsEvent>("tap_caps"),
 	trayState: makeEvent<TrayStateEvent, TrayStateEvent>("tray_state"),
 	ttsListenFailed: makeEvent<TtsListenFailedEvent, TtsListenFailedEvent>("tts_listen_failed"),
 	ttsSkipped: makeEvent<TtsSkippedEvent, TtsSkippedEvent>("tts_skipped"),
@@ -1994,6 +1996,10 @@ export type PerfDefaultsDto = {
 /**  `perf_warning`：性能/资源提示（只提示，不改用户设置）。`kind="diar_degraded"`：说话人区分运行期降级（`value` 为空，V2-07）。契约见 `spec/ipc/01-rules-commands-events.md`。 */
 export type PerfWarningData = {
 	kind: string,
+	/**
+	 *  指标值；`None` = 这条提示没有数值（如 `diar_degraded` / `aec_degraded`）。
+	 *  NaN 绝不出现在 JSON 里。
+	 */
 	value: number | null,
 	threshold: number | null,
 	/**  白话说明（可直接显示）。 */
@@ -3034,11 +3040,14 @@ export type SubtitleFinalEvent = {
 
 export type SubtitlePatchData = {
 	utt_id: number,
-	/**  `raw` | `translated` */
+	/**  `raw` | `translated` | `speaker` */
 	field: string,
+	/**  `field=speaker` 时是稳定标签 `spkN`；其余字段是回填文本。 */
 	text: string,
 	/**  `done` | `failed`：`failed` 只用于逃生口先行定稿的句子最终没有译文（回填通道的失败终态） */
 	status: string,
+	/**  `field=speaker` 时：归属不确定（界面标 `?`）；其余字段不序列化。 */
+	speaker_uncertain?: boolean | null,
 	/**  双同传方案字段（ADR-0020；缺省 = 本地腿旧行为，不序列化）。 */
 	origin?: number | null,
 };
@@ -3133,6 +3142,25 @@ export type SystemMtStatusDto = {
 	/**  旁听方向（`lang.peer` → `lang.mine`）的独立状态：语言包按方向判定，只查一个方向会让旁听逐句报缺包。 */
 	reverse_state: string,
 	reverse_pair: SystemMtPairDto,
+};
+
+/**  系统声音 tap 的声道探测结果（只读事实）。 */
+export type TapCapsDto = {
+	/**  tap 自报的声道数（C）。 */
+	tap_channels: number,
+	/**  默认输出设备输入域的声道数（N）。 */
+	mic_channels: number,
+	/**  两项都读到了；false = 未探测/读取失败，设置页隐藏裁剪开关。 */
+	probe_ok: boolean,
+};
+
+export type TapCapsEvent = {
+	seq: number,
+	chain: ChainTag,
+	gen: number,
+	ts: number,
+	type: string,
+	data: TapCapsDto,
 };
 
 export type TaskFlow = {

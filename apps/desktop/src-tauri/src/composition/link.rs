@@ -92,18 +92,21 @@ impl LocalListenSink {
         })
     }
 
-    fn patch_event(e: &SubtitlePatch) -> InterpreterEvent {
-        InterpreterEvent::SubtitlePatch(SubtitlePatchEvent {
+    fn patch_event(e: &SubtitlePatch) -> Option<InterpreterEvent> {
+        let field = match e.field {
+            SinkPatch::Raw => PatchField::Raw,
+            SinkPatch::Translated => PatchField::Translated,
+            // 说话人晚到（AC-03）只补本地字幕行，不属于同传协议字段，不发布到端口。
+            SinkPatch::Speaker => return None,
+        };
+        Some(InterpreterEvent::SubtitlePatch(SubtitlePatchEvent {
             direction: Direction::Listen,
             utt_id: e.utt_id,
             scheme: Scheme::Local,
-            field: match e.field {
-                SinkPatch::Raw => PatchField::Raw,
-                SinkPatch::Translated => PatchField::Translated,
-            },
+            field,
             text: Text::new(e.text.0.clone()),
             origin: None,
-        })
+        }))
     }
 }
 
@@ -121,7 +124,9 @@ impl ListenSink for LocalListenSink {
     }
 
     fn subtitle_patch(&self, e: SubtitlePatch) {
-        self.interpreter.publish(Self::patch_event(&e));
+        if let Some(ev) = Self::patch_event(&e) {
+            self.interpreter.publish(ev);
+        }
         self.inner.subtitle_patch(e);
     }
 
@@ -155,6 +160,14 @@ impl ListenSink for LocalListenSink {
 
     fn diar_degraded(&self, reason: &'static str) {
         self.inner.diar_degraded(reason);
+    }
+
+    fn aec_degraded(&self) {
+        self.inner.aec_degraded();
+    }
+
+    fn tap_caps(&self, caps: ptt_platform::TapCaps) {
+        self.inner.tap_caps(caps);
     }
 
     fn asr_backlog(&self, depth: u32) {
@@ -275,8 +288,45 @@ impl crate::listen::ports::SchemeSource for LinkSchemeSource {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+
+    use super::*;
+    use crate::listen::ports::SinkSlot;
+
+    /// 只数 `aec_degraded`；其余事件不需要（空实现足够）。
+    #[derive(Default)]
+    struct CountAec(AtomicUsize);
+
+    impl ListenSink for CountAec {
+        fn subtitle_draft(&self, _: SubtitleDraft) {}
+        fn subtitle_final(&self, _: SubtitleFinal) {}
+        fn subtitle_patch(&self, _: SubtitlePatch) {}
+        fn backlog_level(&self, _: BacklogEvent) {}
+        fn lang_hint(&self, _: LangHintEvent) {}
+        fn listen_health(&self, _: ListenHealthEvent) {}
+        fn aec_degraded(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// 装配回归（AC-02）：生产链是 `SinkSlot → LocalListenSink → AppSink`，两层装饰器都必须转出
+    /// `aec_degraded`；漏一层就被 trait 默认空实现静默吞掉，VPIO 起不来时用户看不到任何提示。
+    #[test]
+    fn aec_degraded_reaches_the_inner_sink_through_the_real_wrappers() {
+        let count = Arc::new(CountAec::default());
+        let slot = SinkSlot::default();
+        slot.bind(Arc::new(LocalListenSink::new(
+            Arc::clone(&count) as Arc<dyn ListenSink>,
+            LocalInterpreter::new(Direction::Listen),
+        )));
+        slot.aec_degraded();
+        assert_eq!(
+            count.0.load(Ordering::SeqCst),
+            1,
+            "aec_degraded 必须穿过 SinkSlot 与 LocalListenSink"
+        );
+    }
 
     #[derive(Default)]
     struct Recorder {
