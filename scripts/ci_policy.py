@@ -34,6 +34,13 @@ LABEL_SKIP_FRONTEND = "SKIP_FRONTEND"
 LABEL_SKIP_E2E = "SKIP_E2E"
 KNOWN_LABELS = frozenset({LABEL_SKIP_MAC, LABEL_SKIP_FRONTEND, LABEL_SKIP_E2E})
 
+# 写进 `CI OK` summary 的人话：标签名本身不说明跳掉的是什么，摘要要说清。
+EFFECTS = {
+    LABEL_SKIP_MAC: "macOS Rust job and tests not run this time",
+    LABEL_SKIP_FRONTEND: "frontend check, tests and UI smoke not run this time",
+    LABEL_SKIP_E2E: "E2E layer not run this time",
+}
+
 
 class Decision:
     """一组作业是否运行，以及写进 `CI OK` summary 的理由。"""
@@ -142,24 +149,26 @@ def decide(
         actor = actors.get(label) or (sender if label == label_changed else "")
         if actor in ALLOWED_ACTORS:
             effective.add(label)
-            reasons.append(f"{label} by {actor}")
+            reasons.append(f"{label} (applied by {actor}): {EFFECTS[label]}")
         else:
-            reasons.append(f"ignore {label} ({actor or 'unknown'} is not allowed)")
+            reasons.append(
+                f"{label} (applied by {actor or 'unknown'}) ignored: not on the allowlist, "
+                f"nothing is skipped for it"
+            )
 
     mac = rust_changed
     if LABEL_SKIP_MAC in effective:
         mac = False
-        reasons.append(f"{LABEL_SKIP_MAC}: mac skipped")
     elif not rust_changed:
-        reasons.append("mac: no matching change")
+        reasons.append("macOS Rust job: no matching change")
     frontend = frontend_changed and LABEL_SKIP_FRONTEND not in effective
-    if LABEL_SKIP_FRONTEND in effective:
-        reasons.append(f"{LABEL_SKIP_FRONTEND}: frontend skipped")
-    elif not frontend_changed:
+    if not frontend_changed:
         reasons.append("frontend: no matching change")
+    elif LABEL_SKIP_FRONTEND not in effective:
+        reasons.append("frontend: runs")
     e2e = LABEL_SKIP_E2E not in effective
-    if not e2e:
-        reasons.append(f"{LABEL_SKIP_E2E}: e2e skipped")
+    if e2e:
+        reasons.append("E2E layer: runs")
 
     return Decision(mac, frontend, e2e, reasons)
 
