@@ -39,7 +39,7 @@ pub struct PerfDefaultsDto {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct CapabilityReportDto {
-    /// `A` | `B` | `C`；系统版本太低或读不到硬件时为空
+    /// `A` | `B` | `C`；读不到硬件时为空（系统版本过低不再阻断，照常按硬件预计）
     pub tier: Option<String>,
     /// `auto` 程序按硬件判的 | `override` 用户在设置里指定的 | `unknown` 没法判断
     pub tier_source: String,
@@ -212,7 +212,7 @@ pub(crate) fn build_capability_report_full(
         return dto;
     }
     match hardware_check(hw, rules) {
-        (CheckOutcome::Passed, Some(expected)) => {
+        (CheckOutcome::Passed | CheckOutcome::OsUnsupported, Some(expected)) => {
             let (t, reasons) = match rec {
                 Some(r) => {
                     let mut d = classify(hw, Some(&r.bench), rules);
@@ -229,11 +229,6 @@ pub(crate) fn build_capability_report_full(
             dto.reasons = reasons;
             let draft = rec.map(|r| recognition_ok(hw, Some(&r.bench), rules));
             dto.perf_defaults = Some(perf_defaults_of(t, measured, kokoro_slow, draft));
-        }
-        (CheckOutcome::OsUnsupported, _) => {
-            dto.measured = false;
-            dto.headroom_gb = None;
-            dto.reasons = vec!["macOS 版本低于 14.6，没法判断档位，请先升级系统。".into()];
         }
         _ => {
             dto.measured = false;
@@ -824,14 +819,18 @@ mod tests {
     }
 
     #[test]
-    fn report_unknown_when_os_too_old() {
+    fn report_uses_expected_tier_when_os_too_old() {
         let r = build_capability_report(
             &hw(Chip::AppleSilicon, 16, OsVersion::new(13, 0, 0)),
             &TierRules::default(),
             None,
         );
-        assert_eq!((r.tier, r.tier_source.as_str()), (None, "unknown"));
-        assert!(r.perf_defaults.is_none() && r.reasons[0].contains("14.6"));
+        // 版本过低不再当成“没法判断档位”：照常给硬件预计档位，只由启动日志记一条诊断。
+        assert_eq!(
+            (r.tier.as_deref(), r.tier_source.as_str()),
+            (Some("A"), "auto")
+        );
+        assert!(r.perf_defaults.is_some());
     }
 
     #[test]
@@ -1304,7 +1303,7 @@ mod measured_tests {
     }
 
     #[test]
-    fn old_os_is_unknown_and_never_measured() {
+    fn old_os_no_longer_forces_unknown() {
         let mut h = hw(Chip::AppleSilicon, 16);
         h.os = OsVersion::new(13, 0, 0);
         let r = build_capability_report_full(
@@ -1312,11 +1311,11 @@ mod measured_tests {
             None,
             &TierRules::default(),
             None,
-            &view(&h, good(), false),
+            &CacheView::Unusable(RerunReason::Never),
         );
         assert_eq!(
-            (r.tier.clone(), r.tier_source.as_str(), r.measured),
-            (None, "unknown", false)
+            (r.tier.as_deref(), r.tier_source.as_str(), r.measured),
+            (Some("A"), "auto", false)
         );
     }
 

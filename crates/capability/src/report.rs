@@ -156,7 +156,8 @@ pub enum TierBasis {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Blocker {
-    /// 系统低于 14.6：停在向导第 1 步，无继续按钮
+    /// 诊断/兼容保留：运行时的版本门禁只有 `LSMinimumSystemVersion`（spec/errors.md），
+    /// 报告路径不再产生该值，也不据此阻断向导或强开。
     OsTooOld { have: OsVersion, need: OsVersion },
 }
 
@@ -209,7 +210,7 @@ impl CapabilityReport {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForceError {
-    /// 系统版本过低，向导被阻断
+    /// 历史/兼容保留：系统版本过低不再阻断强开（spec/errors.md），该值不再产生。
     Blocked,
     /// 该项已是推荐开启，无需强开
     NotNeeded,
@@ -331,10 +332,9 @@ pub fn build_report(env: &Environment, rules: &TierRules, settings: &Settings) -
         });
     }
 
-    let blocker = (!env.hw.os.supported()).then_some(Blocker::OsTooOld {
-        have: env.hw.os,
-        need: OsVersion::MIN_SUPPORTED,
-    });
+    // 运行时不再因系统版本阻断（spec/errors.md：版本门禁只靠 LSMinimumSystemVersion）。
+    // 版本过低只在启动时记一条诊断 warn；报告本身不产生 blocking 结果。
+    let blocker = None;
 
     CapabilityReport {
         chip: env.hw.chip,
@@ -370,9 +370,6 @@ pub fn set_forced(
         return Ok(());
     }
     let report = build_report(env, rules, settings);
-    if report.blocker.is_some() {
-        return Err(ForceError::Blocked);
-    }
     let Some(f) = report.feature(id) else {
         return Err(ForceError::Denied);
     };
@@ -488,18 +485,15 @@ mod tests {
     }
 
     #[test]
-    fn os_blocker_blocks_force() {
+    fn old_os_no_longer_blocks_force() {
         let mut e = env(BenchState::NotRun);
         e.hw.os = OsVersion::new(14, 5, 0);
         let r = rep(&e);
-        assert!(matches!(r.blocker, Some(Blocker::OsTooOld { .. })));
+        assert!(r.blocker.is_none(), "报告不再产生版本阻断");
         let mut s = Settings::default();
-        // A 档默认已开，强开返回 NotNeeded 而非 Blocked：先造一个未开项
+        // A 档默认已开，强开返回 NotNeeded；先造一个未开项再验证强开不被 Blocked。
         e.bench = BenchState::Failed;
-        assert_eq!(
-            set(&mut s, &e, FeatureId::DraftAsr, true),
-            Err(ForceError::Blocked)
-        );
+        assert_eq!(set(&mut s, &e, FeatureId::DraftAsr, true), Ok(()));
     }
 
     #[test]

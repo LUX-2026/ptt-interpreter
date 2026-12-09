@@ -36,7 +36,7 @@ pub struct OsVersion {
 }
 
 impl OsVersion {
-    pub const MIN_SUPPORTED: OsVersion = OsVersion::new(14, 6, 0);
+    pub const MIN_SUPPORTED: OsVersion = OsVersion::new(15, 0, 0);
     pub const fn new(major: u32, minor: u32, patch: u32) -> Self {
         Self {
             major,
@@ -186,7 +186,7 @@ pub fn expected_tier(hw: &HardwareInfo, rules: &TierRules) -> Tier {
 pub enum TierProbeBasis {
     /// 芯片架构与物理内存都读到了，按 [`expected_tier`] 判定。
     Hardware,
-    /// 探测失败（内存读成 0 / 系统版本低于 14.6），一律 C 档。
+    /// 探测失败（内存读成 0 / 系统版本低于 15.0），一律 C 档。
     ProbeFailed,
 }
 
@@ -523,9 +523,12 @@ mod tests {
 
     #[test]
     fn os_version_gate() {
+        assert_eq!(OsVersion::MIN_SUPPORTED, OsVersion::new(15, 0, 0));
         assert!(!OsVersion::new(14, 5, 9).supported());
-        assert!(OsVersion::new(14, 6, 0).supported());
+        assert!(!OsVersion::new(14, 6, 0).supported());
+        assert!(!OsVersion::new(14, 9, 9).supported());
         assert!(OsVersion::new(15, 0, 0).supported());
+        assert!(OsVersion::new(15, 0, 1).supported());
         assert!(!OsVersion::new(13, 9, 0).supported());
     }
 

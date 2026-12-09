@@ -760,7 +760,7 @@ export type BannerKind = "ai" | "vmic" | "perm" | "model" |
 export type BenchReport = {
 	/**  `passed` | `os_unsupported` | `cancelled` | `failed` */
 	outcome: string,
-	/**  `A` | `B` | `C`；系统不支持时为空；`cancelled` 时恒为保守值 `C` */
+	/**  `A` | `B` | `C`；系统低于 15.0 时仍给硬件预计档位（仅诊断 `os_unsupported`，不阻断） */
 	tier: string | null,
 	/**  系统版本（如 `15.1.1`），读不到为空 */
 	os_version: string | null,
@@ -795,7 +795,7 @@ export type BuildInfo = {
 };
 
 export type CapabilityReportDto = {
-	/**  `A` | `B` | `C`；系统版本太低或读不到硬件时为空 */
+	/**  `A` | `B` | `C`；读不到硬件时为空（系统版本过低不再阻断，照常按硬件预计） */
 	tier: string | null,
 	/**  `auto` 程序按硬件判的 | `override` 用户在设置里指定的 | `unknown` 没法判断 */
 	tier_source: string,

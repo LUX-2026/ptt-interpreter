@@ -22,6 +22,11 @@ describe('最低系统 macOS 15.0（C4）', () => {
     expect(c4).toContain('macOS ≥ 15.0');
   });
 
+  it('crates/capability 的 MIN_SUPPORTED 与打包配置同口径（15.0.0）', () => {
+    const src = read('../../crates/capability/src/tier.rs');
+    expect(src).toMatch(/MIN_SUPPORTED:\s*OsVersion\s*=\s*OsVersion::new\(15,\s*0,\s*0\)/);
+  });
+
   it('Info.plist 不另写 LSMinimumSystemVersion（避免两处漂移）', () => {
     const plist = read('src-tauri/Info.plist');
     expect(plist).not.toMatch(/<key>\s*LSMinimumSystemVersion\s*<\/key>/);

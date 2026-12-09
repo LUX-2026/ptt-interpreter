@@ -199,14 +199,14 @@ pub(crate) fn record_translate_probe(
 pub struct BenchReport {
     /// `passed` | `os_unsupported` | `cancelled` | `failed`
     pub outcome: String,
-    /// `A` | `B` | `C`；系统不支持时为空；`cancelled` 时恒为保守值 `C`
+    /// `A` | `B` | `C`；系统低于 15.0 时仍给硬件预计档位（仅诊断 `os_unsupported`，不阻断）
     pub tier: Option<String>,
     /// 系统版本（如 `15.1.1`），读不到为空
     pub os_version: Option<String>,
     pub measured: bool,
 }
 
-/// 解析 `15.1.1` / `14.6` / `26` 之类的系统版本串。
+/// 解析 `15.1.1` / `15.0` / `26` 之类的系统版本串。
 pub(crate) fn parse_os_version(s: &str) -> Option<OsVersion> {
     let mut it = s.trim().split('.').map(|p| p.trim().parse::<u32>());
     let major = it.next()?.ok()?;
@@ -238,6 +238,8 @@ pub fn read_hardware() -> (HardwareInfo, Option<String>) {
 }
 
 /// 硬件预计档位报告（没有真实测量时的回答：旧基础版行为；`measured=false`）。
+/// 系统低于 15.0 时 `outcome=os_unsupported` 只作诊断（启动已记一条 `E_OS_TOO_OLD` warn），
+/// 仍给出预计档位；调用方不得据此阻断会话。
 pub(crate) fn bench_report(
     hw: &HardwareInfo,
     os_raw: Option<String>,
@@ -889,14 +891,14 @@ mod tests {
     #[test]
     fn os_version_parses_common_shapes() {
         assert_eq!(parse_os_version("15.1.1"), Some(OsVersion::new(15, 1, 1)));
-        assert_eq!(parse_os_version("14.6"), Some(OsVersion::new(14, 6, 0)));
+        assert_eq!(parse_os_version("14.7"), Some(OsVersion::new(14, 7, 0)));
         assert_eq!(parse_os_version(" 26 "), Some(OsVersion::new(26, 0, 0)));
         assert_eq!(parse_os_version("abc"), None);
         assert_eq!(parse_os_version(""), None);
     }
 
     #[test]
-    fn bench_report_blocks_old_os_and_gives_tier_otherwise() {
+    fn bench_report_marks_old_os_as_diagnostic_but_still_gives_tier() {
         let rules = TierRules::default();
         let hw = |os| HardwareInfo {
             chip: Chip::AppleSilicon,
@@ -905,7 +907,11 @@ mod tests {
             os,
         };
         let old = bench_report(&hw(OsVersion::new(14, 5, 9)), Some("14.5.9".into()), &rules);
-        assert_eq!((old.outcome.as_str(), old.tier), ("os_unsupported", None));
+        assert_eq!(
+            (old.outcome.as_str(), old.tier.as_deref()),
+            ("os_unsupported", Some("A")),
+            "版本过低只作诊断，仍给预计档位"
+        );
         let ok = bench_report(&hw(OsVersion::new(15, 0, 0)), None, &rules);
         assert_eq!(ok.outcome, "passed");
         assert_eq!(ok.tier.as_deref(), Some("A"));
@@ -1176,8 +1182,9 @@ mod bench_tests {
             &mut |_, _, _| {},
         );
         assert_eq!(
-            (r.outcome.as_str(), r.tier, r.measured),
-            ("os_unsupported", None, false)
+            (r.outcome.as_str(), r.tier.as_deref(), r.measured),
+            ("os_unsupported", Some("A"), false),
+            "版本过低只作诊断：不跑探测、不写缓存，但仍给预计档位"
         );
         assert_eq!(p.0, 0);
         assert!(svc.bench.cached().is_none());
