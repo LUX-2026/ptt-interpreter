@@ -347,6 +347,7 @@ jobs:
 
   e2e-l1:
     name: E2E L1 (pure Python)
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 10
     if: needs.changes.outputs.run_e2e == 'true'
