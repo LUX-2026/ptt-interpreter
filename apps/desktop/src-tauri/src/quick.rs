@@ -813,6 +813,7 @@ pub struct StreamSnap {
     pub frames_1s: u32,
     /// 最近一秒内非零帧的 RMS（没有非零帧 = 0）。
     pub nonzero_rms_1s: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub silent_ms: Option<u64>,
     /// 现有静音阈值（`SILENT_FRAMES_AFTER_MS`）：前端直接比较 `silent_ms`，不再维护第二份常量。
     pub silent_frames_after_ms: u64,

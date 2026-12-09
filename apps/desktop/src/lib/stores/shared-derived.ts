@@ -316,6 +316,7 @@ export function listenStatusOf(tray: BackendTray): ListenStatusFacts {
   } else if (source === 'microphone') {
     // `both` 兜底：health 只喂系统腿，房间麦的静音只能看来源腿的 `silent_ms`。
     const threshold = tray.stream?.silent_frames_after_ms;
+    // `silent_frames_after_ms` 由后端恒带，此处 `threshold == null` 只兜旧快照，不是可选字段。
     const silent = tray.stream?.silent_ms;
     captureOk = silent == null || threshold == null || silent < threshold;
   } else {
