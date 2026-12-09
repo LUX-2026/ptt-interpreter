@@ -4950,9 +4950,11 @@ impl Actor {
         });
     }
 
-    /// 摘掉一句的标注槽（句被取消/摘除时与句一起清）：迟到的标注结果没有行可补。
+    /// 摘掉一句的标注槽与等标注窗口（句被取消/摘除时与句一起清）：迟到的标注结果没有行可补，
+    /// 遗留的窗口也不能再替这句话放行翻译（#129）。
     fn drop_utt_diar_state(&mut self, utt: u64) {
         self.diar.remove(&utt);
+        self.diar_wait.remove(&utt);
     }
 
     /// 测试专用：按“句被取消/摘除”的终态路径摘掉一句（不落库、不出 final）。
@@ -5077,7 +5079,19 @@ impl Actor {
         )
     }
 
+    /// 发起翻译的准入条件（#129）：本次识别尝试已完成（`phase = Translating`）且原文非空。
+    /// 重新识别一开始就把 `raw` 清空、`phase` 置回 `Asr`，所以上一尝试遗留的定时器/队列触发
+    /// 都过不了这道门；拦下时不占 `tr_inflight`，真正的翻译照常发起。
+    fn translatable_now(&self, utt: u64) -> bool {
+        self.utts
+            .get(&utt)
+            .is_some_and(|u| u.phase == UttPhase::Translating && !u.raw.trim().is_empty())
+    }
+
     fn spawn_translate(&mut self, utt: u64) {
+        if !self.translatable_now(utt) {
+            return;
+        }
         let Some(u) = self.utts.get(&utt) else {
             return;
         };
@@ -5184,6 +5198,11 @@ impl Actor {
 
     /// 名额已确认后的真正发起（调用方保证 `utt` 在 `utts` 且不在暂缓队列）。
     fn spawn_translate_now(&mut self, utt: u64) {
+        // 不变量（#129）：只为**本次尝试已完成识别、原文非空**的句子发起。定时器、队列补发起
+        // 与任何直接调用都走这里；被拦下时不碰 `tr_inflight`，真正的翻译不会因此被挡。
+        if !self.translatable_now(utt) {
+            return;
+        }
         // 提示词只读发起前定死的快照：排队/重试/晚到的标签都改不了它。
         self.decide_prompt_speaker(utt);
         let Some((raw, speaker)) = self.utts.get(&utt).map(|u| {
