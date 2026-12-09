@@ -197,10 +197,15 @@ pub fn entry_state(i: EntryInputs) -> EntryActions {
 }
 
 /// 重算并写回 `onboarding.pending` / `onboarding.done`。只读配置不写；返回是否有变化。
+///
+/// `allow_done_downgrade=false` 用于**发言模式变化**触发的重算：换模式不是环境变化，权限/模型退化由
+/// 权限、设备、模型事件负责写回；这里只让 `done` 由 false→true（切到 `off` 后麦克风不再是必需项要能补齐），
+/// 不拿同一批地基快照把已完成的 `done` 撤成 false——否则一次 ⌃⌥M 就会把直通与采集闸一起关掉。
 pub fn refresh(
     config: &ConfigService,
     facts: Foundations,
     speak_required: bool,
+    allow_done_downgrade: bool,
 ) -> Result<bool, AppError> {
     if config.notes().read_only.is_some() {
         return Ok(false);
@@ -209,12 +214,15 @@ pub fn refresh(
     let done = facts.all_ok(speak_required);
     let before_pending = config.onboarding_pending();
     let before_done = config.get().get_bool("onboarding.done").unwrap_or(false);
-    if before_pending == pending && before_done == done {
+    let done_write = (before_done != done && (allow_done_downgrade || done)).then_some(done);
+    if before_pending == pending && done_write.is_none() {
         return Ok(false);
     }
-    config.set_patch(&serde_json::json!({
-        "onboarding": { "pending": pending, "done": done }
-    }))?;
+    let mut patch = serde_json::json!({ "onboarding": { "pending": pending } });
+    if let Some(d) = done_write {
+        patch["onboarding"]["done"] = serde_json::Value::Bool(d);
+    }
+    config.set_patch(&patch)?;
     Ok(true)
 }
 
@@ -264,18 +272,18 @@ mod tests {
             models: false,
             ..all_ok()
         };
-        assert!(refresh(&s, missing_models, true).unwrap());
+        assert!(refresh(&s, missing_models, true, true).unwrap());
         assert_eq!(s.onboarding_pending(), vec!["models".to_string()]);
         assert!(!s.onboarding_done());
         assert!(
-            !refresh(&s, missing_models, true).unwrap(),
+            !refresh(&s, missing_models, true, true).unwrap(),
             "重复调用不重复写"
         );
 
-        assert!(refresh(&s, all_ok(), true).unwrap());
+        assert!(refresh(&s, all_ok(), true, true).unwrap());
         assert!(s.onboarding_pending().is_empty());
         assert!(s.onboarding_done(), "四项全通 → done=true");
-        assert!(!refresh(&s, all_ok(), true).unwrap());
+        assert!(!refresh(&s, all_ok(), true, true).unwrap());
     }
 
     /// 只读配置：不写 pending/done，也不改原文件。
@@ -283,8 +291,48 @@ mod tests {
     fn refresh_never_writes_read_only() {
         let (d, s) = open(br#"{"schema_version": 99}"#);
         let original = fs::read(d.path().join("config.json")).unwrap();
-        assert!(!refresh(&s, Foundations::default(), true).unwrap());
+        assert!(!refresh(&s, Foundations::default(), true, true).unwrap());
         assert_eq!(fs::read(d.path().join("config.json")).unwrap(), original);
+    }
+
+    /// 模式变化（`allow_done_downgrade=false`）：切到 `off` 后麦克风不再是必需项，`done` 允许 false→true。
+    #[test]
+    fn mode_change_refresh_upgrades_done_when_mic_is_no_longer_required() {
+        let (_d, s) = open(br#"{"schema_version": 6}"#);
+        let mic_missing = Foundations {
+            microphone: false,
+            ..all_ok()
+        };
+        assert!(refresh(&s, mic_missing, true, false).unwrap());
+        assert_eq!(s.onboarding_pending(), vec!["microphone".to_string()]);
+        assert!(!s.onboarding_done());
+        assert!(refresh(&s, mic_missing, false, false).unwrap());
+        assert!(s.onboarding_pending().is_empty());
+        assert!(
+            s.onboarding_done(),
+            "切到 off 后麦克风不再是必需项 → done 补齐"
+        );
+    }
+
+    /// 模式变化不拿同一批地基快照把已完成的 `done` 撤掉（换模式不是环境变化）；
+    /// 同一份事实走权限/设备事件路径（`allow_done_downgrade=true`）才如实降级。
+    #[test]
+    fn mode_change_refresh_never_downgrades_done() {
+        let (_d, s) = open(br#"{"schema_version": 6}"#);
+        assert!(refresh(&s, all_ok(), true, true).unwrap());
+        assert!(s.onboarding_done(), "前置：已完成");
+        let sys_missing = Foundations {
+            system_audio: false,
+            ..all_ok()
+        };
+        assert!(refresh(&s, sys_missing, false, false).unwrap());
+        assert_eq!(s.onboarding_pending(), vec!["system_audio".to_string()]);
+        assert!(
+            s.onboarding_done(),
+            "模式变化不得把已完成的 done 撤成 false"
+        );
+        assert!(refresh(&s, sys_missing, false, true).unwrap());
+        assert!(!s.onboarding_done(), "权限/设备事件路径照常如实降级");
     }
 
     // ───────── entry_state：17 个入口场景（首启 / 升级 / 换包 / 降级 / 换机 / 重装 / 虚拟麦） ─────────

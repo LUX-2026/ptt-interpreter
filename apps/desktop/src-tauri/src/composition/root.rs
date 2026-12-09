@@ -349,10 +349,20 @@ fn refresh_entry_in_background(
     emit: &Emit,
     probe: &Arc<crate::quick_banner::SystemBannerProbe>,
 ) {
+    refresh_entry_in_background_with(state, emit, probe, true);
+}
+
+/// `allow_done_downgrade=false` 见 `crate::refresh_entry_core_with`：发言模式变化只补齐 `done`，不撤销。
+fn refresh_entry_in_background_with(
+    state: &AppState,
+    emit: &Emit,
+    probe: &Arc<crate::quick_banner::SystemBannerProbe>,
+    allow_done_downgrade: bool,
+) {
     let (state, emit, probe) = (state.clone(), emit.clone(), Arc::clone(probe));
     std::thread::spawn(move || {
         let pending_before = state.services().config.onboarding_pending();
-        let done_up = crate::refresh_entry_core(state.services());
+        let done_up = crate::refresh_entry_core_with(state.services(), allow_done_downgrade);
         let pending_changed = state.services().config.onboarding_pending() != pending_before;
         let booted = done_up.then(|| state.listen_boot());
         // 先刷新横幅，`emit.applied` 构建的托盘快照才读到新横幅与新的 `onboarding.done`。
@@ -377,7 +387,8 @@ fn on_speak_mode_changed(
     (emit.out)(&state.ui_out(ptt_core::Chain::Speak, |env| {
         ev::speak_mode_state_event(env, d)
     }));
-    refresh_entry_in_background(state, emit, probe);
+    // 换模式不是环境变化：`done` 只补齐不撤销（见 `refresh_entry_core_with`）。
+    refresh_entry_in_background_with(state, emit, probe, false);
 }
 
 impl AppPumpSink {
