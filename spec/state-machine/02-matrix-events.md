@@ -18,7 +18,7 @@
 | 听源变更（`link.listen.source` / `link.listen.room_mic`） | 生效；room/both 下发言开始请求 → `hotkey_busy{room_mic\|room_mic_unset}`，不开始采集；旁听按新源重建 | 本句继续，下一句用新源；live（本地/云端）立即 `LiveStop` / 停云采集，在途句完成 | 同左 | 同左 | 同左；确认面板保留，再按发言键仍被拒、不丢稿 | 同左 | 同左 |
 | 房间麦克风未选/失效/无权限（听源 room/both） | room：旁听停并报 `E_LISTEN_ROOM_UNSET/LOST/PERM`，**不回落默认输入**；发言仍被拒。both：系统声音腿继续，`tray_state.room_leg` 写 `failed` + 原因（`unset/perm/lost/model`），听源行写「只听电脑声音」，错误只报一次（内部 `ListenRoomLegFailed` 只弹一次横幅、不 `StopCapture`）；采集停止 / 切走清空该字段；发言仍被拒 | 本句继续；之后按新源 / 错误态 | 同左 | 同左 | 同左 | 同左 | 同左 |
 | 预设切换 | 即时应用 | 本句不变，下一句生效 | 同左 | 同左 | 同左 | 同左 | 同左；output 变为 subtitle 时当前播放继续至结束 |
-| 权限被撤销（perm_changed→denied） | 对应链路不可启动，提示 | 立刻停止采集，丢弃本句，E_PERM_REVOKED | 在途继续 | 在途继续 | 在途继续 | 输出权限无影响 | 同左 |
+| 权限被撤销（perm_changed→denied） | 对应链路不可启动，提示 | 立刻停止采集，丢弃本句，E_PERM_REVOKED；听源 `both` 例外：不停采集（房间麦克风腿继续），缺失权限由 `tray_state` 与受限行表达 | 在途继续 | 在途继续 | 在途继续 | 输出权限无影响 | 同左 |
 | 设备被移除（device_changed） | 下次使用时按用户重选/重新检测，不静默切默认 | 停当前句并丢弃、**不静默切默认设备**，E_DEVICE_LOST 回执 | — | — | — | — | 输出设备不自动切系统默认，暂停朗读+提示+「重新检测」；虚拟麦克风丢失→E_DRIVER_*，转字幕-only |
 | 模型加载失败（E_MODEL_*） | 见 core-api.md "模型加载失败回退" | 同左 | 本句 Error→Idle | — | — | 降级系统声音，仍失败→字幕-only | — |
 | 磁盘满 E_DISK_FULL（写库失败） | 会话保存暂停（内存保留，字幕/翻译照常），横幅；每 10s 探测写一次，成功即自动恢复并撤横幅；新会话重置（见 errors.md 注） | 同左 | 同左 | 同左 | 同左 | 同左 | 同左 |
