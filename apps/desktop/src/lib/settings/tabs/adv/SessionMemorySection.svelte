@@ -94,6 +94,20 @@
   const ctxBudget = $derived(num('llm.tasks.translate.ctx_max_chars', deriveContextChars(ctxTurns)));
   const ctxAutomatic = $derived(ctxBudget === deriveContextChars(ctxTurns));
   const ctxKnown = $derived(ready && view !== null);
+  // 轮数正在保存、视图还没跟上时，`ctxTurns` 仍是旧值；这时「改回自动」不能拿它推预算。
+  let pendingTurns = $state<number | null>(null);
+  const turnsPending = $derived(pendingTurns !== null);
+  $effect(() => {
+    if (pendingTurns !== null && ctxTurns === pendingTurns) pendingTurns = null;
+  });
+  async function saveCtxTurns(n: number) {
+    pendingTurns = n;
+    try {
+      await patch('llm.tasks.translate.ctx_turns', n, 'set-adv-memory-ctx');
+    } catch {
+      pendingTurns = null;
+    }
+  }
   const ctxBudgetText = $derived(
     !ctxKnown
       ? '—'
@@ -102,6 +116,8 @@
         : tf('settings.tr.ctx.budget.manual', { n: String(ctxBudget) }),
   );
   function saveCtxBudget(n: number | null) {
+    // 清空/改回自动要用当前轮数推预算；轮数还在保存时等视图跟上再点。
+    if (n === null && turnsPending) return;
     const next = n === null ? deriveContextChars(ctxTurns) : n;
     void patch('llm.tasks.translate.ctx_max_chars', next, 'set-adv-memory-ctx');
   }
@@ -285,7 +301,7 @@
         testid="set-adv-memory-ctx-input"
         ariaLabelledby="lbl-set-adv-memory-ctx"
         {disabled}
-        onSave={(n) => patch('llm.tasks.translate.ctx_turns', n, 'set-adv-memory-ctx')}
+        onSave={(n) => saveCtxTurns(n)}
       />
       {#snippet below()}
         <div class="flex flex-wrap items-start justify-between gap-3 pt-1" data-testid="set-adv-memory-ctx-budget-row">
@@ -312,7 +328,7 @@
                 size="xs"
                 class="h-auto px-0 text-small"
                 data-testid="set-adv-memory-ctx-budget-reset"
-                {disabled}
+                disabled={disabled || turnsPending}
                 onclick={() => saveCtxBudget(null)}
               >
                 {t('settings.tr.ctx.budget.reset')}

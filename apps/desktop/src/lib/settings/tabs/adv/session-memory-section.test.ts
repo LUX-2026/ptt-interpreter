@@ -220,6 +220,42 @@ describe('会议背景与上下文', () => {
     );
   });
 
+  it('轮数保存中不改回自动：不用旧轮数推预算（CTX-10）', async () => {
+    const calls: [string, unknown, string | undefined][] = [];
+    let release: (() => void) | null = null;
+    const patch: PatchFn = async (path, value, rowId) => {
+      calls.push([path, value, rowId]);
+      if (path === 'llm.tasks.translate.ctx_turns') {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+    };
+    const { rerender } = renderSection({
+      view: cfgWithTranslate({ ctx_turns: 8, ctx_max_chars: 400 }),
+      patch,
+    });
+    await fireEvent.change(screen.getByTestId('set-adv-memory-ctx-input'), { target: { value: '20' } });
+    await waitFor(() => expect(calls).toHaveLength(1));
+
+    // 保存还没回来、视图仍是 8 轮：不能用 8 推「改回自动」。
+    const reset = screen.getByTestId('set-adv-memory-ctx-budget-reset') as HTMLButtonElement;
+    expect(reset.disabled).toBe(true);
+    await fireEvent.click(reset);
+    expect(calls.filter(([p]) => p === 'llm.tasks.translate.ctx_max_chars')).toHaveLength(0);
+
+    // 视图跟上 20 轮后才可点，且按新轮数推预算。
+    release!();
+    await rerender({ view: cfgWithTranslate({ ctx_turns: 20, ctx_max_chars: 400 }), patch });
+    await waitFor(() =>
+      expect(screen.getByTestId('set-adv-memory-ctx-budget-reset')).not.toBeDisabled(),
+    );
+    await fireEvent.click(screen.getByTestId('set-adv-memory-ctx-budget-reset'));
+    await waitFor(() =>
+      expect(calls.at(-1)).toEqual(['llm.tasks.translate.ctx_max_chars', 3000, 'set-adv-memory-ctx']),
+    );
+  });
+
   it('高级字段：合法值写入并进入手动；越界只提示范围 100–4000、不写', async () => {
     const { patch, calls } = patchSpy();
     renderSection({ patch });
