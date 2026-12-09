@@ -174,17 +174,17 @@
       "topics": ["test-fixtures", "quick-action-fixtures"],
       "linked_from": ["CONTRIBUTING.md"],
       "max_lines": 50
-    }
-  ],
-  "pending": [
+    },
     {
       "path": "docs/design/产品提升.md",
       "purpose": "会中结构卡、会后回听与首装/发布的界面、状态、文案与验收口径。",
       "audience": "contributors",
       "topics": ["meeting-topic-structure", "audio-replay", "release-experience"],
-      "reason": "会中结构、会后回听与发布体验三项产品提升需要一份设计真值，避免只存在于任务卡与对话里。"
+      "linked_from": ["docs/design/DESIGN.md"],
+      "max_lines": 220
     }
   ],
+  "pending": [],
   "agent_roles": {
     "repo-rules": "CONTRIBUTING.md",
     "state": null,
