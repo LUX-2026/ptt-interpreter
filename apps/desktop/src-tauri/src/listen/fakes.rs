@@ -600,6 +600,8 @@ pub struct RigOpts {
     pub scheme: Option<Arc<dyn super::ports::SchemeSource>>,
     /// 额外的配置补丁（如 `{"lang":{"per_sentence":true}}`），在听侧基础补丁之外应用。
     pub config_patch: Option<serde_json::Value>,
+    /// 方案端口（#123）：传入时出口走生产同款 `LocalListenSink` 装饰，测试可订阅端口事件。
+    pub link: Option<Arc<ptt_core::interpreter::LocalInterpreter>>,
 }
 
 impl RigOpts {
@@ -619,6 +621,7 @@ impl RigOpts {
             spill_dir: None,
             scheme: None,
             config_patch: None,
+            link: None,
         }
     }
 }
@@ -766,7 +769,7 @@ impl Rig {
             }
         }
         let e = Arc::clone(&emitted);
-        sink_slot.bind(Arc::new(Both {
+        let out_sink: Arc<dyn ListenSink> = Arc::new(Both {
             inner: AppSink {
                 state: state.clone(),
                 send: Arc::new(move |o: &Outbound| {
@@ -776,7 +779,16 @@ impl Rig {
                 }),
             },
             collect: Arc::clone(&sink),
-        }));
+        });
+        // #123：需要断言端口事件的用例，走生产同款装饰器（端口只是同源第二订阅线）。
+        let out_sink = match &o.link {
+            Some(interp) => Arc::new(crate::composition::link::LocalListenSink::new(
+                out_sink,
+                Arc::clone(interp),
+            )) as Arc<dyn ListenSink>,
+            None => out_sink,
+        };
+        sink_slot.bind(out_sink);
         Self {
             state,
             pipeline,

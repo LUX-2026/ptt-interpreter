@@ -741,8 +741,12 @@ fn port_patch(p: &ptt_core::interpreter::SubtitlePatchEvent) -> SubtitlePatch {
             ptt_core::interpreter::PatchField::Translated => PatchField::Translated,
         },
         text: Secret(p.text.as_str().to_owned()),
-        // 云端腿没有本地定稿释放位，不存在逃生口，patch 恒为回填成功。
-        status: PatchStatus::Done,
+        // 端口字段缺省 = done；只有逃生口失败终态是 failed。云端腿没有本地定稿释放位，
+        // 但端口事件可能来自本地腿的转发，必须按 status 还原，不能把空文本当成功。
+        status: match p.status {
+            None | Some(ptt_core::interpreter::PatchStatus::Done) => PatchStatus::Done,
+            Some(ptt_core::interpreter::PatchStatus::Failed) => PatchStatus::Failed,
+        },
         // 云端腿不产出说话人补丁。
         speaker_uncertain: None,
         ext: SubtitleExtras {
@@ -2904,6 +2908,39 @@ fn link_mode_of(cfg: &Config, provider: Provider) -> Option<LinkMode> {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    /// #123：端口补丁缺省 `status` = `done`；失败终态（空文本）必须还原为 `failed`，
+    /// 不能被读成「翻译成功但文本为空」。
+    #[test]
+    fn port_patch_treats_absent_status_as_done_and_keeps_failed() {
+        use ptt_core::interpreter::{
+            Direction, PatchField as CorePatchField, PatchStatus as CorePatchStatus, Scheme,
+            SubtitlePatchEvent, Text,
+        };
+        let patch = |text: &str, status: Option<CorePatchStatus>| SubtitlePatchEvent {
+            direction: Direction::Listen,
+            utt_id: 7,
+            scheme: Scheme::Local,
+            field: CorePatchField::Translated,
+            text: Text::new(text),
+            status,
+            origin: None,
+        };
+
+        assert_eq!(
+            port_patch(&patch("译", None)).status,
+            PatchStatus::Done,
+            "缺省 status = done（旧生产者/黄金样例的语义）"
+        );
+        assert_eq!(
+            port_patch(&patch("译", Some(CorePatchStatus::Done))).status,
+            PatchStatus::Done
+        );
+
+        let failed = port_patch(&patch("", Some(CorePatchStatus::Failed)));
+        assert_eq!(failed.status, PatchStatus::Failed, "失败终态必须还原");
+        assert_eq!(failed.text.0, "", "失败终态不写正文");
+    }
 
     /// 豆包未填 Key：建连前即判定为 `E_LINK_UNCONFIGURED`，绝不是 `E_LINK_AUTH`（后者只给服务端拒绝已提交凭据用）。
     #[tokio::test]

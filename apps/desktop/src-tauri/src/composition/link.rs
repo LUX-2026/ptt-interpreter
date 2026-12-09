@@ -7,13 +7,15 @@
 use std::sync::Arc;
 
 use ptt_core::interpreter::{
-    Direction, Interpreter, InterpreterEvent, LinkPhase, LocalInterpreter, PatchField, Scheme,
-    SubtitleDraftEvent, SubtitleFinalEvent, SubtitlePatchEvent, SubtitleStage, Text,
+    Direction, Interpreter, InterpreterEvent, LinkPhase, LocalInterpreter, PatchField,
+    PatchStatus as PortPatchStatus, Scheme, SubtitleDraftEvent, SubtitleFinalEvent,
+    SubtitlePatchEvent, SubtitleStage, Text,
 };
 
 use crate::listen::ports::{
     BacklogEvent, DraftStage, LangHintEvent, ListenHealthEvent, ListenSink,
-    PatchField as SinkPatch, SubtitleDraft, SubtitleFinal, SubtitlePatch, UnreadEvent,
+    PatchField as SinkPatch, PatchStatus as SinkPatchStatus, SubtitleDraft, SubtitleFinal,
+    SubtitlePatch, UnreadEvent,
 };
 
 /// 两个方向的本地腿解释器；由 `composition::root::compose` 创建并注入。
@@ -105,6 +107,12 @@ impl LocalListenSink {
             scheme: Scheme::Local,
             field,
             text: Text::new(e.text.0.clone()),
+            // 原样映射既有 `subtitle_patch.status`：逃生口失败终态到端口仍是 failed（空文本），
+            // 不会被读成「翻译成功但文本为空」。
+            status: Some(match e.status {
+                SinkPatchStatus::Done => PortPatchStatus::Done,
+                SinkPatchStatus::Failed => PortPatchStatus::Failed,
+            }),
             origin: None,
         }))
     }
@@ -356,5 +364,48 @@ mod tests {
         );
         sink.asr_backlog(3);
         assert_eq!(*inner.backlogs.lock().unwrap(), vec![3]);
+    }
+
+    /// #123：逃生口失败终态（`status=failed`、空文本）必须以 `status=failed` 到达端口；
+    /// 正常回填带 `done`。否则端口消费者会把空文本 done 读成「翻译成功但文本为空」，
+    /// 且失败行永远停在待补。
+    #[test]
+    fn patch_status_reaches_the_port() {
+        let interp = LocalInterpreter::new(Direction::Listen);
+        let rx = interp.subscribe();
+        let gross = Arc::new(CountAec::default());
+        let sink = LocalListenSink::new(
+            Arc::clone(&gross) as Arc<dyn ListenSink>,
+            Arc::clone(&interp),
+        );
+
+        sink.subtitle_patch(SubtitlePatch {
+            utt_id: 9,
+            field: SinkPatch::Translated,
+            text: crate::listen::ports::Secret(String::new()),
+            speaker_uncertain: None,
+            status: SinkPatchStatus::Failed,
+            ext: Default::default(),
+        });
+        sink.subtitle_patch(SubtitlePatch {
+            utt_id: 9,
+            field: SinkPatch::Translated,
+            text: crate::listen::ports::Secret("译".into()),
+            speaker_uncertain: None,
+            status: SinkPatchStatus::Done,
+            ext: Default::default(),
+        });
+
+        let mut patches = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let InterpreterEvent::SubtitlePatch(p) = ev {
+                patches.push(p);
+            }
+        }
+        assert_eq!(patches.len(), 2, "两条 patch 都必须到端口");
+        assert_eq!(patches[0].status, Some(PortPatchStatus::Failed));
+        assert_eq!(patches[0].text.as_str(), "", "失败终态不写正文");
+        assert_eq!(patches[1].status, Some(PortPatchStatus::Done));
+        assert_eq!(patches[1].text.as_str(), "译");
     }
 }
