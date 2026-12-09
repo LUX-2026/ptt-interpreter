@@ -212,7 +212,7 @@ pub(crate) fn build_capability_report_full(
         return dto;
     }
     match hardware_check(hw, rules) {
-        (CheckOutcome::Passed | CheckOutcome::OsUnsupported, Some(expected)) => {
+        (CheckOutcome::Passed, Some(expected)) => {
             let (t, reasons) = match rec {
                 Some(r) => {
                     let mut d = classify(hw, Some(&r.bench), rules);
@@ -229,6 +229,13 @@ pub(crate) fn build_capability_report_full(
             dto.reasons = reasons;
             let draft = rec.map(|r| recognition_ok(hw, Some(&r.bench), rules));
             dto.perf_defaults = Some(perf_defaults_of(t, measured, kokoro_slow, draft));
+        }
+        (CheckOutcome::OsUnsupported, _) => {
+            // spec/ipc/05a：系统 <15.0 → tier 空、unknown。先于任何缓存/classify 返回，
+            // 避免把没在低系统上跑过的基准缓存标成 measured。
+            dto.measured = false;
+            dto.headroom_gb = None;
+            dto.reasons = vec!["macOS 版本低于 15.0，暂时没法判断档位。".into()];
         }
         _ => {
             dto.measured = false;
@@ -819,18 +826,15 @@ mod tests {
     }
 
     #[test]
-    fn report_uses_expected_tier_when_os_too_old() {
+    fn report_unknown_when_os_too_old() {
         let r = build_capability_report(
             &hw(Chip::AppleSilicon, 16, OsVersion::new(13, 0, 0)),
             &TierRules::default(),
             None,
         );
-        // 版本过低不再当成“没法判断档位”：照常给硬件预计档位，只由启动日志记一条诊断。
-        assert_eq!(
-            (r.tier.as_deref(), r.tier_source.as_str()),
-            (Some("A"), "auto")
-        );
-        assert!(r.perf_defaults.is_some());
+        // spec/ipc/05a：系统 <15.0 → tier 空、unknown（不阻断由启动 warn 负责）。
+        assert_eq!((r.tier, r.tier_source.as_str()), (None, "unknown"));
+        assert!(r.perf_defaults.is_none() && r.reasons[0].contains("15.0"));
     }
 
     #[test]
@@ -1303,7 +1307,7 @@ mod measured_tests {
     }
 
     #[test]
-    fn old_os_no_longer_forces_unknown() {
+    fn old_os_is_unknown_and_never_measured() {
         let mut h = hw(Chip::AppleSilicon, 16);
         h.os = OsVersion::new(13, 0, 0);
         let r = build_capability_report_full(
@@ -1311,12 +1315,14 @@ mod measured_tests {
             None,
             &TierRules::default(),
             None,
-            &CacheView::Unusable(RerunReason::Never),
+            &view(&h, good(), false),
         );
+        // 缓存可用也不得在低系统上判“已实测”：低系统分支先于任何 classify。
         assert_eq!(
             (r.tier.as_deref(), r.tier_source.as_str(), r.measured),
-            (Some("A"), "auto", false)
+            (None, "unknown", false)
         );
+        assert!(r.headroom_gb.is_none());
     }
 
     #[test]

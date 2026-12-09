@@ -361,25 +361,27 @@ impl AiChoice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckOutcome {
     Passed,
-    /// 系统低于 15.0：仅作诊断（运行时记一条 warn），**不阻断**、照常给预计档位。
+    /// 系统低于 15.0：仅作诊断（运行时记一条 warn），**不阻断**；但不跑探测，也不给档位。
     OsUnsupported,
     /// 自检失败/超时
     Failed,
 }
 
-/// 基础版“检查这台电脑”（不跑真实 ASR 基准）：系统版本 <15.0 → `OsUnsupported`（诊断，不阻断），
-/// 仍按硬件给**预计档位**（`expected_tier`：Apple 芯片 ≥16GB→A、8–16GB→B，Intel 或 <8GB→C）。
+/// 基础版“检查这台电脑”（不跑真实 ASR 基准）：系统版本 <15.0 → `(OsUnsupported, None)`
+/// （诊断，不阻断，也不给档位）；否则只按硬件给**预计档位**
+/// （`expected_tier`：Apple 芯片 ≥16GB→A、8–16GB→B，Intel 或 <8GB→C）。
 /// 真实基准判档见 [`crate::tier::classify`]，待 bench 接线后替换（登记 git 历史）。
 pub fn hardware_check(
     hw: &crate::tier::HardwareInfo,
     rules: &crate::tier::TierRules,
 ) -> (CheckOutcome, Option<Tier>) {
-    let outcome = if hw.os.supported() {
-        CheckOutcome::Passed
-    } else {
-        CheckOutcome::OsUnsupported
-    };
-    (outcome, Some(crate::tier::expected_tier(hw, rules)))
+    if !hw.os.supported() {
+        return (CheckOutcome::OsUnsupported, None);
+    }
+    (
+        CheckOutcome::Passed,
+        Some(crate::tier::expected_tier(hw, rules)),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1850,7 +1852,7 @@ mod tests {
     }
 
     #[test]
-    fn hardware_check_reports_old_os_as_diagnostic_with_expected_tier() {
+    fn hardware_check_flags_old_os_without_tier() {
         use crate::tier::{Chip, HardwareInfo, OsVersion, TierRules};
         let hw = |chip, gb: u64, os| HardwareInfo {
             chip,
@@ -1862,13 +1864,13 @@ mod tests {
         let old = hw(Chip::AppleSilicon, 16, OsVersion::new(14, 5, 0));
         assert_eq!(
             hardware_check(&old, &r),
-            (CheckOutcome::OsUnsupported, Some(Tier::A))
+            (CheckOutcome::OsUnsupported, None)
         );
-        // 更早的 14 系版本也已低于 15.0 下限：仍是诊断结果，且照常给预计档位。
+        // 更早的 14 系版本也已低于 15.0 下限：同样是诊断结果，且不给档位。
         let fourteen_six = hw(Chip::AppleSilicon, 16, OsVersion::new(14, 6, 0));
         assert_eq!(
             hardware_check(&fourteen_six, &r),
-            (CheckOutcome::OsUnsupported, Some(Tier::A))
+            (CheckOutcome::OsUnsupported, None)
         );
         let b = hw(Chip::AppleSilicon, 8, OsVersion::new(15, 0, 0));
         assert_eq!(
