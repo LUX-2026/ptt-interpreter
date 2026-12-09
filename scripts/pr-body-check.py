@@ -507,11 +507,6 @@ DOCS_TOUCHED_LIST = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+`([^`\n]+)`[ \t]*
 DOCS_TOUCHED_BARE = re.compile(r"^[ \t]*`([^`\n]+)`[ \t]*[。.]?$")
 DOCS_TOUCHED_HEADING = re.compile(r"^[ \t]*#{1,6}[ \t]")
 DOCS_TOUCHED_EMPTY = {"", "无", "none", "n/a", "不涉及", "没有"}
-DOCS_TOUCHED_SUFFIX = re.compile(
-    r"\.(?:md|mdx|markdown|json|jsonc|toml|ya?ml|py|sh|rs|ts|tsx|js|jsx|svelte|css|html|"
-    r"txt|lock|cfg|ini|conf|sql|proto|csv|png|jpg|svg)$",
-    re.IGNORECASE,
-)
 
 
 def _fenced_spans(body: str) -> list[tuple[int, int]]:
@@ -541,17 +536,19 @@ def _docs_touched_none(rest: str) -> bool:
 
 
 def _looks_like_path(token: str, known: set[str]) -> bool:
-    """A listed item is a file, not an identifier or a version: `EnableIO` and `v1.2` are neither.
+    """True for something that can be a file name: `EnableIO` and `v1.2` are neither.
 
-    "Contains a slash" alone would accept a directory, and "ends with a dot-something" would
-    accept `v1.2`, so the test is: a real suffix, a name that appears in this diff, an all-caps
-    file name (LICENSE, NOTICE), or a bare file name matching a path in the diff.
+    Only the fallback scanner needs this — items written on the label line are declarations and
+    are taken as given. A hard-coded extension list was tried first and missed the extensions
+    this repository actually uses (`.wav`, `.jsonl`, `.plist`, `.swift`), so the test is the
+    shape instead: an alphabetic extension, a name that appears in this diff, a bare file name
+    matching a path in the diff, or an all-caps file name such as LICENSE.
     """
     return (
         token in known
-        or bool(DOCS_TOUCHED_SUFFIX.search(token))
-        or bool(re.fullmatch(r"[A-Z][A-Z0-9_-]*", token))
         or any(path.endswith("/" + token) for path in known)
+        or bool(re.search(r"\.\w*[A-Za-z]\w*$", token))
+        or bool(re.fullmatch(r"[A-Z][A-Z0-9_-]*", token))
     )
 
 
@@ -577,7 +574,8 @@ def _docs_touched_items(lines: list[str], rest: str, known: set[str]) -> tuple[l
         if not segment:
             continue
         match = DOCS_TOUCHED_ITEM.match(segment)
-        if match and _looks_like_path(match.group(1), known):
+        if match:
+            # Written on the label line: a declaration, not something to guess about.
             items.append(match.group(1))
         elif "`" in segment:
             unreadable = True
@@ -971,6 +969,14 @@ def selftest() -> int:
         0,
         1,
     )
+    # Extensions this repository really uses must still block, on the label line and in a list.
+    for name, text in (
+        ("bell.wav on the label line", "**Docs touched:** `assets/bell.wav`\n"),
+        ("bell.wav in a list", "**Docs touched:**\n\n- `assets/bell.wav`\n"),
+        ("Info.plist on the label line", "**Docs touched:** `Info.plist`\n"),
+        ("normal.jsonl in a list", "**Docs touched:**\n\n- `crates/link/tests/fixtures/normal.jsonl`\n"),
+    ):
+        case(f"docs touched: {name} still blocks", GOOD_BODY + "\n" + text, docs_change, 1)
     case(
         "docs touched: a bare file name that is in the diff counts",
         GOOD_BODY + "\n**Docs touched:**\n\n- `Makefile`\n",
