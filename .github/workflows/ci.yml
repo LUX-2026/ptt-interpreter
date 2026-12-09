@@ -191,8 +191,28 @@ jobs:
         run: pnpm -C apps/desktop check
       - name: Tests
         run: pnpm -C apps/desktop test
+      - name: Restore the built frontend
+        # The macOS Rust job embeds `apps/desktop/dist`. A push to `main` builds it here and
+        # saves the default-branch entry, which every pull request and merge-queue run can
+        # read; the key expression must stay identical to .github/actions/rust-env/action.yml.
+        id: dist
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/desktop/dist
+          key: desktop-dist-${{ hashFiles('apps/desktop/src/**', 'apps/desktop/*.json', 'apps/desktop/*.ts', 'apps/desktop/*.js', 'apps/desktop/*.yaml', 'apps/desktop/*.cjs', 'spec/audio-pipeline/kokoro-voices.json', 'spec/config.schema.json', '.nvmrc') }}
       - name: Build
+        if: steps.dist.outputs.cache-hit != 'true'
         run: pnpm -C apps/desktop build
+      - name: Save the built frontend (main only)
+        # Only the default branch's entry is readable from other refs; a pull request's own
+        # copy would serve nothing but that PR's later runs, which rust-env already saves.
+        # A failed save is an optimization miss, not a defect in this change.
+        if: github.ref == 'refs/heads/main' && steps.dist.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/desktop/dist
+          key: ${{ steps.dist.outputs.cache-primary-key }}
 
   # Browser-level smoke: proves the four windows render and the IPC boundary accepts the mocked
   # Tauri calls. It is NOT e2e evidence and does not satisfy the release gate (real audio devices,
