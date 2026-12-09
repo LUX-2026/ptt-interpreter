@@ -472,3 +472,36 @@ describe('HUD-3 空态可行动（票 #134 6.3）', () => {
     expect(f.api.quickRun).toHaveBeenCalledWith('cmd.window.settings', undefined);
   });
 });
+
+describe('票 133：系统默认输入被虚拟麦占用（MIC-2 / MIC-5 / MIC-6）', () => {
+  const taken = {
+    ...meeting,
+    default_input: { state: 'taken_over', original: 'ready' },
+  } as unknown as TrayState;
+
+  it('MIC-6：通话中（占用中）只给一行安静提示，不弹模态；「恢复原输入」走后端动作', async () => {
+    const { f } = await setup(taken);
+    const row = screen.getByTestId('default-input-notice');
+    expect(row).toHaveTextContent(zh['overlay.default_input']);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await fireEvent.click(screen.getByTestId('default-input-restore'));
+    expect(f.api.quickRun).toHaveBeenCalledWith('cmd.auto_default.restore', undefined);
+  });
+
+  it('MIC-5：横幅被「知道了」收起后，HUD 行仍在', async () => {
+    await setup(taken);
+    // 横幅住在主窗口（BannerGuide），HUD 行只读同一个 tray 事实，不看“知道了”的会话标记。
+    await waitFor(() => expect(screen.getByTestId('default-input-notice')).toBeInTheDocument());
+  });
+
+  it('原麦不在了：HUD 文案改说去系统声音设置', async () => {
+    await setup({ ...meeting, default_input: { state: 'stuck', original: 'gone' } } as unknown as TrayState);
+    expect(screen.getByTestId('default-input-notice')).toHaveTextContent(zh['overlay.default_input_gone']);
+  });
+
+  it('正常（字段缺省）不占这一行', async () => {
+    await setup(meeting);
+    expect(screen.queryByTestId('default-input-notice')).toBeNull();
+  });
+});

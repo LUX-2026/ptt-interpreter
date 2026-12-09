@@ -242,6 +242,11 @@ impl PumpSink for PumpSinkSlot {
             s.presence_wake();
         }
     }
+    fn default_input_changed(&self) {
+        if let Some(s) = self.get() {
+            s.default_input_changed();
+        }
+    }
 }
 
 // ───────────── 生产 glue ─────────────
@@ -490,6 +495,10 @@ impl PumpSink for AppPumpSink {
     }
     fn periodic(&self) {
         self.llm.poll_breaker();
+    }
+    /// 票 133：默认输入占用提醒变化 → 刷新 `tray_state`（HUD 行与一次性横幅都读它）。
+    fn default_input_changed(&self) {
+        self.state.services().quick.notify_changed();
     }
     /// 热降级执行方（V2-13）：草稿识别与 ASR 档位目前没有可降级的实现
     /// （无流式草稿识别、ASR 单模型），只记日志，见后续评估。
@@ -1139,6 +1148,8 @@ pub fn compose(deps: RootDeps<'_>) -> Root {
             store: Arc::new(super::ui_state_svc::SavedDefaultInputFile::new(
                 services.data_dir.as_ref().map(|d| d.join("state.json")),
             )),
+            // 票 133：默认输入被虚拟麦占用时，用会议探针区分「通话中（安静 HUD 行）」与「没在用（一次性横幅）」。
+            probe: crate::platform::meeting_probe(),
         }),
     );
     // 初始开关/听源立即生效（不等第一次配置快照）。

@@ -18,7 +18,8 @@ use crate::composition::config_svc::{changed_keys, mask_secrets};
 use crate::ipc::{AppState, Applied, Outbound};
 use crate::ipc_events::{SceneChangedEvent, TrayStateEvent, UiOut};
 use crate::quick::{
-    Banner, BannerAction, BannerKind, Change, DegradedInfo, HudPhase, LangPair, ListenState,
+    Banner, BannerAction, BannerKind, Change, DefaultInputOriginal, DefaultInputRestore,
+    DefaultInputSnap, DefaultInputState, DegradedInfo, HudPhase, LangPair, ListenState,
     OnboardingSnap, PhraseSnap, PillInputsDto, PresetSnap, QuickReceipt, QuickResult,
     QuickUndoResult, SceneApplied, SceneChangedData, SceneDto, SceneList, SceneRef, SceneSaveArgs,
     SceneSnap, SceneStateDto, SceneUpdateArgs, Skipped, SpeakSnap, StatusDto, Toggles, TrayState,
@@ -92,6 +93,10 @@ pub const QUICK_IDS: &[&str] = &[
     "cmd.window.prep",
     "cmd.window.diag",
     "cmd.listen.recheck",
+    // 票 133：系统默认输入还指向同传箱麦克风时的「恢复原输入」。
+    "cmd.auto_default.restore",
+    // 票 133：本会话收起默认输入提醒横幅（「知道了」；跨主窗重开仍有效）。
+    "cmd.auto_default.dismiss",
     "cmd.overlay.reset_pos",
     "cmd.speak_mode.off",
     "cmd.speak_mode.hold",
@@ -119,6 +124,23 @@ const FONT_MAX: i64 = 36;
 
 /// 白话文案（后端产出的一行反馈）：单一来源 `apps/desktop/src/lib/i18n/zh-CN.json` 的 `quick.toast.*`
 /// （与原生菜单 `tray.menu.*` 同一份 JSON，T-0049）。键缺失时回落为键名（`tray_menu_all_new_texts_exist_in_zh_cn` 守护）。
+/// 票 133：只有 Stuck（默认输入还是虚拟麦、且没有采集在用）才给一次性横幅；
+/// Taken over（通话中占用）只走 HUD 的一行安静提示。
+fn default_input_banner(s: DefaultInputSnap) -> Option<Banner> {
+    (s.state == DefaultInputState::Stuck).then(|| Banner {
+        kind: BannerKind::DefaultInput,
+        text: t(match s.original {
+            DefaultInputOriginal::Ready => "quick.banner.default_input",
+            DefaultInputOriginal::Gone => "quick.banner.default_input_gone",
+            DefaultInputOriginal::Unknown => "quick.banner.default_input_unknown",
+        }),
+        action: BannerAction {
+            label: t("quick.banner.default_input_action"),
+            cmd: "cmd.auto_default.restore".into(),
+        },
+    })
+}
+
 fn t(key: &str) -> String {
     crate::tray::text(key)
 }
@@ -907,23 +929,37 @@ impl AppState {
             svc.llm.get().and_then(|h| h.config_problem())
         };
         let ai_unconfigured = !ai_configured(&cfg) || ai_problem.is_some();
-        let banner = svc.quick.banner().or_else(|| {
-            ai_unconfigured.then(|| Banner {
-                kind: BannerKind::Ai,
-                text: t(match ai_problem {
-                    Some("insecure_cloud") => "quick.toast.ai_insecure",
-                    Some("non_loopback_local") => "quick.toast.ai_local_not_loopback",
-                    // 单方向云端：本地腿（另一方向）仍需本地翻译服务，提示带方向（N-1298）。
-                    _ if listen_cloud => "translate.inline.cloud_listen",
-                    _ if speak_cloud => "translate.inline.cloud_speak",
-                    _ => "quick.toast.ai_banner",
-                }),
-                action: BannerAction {
-                    label: t("quick.toast.go_settings"),
-                    cmd: "cmd.window.settings".into(),
-                },
+        // 票 133：系统默认输入占用提醒由平台泵轮询（仅 `devices.auto_default_input` 开时读数）。
+        let default_input = svc
+            .pump
+            .get()
+            .map(|p| p.default_input_snap())
+            .unwrap_or_default();
+        let banner = svc
+            .quick
+            .banner()
+            // 票 133 MIC-5：用户点过「知道了」后，本会话不再出默认输入横幅（HUD 行不受影响）。
+            .or_else(|| {
+                default_input_banner(default_input)
+                    .filter(|b| !self.banner_dismissed(b.kind.as_str()))
             })
-        });
+            .or_else(|| {
+                ai_unconfigured.then(|| Banner {
+                    kind: BannerKind::Ai,
+                    text: t(match ai_problem {
+                        Some("insecure_cloud") => "quick.toast.ai_insecure",
+                        Some("non_loopback_local") => "quick.toast.ai_local_not_loopback",
+                        // 单方向云端：本地腿（另一方向）仍需本地翻译服务，提示带方向（N-1298）。
+                        _ if listen_cloud => "translate.inline.cloud_listen",
+                        _ if speak_cloud => "translate.inline.cloud_speak",
+                        _ => "quick.toast.ai_banner",
+                    }),
+                    action: BannerAction {
+                        label: t("quick.toast.go_settings"),
+                        cmd: "cmd.window.settings".into(),
+                    },
+                })
+            });
 
         let statuses: BTreeMap<String, &'static str> = svc
             .speak
@@ -1005,6 +1041,7 @@ impl AppState {
             elapsed_s,
             listen: listen_state,
             phase,
+            default_input,
             speak: {
                 let (confirm_utt, confirm_depth) = self.speak_confirm();
                 SpeakSnap {
@@ -1271,6 +1308,43 @@ impl AppState {
                     ListenMode::Off => (self.listen_start()?, t("quick.toast.listen_started")),
                 };
                 self.with_applied(QuickResult::ok_toast(text, None), r)
+            }
+            // 票 133：默认输入占用提醒的「恢复原输入」——与启动恢复同一条路；原麦不在了就打开系统声音设置。
+            "cmd.auto_default.restore" => {
+                let Some(pump) = svc.pump.get() else {
+                    return self.done(QuickResult::blocked(
+                        t("quick.toast.generic_fail"),
+                        Some("settings"),
+                    ));
+                };
+                match pump.restore_default_input() {
+                    DefaultInputRestore::Restored => self.done(QuickResult::ok_toast(
+                        t("quick.toast.default_input_restored"),
+                        None,
+                    )),
+                    DefaultInputRestore::OriginalGone => {
+                        if let Some(perms) = svc.perms.get() {
+                            if let Err(e) = perms.open_sound_input_settings() {
+                                tracing::warn!(target: "ptt::app", err = %e, "open sound input settings failed");
+                            }
+                        }
+                        self.done(QuickResult::ok_toast(
+                            t("quick.toast.default_input_gone"),
+                            None,
+                        ))
+                    }
+                    DefaultInputRestore::Failed | DefaultInputRestore::Unavailable => {
+                        self.done(QuickResult::blocked(
+                            t("quick.toast.default_input_failed"),
+                            Some("settings/sub/mic-guide?focus=vmic"),
+                        ))
+                    }
+                }
+            }
+            // 票 133 MIC-5：「知道了」记在后端会话里，关主窗再开（新控制器）也不会把同一类横幅重新弹出来。
+            "cmd.auto_default.dismiss" => {
+                self.dismiss_banner(crate::quick::BannerKind::DefaultInput.as_str());
+                self.done(QuickResult::ok())
             }
             "cmd.listen.recheck" => {
                 // “重新检测”：暂停再继续旁听 = 重启采集并重新给“没声音”判断一个新的宽限期。

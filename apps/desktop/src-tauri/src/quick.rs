@@ -547,6 +547,22 @@ pub enum BannerKind {
     Model,
     /// 本次不保存历史（会话库打不开 / 写库失败 / 磁盘满，`E_DB` / `E_DISK_FULL`）；字幕与翻译不受影响。
     Storage,
+    /// 系统默认输入还指向同传箱麦克风且没有采集在用（票 133）：一次性横幅 +「恢复原输入」。
+    DefaultInput,
+}
+
+impl BannerKind {
+    /// 与 serde 的 `snake_case` 同一拼写；用于会话级「知道了」的键（票 133）。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ai => "ai",
+            Self::Vmic => "vmic",
+            Self::Perm => "perm",
+            Self::Model => "model",
+            Self::Storage => "storage",
+            Self::DefaultInput => "default_input",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -561,6 +577,60 @@ pub struct Banner {
     pub kind: BannerKind,
     pub text: String,
     pub action: BannerAction,
+}
+
+/// 系统默认输入被同传箱麦克风占用的三态（票 133）：`normal` 为缺省值，不序列化。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultInputState {
+    /// 默认输入不是我们的虚拟麦：什么都不显示。
+    #[default]
+    Normal,
+    /// 默认输入是我们的虚拟麦，且正在被采集使用：只给一行安静的 HUD 行。
+    TakenOver,
+    /// 默认输入是我们的虚拟麦，但没有采集在用：一次性横幅 + HUD 行。
+    Stuck,
+}
+
+/// 记住的原麦现在能不能一键还原（票 133）：决定提醒文案说哪种事实。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultInputOriginal {
+    /// 记录还在、设备也在清单里：可以一键还原。
+    #[default]
+    Ready,
+    /// 记录的原麦已不在设备清单里：只能去系统声音设置重选。
+    Gone,
+    /// 从未记下原麦（用户自己把默认输入设成了虚拟麦）：去系统声音设置重选。
+    Unknown,
+}
+
+/// `TrayState.default_input`：只由 Rust 轮询得出（`devices.auto_default_input` 开时才读）；
+/// 前端只渲染，不做平台判断。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+pub struct DefaultInputSnap {
+    pub state: DefaultInputState,
+    /// 一键恢复是否可用（不可用时动作改为打开系统声音设置，文案说清原因）。
+    pub original: DefaultInputOriginal,
+}
+
+impl DefaultInputSnap {
+    fn is_normal(&self) -> bool {
+        self.state == DefaultInputState::Normal
+    }
+}
+
+/// `cmd.auto_default.restore` 的结果（票 133）：恢复只有一条实现，与启动恢复共用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefaultInputRestore {
+    /// 已按记住的原麦还原。
+    Restored,
+    /// 原麦不在清单里（或没有记录）：不猜别的设备，出路是系统声音设置。
+    OriginalGone,
+    /// 写回失败：记录保留，下次启动继续尝试。
+    Failed,
+    /// 没有自动切换依赖（未装配/测试环境）。
+    Unavailable,
 }
 
 /// 人不在场自动停记录留下的菜单栏事实痕迹（GE-2 / GD-2「都没有」落点）。
@@ -710,6 +780,10 @@ pub struct TrayState {
     /// `idle`（默认）不序列化，旧快照按未开始。
     #[serde(default, skip_serializing_if = "HudPhase::is_idle")]
     pub phase: HudPhase,
+    /// 系统默认输入被同传箱麦克风占用（票 133）：只在 `devices.auto_default_input` 开时由平台泵轮询；
+    /// `normal` 缺省不序列化。
+    #[serde(default, skip_serializing_if = "DefaultInputSnap::is_normal")]
+    pub default_input: DefaultInputSnap,
     pub speak: SpeakSnap,
     pub output_locked: bool,
     pub on_air: bool,

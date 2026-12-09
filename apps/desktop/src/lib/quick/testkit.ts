@@ -2,7 +2,7 @@
 import { vi } from 'vitest';
 import type { AppErrorDto, ChainTag } from '$lib/bindings';
 import type { QuickApi, QuickErrorEvent, QuickEvents } from './api';
-import type { ListenHealthData, QuickReceipt, QuickResult, QuickToast, SceneChangedData, SceneDto, SceneList, TrayState } from './types';
+import type { ListenHealthData, QuickReceipt, QuickToast, SceneChangedData, SceneDto, SceneList, TrayState } from './types';
 
 export function fakeQuick(over: { tray?: TrayState; config?: Record<string, unknown> | null; scenes?: SceneList } = {}) {
   const cbs = {
@@ -35,7 +35,8 @@ export function fakeQuick(over: { tray?: TrayState; config?: Record<string, unkn
   let config: Record<string, unknown> | null =
     over.config === undefined ? { subtitle: { show: 'both', font_size: 20 } } : over.config;
   const api = {
-    quickRun: vi.fn(async (): Promise<QuickResult | null> => ({ ok: true })),
+    // 带签名，测试可按 id 分支（如 MIC-5 的 dismiss 命令）；默认一律 ok。
+    quickRun: vi.fn<QuickApi['quickRun']>(async () => ({ ok: true })),
     quickUndo: vi.fn(async () => ({ ok: true, restored: [], conflicts: [] as string[] })),
     sceneList: vi.fn(async () => over.scenes ?? null),
     sceneSave: vi.fn(async (): Promise<SceneDto | null> => null),

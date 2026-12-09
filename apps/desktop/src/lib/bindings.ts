@@ -755,7 +755,9 @@ export type BannerAction = {
 
 export type BannerKind = "ai" | "vmic" | "perm" | "model" | 
 /**  本次不保存历史（会话库打不开 / 写库失败 / 磁盘满，`E_DB` / `E_DISK_FULL`）；字幕与翻译不受影响。 */
-"storage";
+"storage" | 
+/**  系统默认输入还指向同传箱麦克风且没有采集在用（票 133）：一次性横幅 +「恢复原输入」。 */
+"default_input";
 
 /**  “检查这台电脑”结果。`measured=false` = 没有真实测量（预计档位或被取消的保守值）。 */
 export type BenchReport = {
@@ -984,6 +986,34 @@ export type DataFlowReport = {
 	cloud_hosts: string[],
 	has_remote_local_warning: boolean,
 };
+
+/**  记住的原麦现在能不能一键还原（票 133）：决定提醒文案说哪种事实。 */
+export type DefaultInputOriginal = 
+/**  记录还在、设备也在清单里：可以一键还原。 */
+"ready" | 
+/**  记录的原麦已不在设备清单里：只能去系统声音设置重选。 */
+"gone" | 
+/**  从未记下原麦（用户自己把默认输入设成了虚拟麦）：去系统声音设置重选。 */
+"unknown";
+
+/**
+ *  `TrayState.default_input`：只由 Rust 轮询得出（`devices.auto_default_input` 开时才读）；
+ *  前端只渲染，不做平台判断。
+ */
+export type DefaultInputSnap = {
+	state: DefaultInputState,
+	/**  一键恢复是否可用（不可用时动作改为打开系统声音设置，文案说清原因）。 */
+	original: DefaultInputOriginal,
+};
+
+/**  系统默认输入被同传箱麦克风占用的三态（票 133）：`normal` 为缺省值，不序列化。 */
+export type DefaultInputState = 
+/**  默认输入不是我们的虚拟麦：什么都不显示。 */
+"normal" | 
+/**  默认输入是我们的虚拟麦，且正在被采集使用：只给一行安静的 HUD 行。 */
+"taken_over" | 
+/**  默认输入是我们的虚拟麦，但没有采集在用：一次性横幅 + HUD 行。 */
+"stuck";
 
 /**  `degraded`（ADR-0020）：句边界降级事实（不中断本场）。 */
 export type DegradedData = {
@@ -3255,6 +3285,11 @@ export type TrayState = {
 	 *  `idle`（默认）不序列化，旧快照按未开始。
 	 */
 	phase?: HudPhase,
+	/**
+	 *  系统默认输入被同传箱麦克风占用（票 133）：只在 `devices.auto_default_input` 开时由平台泵轮询；
+	 *  `normal` 缺省不序列化。
+	 */
+	default_input?: DefaultInputSnap,
 	speak: SpeakSnap,
 	output_locked: boolean,
 	on_air: boolean,

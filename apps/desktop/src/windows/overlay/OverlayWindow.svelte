@@ -98,6 +98,9 @@
     speaking: 'status.speaking',
   } as const;
   const phaseWord = $derived(t(PHASE_LABEL[qs?.tray?.phase ?? 'idle']));
+  // 票 133：系统默认输入被同传箱麦克风占用（由 Rust 轮询；`normal` 缺省无字段）。
+  // 占用中只给这一行安静提示；没在用（stuck）时主窗口另给一次性横幅，这一行始终保留。
+  const defaultInput = $derived(qs?.tray?.default_input ?? null);
   // 票 134 6.3：空态遇到「缺模型」时，把唯一一句引导换成缺项事实 + 直达下载入口（后端给的 `cmd`）。
   const modelBanner = $derived.by(() => {
     const b = qs?.tray?.banner;
@@ -950,6 +953,27 @@
       {/if}
       {#if quick}
         <HudHealthNotice controller={quick.controller} empty={view.rows.length === 0} />
+        {#if defaultInput}
+          <div class="row warn" role="status" data-testid="default-input-notice" data-state={defaultInput.state}>
+            <span
+              >{t(
+                defaultInput.original === 'gone'
+                  ? 'overlay.default_input_gone'
+                  : defaultInput.original === 'unknown'
+                    ? 'overlay.default_input_unknown'
+                    : 'overlay.default_input',
+              )}</span
+            >
+            <button
+              type="button"
+              class="hud-btn"
+              data-variant="quiet"
+              data-testid="default-input-restore"
+              onclick={() => void quick?.controller.run('cmd.auto_default.restore')}
+              >{t('overlay.default_input_restore')}</button
+            >
+          </div>
+        {/if}
         <!-- N-140：一键全停/静音我的发言的常驻提示（含“原声也没出去”）与恢复入口 -->
         <OutputPauseNotice controller={quick.controller} skipPanic={view.rows.length === 0} />
         <!-- 票 06：一直说降级/失败/半句丢弃 —— 固定区如实说明停止原因 +「重新开一直说」 -->
