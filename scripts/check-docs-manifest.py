@@ -46,6 +46,10 @@ SENSITIVE_PATHS = {
     # use to weaken its own review. Editing it needs the maintainer's docs-approved label.
     ".github/workflows/pr-check.yml",
     "scripts/pr-body-check.py",
+    # The commit-identity gate: it also runs the base commit's copy, so a PR that widens the
+    # allow list would otherwise pass every check and quietly change what every later PR is held
+    # to. Editing it needs the maintainer's docs-approved label.
+    "scripts/check-commit-identity.py",
     # The nextest profiles hold the test filters, so editing them changes which tests CI runs.
     ".config/nextest.toml",
     "scripts/ci-changed-groups.sh",

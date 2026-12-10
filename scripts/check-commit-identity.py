@@ -181,8 +181,9 @@ def main(argv):
             print("FAIL: " + failure, file=sys.stderr)
         print(
             "Commit identity must be Lux2026 <294643103qq@gmail.com> or "
-            "Lux2026 <lux2026@users.noreply.github.com>. Set git config user.name and "
-            "user.email to it before committing.",
+            "Lux2026 <lux2026@users.noreply.github.com> (GitHub <noreply@github.com> is allowed "
+            "as committer only, for commits made through the web UI or the API). Set git "
+            "config user.name and user.email before committing.",
             file=sys.stderr,
         )
         return 1
