@@ -164,14 +164,20 @@ async fn aud4_both_unauthorized_falls_back_to_microphone() {
     assert!(rig.wait_room_ready().await, "both 的房间影子腿应就绪");
 
     rig.play_room(&tone_stream(1, 1000, 500)).await;
+    // 等的是快照要断言的那件事本身：来源落在房间麦且非零样本已被记进 stream。
+    // 只等 `frames_1s > 0` 会在前 500ms 静音刚计完时就成了（发布可能落在馈送中途），
+    // 那时 `nonzero_rms_1s` 还是 0，断言与等待对不上，调度快慢一换就翻。
     assert!(
         wait_until(5, || {
             let st = rig.state.tray_state();
             st.source == Some(ListenSourceActual::Microphone)
-                && st.stream.as_ref().is_some_and(|s| s.frames_1s > 0)
+                && st
+                    .stream
+                    .as_ref()
+                    .is_some_and(|s| s.frames_1s > 0 && s.nonzero_rms_1s > 0.0)
         })
         .await,
-        "系统腿没授权时来源应落到房间麦，且 stream 描述房间腿"
+        "系统腿没授权时来源应落到房间麦，且 stream 里要有房间麦的非零样本"
     );
     let st = rig.state.tray_state();
     assert_eq!(
