@@ -7,8 +7,9 @@
 # 环境变量：GEN_BINDINGS_TIMEOUT=秒（默认 200；与 nextest 排队时用 580，调用方的 Bash timeout 也要 ≥ 它）；
 #   GEN_BINDINGS_TARGET_DIR=绝对路径（独立 target 目录，不与 cargo nextest/clippy 争 target/ 文件锁，首次全量编译较慢）。
 #   与 cargo nextest/test/clippy 共用 target/ 时会排队（cargo 的构建目录排他锁），单次可超 120 秒：先后串行跑，或用上面两个变量。
-#   --check 命中共享 target 缓存（.cache/target-gen-bindings，跨 worktree/跨 HEAD 复用）且报漂移时，
-#   会自动用全新临时 target 复跑一次再判（P-80：旧 artifact 误报）；复跑仍需数分钟全量编译。
+#   --check 命中自动 target 缓存（.cache/target-gen-bindings/<worktree 键>，同一 worktree 内跨 HEAD 复用，
+#   不同 worktree 之间不共用：worktree 的 .cache 是软链，共用一份 target 会串别的分支的 artifact 编出 E0432）
+#   且报漂移时，会自动用全新临时 target 复跑一次再判（P-80：旧 artifact 误报）；复跑仍需数分钟全量编译。
 # 退出码：0 成功/无漂移；1 失败或有漂移；2 用法错误/缺 cargo。
 set -euo pipefail
 . "$(dirname "$0")/lib/common.sh"
@@ -42,8 +43,12 @@ else
   busy="$(pgrep -x cargo 2>/dev/null | head -n 3 | while read -r pid; do ps -o args= -p "$pid" 2>/dev/null; done)" || true
   if [ -n "$busy" ]; then
     # 排队等锁会超过默认超时（P-76）：并发时直接换独立 target，而不是警告后干等。
-    # 目录固定在 .cache 下，跨 worktree 复用同一份编译产物；首次较慢，之后命中缓存。
-    CARGO_TARGET_DIR="$PWD/.cache/target-gen-bindings"
+    # 目录仍放 .cache 下，但按 worktree 隔离：worktree 的 .cache 是主检出的软链，所有 worktree
+    # 共用同一个 .cache；若再共用一份 target，别的分支的旧 artifact 会被当成可用（实测：拿到
+    # 别的分支的 ptt_capability，编出 E0432）。键取当前检出根路径的校验和，路径不同就不共用；
+    # 同一 worktree 内跨 HEAD 仍复用。要清缓存就删 .cache/target-gen-bindings/<键>。
+    wt_key="$(printf '%s' "$PWD" | cksum | awk '{print $1}')"
+    CARGO_TARGET_DIR="$PWD/.cache/target-gen-bindings/$wt_key"
     export CARGO_TARGET_DIR
     mkdir -p "$PWD/.cache"
     # 独立 target 首次要全量编译 ptt-app（gen-bindings 特性另编一遍），200 秒不够——只换目录不抬超时仍会误报失败（P-76 复发）。
@@ -60,15 +65,15 @@ fi
 if [ "$MODE" = check ]; then
   [ -f "$OUT" ] || die "$OUT 不存在。下一步：bash scripts/gen-bindings.sh"
   if ! diff -u "$OUT" "$TMP"; then
-    # P-80：共享 target 缓存（.cache/target-gen-bindings，跨 worktree/跨 HEAD 复用）里的旧 artifact
-    # 会让 --check 与「新源码」比对出错判。命中共享 target 时用全新临时 target 复跑一次，仍漂移才算真漂移。
+    # P-80：自动 target 缓存（.cache/target-gen-bindings/<worktree 键>，同一 worktree 内跨 HEAD 复用）
+    # 里的旧 artifact 会让 --check 与「新源码」比对出错判。命中该缓存时用全新临时 target 复跑一次，仍漂移才算真漂移。
     case "${CARGO_TARGET_DIR:-}" in
       *target-gen-bindings*)
         FRESH="$(mktemp -d "${TMPDIR:-/tmp}/gen-bindings-fresh.XXXXXX")"
         register_cleanup "$FRESH" "$(dirname "$FRESH")"
         TMP2="$(mktemp "${TMPDIR:-/tmp}/bindings-fresh.XXXXXX")"
         register_cleanup "$TMP2" "$(dirname "$TMP2")"
-        say "检测到共享 target 缓存（P-80），用全新 target 复跑一次再判漂移（需全量编译，可能数分钟）…"
+        say "检测到自动 target 缓存（P-80），用全新 target 复跑一次再判漂移（需全量编译，可能数分钟）…"
         rc2=0
         GEN_BINDINGS_TARGET_DIR="$FRESH" CARGO_TARGET_DIR="$FRESH" with_timeout "$TMO" \
           cargo run -q -p ptt-app --features gen-bindings --bin gen-bindings -- "$TMP2" || rc2=$?
