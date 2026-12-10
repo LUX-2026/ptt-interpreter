@@ -120,7 +120,7 @@ bash scripts/setup-worktree.sh          # 从主检出软链上述资源；--dry
 - 只按路径 `git add <文件>`；共享 worktree 内不要 `git stash`、`reset`、`checkout --`、`clean`，会混掉并行改动。
 - 不要在 worktree 里重跑 `pnpm install`（会替换 node_modules 软链）；直接用其中的工具。
 - 长命令用 `scripts/wt-run.sh` 限时并落日志；输出太大时接 `scripts/filter-cargo-output.sh`。
-- 每个 worktree 用自己的 `target/`（共享编译缓存用 sccache，不要共享 `CARGO_TARGET_DIR`，会等锁）；磁盘紧张时先 `bash scripts/clean-build.sh --worktrees --dry-run` 看清单，确认后去掉 `--dry-run`：清本仓库其他 git worktree 的整个 `target/`（含 release，不含当前检出），不碰 `.secrets/` 与源码；有 cargo 在跑时拒绝执行。大块缓存另用 `--caches`：清 `.cache` 下的 `e2e-target`、`target-gen-check` 和 `target-gen-bindings` 各 worktree 键，保留 sherpa 预编译库与模型，下次构建重编。
+- 每个 worktree 用自己的 `target/`（共享编译缓存用 sccache，不要共享 `CARGO_TARGET_DIR`，会等锁）；磁盘紧张时先 `bash scripts/clean-build.sh --worktrees --dry-run` 看清单，确认后去掉 `--dry-run`：清本仓库其他 git worktree 的整个 `target/`（含 release，不含当前检出），不碰 `.secrets/` 与源码；有 cargo 在跑时拒绝执行。大块缓存另用 `--caches`：清 `.cache` 下的 `e2e-target` 和 `target-gen-bindings` 各 worktree 键（只认数字键与旧版 `debug/`），保留 sherpa 预编译库、模型与其它目录，下次构建重编。
 
 可选安装 git 钩子（只警告，不拦提交）：
 

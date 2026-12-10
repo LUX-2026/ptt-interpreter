@@ -4,8 +4,8 @@
 #   默认        只清 target/debug/incremental（dev 已关增量，残留的只会占空间）与 target/flycheck*。
 #   --deep      再清 target/debug 整个目录（下次编译靠 sccache 命中，较慢一次）；release 与 sherpa 预编译库保留。
 #   --worktrees 同时清本仓库其他 git worktree 的 target（当前检出除外，它用默认/--deep）。
-#   --caches    清 .cache 下的大块编译缓存：e2e-target、target-gen-check，以及 target-gen-bindings 下
-#               每个 worktree 的键目录（保留 sherpa-onnx-prebuilt）。下次构建重新编译。
+#   --caches    清 .cache 下的大块编译缓存：e2e-target，以及 target-gen-bindings 下每个 worktree 的
+#               键目录（只认数字键与旧版 debug/，其余留着并打印）。下次构建重新编译。
 #   --scratch D 清 D 下的 *-target 与 target（agent 留在 scratchpad 的独立编译目录；D 必须已存在）。
 #   --dry-run   只列出将删除的目录与大小，不删除。
 # 只清编译产物；除 --caches 明列的几项外不碰 .cache/（模型、venv、sccache 都保留）、.secrets/（签名）、assets/、源码。
@@ -73,14 +73,17 @@ fi
 # .cache 下的大块编译缓存。三项都是可重建的，别的一概不列：模型、venv、sccache、bundle-staging 都不进这里。
 CACHE_TARGETS=()
 if [ "$CACHES" = 1 ]; then
-  for d in "$PTT_ROOT/.cache/e2e-target" "$PTT_ROOT/.cache/target-gen-check"; do
-    [ -d "$d" ] && CACHE_TARGETS+=("$d") || true
-  done
-  # target-gen-bindings 下每个键是一份按 worktree 隔离的 target；legacy 扁平 debug/ 也在这层。
+  [ -d "$PTT_ROOT/.cache/e2e-target" ] && CACHE_TARGETS+=("$PTT_ROOT/.cache/e2e-target") || true
+  # target-gen-bindings 下每个键是一份按 worktree 隔离的 target；#171 之前的扁平 debug/ 也在这层。
+  # 白名单而不是排除表：只认数字键（cksum）与 debug，sherpa-onnx-prebuilt 和将来新增的目录都留着。
   for d in "$PTT_ROOT"/.cache/target-gen-bindings/*/; do
     d="${d%/}"
     [ -d "$d" ] || continue
-    [ "$(basename "$d")" = "sherpa-onnx-prebuilt" ] && continue
+    case "$(basename "$d")" in
+      debug) ;;
+      sherpa-onnx-prebuilt) continue ;;  # 预编译静态库，不是构建缓存
+      *[!0-9]*) say "保留未识别的缓存目录 ${d#"$PTT_ROOT"/}（--caches 只删键目录与旧版 debug/）"; continue ;;
+    esac
     CACHE_TARGETS+=("$d")
   done
 fi
