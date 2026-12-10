@@ -735,7 +735,7 @@
     border: 1px solid var(--line);
     border-radius: var(--radius-lg);
     background: var(--surface);
-    padding: 12px 16px;
+    padding: 10px 16px;
   }
   /* 紧凑两列（票 09）：标签列有上限，控件紧接标签列，不再推到内容列最右；
      最小窗口（内容约 536px）下仍是两列，控件可收缩、不横向滚动。 */

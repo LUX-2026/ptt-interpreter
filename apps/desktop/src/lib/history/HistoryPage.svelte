@@ -1019,7 +1019,7 @@
     {/if}
 
     <div class="flex gap-4" data-testid="hp-body">
-      <nav aria-label={t('history.list.label')} class="w-[300px] shrink-0" data-testid="hp-left">
+      <nav aria-label={t('history.list.label')} class="hp-left shrink-0" data-testid="hp-left">
         {#if searchActive && searching && hits === null}
           <p role="status" class="m-0 text-body text-[var(--ink-2)]" data-testid="hp-hits-searching">{t('history.hits.searching')}</p>
         {:else if searchActive && hits !== null && hits.length === 0}
@@ -1258,8 +1258,15 @@
 </section>
 
 <style>
-  /* 场次列表卡（票 12，L4-03r）：整列一张卡，今天 / 昨天 / 更早是卡内分组，组间用细线分隔；
-     行内选中 / 操作沿用原组件。 */
+  .hp-left {
+    width: 300px;
+  }
+  @media (max-width: 800px) {
+    .hp-left {
+      width: 220px;
+    }
+  }
+  /* Session list card: single card for the whole column with today/yesterday/earlier dividers. */
   .hist-list-card {
     overflow: hidden;
     border: 1px solid var(--line);
