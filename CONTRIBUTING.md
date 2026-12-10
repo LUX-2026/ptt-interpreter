@@ -55,7 +55,7 @@ bash scripts/bootstrap.sh
 - `--skip-frontend`：不安装前端依赖。
 - `--with-dev-tools`：安装 nextest / cargo-deny / cargo-about / typos 等辅助工具。
 
-模型也可以之后单独拉取，命令见 [docs/build-and-package.md](docs/build-and-package.md)「1. 准备模型」；模型写入 `.cache/`（已被 git 忽略），不会进入仓库。
+模型也可以之后单独拉取，命令见下文「1. 准备模型」；模型写入 `.cache/`（已被 git 忽略），不会进入仓库。
 
 ## 开发运行
 
@@ -77,7 +77,7 @@ pnpm -C apps/desktop tauri dev
 ```bash
 # Rust 全量测试（需先准备模型与 tests/fixtures 合成音频）
 cargo nextest run
-# 与 CI 相同的选组（过滤、重试、并行度都在 .config/nextest.toml 的 profile 里；模型与夹具见 [docs/build-and-package.md](docs/build-and-package.md)）：
+# 与 CI 相同的选组（过滤、重试、并行度都在 .config/nextest.toml 的 profile 里，需先按下文准备模型与夹具）：
 # ci 跑并行全量，realtime 单线程带重试地跑时序/速率敏感的用例；两个 profile 合起来就是全量。
 cargo nextest run --workspace --profile ci
 cargo nextest run -p ptt-app -p ptt-platform-macos --profile realtime
@@ -110,12 +110,31 @@ bash scripts/check.sh --full
 
 ### 多 worktree（并行开发）
 
-每个 worktree 都是干净检出，`.cache`、`apps/desktop/node_modules` 与合成音频不在其中；新 worktree 建好后先跑 `bash scripts/setup-worktree.sh`。准备、删 worktree 后的死链重链、清磁盘与本机环境见 [docs/worktrees.md](docs/worktrees.md)。
+每个 worktree 都是干净检出，`.cache`、`apps/desktop/node_modules` 与合成音频不在其中。新 worktree 建好后先跑：
+
+```bash
+bash scripts/setup-worktree.sh          # 从主检出软链上述资源；--dry-run 预览，--unlink 解链
+```
 
 - 软链是本地资源，收尾用 `--unlink` 清掉，不要提交。
 - 只按路径 `git add <文件>`；共享 worktree 内不要 `git stash`、`reset`、`checkout --`、`clean`，会混掉并行改动。
-- 不要在 worktree 里重跑 `pnpm install`；每个 worktree 用自己的 `target/`，共享编译缓存用 sccache，不要共享 `CARGO_TARGET_DIR`，会等锁。
-- 删 worktree 后要在主检出查共享 node_modules 的死链并重链，否则 lint 起不来；命令见 docs/worktrees.md。
+- 不要在 worktree 里重跑 `pnpm install`（会替换 node_modules 软链）；直接用其中的工具。删掉 worktree 后要在主检出查共享 node_modules 有没有死链（`find apps/desktop/node_modules -maxdepth 1 -type l ! -exec test -e {} \; -print` 列出指向已删目录的项；worktree 里 node_modules 是软链，find 不下降，查了也是空的），有就在主检出 `cd apps/desktop && CI=true pnpm install --frozen-lockfile` 重链，否则 lint 起不来；`--frozen-lockfile` 不改 lockfile 与源码。
+- 长命令用 `scripts/wt-run.sh` 限时并落日志；输出太大时接 `scripts/filter-cargo-output.sh`。
+- 每个 worktree 用自己的 `target/`（共享编译缓存用 sccache，不要共享 `CARGO_TARGET_DIR`，会等锁）；磁盘紧张时先 `bash scripts/clean-build.sh --worktrees --dry-run` 看清单，确认后去掉 `--dry-run`：清本仓库其他 git worktree 的整个 `target/`（含 release，不含当前检出），不碰 `.secrets/` 与源码；有 cargo 在跑时拒绝执行。大块缓存另用 `--caches`：清 `.cache` 下的编译缓存，保留 sherpa 预编译库、模型与其它目录，删哪些以 `bash scripts/clean-build.sh --help` 为准；下次构建重编。
+
+可选安装 git 钩子（只警告，不拦提交）：
+
+```bash
+bash scripts/install-hooks.sh
+```
+
+本机环境出问题时先跑：
+
+```bash
+bash scripts/doctor.sh
+```
+
+它会检查工具链、locale、签名证书、打包资源、钩子与工作区状态，并给出下一步命令。
 
 ## 契约先行
 
@@ -153,12 +172,130 @@ pnpm -C apps/desktop check
 pnpm -C apps/desktop test
 ```
 
-## 构建与打包
+## Build & Package
 
-步骤、演练与排障（模型、DMG、签名、release、本地 e2e）见 [docs/build-and-package.md](docs/build-and-package.md)。硬规则：
+以下命令都是仓库内真实存在的脚本；建议先跑一次 `bash scripts/doctor.sh` 确认本机状态。
 
-- 发布（`scripts/release.sh`、tag 推送）必须有同提交 e2e 证据，缺失直接失败；只做本地安装包用 `build-dmg.sh`。
-- 签名默认固定证书；`--adhoc` 只用于临时验证，每次重编译后麦克风与系统音频授权都会失效。
+### 1. 准备模型
+
+```bash
+bash scripts/fetch-models.sh          # 计划成员（最小包首启也会走同一套下载逻辑）
+bash scripts/fetch-models.sh --group all
+bash scripts/verify-models.sh         # 逐个复算 size / sha256
+```
+
+模型清单是 `spec/models-manifest.json`。`profiles.recommended` 的成员缺失会阻塞推荐包；不在推荐计划内的组合外模型缺失不会阻塞打包，应用会在需要时按需下载。
+
+### 2. 构建应用（不打 DMG）
+
+```bash
+pnpm -C apps/desktop tauri build
+```
+
+构建需要 sherpa-onnx 静态库；`bootstrap.sh` 或 `scripts/fetch-sherpa-libs.sh` 会准备 `.cache/sherpa-libs`。没有该缓存时 `cargo` 会尝试联网下载。
+
+### 3. 打包 DMG
+
+```bash
+# 最小包：不含模型，首启由应用下载
+bash scripts/build-dmg.sh --pack minimal
+
+# 推荐包：计划成员随包
+bash scripts/build-dmg.sh --pack recommended
+
+# 不带 --pack：一次构建两个包
+bash scripts/build-dmg.sh
+
+# 只预览将执行的步骤，不构建、不签名、不写 dist/
+bash scripts/build-dmg.sh --dry-run
+
+# 构建后覆盖安装到 /Applications（一次只能装一个包）
+bash scripts/build-dmg.sh --pack recommended --install
+```
+
+`--full` / `--lite` 是兼容别名，分别等于 `--pack recommended` / `--pack minimal`。
+
+产物（每包一个 DMG）：
+
+- `dist/minimal/TongChuanXiang-<版本>-minimal-<架构>.dmg` 与同名 `.sha256`
+- `dist/recommended/TongChuanXiang-<版本>-recommended-<架构>.dmg` 与同名 `.sha256`
+
+打包前可先跑统一就绪检查：
+
+```bash
+bash scripts/packaging-readiness.sh --no-fix
+```
+
+它逐项检查模型、静态库、签名证书与随包许可文本，给出绿/黄/红；红项会阻塞推荐包。
+
+### 4. 签名（打包默认需要固定证书）
+
+应用使用本地自签证书签名，未做 Apple 公证。开发运行不要求签名，但 `build-dmg.sh` 默认必须用固定证书签名；没有固定证书会直接失败，只有显式加 `--adhoc` 才回落临时 ad-hoc 签名。固定证书可以让重编译后的 TCC 授权不失效。
+
+```bash
+# 只预览，不改钥匙串
+bash scripts/make-signing-cert.sh
+
+# 真正创建证书（需要你本人输入钥匙串口令）
+bash scripts/make-signing-cert.sh --apply
+
+# 若系统反复询问 codesign 访问钥匙串，可按脚本提示放行
+bash scripts/allow-codesign.sh
+```
+
+没有证书时：
+
+- `build-dmg.sh` 会明确报错并提示先创建证书，不会悄悄用 ad-hoc 签名。
+- 确实不需要稳定授权时，可显式使用 `bash scripts/build-dmg.sh --adhoc`；每次重编译后麦克风与系统音频授权都会失效，仅用于临时验证。
+- 也可以用环境变量 `PTT_SIGN_SHA1=<证书 SHA-1>` 指定签名身份。
+
+### 5. 完整发布流程（可选）
+
+```bash
+bash scripts/release.sh --pack both       # 或 --pack minimal / recommended / --arch aarch64 / --arch x86_64
+```
+
+`release.sh --pack both` 先跑打包就绪检查与同提交 e2e 门禁，再串行构建两包，对每个 DMG 跑 `scripts/verify-dmg.sh` 挂载探针，最后生成 `dist/release-manifest.json`（`model_packs[]` 记录 pack/文件名/字节/sha256）与 SBOM。
+
+e2e 证据：L1/L2 读本机 `.cache/e2e/` 的同提交报告，或用 `--e2e-ci-evidence <dir>` 读同一提交的 CI 产物并机械重算；L3 只在推荐包（`recommended`/`both`）的 `build-dmg.sh` 预检中检查，缺失默认失败，`--allow-real-device-missing` 才放行并警告；确需跳过计算证据只能用具名的 `--allow-e2e-unverified`。没有 e2e 证据发布直接失败，只做本地安装包请用 `build-dmg.sh`；`--dry-run` 预览门禁与构建计划。
+
+### 6. 发布流程演练（dry run）
+
+GitHub Actions 的发布工作流 `.github/workflows/release.yml` 除了 tag 推送，还支持手动与每周定时演练；两者都只构建、不发布。也可以直接在 Actions 页面选 `release` 点 `Run workflow`。
+
+```bash
+# 指定版本，只构建最小包
+gh workflow run release.yml -f version=1.0.0
+
+# 指定版本，同时构建最小包与推荐包
+gh workflow run release.yml -f version=1.0.0 -f full=true
+
+# 不填版本：沿用 apps/desktop/src-tauri/tauri.conf.json 的版本，并同时构建最小包与推荐包
+gh workflow run release.yml
+```
+
+每周一 02:23（北京时间，UTC 周日 18:23）会自动跑一次定时演练（`schedule`），与不填版本的手动演练一样构建最小包与推荐包，且从不发布；演练把两个 DMG 构建与两次探针串行执行，避免和仍在飞的 PR 抢 macOS runner。`publish` 任务只在 tag 推送（`github.event_name == 'push'`）时执行，手动与定时运行的产物只作为本次 run 的 artifacts 保留，不会创建 release。
+
+一次成功的演练必须：`verify`（完整 CI）通过，产出 `TongChuanXiang-<version>-minimal-universal.dmg` 与 `-recommended-universal.dmg` 两个 artifact，并由 `Attest release artifacts` 生成 `SHA256SUMS`、SBOM 与 provenance 证明，全部随 run 的 `release-artifacts` 保留。
+
+演练与 tag 发布只差一步：`Draft GitHub release` 只在 tag 推送时执行。发布页标题 `同传箱 <tag>`，正文由 `.github/release-footer.md` 生成（首段、CHANGELOG 前 3 条、两个 DMG 的同名 `.sha256`、首次打开与升级步骤、已知限制），`.sha256` 与 DMG 一起上传。推荐包的 L1/L2 证据从本次 run 的 `e2e-l1-report`、`e2e-l2-ci-junit`、`e2e-l2-realtime-junit` 重算；L3 不在自动演练内，发布时缺失会被报告而不是静默放行。
+
+预计耗时：`prepare` 约 1 分钟，`verify`（完整 CI）约 20–40 分钟；演练时两个 DMG 串行构建（tag 发布并行），单个 job timeout 180 分钟，通常 40–90 分钟，推荐包更久。在 Actions 的 `release` workflow run 页面查看日志与 artifacts；失败时按 job 名定位：`Resolve version and check notes`（版本一致性）、`Full CI on the release commit`（测试）、`Build <pack> DMG`（打包）。
+
+### 7. 端到端测试（本地可选）
+
+e2e 需要模型、固定签名证书、BlackHole 2ch 与真实音频设备，CI 不运行。完整说明见 [tests/e2e/README.md](tests/e2e/README.md)。
+
+```bash
+bash scripts/e2e-setup.sh      # 建 Python 环境、构建并签名测试 app
+bash scripts/e2e-doctor.sh     # 只读预检：缺什么、需要你授权哪几项
+bash scripts/e2e.sh --level l1 # 纯 Python 度量库测试
+bash scripts/e2e.sh --level l2 # Rust 装配测试
+bash scripts/e2e.sh            # L1 + L2 + L3
+```
+
+
+缺授权、缺设备或缺可选模型时，对应用例会 SKIP 并写明缺项；SKIP 表示未验证，不算通过。`scripts/e2e.sh` 的退出码 0 只代表没有失败（全 SKIP 也是 0），不代表通过；发布门禁看 `bash scripts/e2e.sh --check-gate` 与报告，不看退出码。层选择与 `--list` 是同一套：`l1`/`l2`/`l3` 可单跑或组合（`--level l1,l2` 一次写出 gate 消费的同一份报告），`all` = L1+L2+L3，`l4` 只能单独跑，含 L4 的组合直接拒绝。
 
 ## 提交与 PR
 
@@ -206,8 +343,6 @@ PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模
 `rust` 作业把 `ci` 与 `realtime` 顺序跑在同一个 runner 上，单个 PR 约 24 分钟。遇到容量取消（`runner_name` 为空、`cancelled`）可以重跑一次；同一根因连续两次红就停下，开 issue 写清现场，别反复重试。
 
 还没开 PR 时，把打算写的正文存成文件，用同一命令自查。`PR self-check` 由 `pull_request` 触发，但从 **base 提交**取检查器，所以同一个 PR 里改检查逻辑不会改变它自己的判定；改 `pr-check.yml` 或 `pr-body-check.py` 需要维护者加 `docs-approved`。`bash scripts/check.sh --full` 不覆盖 PR 正文，正文、截图与门禁放宽只能靠上表自查。
-
-只改 README、CONTRIBUTING 或说明性文档、且不动 `docs/manifest.json` 的 PR 不占独立评审：`docs-manifest`、`PR self-check`、CodeRabbit 全绿，再由一名非作者在 PR 评论里用一句话写明语义有没有变，即可由作者 squash 合并。`spec/`、`docs/constraints.md`、`PRODUCT.md`、`SECURITY.md`、许可文本、新增或迁移文档，以及改动门禁口径（`GATE_PATTERNS`、CI 作业、合并规则）的 PR 仍走完整评审；分不清算不算说明性文档时按完整评审走。
 
 ### CI 开关
 
