@@ -651,57 +651,222 @@ pub fn panel_visible<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     }
 }
 
-/// 面板尺寸：宽取真源 320；高取默认 640 与所在屏可用高 70% 的较小者（快捷面板 §8）。
+/// 菜单栏图标矩形（x, y, w, h）。
 #[cfg(target_os = "macos")]
-fn panel_size<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> (f64, f64) {
-    let spec = crate::windows::WindowKind::Panel.spec();
-    let max_h = app
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .map(|m| {
-            let sf = m.scale_factor().max(0.1);
-            f64::from(m.work_area().size.height) / sf * 0.7
-        })
-        .unwrap_or(spec.size.1);
-    (spec.size.0, spec.size.1.min(max_h))
+type TrayRect = (f64, f64, f64, f64);
+
+/// 一块屏的可用区（逻辑像素、全局坐标：左侧屏的 x 可以是负数）。
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WorkArea {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
 }
 
-/// 面板落点（逻辑像素、左上原点）：菜单栏图标下方居中，水平夹进屏幕可用区；取不到图标矩形则主屏顶部居中。
+/// 面板高度上限：屏可用高的 70%（快捷面板 §8）。
 #[cfg(target_os = "macos")]
-fn panel_position<R: tauri::Runtime>(app: &tauri::AppHandle<R>, size: (f64, f64)) -> (f64, f64) {
-    let scale = app
-        .primary_monitor()
+const PANEL_MAX_H_RATIO: f64 = 0.7;
+/// 面板与菜单栏图标之间的竖直留缝（逻辑像素）。
+#[cfg(target_os = "macos")]
+const PANEL_TRAY_GAP: f64 = 6.0;
+/// 取不到图标矩形时距可用区顶部的留缝（逻辑像素）。
+#[cfg(target_os = "macos")]
+const PANEL_TOP_GAP: f64 = 8.0;
+
+/// 某块屏上的面板尺寸：宽取规格，高取默认与「该屏可用高 × 0.7」的较小者。
+#[cfg(target_os = "macos")]
+fn panel_size_on(spec: (f64, f64), screen_h: f64) -> (f64, f64) {
+    (spec.0, spec.1.min(screen_h * PANEL_MAX_H_RATIO))
+}
+
+/// 沿用前端按内容设的高度，但不得超**这块屏**的上限：面板换到矮屏后不能保持旧屏的高。
+#[cfg(target_os = "macos")]
+fn panel_height_on(existing: Option<f64>, max_h: f64) -> f64 {
+    existing.unwrap_or(max_h).min(max_h)
+}
+
+/// 落点（逻辑像素、全局坐标）：菜单栏图标下方居中，水平与竖直都夹进**图标所在屏**的可用区。
+/// 取不到图标矩形 → 该屏可用区顶部居中。左侧屏可用区的原点是负数，所以夹取的下界必须是 `work.x`
+/// 而不是 0，否则弹窗会被拉回主屏。
+#[cfg(target_os = "macos")]
+fn panel_position_on(tray: Option<TrayRect>, work: WorkArea, size: (f64, f64)) -> (f64, f64) {
+    let (x, y) = match tray {
+        Some((tx, ty, tw, th)) => (tx + tw / 2.0 - size.0 / 2.0, ty + th + PANEL_TRAY_GAP),
+        None => (work.x + (work.w - size.0) / 2.0, work.y + PANEL_TOP_GAP),
+    };
+    let max_x = (work.x + work.w - size.0).max(work.x);
+    let max_y = (work.y + work.h - size.1).max(work.y);
+    (x.clamp(work.x, max_x), y.clamp(work.y, max_y))
+}
+
+/// 菜单栏图标矩形（物理像素）。`TrayIcon::rect()` 在 macOS 上给的就是物理坐标，
+/// 只有逻辑值才需要按主屏比例放大；物理值不再换算，也不再为它多读一次主屏。
+#[cfg(target_os = "macos")]
+fn tray_rect_physical<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<TrayRect> {
+    let rect = app.tray_by_id("main")?.rect().ok().flatten()?;
+    let (x, y) = match rect.position {
+        tauri::Position::Physical(p) => (f64::from(p.x), f64::from(p.y)),
+        tauri::Position::Logical(p) => {
+            let scale = primary_scale(app);
+            (p.x * scale, p.y * scale)
+        }
+    };
+    let (w, h) = match rect.size {
+        tauri::Size::Physical(s) => (f64::from(s.width), f64::from(s.height)),
+        tauri::Size::Logical(s) => {
+            let scale = primary_scale(app);
+            (s.width * scale, s.height * scale)
+        }
+    };
+    Some((x, y, w, h))
+}
+
+#[cfg(target_os = "macos")]
+fn primary_scale<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> f64 {
+    app.primary_monitor()
         .ok()
         .flatten()
         .map(|m| m.scale_factor().max(0.1))
-        .unwrap_or(1.0);
-    let work_w = app
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .map(|m| f64::from(m.work_area().size.width) / scale)
-        .unwrap_or(size.0);
-    let tray = app
-        .tray_by_id("main")
-        .and_then(|t| t.rect().ok().flatten())
-        .map(|r| {
-            let p = r.position.to_physical::<f64>(scale);
-            let s = r.size.to_physical::<f64>(scale);
-            (p.x / scale, p.y / scale, s.width / scale, s.height / scale)
+        .unwrap_or(1.0)
+}
+
+/// 一块屏在选屏时需要的全部信息。
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy)]
+struct ScreenProbe {
+    /// 物理边界（tao 按这块屏自己的 scale 从全局点坐标换算）。
+    bounds: TrayRect,
+    scale: f64,
+    /// 菜单栏逻辑高度：工作区顶与屏顶之差。
+    menu_bar: f64,
+}
+
+/// 选屏：图标中心落在哪块屏的**逻辑**矩形里，就返回那块屏的下标；不在任何屏内 → None（回退主屏）。
+///
+/// 图标矩形与屏边界都是「全局点坐标 × 各自屏的缩放」：2× 屏的物理范围会把 1× 屏上的图标也算进去
+/// （合成布局 `mixed` 就是这样），所以每块屏先按自己的 scale 还原一份逻辑点再判归属；两块屏都命中时，
+/// 用「图标高 / 菜单栏高 ≈ 这块屏的 scale」挑出真正的那块（图标按各自屏缩放，比例一混就分得开），不靠遍历顺序。
+#[cfg(target_os = "macos")]
+fn pick_monitor_index(screens: &[ScreenProbe], tray: TrayRect) -> Option<usize> {
+    let (cx, cy) = (tray.0 + tray.2 / 2.0, tray.1 + tray.3 / 2.0);
+    let mut best: Option<(usize, f64)> = None;
+    for (i, s) in screens.iter().enumerate() {
+        let inv = 1.0 / s.scale.max(0.1);
+        let (lx, ly, lw, lh) = (
+            s.bounds.0 * inv,
+            s.bounds.1 * inv,
+            s.bounds.2 * inv,
+            s.bounds.3 * inv,
+        );
+        let inside = cx * inv >= lx && cx * inv < lx + lw && cy * inv >= ly && cy * inv < ly + lh;
+        if !inside {
+            continue;
+        }
+        // 图标是按它所在屏的比例缩放的：逻辑高 ≈ 该屏菜单栏高，所以「图标高 / 菜单栏高」应等于这块屏的
+        // scale。按这个误差挑，两块屏菜单栏一样高也分得开。菜单栏高度为 0 表示这块屏当前不是菜单栏所在的
+        // 那块（那块屏也不画状态项，图标不可能在它上面）：max(1.0) 只保证除法有限，此时误差远大于有菜单栏
+        // 的候选屏，它会输给任何有信息的屏，不靠遍历顺序。
+        let implied_scale = tray.3 / s.menu_bar.max(1.0);
+        let err = (implied_scale - s.scale).abs();
+        if best.is_none_or(|(_, e)| err < e) {
+            best = Some((i, err));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+/// 面板该落在哪块屏：菜单栏图标中心点（物理坐标）所在的那块；取不到图标或没命中 → 主屏。
+/// 连带返回图标矩形（物理）与这块屏的缩放——换算要用图标所在屏的比例，不是主屏的。
+#[cfg(target_os = "macos")]
+fn target_screen<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> (Option<tauri::Monitor>, Option<TrayRect>, f64) {
+    let tray = tray_rect_physical(app);
+    let monitor = tray
+        .and_then(|tray| {
+            let monitors = app.available_monitors().ok()?;
+            let screens: Vec<ScreenProbe> = monitors
+                .iter()
+                .map(|m| {
+                    let p = m.position();
+                    let s = m.size();
+                    let scale = m.scale_factor().max(0.1);
+                    let wa = m.work_area();
+                    ScreenProbe {
+                        bounds: (
+                            f64::from(p.x),
+                            f64::from(p.y),
+                            f64::from(s.width),
+                            f64::from(s.height),
+                        ),
+                        scale,
+                        menu_bar: (f64::from(wa.position.y) - f64::from(p.y)) / scale,
+                    }
+                })
+                .collect();
+            let idx = pick_monitor_index(&screens, tray)?;
+            monitors.into_iter().nth(idx)
+        })
+        .or_else(|| app.primary_monitor().ok().flatten());
+    let scale = monitor
+        .as_ref()
+        .map(|m| m.scale_factor().max(0.1))
+        .unwrap_or_else(|| primary_scale(app));
+    (monitor, tray, scale)
+}
+
+/// 可用区从物理像素换成这块屏的逻辑坐标（与 `windows::work_areas_of` 的换算同一套；那边给 overlay 用）。
+#[cfg(target_os = "macos")]
+fn work_area_logical(monitor: &tauri::Monitor, scale: f64) -> WorkArea {
+    let w = monitor.work_area();
+    WorkArea {
+        x: f64::from(w.position.x) / scale,
+        y: f64::from(w.position.y) / scale,
+        w: f64::from(w.size.width) / scale,
+        h: f64::from(w.size.height) / scale,
+    }
+}
+
+/// 面板尺寸：宽取真源 320；高取默认 640 与**所在屏**可用高 70% 的较小者（快捷面板 §8）。
+/// 一块屏都拿不到（macOS 实际跑不到，总有主屏）时按规格原样返回，不拿规格高当屏高算限高。
+#[cfg(target_os = "macos")]
+fn panel_size_for(monitor: Option<&tauri::Monitor>, scale: f64) -> (f64, f64) {
+    let spec = crate::windows::WindowKind::Panel.spec();
+    match monitor {
+        Some(m) => panel_size_on(spec.size, work_area_logical(m, scale).h),
+        None => spec.size,
+    }
+}
+
+/// 面板落点（逻辑像素、全局坐标）：菜单栏图标下方居中，夹进图标所在屏的可用区；
+/// 取不到图标矩形则该屏可用区顶部居中。写回窗口时乘 `scale` 取物理坐标——逻辑坐标会被按窗口
+/// 当前屏（首次显示在主屏）换算，跨屏时就落错位置。
+#[cfg(target_os = "macos")]
+fn panel_position_for(
+    tray: Option<TrayRect>,
+    monitor: Option<&tauri::Monitor>,
+    scale: f64,
+    size: (f64, f64),
+) -> (f64, f64) {
+    let work = monitor
+        .map(|m| work_area_logical(m, scale))
+        .unwrap_or(WorkArea {
+            x: 0.0,
+            y: 0.0,
+            w: size.0,
+            h: size.1,
         });
-    let (x, y) = match tray {
-        Some((tx, ty, tw, th)) => (tx + tw / 2.0 - size.0 / 2.0, ty + th + 6.0),
-        None => ((work_w - size.0) / 2.0, 8.0),
-    };
-    (x.clamp(0.0, (work_w - size.0).max(0.0)), y.max(0.0))
+    let tray = tray.map(|(x, y, w, h)| (x / scale, y / scale, w / scale, h / scale));
+    panel_position_on(tray, work, size)
 }
 
 #[cfg(target_os = "macos")]
 // `tauri_panel!` 的 `panel_event!` 语法要求显式 `-> ()`，clippy 的 unused_unit 在此不可去。
 #[allow(clippy::unused_unit)]
 mod macos_panel {
-    use super::{panel_position, panel_size};
+    use super::{panel_height_on, panel_position_for, panel_size_for, target_screen};
     use tauri::{Manager, Runtime};
     use tauri_nspanel::{
         tauri_panel, CollectionBehavior, ManagerExt, PanelBuilder, PanelLevel, StyleMask,
@@ -743,7 +908,10 @@ mod macos_panel {
 
     fn create<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
         let spec = crate::windows::WindowKind::Panel.spec();
-        let (w, h) = panel_size(app);
+        let (monitor, _, scale) = target_screen(app);
+        let (w, h) = panel_size_for(monitor.as_ref(), scale);
+        // 尺寸写成逻辑值：tauri-nspanel 把 Size::Physical 的数字原样交给 inner_size，
+        // 而 inner_size 按逻辑像素处理——在 2× 屏上写物理值会把面板放大一倍。
         let panel = PanelBuilder::<R, QuickPanel<R>>::new(app, label())
             .url(tauri::WebviewUrl::App(spec.url.into()))
             .title(spec.title)
@@ -778,10 +946,10 @@ mod macos_panel {
     }
 
     /// 当前窗口高度（逻辑像素）：前端按内容 `setSize` 后的值，再次打开面板时沿用，不能被默认 640 覆盖。
-    fn current_height<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<f64> {
+    /// 用图标所在屏的比例换算，与面板尺寸/落点同一口径。
+    fn current_height<R: Runtime>(app: &tauri::AppHandle<R>, scale: f64) -> Option<f64> {
         let win = app.get_webview_window(label())?;
-        let scale = win.scale_factor().ok()?.max(0.1);
-        let h = f64::from(win.inner_size().ok()?.height) / scale;
+        let h = f64::from(win.inner_size().ok()?.height) / scale.max(0.1);
         (h > 1.0).then_some(h)
     }
 
@@ -792,11 +960,15 @@ mod macos_panel {
         let panel = app
             .get_webview_panel(label())
             .map_err(|_| tauri::Error::WindowNotFound)?;
-        let (w, default_h) = panel_size(app);
-        // 高度随内容（票 47）：窗口已存在时保留前端按内容设的高度；宽度恒取 320。
-        let h = current_height(app).unwrap_or(default_h);
+        // 一次取屏：尺寸、落点、当前高度都用同一块屏与同一个缩放，不各查一遍。
+        let (monitor, tray, scale) = target_screen(app);
+        let (w, default_h) = panel_size_for(monitor.as_ref(), scale);
+        // 高度随内容（票 47）：窗口已存在时沿用前端按内容设的高度，但夹到这块屏的上限。
+        let h = panel_height_on(current_height(app, scale), default_h);
         if let Some(win) = app.get_webview_window(label()) {
-            let (x, y) = panel_position(app, (w, h));
+            // 落点是全局逻辑坐标，就按逻辑坐标写：tao 对 Physical 会按窗口**当前**屏的比例换算，
+            // 窗口还停在另一块屏时那样换算会落错屏。
+            let (x, y) = panel_position_for(tray, monitor.as_ref(), scale, (w, h));
             let _ = win.set_position(tauri::LogicalPosition::new(x, y));
         }
         panel.show();
@@ -1217,6 +1389,183 @@ impl OverlayPanel for TauriOverlayPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #169 MPP-4：落点纯几何按「图标矩形 + 该屏可用区」算，跨屏坐标（含负数原点）不被拉回主屏。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn panel_position_stays_on_the_screen_its_icon_is_on() {
+        let size = (320.0, 640.0);
+        // 主屏（1920×1080，菜单栏占 25）：图标在右上角 → 水平居中于图标、离菜单栏 6px。
+        let primary = WorkArea {
+            x: 0.0,
+            y: 25.0,
+            w: 1920.0,
+            h: 1055.0,
+        };
+        let p = panel_position_on(Some((1600.0, 0.0, 24.0, 24.0)), primary, size);
+        assert_eq!(p, (1452.0, 30.0));
+        // 贴右边缘夹进本屏。
+        let p = panel_position_on(Some((1900.0, 0.0, 24.0, 24.0)), primary, size);
+        assert_eq!(p, (1600.0, 30.0), "右边缘不能出屏");
+        // 右侧外接屏（2×，逻辑可用区 x=960 起）：夹取用这块屏的原点与宽度，不回主屏。
+        let right = WorkArea {
+            x: 960.0,
+            y: 0.0,
+            w: 1280.0,
+            h: 700.0,
+        };
+        let short = panel_size_on(size, right.h);
+        assert!(
+            (short.1 - 490.0).abs() < 1e-6,
+            "矮屏按可用高 × 0.7 限高：{short:?}"
+        );
+        let p = panel_position_on(Some((1955.0, 0.0, 24.0, 24.0)), right, short);
+        assert!(
+            (p.0 - 1807.0).abs() < 1e-6 && (p.1 - 30.0).abs() < 1e-6,
+            "{p:?}"
+        );
+        assert!(
+            p.0 >= right.x && p.0 + short.0 <= right.x + right.w,
+            "不跨屏"
+        );
+        // 贴这块屏的右边缘：夹到本屏右边界（960+1280-320），不是主屏的 1920-320。
+        let p = panel_position_on(Some((2210.0, 0.0, 24.0, 24.0)), right, short);
+        assert_eq!(p.0, 1920.0);
+        // 主屏左侧的外接屏（负坐标原点）：x 可以为负，不能被夹到 0。
+        let left = WorkArea {
+            x: -1920.0,
+            y: 25.0,
+            w: 1920.0,
+            h: 1055.0,
+        };
+        let p = panel_position_on(Some((-1900.0, 0.0, 24.0, 24.0)), left, size);
+        assert_eq!(p, (-1920.0, 30.0));
+        assert!(p.0 < 0.0, "左侧屏的落点是负坐标");
+        // MPP-5：取不到图标矩形 → 该屏可用区顶部居中。
+        let p = panel_position_on(None, primary, size);
+        assert_eq!(p, (800.0, 33.0));
+    }
+
+    /// #169 MPP-4：限高只看所在屏的可用高，且不短于内容所需之外（默认 640 是上限）。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn panel_height_uses_the_target_screen() {
+        assert_eq!(panel_size_on((320.0, 640.0), 1080.0), (320.0, 640.0));
+        // 一块屏都拿不到：按规格原样返回，不拿规格高当屏高算限高（否则会缩成 448）。
+        assert_eq!(panel_size_for(None, 1.0), (320.0, 640.0));
+        assert_eq!(panel_size_on((320.0, 640.0), 800.0), (320.0, 560.0));
+        // 极矮屏：高度夹到可用高以内，落点也不会把面板顶出屏幕底。
+        let tiny = WorkArea {
+            x: 0.0,
+            y: 25.0,
+            w: 1920.0,
+            h: 300.0,
+        };
+        let size = panel_size_on((320.0, 640.0), tiny.h);
+        assert!((size.1 - 210.0).abs() < 1e-6, "{size:?}");
+        // 图标在很高处：落点被夹到可用区底部（25+300-210），不会把面板顶出屏幕。
+        let p = panel_position_on(Some((1600.0, 200.0, 24.0, 24.0)), tiny, size);
+        assert!((p.1 - 115.0).abs() < 1e-6, "{p:?}");
+        // 沿用前端高度时不越过这块屏的上限：600 高的面板换到可用高 400 的屏，要夹到 400。
+        assert_eq!(panel_height_on(Some(600.0), 400.0), 400.0);
+        assert_eq!(panel_height_on(Some(300.0), 400.0), 300.0);
+        assert_eq!(panel_height_on(None, 448.0), 448.0);
+    }
+
+    /// #169 MPP-4：选屏在混合 DPI 下也要选对。本机实测布局验真实坐标下的选屏（它只抓「永远返回第一块
+    /// 屏」：两块屏逻辑矩形不相交，没有混合 DPI 的歧义）；混合 DPI 的重叠与 tie-break 用两块合成布局验。
+    ///
+    /// 实测：2× 内置屏（1800×1169 点 = 3600×2338 物理，全局点原点 y=1440；`frame` 高 1169 减
+    /// `visibleFrame` 高 1130 → 菜单栏 39；状态项窗口 39 点 = 78 物理）与 1× 外接屏 Q27V3
+    /// （2560×1440 点，CG 原点 x=-503；它不当前活动时 `visibleFrame == frame`，按代码算菜单栏 0，
+    /// 状态项窗口 30 点 = 30 物理）。
+    ///
+    /// 注意：这套真实布局里两块屏的逻辑矩形（0,1440,1800,1169 与 -503,0,2560,1440）互不相交，任何图标中心
+    /// 都只有一个候选，所以 tie-break 在本机上不可达；它的两条断言在下面 `same_bar` 合成布局里验。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn panel_goes_to_the_screen_under_the_icon() {
+        let screens = [
+            ScreenProbe {
+                bounds: (0.0, 2880.0, 3600.0, 2338.0),
+                scale: 2.0,
+                menu_bar: 39.0,
+            },
+            ScreenProbe {
+                bounds: (-503.0, 0.0, 2560.0, 1440.0),
+                scale: 1.0,
+                menu_bar: 0.0,
+            },
+        ];
+        // 外接屏上的图标：逻辑点 (1000, 12)，1× 缩放后物理也是 (1000, 12)。本机两块屏的逻辑矩形不相交，
+        // 唯一候选就是外接屏——这条抓的是「永远返回第一块屏」，不是混合 DPI 误判（那由下面 `mixed` 验）。
+        assert_eq!(
+            pick_monitor_index(&screens, (1000.0, 12.0, 30.0, 30.0)),
+            Some(1),
+            "外接屏上的图标不能回主屏"
+        );
+        // 内置屏上的图标：全局逻辑点 (1700, 1459)，2× → 物理 (3400, 2918)；图标高 78 = 状态项窗口 39 点 × 2。
+        assert_eq!(
+            pick_monitor_index(&screens, (3400.0, 2918.0, 78.0, 78.0)),
+            Some(0)
+        );
+        // 合成布局（不是本机布局）：2× 内置屏 3024×1964 物理 = 1512×982 点，右边接 1× 屏（全局点 x=1512 起）。
+        // 两块屏的物理范围在 1512..3024 重叠，外接屏图标 (2000, 12) 的物理坐标落进两边；按各自 scale 还原
+        // 逻辑点后两边仍都命中，靠「图标高 / 菜单栏高」= 24/25 ≈ 1 选出 1× 那块，不靠遍历顺序。
+        let mixed = [
+            ScreenProbe {
+                bounds: (0.0, 0.0, 3024.0, 1964.0),
+                scale: 2.0,
+                menu_bar: 25.0,
+            },
+            ScreenProbe {
+                bounds: (1512.0, 0.0, 1920.0, 1080.0),
+                scale: 1.0,
+                menu_bar: 25.0,
+            },
+        ];
+        assert_eq!(
+            pick_monitor_index(&mixed, (2000.0, 12.0, 24.0, 24.0)),
+            Some(1),
+            "1× 外接屏上的图标不能判回 2× 内置屏"
+        );
+        // 2× 屏上的图标：物理 (2800, 25) 逻辑还原成 (1400, 12.5)，落回内置屏；两块屏都命中时，
+        // 图标高 50 / 菜单栏 25 = 2 对上 2× 那块。
+        assert_eq!(
+            pick_monitor_index(&mixed, (2800.0, 25.0, 50.0, 50.0)),
+            Some(0),
+            "2× 内置屏上的图标"
+        );
+        // 下面是合成布局（不是本机布局），只为覆盖 tie-break：两块屏菜单栏一样高（都是 25）时，
+        // 图标高 / 菜单栏高 应等于该屏 scale，两个方向都要分得开。
+        let same_bar = [
+            ScreenProbe {
+                bounds: (0.0, 0.0, 3600.0, 2338.0),
+                scale: 2.0,
+                menu_bar: 25.0,
+            },
+            ScreenProbe {
+                bounds: (1800.0, 0.0, 2560.0, 1440.0),
+                scale: 1.0,
+                menu_bar: 25.0,
+            },
+        ];
+        assert_eq!(
+            pick_monitor_index(&same_bar, (2000.0, 12.0, 25.0, 25.0)),
+            Some(1),
+            "1× 屏上的图标"
+        );
+        assert_eq!(
+            pick_monitor_index(&same_bar, (1000.0, 25.0, 50.0, 50.0)),
+            Some(0),
+            "2× 屏上的图标"
+        );
+        // 图标中心不在任何屏内 → None（回退主屏）。
+        assert_eq!(
+            pick_monitor_index(&screens, (9000.0, 9000.0, 24.0, 24.0)),
+            None
+        );
+    }
 
     #[cfg(all(target_os = "macos", feature = "e2e-hooks"))]
     #[test]
