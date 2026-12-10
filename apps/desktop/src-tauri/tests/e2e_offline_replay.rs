@@ -1181,3 +1181,174 @@ fn e2e_offline_replay_status_hides_outputs_that_do_not_exist() {
     assert_eq!(st.output_meta, None, "没写出元数据时不返回路径：{st:?}");
     drop(rt);
 }
+
+// ───────────── RMI（#196：续跑时对齐输入不在，保持中断） ─────────────
+
+/// 上次识别的 `.jsonl`（`translate_only` 的输入），按真实行形状写。
+fn write_transcript(path: &Path, n: u64) {
+    let mut body = String::new();
+    for i in 0..n {
+        body.push_str(&format!(
+            "{{\"index\":{i},\"start_ms\":{},\"end_ms\":{},\"raw\":\"line {i}\",\"translated\":\"\"}}\n",
+            i * 1000,
+            i * 1000 + 900
+        ));
+    }
+    fs::write(path, body).expect("write transcript");
+}
+
+/// RMI-1 / RMI-2：录音被挪走后续跑，返回 `invalid:missing` 且运行仍是 `interrupted`，
+/// 断点与两份产物一个字节都不动；放回去就能从断点继续（续跑不重句）。
+#[test]
+fn e2e_offline_replay_rmi1_missing_input_on_resume_keeps_interrupted() {
+    let dir = tmp("rmi1");
+    let wav = dir.path().join("rmi1.wav");
+    write_pattern_wav(&wav, 10_000);
+    let rig = hub_rig(Duration::from_millis(120));
+    let run = rig
+        .hub
+        .start(
+            wav.clone(),
+            ReplayMode::RecognizeTranslate,
+            None,
+            settings(),
+        )
+        .expect("start");
+    rig.wait(&run.run_id, Duration::from_secs(10), |s| s.done >= 1);
+    rig.hub.cancel(&run.run_id).expect("cancel");
+    let before = rig.wait(&run.run_id, Duration::from_secs(10), |s| {
+        s.state == "interrupted"
+    });
+    let jsonl_before = fs::read(&run.output_jsonl).expect("read jsonl");
+    let meta_before = fs::read(&run.output_meta).expect("read meta");
+
+    let away = dir.path().join("away.wav");
+    fs::rename(&wav, &away).expect("move wav away");
+    let err = rig.hub.resume(&run.run_id).expect_err("缺源文件不得续跑");
+    assert!(matches!(err, ReplayError::Missing), "要报 Missing：{err:?}");
+    assert_eq!(err.detail_code(), "invalid:missing");
+
+    let after = rig.hub.status(&run.run_id).expect("status");
+    assert_eq!(
+        after.state, "interrupted",
+        "缺源文件必须保持中断：{after:?}"
+    );
+    assert_eq!(after.failure, None, "中断态不写失败原因");
+    assert_eq!(after.next_index, before.next_index, "断点不许动");
+    assert_eq!(
+        fs::read(&run.output_jsonl).expect("read jsonl"),
+        jsonl_before,
+        "续跑被挡时结果文件一个字节都不许变"
+    );
+    assert_eq!(
+        fs::read(&run.output_meta).expect("read meta"),
+        meta_before,
+        "续跑被挡时元数据一个字节都不许变"
+    );
+    assert_eq!(
+        rig.hub.current().state.as_deref(),
+        Some("interrupted"),
+        "入口仍要带回这次中断"
+    );
+
+    fs::rename(&away, &wav).expect("put wav back");
+    rig.hub.resume(&run.run_id).expect("放回去就能续");
+    let done = rig.wait(&run.run_id, Duration::from_secs(30), |s| {
+        s.state != "running"
+    });
+    assert_eq!(done.state, "complete", "{done:?}");
+    assert!(done.done > before.done, "续跑要从断点补齐，不重头来");
+    let lines = jsonl_lines(Path::new(&run.output_jsonl));
+    let mut indexes: Vec<u64> = lines
+        .iter()
+        .map(|l| l["index"].as_u64().expect("index"))
+        .collect();
+    let unique = {
+        let mut v = indexes.clone();
+        v.sort_unstable();
+        v.dedup();
+        v.len()
+    };
+    assert_eq!(unique, indexes.len(), "续跑不得写出重复句子");
+    indexes.clear();
+}
+
+/// RMI-3：`translate_only` 的对齐输入是上次的 `.jsonl`——它不在要报 `invalid:missing`
+/// 并保持中断；只有录音不在不挡续跑（这个模式从来不开录音）。
+#[test]
+fn e2e_offline_replay_rmi3_translate_only_needs_the_transcript_not_the_wav() {
+    let dir = tmp("rmi3");
+    let wav = dir.path().join("rmi3.wav");
+    write_pcm_wav(&wav, &pcm_of(&[(0.3, 300)]));
+    let transcript = dir.path().join("prev.replay-r1.jsonl");
+    // 行数要多：取消要落在循环中间，才能得到真正的中断态。
+    write_transcript(&transcript, 200_000);
+    let rig = hub_rig(Duration::ZERO);
+    let run = rig
+        .hub
+        .start(
+            wav.clone(),
+            ReplayMode::TranslateOnly,
+            Some(transcript.clone()),
+            settings(),
+        )
+        .expect("start");
+    rig.hub.cancel(&run.run_id).expect("cancel");
+    rig.wait(&run.run_id, Duration::from_secs(30), |s| {
+        s.state == "interrupted"
+    });
+
+    let away = dir.path().join("prev.moved.jsonl");
+    fs::rename(&transcript, &away).expect("move transcript away");
+    let err = rig
+        .hub
+        .resume(&run.run_id)
+        .expect_err("上次的识别结果不在不得续跑");
+    assert!(matches!(err, ReplayError::Missing), "要报 Missing：{err:?}");
+    assert_eq!(err.detail_code(), "invalid:missing");
+    assert_eq!(
+        rig.hub.status(&run.run_id).expect("status").state,
+        "interrupted",
+        "缺识别结果也要保持中断"
+    );
+
+    // 录音不在不挡续跑：直接走执行器，`translate_only` 从头到尾不碰 WAV。
+    let dir2 = tmp("rmi3b");
+    let small = dir2.path().join("prev.replay-r2.jsonl");
+    write_transcript(&small, 3);
+    let gone = dir2.path().join("never-written.wav");
+    assert!(!gone.exists(), "这条用例的前提是录音真的不在");
+    let mut req = request(dir2.path(), &gone, ReplayMode::TranslateOnly, "rmi3b");
+    req.transcript = Some(small);
+    req.resume = Some(ptt_app::replay::ReplayResume { next_index: 0 });
+    // 续跑是往已有产物上追加：先让它在，和真实的中断记录一致。
+    fs::write(&req.output_jsonl, b"").expect("resume 目标文件先存在");
+    let control = ReplayControl::default();
+    let translator = EchoTranslator;
+    let mut written = 0usize;
+    let mut sink = |_: &ReplayLine| written += 1;
+    let out = run_replay(&req, None, None, &translator, None, &control, &mut sink);
+    assert!(
+        out.is_ok(),
+        "translate_only 只读识别结果，录音不在也要能续跑：{out:?}"
+    );
+    assert_eq!(written, 3, "三行都要翻译出来");
+}
+
+/// RMI-4：新跑（没有断点要保）遇到源文件不在，照旧按失败报出去，不留入口记录。
+#[test]
+fn e2e_offline_replay_rmi4_new_run_with_a_missing_wav_still_fails() {
+    let dir = tmp("rmi4");
+    let gone = dir.path().join("never-written.wav");
+    let rig = hub_rig(Duration::ZERO);
+    let err = rig
+        .hub
+        .start(gone, ReplayMode::RecognizeTranslate, None, settings())
+        .expect_err("新跑缺源文件照样报错");
+    assert!(matches!(err, ReplayError::Missing), "要报 Missing：{err:?}");
+    assert_eq!(err.detail_code(), "invalid:missing");
+    assert!(
+        rig.hub.current().run_id.is_none(),
+        "被拒绝的新跑不得留在入口"
+    );
+}
