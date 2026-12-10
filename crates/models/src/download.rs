@@ -244,7 +244,11 @@ async fn download_verified_inner(
     if let Some(dir) = dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
-    let resp = client.get(url).send().await.map_err(dl_err)?;
+    // 服务器接了连接却不回响应头时，`send()` 本身没有超时：首包也按 stall 计时。
+    let resp = tokio::time::timeout(cfg.stall_timeout, client.get(url).send())
+        .await
+        .map_err(|_| dl_err("等待响应超时"))?
+        .map_err(dl_err)?;
     if !resp.status().is_success() {
         return Err(dl_err(format!("HTTP {}", resp.status())));
     }
@@ -578,6 +582,47 @@ mod tests {
         .unwrap_err();
         assert_eq!(e.code(), "E_MODEL_HASH");
         assert!(!p.exists(), "sha256 不符必须删除临时文件");
+    }
+
+    /// 服务器接了连接却不回响应头：首包也要受 stall 计时约束，不能一直等下去。
+    #[tokio::test]
+    async fn verified_download_gives_up_when_headers_never_come() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let hold = tokio::spawn(async move {
+            let mut socks = Vec::new();
+            for _ in 0..4 {
+                if let Ok((s, _)) = l.accept().await {
+                    socks.push(s);
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            drop(socks);
+        });
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x.pkg");
+        let cfg = DownloadConfig {
+            connect_timeout: Duration::from_millis(200),
+            stall_timeout: Duration::from_millis(100),
+        };
+        let c = build_client(&cfg).unwrap();
+        let e = tokio::time::timeout(
+            Duration::from_secs(2),
+            download_verified(
+                &c,
+                &format!("http://{addr}/x.pkg"),
+                &p,
+                10,
+                &"00".repeat(32),
+                &cfg,
+            ),
+        )
+        .await
+        .expect("首包超时要自己返回，不能靠外面掐")
+        .unwrap_err();
+        assert!(matches!(e, ModelError::Download(_)), "{e}");
+        assert!(!p.exists());
+        hold.abort();
     }
 
     #[tokio::test]

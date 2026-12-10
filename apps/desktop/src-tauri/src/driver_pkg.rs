@@ -7,7 +7,6 @@
 //! 真实网络只在 `fetch_async`/`fetch` 里发生；测试用 wiremock 本地服务或假 [`DriverPkgSource`]。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use ptt_models::download::{build_client, download_verified, DownloadConfig};
 use ptt_models::manifest::Manifest;
@@ -57,6 +56,8 @@ pub fn spec_from_manifest(json: &str) -> Result<DriverSpec, DriverPkgError> {
 pub struct DriverPkg {
     path: PathBuf,
     dir: PathBuf,
+    /// 清单里的期望 sha256：提权安装前要在 root 侧再校验一遍（见 [`ptt_platform::DriverAdmin::install_pkg`]）。
+    sha256: String,
 }
 
 impl DriverPkg {
@@ -64,10 +65,14 @@ impl DriverPkg {
         &self.path
     }
 
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
     /// 测试/诊断用：直接持有一个已有的包路径与临时目录（drop 仍会删目录）。
     #[cfg(test)]
-    pub(crate) fn for_test(path: PathBuf, dir: PathBuf) -> Self {
-        Self { path, dir }
+    pub(crate) fn for_test(path: PathBuf, dir: PathBuf, sha256: String) -> Self {
+        Self { path, dir, sha256 }
     }
 }
 
@@ -113,10 +118,11 @@ impl ManifestDriverPkg {
     pub async fn fetch_async(&self) -> Result<DriverPkg, DriverPkgError> {
         let spec = self.spec.as_ref().map_err(|e| *e)?;
         let dir = match &self.base {
-            Some(base) => base.join(unique_name()),
-            None => temp_dir_path(),
+            Some(base) => base.join(random_name()?),
+            None => std::env::temp_dir().join(format!("ptt-driver-{}", random_name()?)),
         };
-        tokio::fs::create_dir_all(&dir)
+        // `create_dir` 不是 `create_dir_all`：同名目录已存在就失败，不复用别人建好的路径。
+        tokio::fs::create_dir(&dir)
             .await
             .map_err(|_| DriverPkgError::Download)?;
         let path = dir.join("driver.pkg");
@@ -131,7 +137,11 @@ impl ManifestDriverPkg {
         )
         .await;
         match res {
-            Ok(()) => Ok(DriverPkg { path, dir }),
+            Ok(()) => Ok(DriverPkg {
+                path,
+                dir,
+                sha256: spec.sha256.clone(),
+            }),
             Err(e) => {
                 // download_verified 已删文件；这里清掉空目录（句柄已释放）。
                 let _ = tokio::fs::remove_dir_all(&dir).await;
@@ -154,16 +164,12 @@ impl DriverPkgSource for ManifestDriverPkg {
     }
 }
 
-/// 每次下载独立目录，避免并发/残留互相影响。
-fn temp_dir_path() -> PathBuf {
-    std::env::temp_dir().join(format!("ptt-driver-{}", unique_name()))
-}
-
-/// `<pid>-<n>`：进程内单调递增，跨进程靠 pid 区分。
-fn unique_name() -> String {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("{}-{n}", std::process::id())
+/// 每次下载独立目录，避免并发/残留互相影响。名字取系统随机源：
+/// 放在共享临时目录里的、可预测的名字（pid + 序号）能被别的进程抢先建好。
+fn random_name() -> Result<String, DriverPkgError> {
+    let mut buf = [0u8; 16];
+    getrandom::getrandom(&mut buf).map_err(|_| DriverPkgError::Download)?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[cfg(test)]
@@ -241,7 +247,13 @@ mod tests {
         let src = ManifestDriverPkg::with_spec_in(spec, fast_cfg(), sb.path().to_path_buf());
         let pkg = src.fetch_async().await.expect("下载并校验通过");
         assert_eq!(std::fs::read(pkg.path()).unwrap(), body);
+        // 提权安装前要在 root 侧按这个值再校验，所以必须一路带下去。
+        assert_eq!(pkg.sha256(), PKG_SHA);
         let dir = pkg.path().parent().unwrap().to_path_buf();
+        // 目录名是 16 字节随机数（32 个十六进制字符），不能由 pid/序号推出来。
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(name.len(), 32, "随机目录名：{name}");
+        assert!(name.chars().all(|c| c.is_ascii_hexdigit()), "{name}");
         assert!(dir.exists());
         drop(pkg);
         assert!(!dir.exists(), "安装包用完即删");

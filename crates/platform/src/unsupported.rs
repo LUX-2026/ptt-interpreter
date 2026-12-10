@@ -135,7 +135,7 @@ impl VirtualMicProvider for Unsupported {
     }
 }
 impl DriverAdmin for Unsupported {
-    fn install_pkg(&self, _: &std::path::Path) -> AdminOutcome {
+    fn install_pkg(&self, _: &std::path::Path, _: &str) -> AdminOutcome {
         AdminOutcome::Failed
     }
     fn restart_audio_service(&self) -> AdminOutcome {

@@ -1105,13 +1105,41 @@ impl VmicFlow {
         };
     }
 
+    /// 当前阶段是否接受 [安装]。
+    pub fn accepts_install(&self) -> bool {
+        matches!(self.phase, VmicPhase::Explain | VmicPhase::InstallFailed)
+    }
+
+    /// 当前阶段是否接受 [一键修复]。
+    pub fn accepts_repair(&self) -> bool {
+        self.phase == VmicPhase::DeviceMissing
+    }
+
+    /// 当前阶段是否接受 [测试虚拟麦克风]。
+    pub fn accepts_loopback(&self) -> bool {
+        matches!(
+            self.phase,
+            VmicPhase::ReadyToTest | VmicPhase::LoopbackFailed
+        )
+    }
+
     /// 点 [安装]。
     pub fn install(&mut self, io: &dyn VmicSetup) {
-        if !matches!(self.phase, VmicPhase::Explain | VmicPhase::InstallFailed) {
+        if !self.accepts_install() {
+            return;
+        }
+        let outcome = io.install();
+        self.apply_install(io, outcome);
+    }
+
+    /// 安装结果已在锁外拿到：只做状态迁移（判据同 [`install`]）。
+    /// 调用方要把下载与提权挪出锁，就得自己先做 IO、再用这里落状态。
+    pub fn apply_install(&mut self, io: &dyn VmicSetup, outcome: InstallOutcome) {
+        if !self.accepts_install() {
             return;
         }
         self.last_failure = None;
-        match io.install() {
+        match outcome {
             InstallOutcome::Installed => {
                 self.phase = VmicPhase::WaitingDevice;
                 self.waited_ms = 0;
@@ -1143,11 +1171,20 @@ impl VmicFlow {
 
     /// 点 [一键修复]：重启音频服务后重新等待；用户取消则状态不变，失败才建议重启电脑。
     pub fn repair(&mut self, io: &dyn VmicSetup) {
-        if self.phase != VmicPhase::DeviceMissing {
+        if !self.accepts_repair() {
+            return;
+        }
+        let result = io.restart_audio_service();
+        self.apply_repair(io, result);
+    }
+
+    /// 重启音频服务的结果已在锁外拿到：只做状态迁移（判据同 [`repair`]）。
+    pub fn apply_repair(&mut self, io: &dyn VmicSetup, result: AdminResult) {
+        if !self.accepts_repair() {
             return;
         }
         self.repaired = true;
-        match io.restart_audio_service() {
+        match result {
             AdminResult::Ok => {
                 self.phase = VmicPhase::WaitingDevice;
                 self.waited_ms = 0;
@@ -1168,13 +1205,19 @@ impl VmicFlow {
 
     /// 点 [测试虚拟麦克风]。
     pub fn run_loopback(&mut self, io: &dyn VmicSetup) {
-        if !matches!(
-            self.phase,
-            VmicPhase::ReadyToTest | VmicPhase::LoopbackFailed
-        ) {
+        if !self.accepts_loopback() {
             return;
         }
-        self.phase = match io.loopback_test() {
+        let result = io.loopback_test();
+        self.apply_loopback(result);
+    }
+
+    /// 回环测试结果已在锁外拿到：只做状态迁移（判据同 [`run_loopback`]）。
+    pub fn apply_loopback(&mut self, result: LoopbackResult) {
+        if !self.accepts_loopback() {
+            return;
+        }
+        self.phase = match result {
             LoopbackResult::Level(p) if p.is_finite() && p >= LOOPBACK_MIN_PEAK_DBFS => {
                 VmicPhase::Ready
             }

@@ -493,7 +493,8 @@ impl VmicSetup for PlatformVmicSetup<'_> {
                     }
                 };
                 // pkg 在本次调用结束时 drop → 临时目录删除（成功/取消/失败都不留）。
-                match self.admin.install_pkg(pkg.path()) {
+                // sha256 交给管理员实现：提权后要在 root 侧副本上再校验一遍，不能只用这里用户态的校验结果。
+                match self.admin.install_pkg(pkg.path(), pkg.sha256()) {
                     AdminOutcome::Ok => InstallOutcome::Installed,
                     AdminOutcome::Cancelled => InstallOutcome::Cancelled,
                     AdminOutcome::Failed => InstallOutcome::Failed(InstallFailure::Installer),
@@ -506,7 +507,12 @@ impl VmicSetup for PlatformVmicSetup<'_> {
         }
     }
     /// 重启 coreaudiod（管理员权限）；取消/失败由流程区分：取消保持原状态，失败建议重启电脑。
+    /// 先重新探活：界面停在「没检测到设备」之后用户可能已经自己装好了/设备已经出现，
+    /// 这时再重启系统音频服务只会白白掉音 1-2 秒。
     fn restart_audio_service(&self) -> AdminResult {
+        if self.detect() == VmicStatus::Present {
+            return AdminResult::Ok;
+        }
         match self.admin.restart_audio_service() {
             AdminOutcome::Ok => AdminResult::Ok,
             AdminOutcome::Cancelled => AdminResult::Cancelled,
@@ -589,6 +595,8 @@ pub(crate) fn run_loopback(
 pub(crate) struct VmicSession {
     flow: VmicFlow,
     last: Instant,
+    /// 有一次慢操作（下载 / 提权 / 回环）正在锁外跑：同时只放一个，后到的不排队。
+    busy: bool,
 }
 
 impl VmicSession {
@@ -596,6 +604,7 @@ impl VmicSession {
         Self {
             flow: VmicFlow::default().with_wait_limit(GUIDED_WAIT_MS),
             last: Instant::now(),
+            busy: false,
         }
     }
     fn elapsed_ms(&mut self) -> u64 {
@@ -604,6 +613,34 @@ impl VmicSession {
         self.last = now;
         u64::try_from(dt.as_millis()).unwrap_or(u64::MAX)
     }
+    /// 认领一次慢操作：已有慢操作在跑、或当前阶段不接受就不认（调用方直接回答当前阶段）。
+    fn claim(&mut self, op: SlowOp) -> bool {
+        let accepted = match op {
+            SlowOp::Install => self.flow.accepts_install(),
+            SlowOp::Repair => self.flow.accepts_repair(),
+            SlowOp::Loopback => self.flow.accepts_loopback(),
+        };
+        let claimed = accepted && !self.busy;
+        if claimed {
+            self.busy = true;
+        }
+        claimed
+    }
+}
+
+/// 需要锁外 IO 的操作（[`drive`] 的慢路径）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlowOp {
+    Install,
+    Repair,
+    Loopback,
+}
+
+/// 慢操作在锁外做完的结果，回锁后只做状态迁移。
+enum SlowStep {
+    Install(InstallOutcome),
+    Repair(AdminResult),
+    Loopback,
 }
 
 static VMIC_SESSION: Mutex<Option<VmicSession>> = Mutex::new(None);
@@ -626,30 +663,88 @@ pub(crate) fn drive(
     io: &PlatformVmicSetup<'_>,
     op: DriverOp,
 ) -> (VmicPhase, Option<LoopbackResult>, Option<InstallFailure>) {
+    match op {
+        DriverOp::Status { fresh } => poll(session, io, fresh),
+        DriverOp::Install => slow(session, io, SlowOp::Install),
+        DriverOp::Repair => slow(session, io, SlowOp::Repair),
+        DriverOp::Loopback => slow(session, io, SlowOp::Loopback),
+    }
+}
+
+/// 轮询只做设备探测（毫秒级），整段持锁保住「读阶段 + 推进等待」的原子。
+fn poll(
+    session: &Mutex<Option<VmicSession>>,
+    io: &PlatformVmicSetup<'_>,
+    fresh: bool,
+) -> (VmicPhase, Option<LoopbackResult>, Option<InstallFailure>) {
     let mut g = session.lock().unwrap_or_else(PoisonError::into_inner);
     let s = g.get_or_insert_with(VmicSession::new);
-    match op {
-        DriverOp::Status { fresh } => {
-            if fresh {
-                *s = VmicSession::new();
-                s.flow.start(io);
-            } else {
-                let dt = s.elapsed_ms();
-                s.flow.tick(io, dt);
-            }
-        }
-        DriverOp::Install => {
-            s.last = Instant::now();
-            s.flow.install(io);
-        }
-        DriverOp::Repair => s.flow.repair(io),
-        DriverOp::Loopback => s.flow.run_loopback(io),
+    if fresh {
+        let busy = s.busy;
+        *s = VmicSession::new();
+        // 进行中的慢操作还要回锁落结果，别被重置把认领一起丢掉。
+        s.busy = busy;
+        s.flow.start(io);
+    } else {
+        let dt = s.elapsed_ms();
+        s.flow.tick(io, dt);
     }
-    let failure = match op {
-        DriverOp::Install => s.flow.last_failure(),
-        _ => None,
+    (s.flow.phase(), io.last_loopback.take(), None)
+}
+
+/// 下载、系统密码框、回环测试要几秒到几分钟：这类 IO 一律在锁外做，
+/// 锁里只认领与落结果，否则一次开着的密码框会把并发的 `driver_status` / 修复 / 安装一起堵死。
+fn slow(
+    session: &Mutex<Option<VmicSession>>,
+    io: &PlatformVmicSetup<'_>,
+    op: SlowOp,
+) -> (VmicPhase, Option<LoopbackResult>, Option<InstallFailure>) {
+    let claimed = {
+        let mut g = session.lock().unwrap_or_else(PoisonError::into_inner);
+        let s = g.get_or_insert_with(VmicSession::new);
+        let claimed = s.claim(op);
+        if claimed && op == SlowOp::Install {
+            s.last = Instant::now();
+        }
+        claimed
     };
-    (s.flow.phase(), io.last_loopback.take(), failure)
+    if !claimed {
+        // 已有同类操作在跑、或阶段已变：回答当前阶段，不阻塞也不排队。
+        let mut g = session.lock().unwrap_or_else(PoisonError::into_inner);
+        let phase = g.get_or_insert_with(VmicSession::new).flow.phase();
+        return (phase, None, None);
+    }
+    // 锁外：真正的下载 / 提权 / 回环。
+    let step = match op {
+        SlowOp::Install => SlowStep::Install(io.install()),
+        SlowOp::Repair => SlowStep::Repair(io.restart_audio_service()),
+        SlowOp::Loopback => {
+            io.loopback_test();
+            SlowStep::Loopback
+        }
+    };
+    // 回锁：只落状态。
+    let mut g = session.lock().unwrap_or_else(PoisonError::into_inner);
+    let s = g.get_or_insert_with(VmicSession::new);
+    s.busy = false;
+    match step {
+        SlowStep::Install(outcome) => {
+            s.flow.apply_install(io, outcome);
+            let failure = s.flow.last_failure();
+            (s.flow.phase(), None, failure)
+        }
+        SlowStep::Repair(result) => {
+            s.flow.apply_repair(io, result);
+            (s.flow.phase(), None, None)
+        }
+        SlowStep::Loopback => {
+            let lb = io.last_loopback.take();
+            if let Some(r) = lb {
+                s.flow.apply_loopback(r);
+            }
+            (s.flow.phase(), lb, None)
+        }
+    }
 }
 
 fn status_dto(vmic: &dyn VirtualMicProvider, phase: VmicPhase) -> DriverStatus {
@@ -1094,7 +1189,11 @@ mod tests {
             let path = dir.join("driver.pkg");
             std::fs::write(&path, b"pkg").unwrap();
             *self.last_dir.lock().unwrap() = Some(dir.clone());
-            Ok(crate::driver_pkg::DriverPkg::for_test(path, dir))
+            Ok(crate::driver_pkg::DriverPkg::for_test(
+                path,
+                dir,
+                "ab".repeat(32),
+            ))
         }
     }
 
@@ -1124,8 +1223,9 @@ mod tests {
     }
 
     impl DriverAdmin for FakeAdmin {
-        fn install_pkg(&self, pkg: &std::path::Path) -> AdminOutcome {
+        fn install_pkg(&self, pkg: &std::path::Path, sha256: &str) -> AdminOutcome {
             assert!(pkg.exists(), "安装器拿到的 pkg 必须已落盘");
+            assert_eq!(sha256.len(), 64, "提权安装要带清单里的 sha256");
             self.installs
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.outcome
@@ -1145,8 +1245,8 @@ mod tests {
     fn setup<'a>(
         p: &'a ptt_platform::PlatformServices,
         opener: &'a dyn VirtualMicOpener,
-        pkg: &'a FakePkg,
-        admin: &'a FakeAdmin,
+        pkg: &'a dyn DriverPkgSource,
+        admin: &'a dyn DriverAdmin,
     ) -> PlatformVmicSetup<'a> {
         PlatformVmicSetup::new(&*p.vmic, &*p.mic, opener, pkg, admin)
     }
@@ -1421,6 +1521,127 @@ mod tests {
         assert_eq!(dto.code, "E_DRIVER_INSTALL");
         assert!(dto.retryable);
         assert!(dto.user_message.contains("重启电脑"));
+    }
+
+    /// 修复前重新探活：界面还停在「没检测到设备」时设备其实已经出现，就不重启音频服务（别白白掉音 1-2 秒）。
+    #[test]
+    fn repair_skips_restart_when_the_device_is_already_present() {
+        let (p, h) = mock::build();
+        set_driver_on_disk(&h);
+        let opener = LoopOpener {
+            mic: Arc::clone(&h.mic),
+            silent: true,
+            missing: false,
+        };
+        let pkg = FakePkg::ok();
+        let admin = FakeAdmin::new(AdminOutcome::Ok);
+        let io = setup(&p, &opener, &pkg, &admin);
+        let session = Mutex::new(None);
+        let (ph, ..) = drive(&session, &io, DriverOp::Status { fresh: true });
+        assert_eq!(ph, VmicPhase::DeviceMissing);
+        // 这之后设备出现了（用户自己装好了 / 系统枚举到了），界面还没轮询到。
+        present(&h);
+        let (ph, _, _) = drive(&session, &io, DriverOp::Repair);
+        assert_eq!(ph, VmicPhase::ReadyToTest);
+        assert_eq!(admin.restarts(), 0, "设备已经在了，不该重启系统音频");
+    }
+
+    /// 慢操作不持会话锁：安装卡在系统密码框时，轮询必须立刻有回答，不能被一起堵死。
+    #[test]
+    fn a_pending_install_does_not_block_polling() {
+        /// 模拟开着的系统密码框：`install_pkg` 进去后一直等 `open()`。
+        struct Gate {
+            entered: Mutex<bool>,
+            entered_cv: std::sync::Condvar,
+            opened: Mutex<bool>,
+            opened_cv: std::sync::Condvar,
+        }
+        impl Gate {
+            fn enter(&self) {
+                *self.entered.lock().unwrap() = true;
+                self.entered_cv.notify_all();
+            }
+            fn wait_entered(&self) {
+                let mut g = self.entered.lock().unwrap();
+                while !*g {
+                    g = self.entered_cv.wait(g).unwrap();
+                }
+            }
+            fn open(&self) {
+                *self.opened.lock().unwrap() = true;
+                self.opened_cv.notify_all();
+            }
+            fn wait_open(&self) {
+                let mut g = self.opened.lock().unwrap();
+                while !*g {
+                    g = self.opened_cv.wait(g).unwrap();
+                }
+            }
+        }
+        struct BlockingAdmin(Arc<Gate>);
+        impl DriverAdmin for BlockingAdmin {
+            fn install_pkg(&self, pkg: &std::path::Path, _sha: &str) -> AdminOutcome {
+                assert!(pkg.exists());
+                self.0.enter();
+                self.0.wait_open();
+                AdminOutcome::Ok
+            }
+            fn restart_audio_service(&self) -> AdminOutcome {
+                AdminOutcome::Cancelled
+            }
+        }
+
+        let (p, h) = mock::build();
+        let gate = Arc::new(Gate {
+            entered: Mutex::new(false),
+            entered_cv: std::sync::Condvar::new(),
+            opened: Mutex::new(false),
+            opened_cv: std::sync::Condvar::new(),
+        });
+        let opener = LoopOpener {
+            mic: Arc::clone(&h.mic),
+            silent: true,
+            missing: false,
+        };
+        let pkg = FakePkg::ok();
+        let admin = BlockingAdmin(Arc::clone(&gate));
+        let session = Mutex::new(None);
+        let (ph, ..) = drive(
+            &session,
+            &setup(&p, &opener, &pkg, &admin),
+            DriverOp::Status { fresh: true },
+        );
+        assert_eq!(ph, VmicPhase::Explain, "没装：说明页，可以点安装");
+
+        // 两个线程各拿一份 setup（`PlatformVmicSetup` 里有 `Cell`，不能跨线程共用），共享的只有会话与假实现。
+        let session_ref = &session;
+        let (p_ref, opener_ref, pkg_ref, admin_ref) = (&p, &opener, &pkg, &admin);
+        std::thread::scope(|sc| {
+            let installer = sc.spawn(move || {
+                let io = setup(p_ref, opener_ref, pkg_ref, admin_ref);
+                drive(session_ref, &io, DriverOp::Install)
+            });
+            // 等它真正进了提权那一步（密码框开着）。
+            gate.wait_entered();
+            let (tx, rx) = std::sync::mpsc::channel();
+            sc.spawn(move || {
+                let io = setup(p_ref, opener_ref, pkg_ref, admin_ref);
+                let (ph, ..) = drive(session_ref, &io, DriverOp::Status { fresh: false });
+                tx.send(ph).expect("回报轮询结果");
+            });
+            let polled = match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(ph) => ph,
+                Err(_) => {
+                    // 先放行安装线程，让 scope 能收尾再报红。
+                    gate.open();
+                    panic!("安装没落定时轮询被挡住了：下载/提权不能在持锁期间做");
+                }
+            };
+            assert_eq!(polled, VmicPhase::Explain, "安装还没落定，阶段仍是说明页");
+            gate.open();
+            let (ph, _, failure) = installer.join().unwrap();
+            assert_eq!((ph, failure), (VmicPhase::WaitingDevice, None));
+        });
     }
 
     /// 平台完全不支持（读不到设备/非 macOS）：安装失败，不假装进入等待。

@@ -94,7 +94,9 @@ pub enum AdminOutcome {
 /// 业务层只根据 [`AdminOutcome`] 决定状态，不接触系统 API。
 pub trait DriverAdmin: Send + Sync {
     /// 安装本地 pkg（`installer -pkg <pkg> -target /`）。
-    fn install_pkg(&self, pkg: &Path) -> AdminOutcome;
+    /// `sha256` 是清单里的期望值：实现必须在提权后、读文件之前重新校验（不能只信调用方用户态的校验结果，
+    /// 密码框开着的这段时间里同用户进程可以换包）。
+    fn install_pkg(&self, pkg: &Path, sha256: &str) -> AdminOutcome;
     /// 重启系统音频服务（`killall coreaudiod`），让已装驱动重新枚举。
     fn restart_audio_service(&self) -> AdminOutcome;
 }

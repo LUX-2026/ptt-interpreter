@@ -75,8 +75,8 @@ impl<R: AdminRunner> MacDriverAdmin<R> {
 }
 
 impl<R: AdminRunner> DriverAdmin for MacDriverAdmin<R> {
-    fn install_pkg(&self, pkg: &Path) -> AdminOutcome {
-        self.execute(&install_script(pkg))
+    fn install_pkg(&self, pkg: &Path, sha256: &str) -> AdminOutcome {
+        self.execute(&install_script(pkg, sha256))
     }
 
     fn restart_audio_service(&self) -> AdminOutcome {
@@ -84,13 +84,24 @@ impl<R: AdminRunner> DriverAdmin for MacDriverAdmin<R> {
     }
 }
 
-/// 安装脚本：`installer -pkg <path> -target /` 成功后立即 `killall coreaudiod`，
-/// 装完就重新枚举（不必重启电脑）；两次动作共用一次授权，只弹一次密码框。
+/// 安装脚本：先以 root 把用户态的包复制到一个只有 root 能改的目录、在那里重算 sha256 校验，
+/// 再 `installer -pkg <root 副本> -target /`，成功后立即 `killall coreaudiod`（不必重启电脑）。
+///
+/// 复制 + 校验 + 安装都在同一个提权脚本里，只弹一次密码框。不能直接装用户态那份：清单校验发生在密码框之前，
+/// 而密码框可以开很久，这段时间里同用户进程能把那个路径换成别的包（CWE-367）。
 /// 重启失败不改变安装结果——`installer` 的退出码才是这一步的成败。
-pub fn install_script(pkg: &Path) -> String {
+pub fn install_script(pkg: &Path, sha256: &str) -> String {
     let shell = format!(
-        "installer -pkg {} -target / && {{ killall coreaudiod || true; }}",
-        shell_quote(&pkg.to_string_lossy())
+        "set -e; \
+         copy=\"$(mktemp -d /var/tmp/ptt-driver.XXXXXXXX)\"; \
+         trap 'rm -rf \"$copy\"' EXIT; \
+         cp {src} \"$copy/driver.pkg\"; \
+         chmod 400 \"$copy/driver.pkg\"; \
+         printf '%s  %s\\n' {sha} \"$copy/driver.pkg\" | /usr/bin/shasum -a 256 -c - >/dev/null; \
+         /usr/sbin/installer -pkg \"$copy/driver.pkg\" -target /; \
+         /usr/bin/killall coreaudiod || true",
+        src = shell_quote(&pkg.to_string_lossy()),
+        sha = shell_quote(sha256),
     );
     do_shell_script(
         &shell,
@@ -176,15 +187,28 @@ mod tests {
     }
 
     #[test]
-    fn install_script_runs_installer_with_admin_privileges() {
-        let s = install_script(&PathBuf::from("/tmp/vmic/BlackHole.pkg"));
-        assert!(s.starts_with("do shell script \"installer -pkg "));
-        assert!(s.contains("/tmp/vmic/BlackHole.pkg"));
-        assert!(s.contains("-target /"));
-        assert!(s.contains("with administrator privileges"));
+    fn install_script_verifies_a_root_copy_before_installing() {
+        let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let s = install_script(&PathBuf::from("/tmp/vmic/BlackHole.pkg"), sha);
+        assert!(s.starts_with("do shell script \"set -e; "));
+        // 在提权脚本里复制到 root 侧随机目录并重算校验：密码框期间换包也装不进去（CWE-367）。
+        assert!(s.contains("mktemp -d /var/tmp/ptt-driver.XXXXXXXX"), "{s}");
+        assert!(s.contains("/usr/bin/shasum -a 256 -c -"), "{s}");
+        assert!(s.contains(sha), "{s}");
+        assert!(s.contains("cp '/tmp/vmic/BlackHole.pkg'"), "{s}");
+        // 装的必须是 root 侧副本，不是用户态那份（脚本里的引号被 AppleScript 转义成 \"）。
+        assert!(
+            s.contains("installer -pkg \\\"$copy/driver.pkg\\\" -target /"),
+            "{s}"
+        );
+        assert!(
+            !s.contains("installer -pkg '/tmp/vmic/BlackHole.pkg'"),
+            "{s}"
+        );
+        assert!(s.contains("trap 'rm -rf \\\"$copy\\\"' EXIT"), "{s}");
         // 装完必须重启 coreaudiod 才会枚举到新驱动，且只弹一次密码框。
         assert!(
-            s.contains("{ killall coreaudiod || true; }"),
+            s.contains("/usr/bin/killall coreaudiod || true"),
             "安装脚本要在安装成功后重启系统音频服务：{s}"
         );
         assert_eq!(s.matches("with administrator privileges").count(), 1);
@@ -195,7 +219,10 @@ mod tests {
 
     #[test]
     fn install_script_survives_quotes_in_path() {
-        let s = install_script(&PathBuf::from("/tmp/it's \"odd\"/x.pkg"));
+        let s = install_script(
+            &PathBuf::from("/tmp/it's \"odd\"/x.pkg"),
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        );
         // AppleScript 字面量里反斜杠再加一层，shell 最终收到 it'\''s "odd"。
         assert!(s.contains(r#"it'\\''s \"odd\""#));
     }
@@ -229,10 +256,14 @@ mod tests {
     fn install_success_maps_to_ok_and_passes_script() {
         let fake = FakeRunner::ok();
         let admin = MacDriverAdmin::with_runner(&fake);
-        assert_eq!(admin.install_pkg(Path::new("/tmp/a.pkg")), AdminOutcome::Ok);
+        assert_eq!(
+            admin.install_pkg(Path::new("/tmp/a.pkg"), "abcd"),
+            AdminOutcome::Ok
+        );
         let seen = fake.seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
-        assert!(seen[0].contains("installer -pkg '/tmp/a.pkg'"));
+        assert!(seen[0].contains("cp '/tmp/a.pkg'"));
+        assert!(seen[0].contains("printf '%s  %s\\\\n' 'abcd'"));
     }
 
     #[test]
