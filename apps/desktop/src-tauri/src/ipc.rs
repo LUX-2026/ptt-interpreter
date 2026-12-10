@@ -3609,6 +3609,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             s::history_disk_usage,
             s::history_scrub,
             crate::ipc_replay::replay_probe,
+            crate::ipc_replay::replay_pick_wav,
             crate::ipc_replay::replay_start,
             crate::ipc_replay::replay_current,
             crate::ipc_replay::replay_status,

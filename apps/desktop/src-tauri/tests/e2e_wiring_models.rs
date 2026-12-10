@@ -600,6 +600,10 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
         "replay_abandon",
         ptt_app::ipc_replay::replay_abandon(app.state(), "no-such-run".into())
     );
+    skip!(
+        "replay_pick_wav",
+        "AppHandle<Wry>：打开系统文件框并等用户选择，禁止在测试里调用；只做路径转交，不探活不写文件"
+    );
     call!(
         "subtitle_listen",
         ptt_app::ipc::subtitle_listen(app.state(), 1, "listen".into(), "你好".into())
