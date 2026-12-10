@@ -1589,6 +1589,12 @@ export type ListenHealthEvt = {
 	data: ListenHealthData,
 };
 
+/**
+ *  实际在收的来源腿（#153）。系统腿是否“在收”只看 `permission.system_audio == granted`，
+ *  不看有没有帧：被拒的 tap 仍会送全零帧。
+ */
+export type ListenSourceActual = "system_audio" | "microphone" | "none";
+
 /**  旁听开关状态。 */
 export type ListenState = "off" | "on" | "paused";
 
@@ -2090,6 +2096,11 @@ export type PermCheckDto = {
 	state: string,
 	required: boolean,
 	satisfied: boolean,
+};
+
+/**  `permission` 快照（#153）：外层按 issue 的 `permission.system_audio` 命名。 */
+export type PermissionSnap = {
+	system_audio: SystemAudioPermission,
 };
 
 /**  `onboarding_set` 载荷（对应 `wizard_steps::Persisted`，写入 `onboarding.*`）。 */
@@ -3021,6 +3032,20 @@ export type StopPrevDto = {
 	listen_visible: boolean,
 };
 
+/**
+ *  来源腿最近一秒的帧事实（#153）。`stream` 只描述解析出来的来源腿，不是双腿合并；
+ *  `silent_ms` 是“距最近一次非零样本”，从未有过非零时从第一帧起算；还没有任何帧时才是 `None`。
+ */
+export type StreamSnap = {
+	last_frame_at: number | null,
+	frames_1s: number,
+	/**  最近一秒内非零帧的 RMS（没有非零帧 = 0）。 */
+	nonzero_rms_1s: number | null,
+	silent_ms?: number | null,
+	/**  现有静音阈值（`SILENT_FRAMES_AFTER_MS`）：前端直接比较 `silent_ms`，不再维护第二份常量。 */
+	silent_frames_after_ms: number,
+};
+
 export type SubtitleDraftData = {
 	utt_id: number,
 	chain: ChainTag,
@@ -3181,6 +3206,20 @@ export type SystemAudioAppsDto = {
 	apps: AudibleAppDto[],
 };
 
+/**
+ *  `permission.system_audio`（#153）：由 preflight / tap / “是否见过非零信号”判定，不由零帧数推断。
+ * 
+ *  与 `ptt_platform::PermState` 分开：后者没有 `unknown` / `not_applicable`，且
+ *  `MacPermissionManager::state_of` 会让历史信号把 `Denied` 升级为 `Granted`（#155 刻意不统一）。
+ */
+export type SystemAudioPermission = "granted" | "denied" | 
+/**  只有 preflight `NotDetermined` 会产出：这是唯一还能弹系统框的状态。 */
+"not_determined" | 
+/**  读不到且没有证据（preflight 不可用、tap 未验证/失败、从未见过非零信号）。 */
+"unknown" | 
+/**  听源 `room`：用户主动选麦克风，不需要系统音频权限。 */
+"not_applicable";
+
 export type SystemMtPairDto = {
 	src: string,
 	dst: string,
@@ -3309,6 +3348,12 @@ export type TrayState = {
 	can_replay: boolean,
 	onboarding: OnboardingSnap,
 	health: ListenHealth,
+	/**  `permission.system_audio`（#153）：系统音频权限状态；旧快照缺省 = 前端维持旧行为。 */
+	permission?: PermissionSnap | null,
+	/**  实际在收的来源腿（#153）：`system_audio` / `microphone` / `none`。 */
+	source?: ListenSourceActual | null,
+	/**  来源腿的帧事实（#153）；采集未跑时缺省。 */
+	stream?: StreamSnap | null,
 	/**
 	 *  `both` 听源下房间影子腿的运行时状态（N-1293）：`active` / `failed` + 原因；
 	 *  非 both 或采集未跑时缺省（不序列化）。

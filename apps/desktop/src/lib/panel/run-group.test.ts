@@ -110,4 +110,16 @@ describe('RunGroup 组件', () => {
     expect(screen.queryByTestId('panel-run-status')).toBeNull();
     expect(screen.getByTestId('panel-run-listen')).toHaveTextContent('在听 · 翻译字幕');
   });
+
+  // AUD-4 / 契约 v7 §4：仅 when 系统腿没在收、由麦克风兜底时加括注；room 听源不加。
+  it('AUD-4：麦克风兜底的在听行写「在听（麦克风） · 翻译字幕」，仍是 active', () => {
+    render(RunGroup, {
+      runEnabled: true,
+      state: deriveSharedState(input(true, { micFallback: true })),
+      onToggleRun: vi.fn(),
+    });
+    const line = screen.getByTestId('panel-run-listen');
+    expect(line).toHaveTextContent('在听（麦克风） · 翻译字幕');
+    expect(line).toHaveAttribute('data-listening', 'true');
+  });
 });

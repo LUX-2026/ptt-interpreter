@@ -76,6 +76,10 @@ impl ListenSink for AppSink {
         // `both` 房间腿运行时事实：写 `tray_state.room_leg`（变化时触发发布），听源行据此显示「只听电脑声音」。
         self.state.services().quick.set_room_leg(snap);
     }
+    fn listen_status(&self, snap: Option<crate::quick::ListenStatusSnap>) {
+        // #153：权限 / 来源腿 / 帧事实写进 `tray_state`（权限缺失时同一条横幅走既有 `TrayState.banner`）。
+        self.state.services().quick.set_listen_status(snap);
+    }
     fn tts_skipped(&self, utt_id: u64, reason: &'static str) {
         self.out(|env| ev::tts_skipped_event(env, utt_id, reason));
     }

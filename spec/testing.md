@@ -134,7 +134,9 @@ H-CAL-1 聚类阈值（prompts §4）；H-CAL-2 回声阈值 0.6/0.4 与漏判�
 | sm_10 | 任意 | 连续 5 次最终失败 | — | BreakerChanged{open:true}；下一句直接 E_TR_BREAKER 且不发请求 |
 | sm_11 | 熔断 Open | 30s 后首个请求 | Half-Open | 仅放行 1 个探测；成功→Closed 并清零；失败→Open 再 30s |
 | sm_12 | 熔断 Open | translate_test 成功 / 配置变更 | Closed | reset_breaker |
-| sm_16 | listen Capturing | PermChanged{system_audio,granted:false} | Error→Idle | StopCapture；ShowBanner(E_PERM_REVOKED)；speak 不受影响 |
+| sm_16 | listen Capturing | PermChanged{system_audio,granted:false} | Error→Idle | StopCapture（听源 `system`/`room`）；ShowBanner(E_PERM_REVOKED)；speak 不受影响 |
+| sm_16b | listen Capturing（`both`） | PermChanged{system_audio,granted:false} | — | 不停采集、不进 Error→Idle：房间麦克风腿继续；缺失权限由 `tray_state.permission.system_audio` 与「只收麦克风」受限行表达；恢复授权后不做重建（采集腿自 `PermChanged{system_audio,granted:false}` 起从未中断）；授权前建立的 tap 在授权后能否自愈尚未真机验证（见跟票） |
+| sm_16c | listen Capturing（`both`，系统音频被拒、房间腿在收） | PermChanged{system_audio,granted:true} | — | 后台重读权限证据后 `tray_state.permission.system_audio` = granted、`source` = system_audio；不重建 tap、不停房间腿（与 sm_16b 的撤销方向对称） |
 | sm_17 | speak Capturing | PermChanged{microphone,false} | Error→Idle | 丢弃本句；E_PERM_REVOKED |
 | sm_18 | listen 任意 | speak PressStart | listen 不变 | 暂停朗读（队列保留），字幕继续；speak 结束后恢复 |
 | sm_19 | speak Capturing | listen 收到对方语音 | 双方各自状态 | listen 采集/字幕继续，对方内容不丢 |
@@ -148,6 +150,7 @@ H-CAL-1 聚类阈值（prompts §4）；H-CAL-2 回声阈值 0.6/0.4 与漏判�
 | sm_27 | listen+speak 同时识别 | 两个 recognize 请求 | — | AsrScheduler 串行，speak 先；listen 推迟≤1 段 |
 | sm_28 | 已有会话 | 再次 session_start | — | 返回 E_INTERNAL("session_already_active") |
 | sm_29 | listen Idle | 无 | — | 事件信封 chain=listen 的 gen 与 speak 的 gen 互不影响（speak Cancel 后 listen 事件仍被前端接收） |
+| sm_30 | listen Capturing（睡眠前 `both`/`room` 兜底腿在收） | SystemSleep → SystemWake | 同 | 睡眠停止采集；唤醒按听源恢复：`both`/`room` 不要求系统音频权限、照常收音，`system` 仍要求系统音频权限（缺失→受限态，不自动改道）；用户显式暂停的不被拉起 |
 
 
 ## 附：积压 / 纪要 / 路由验收（初值待 D18/D31 校准）

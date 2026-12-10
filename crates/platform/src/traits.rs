@@ -264,6 +264,10 @@ pub struct PlatformServices {
     pub vmic: Arc<dyn VirtualMicProvider>,
     pub hotkey: Arc<dyn HotkeyService>,
     pub perms: Arc<dyn PermissionManager>,
+    /// “系统音频录制”权限探测（#153）：旁听 actor 在采集启动时读它决定 `permission.system_audio`。
+    /// 与 `perms` 分开：`PermissionManager::state_of` 会因历史信号把 `Denied` 升级为 `Granted`，
+    /// 而本票的映射明确禁止（见 `listen/status.rs`）。
+    pub system_audio_perm: Arc<dyn crate::perm_probe::SystemAudioPermProbe>,
     pub overlay: Arc<dyn OverlayWindow>,
     pub tray: Arc<dyn TrayService>,
     pub secrets: Arc<dyn SecretStore>,

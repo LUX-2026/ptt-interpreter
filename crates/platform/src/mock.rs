@@ -27,6 +27,8 @@ pub struct MockHandles {
     pub vmic: Arc<MockVmic>,
     pub hotkey: Arc<MockHotkey>,
     pub perms: Arc<MockPerms>,
+    /// “系统音频录制”权限探测（#153）：可脚本化预检/tap，并单独设置“已见过非零信号”。
+    pub system_audio_perm: Arc<MockPermProbe>,
     pub overlay: Arc<MockOverlay>,
     pub tray: Arc<MockTray>,
     pub secrets: Arc<MockSecrets>,
@@ -96,6 +98,7 @@ pub fn build() -> (PlatformServices, MockHandles) {
         vmic: Arc::new(MockVmic::new()),
         hotkey: Arc::new(MockHotkey::new()),
         perms,
+        system_audio_perm: Arc::new(MockPermProbe::default()),
         overlay: Arc::new(MockOverlay::default()),
         tray: Arc::new(MockTray::new()),
         secrets: Arc::new(MockSecrets::default()),
@@ -117,6 +120,7 @@ pub fn build() -> (PlatformServices, MockHandles) {
         vmic: h.vmic.clone(),
         hotkey: h.hotkey.clone(),
         perms: h.perms.clone(),
+        system_audio_perm: h.system_audio_perm.clone(),
         overlay: h.overlay.clone(),
         tray: h.tray.clone(),
         secrets: h.secrets.clone(),
@@ -841,6 +845,9 @@ pub struct MockPermProbe {
     preflight: Mutex<TccPreflight>,
     tap_result: Mutex<PResult<TapProbe>>,
     tap_calls: AtomicUsize,
+    live_signal_seen: AtomicBool,
+    /// 让 `preflight` 先睡一段时间：给「失权瞬间」这种中间帧用例留出观察窗口。
+    preflight_delay: Mutex<Option<std::time::Duration>>,
 }
 impl Default for MockPermProbe {
     fn default() -> Self {
@@ -848,6 +855,8 @@ impl Default for MockPermProbe {
             preflight: Mutex::new(TccPreflight::NotDetermined),
             tap_result: Mutex::new(Ok(TapProbe::Verified)),
             tap_calls: AtomicUsize::new(0),
+            live_signal_seen: AtomicBool::new(false),
+            preflight_delay: Mutex::new(None),
         }
     }
 }
@@ -861,14 +870,28 @@ impl MockPermProbe {
     pub fn tap_calls(&self) -> usize {
         self.tap_calls.load(Ordering::SeqCst)
     }
+    /// 让之后的 `preflight` 先睡 `delay`（`None` = 不睡）。只给测试制造中间帧用。
+    pub fn set_preflight_delay(&self, delay: Option<std::time::Duration>) {
+        *lock(&self.preflight_delay) = delay;
+    }
+    /// 模拟“已见过系统声音非零样本”（#153 映射表的行 5）。
+    pub fn set_live_signal_seen(&self, seen: bool) {
+        self.live_signal_seen.store(seen, Ordering::SeqCst);
+    }
 }
 impl SystemAudioPermProbe for MockPermProbe {
     fn preflight(&self) -> TccPreflight {
+        if let Some(delay) = *lock(&self.preflight_delay) {
+            std::thread::sleep(delay);
+        }
         *lock(&self.preflight)
     }
     fn try_create_tap(&self) -> PResult<TapProbe> {
         self.tap_calls.fetch_add(1, Ordering::SeqCst);
         lock(&self.tap_result).clone()
+    }
+    fn live_signal_seen(&self) -> bool {
+        self.live_signal_seen.load(Ordering::SeqCst)
     }
 }
 

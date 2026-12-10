@@ -116,6 +116,7 @@ mod room;
 mod selfheal;
 mod speaker;
 mod spill;
+mod status;
 mod storage;
 mod tap_caps;
 mod translate_queue;

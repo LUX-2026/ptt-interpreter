@@ -2683,7 +2683,10 @@ fn listen(s: &mut ChainState, a: &mut Vec<Action>, ev: &Event, cfg: &StepCfg) ->
             granted,
         } => {
             s.perm_ok = *granted;
-            if !granted && ph == Capturing {
+            // `both` 下系统腿失权不等于整场失聪：房间影子腿可能仍在收（麦克风兜底），
+            // 停采集会把兜底一起切掉；权限缺失改由听状态快照与受限行表达。
+            let keep_fallback = cfg.listen_source == ListenSource::Both;
+            if !granted && ph == Capturing && !keep_fallback {
                 // 立刻停止采集；在途句继续完成。
                 a.extend([
                     Action::StopCapture,
@@ -2754,7 +2757,11 @@ fn listen(s: &mut ChainState, a: &mut Vec<Action>, ev: &Event, cfg: &StepCfg) ->
         Event::SystemWake => {
             s.sleeping = false;
             a.push(Action::ProbeEnvironment);
-            if s.resume_after_wake && s.perm_ok {
+            // 恢复与否按**听源**判，不能只看 `perm_ok`：`both` 的房间麦克风兜底腿不依赖
+            // “系统音频录制”权限（矩阵 02:21 的 both 例外），睡眠前在收就必须唤醒后恢复。
+            // `resume_after_wake` 只在睡眠前处于 `Capturing` 时置位，用户显式暂停（`Idle`）不会被拉起。
+            let needs_sys_audio = cfg.listen_source == ListenSource::System;
+            if s.resume_after_wake && (s.perm_ok || !needs_sys_audio) {
                 s.resume_after_wake = false;
                 a.extend([Action::ResumeSession, Action::StartCapture]);
                 s.phase = Capturing;

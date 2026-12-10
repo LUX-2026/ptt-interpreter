@@ -1047,6 +1047,7 @@ impl AppState {
             snap.state.speak,
             self.listen_inflight() > 0,
         );
+        let listen_status = svc.quick.listen_status();
         TrayState {
             status: StatusDto {
                 id: status.id().into(),
@@ -1112,6 +1113,9 @@ impl AppState {
             can_replay: svc.speak.get().is_some_and(|rt| rt.handle.has_replay()),
             onboarding,
             health: svc.quick.health(),
+            permission: listen_status.as_ref().map(|s| s.permission.clone()),
+            source: listen_status.as_ref().map(|s| s.source),
+            stream: listen_status.as_ref().map(|s| s.stream.clone()),
             room_leg: svc.quick.room_leg(),
             tr_fail_streak: svc.quick.translate_health().0,
             translate_broken: svc.quick.translate_health().1,
