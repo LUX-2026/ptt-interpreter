@@ -176,6 +176,11 @@ impl PumpSink for PumpSinkSlot {
             s.perm_changed(kind, state);
         }
     }
+    fn system_audio_perm_changed(&self, granted: bool) {
+        if let Some(s) = self.get() {
+            s.system_audio_perm_changed(granted);
+        }
+    }
     fn device_changed(
         &self,
         added: Vec<String>,
@@ -470,6 +475,13 @@ impl PumpSink for AppPumpSink {
                 t.post(crate::selftest::trigger::Source::Wake);
             }
         }
+    }
+    fn system_audio_perm_changed(&self, granted: bool) {
+        // #163：听 actor 在后台重读证据；不重建采集。
+        self.state
+            .services()
+            .pipeline
+            .system_audio_perm_changed(granted);
     }
     fn perm_changed(&self, kind: &'static str, state: &'static str) {
         self.out(
@@ -1016,6 +1028,7 @@ pub fn compose(deps: RootDeps<'_>) -> Root {
             room_mic: Arc::clone(&platform.room_mic),
             aec_eligible,
             perms: Arc::clone(&platform.perms),
+            system_audio_perm: Arc::clone(&platform.system_audio_perm),
             gate: Arc::clone(&services.echo_gate),
             asr: asr_hub.listen_factory(),
             vad: Arc::clone(&engines.vad),
@@ -1842,6 +1855,7 @@ mod assembly_tests {
         presence: AtomicU32,
         periodic: AtomicU32,
         stopped: AtomicBool,
+        perm_evidence: AtomicU32,
     }
 
     impl PumpSink for ProbeSink {
@@ -1868,6 +1882,9 @@ mod assembly_tests {
         fn error(&self, _: ErrorCode, _: &'static str) {}
         fn power_note(&self, _: &'static str, _: &'static str) {}
         fn perm_changed(&self, _: &'static str, _: &'static str) {}
+        fn system_audio_perm_changed(&self, _granted: bool) {
+            self.perm_evidence.fetch_add(1, Ordering::SeqCst);
+        }
         fn device_changed(
             &self,
             _: Vec<String>,
@@ -2017,6 +2034,16 @@ mod assembly_tests {
         assert!(
             probe.stopped.load(Ordering::SeqCst),
             "presence 必须到达 GE-2 停记录逻辑"
+        );
+        // #163：系统音频权限事件同样要穿过生产槽位（默认空实现会把它吞掉）。
+        pump.on_perm_event(ptt_platform::PermEvent::Changed(
+            ptt_platform::PermKind::SystemAudio,
+            ptt_platform::PermState::Granted,
+        ));
+        assert_eq!(
+            probe.perm_evidence.load(Ordering::SeqCst),
+            1,
+            "system_audio_perm_changed 必须穿过生产槽位"
         );
         assert!(!state.record_state().on, "键鼠空闲达阈值应自动停记录");
     }

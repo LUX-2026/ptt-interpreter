@@ -64,6 +64,8 @@ pub trait PumpSink: Send + Sync {
     fn power_note(&self, kind: &'static str, value: &'static str);
     /// `perm_changed` 事件。
     fn perm_changed(&self, kind: &'static str, state: &'static str);
+    /// 系统音频权限变了（#163）：转给听 actor 在后台重读证据。默认空实现。
+    fn system_audio_perm_changed(&self, _granted: bool) {}
     /// `device_changed` 事件（设备 id 字符串）。
     fn device_changed(
         &self,
@@ -1043,10 +1045,13 @@ impl PlatformPump {
                     PermKind::InputMonitoring | PermKind::Accessibility => None,
                 };
                 if let Some(kind) = core {
-                    self.sink.core_event(Event::PermChanged {
-                        kind,
-                        granted: matches!(st, PermState::Granted | PermState::NotApplicable),
-                    });
+                    let granted = matches!(st, PermState::Granted | PermState::NotApplicable);
+                    self.sink.core_event(Event::PermChanged { kind, granted });
+                    // #163：授权方向也要有触发点——听 actor 只凭平台事件拿不到「从 denied 变成
+                    // granted」，必须经这里在后台重读一次证据（快照与来源腿据此翻回系统腿）。
+                    if kind == CorePerm::SysAudio {
+                        self.sink.system_audio_perm_changed(granted);
+                    }
                 }
             }
             PermEvent::Snapshot => {}
@@ -1373,6 +1378,7 @@ mod tests {
         errors: Mutex<Vec<(ErrorCode, &'static str)>>,
         notes: Mutex<Vec<(&'static str, &'static str)>>,
         perms: Mutex<Vec<(&'static str, &'static str)>>,
+        perm_evidence: Mutex<Vec<bool>>,
         devs: Mutex<Vec<(Vec<String>, Vec<String>)>>,
         paused: Mutex<Vec<bool>>,
         pause_reasons: Mutex<Vec<(&'static str, bool)>>,
@@ -1413,6 +1419,9 @@ mod tests {
         }
         fn perm_changed(&self, kind: &'static str, state: &'static str) {
             self.perms.lock().unwrap().push((kind, state));
+        }
+        fn system_audio_perm_changed(&self, granted: bool) {
+            self.perm_evidence.lock().unwrap().push(granted);
         }
         fn device_changed(
             &self,
@@ -1659,6 +1668,27 @@ mod tests {
         assert_eq!(
             rec.fault_pauses.lock().unwrap().as_slice(),
             &["wake_recovery_timeout"]
+        );
+    }
+
+    #[test]
+    fn system_audio_perm_events_reach_the_listen_pipeline() {
+        let (p, rec, _inv, _h) = rig(builtin());
+        p.on_perm_event(PermEvent::Changed(PermKind::SystemAudio, PermState::Denied));
+        p.on_perm_event(PermEvent::Changed(
+            PermKind::SystemAudio,
+            PermState::Granted,
+        ));
+        // 麦克风/辅助功能不属于系统音频证据：不得触发听 actor 重读。
+        p.on_perm_event(PermEvent::Changed(PermKind::Microphone, PermState::Granted));
+        p.on_perm_event(PermEvent::Changed(
+            PermKind::Accessibility,
+            PermState::Denied,
+        ));
+        assert_eq!(
+            rec.perm_evidence.lock().unwrap().as_slice(),
+            &[false, true],
+            "只有系统音频权限变化转给听 actor，方向随事件"
         );
     }
 

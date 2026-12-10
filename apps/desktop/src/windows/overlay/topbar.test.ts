@@ -55,6 +55,31 @@ describe('字幕窗顶栏状态位（GD-3 / UX-7）', () => {
     expect(slots).toEqual([{ kind: 'listen', text: '没在听' }]);
   });
 
+  // AUD-4 / 契约 v7 §4：新 fact kind「只收麦克风」，排在翻译健康之后、记录之前；与受限互斥。
+  it('AUD-4：麦克风兜底出「只收麦克风」，仍在听；与受限互斥，不同时出现', () => {
+    const slots = deriveTopStatus({ ...base, listenOn: true, micOnly: true, recordOn: true });
+    expect(slots).toEqual([
+      { kind: 'mic_only', text: '只收麦克风' },
+      { kind: 'listen', text: '在听' },
+    ]);
+    expect(slots.some((s) => s.kind === 'unusable')).toBe(false);
+
+    // 互斥：受限为真时 micOnly 被压掉（调用方也保证二者不同时传入）。
+    const both = deriveTopStatus({ ...base, listenOn: true, micOnly: true, restricted: true });
+    expect(both).toEqual([
+      { kind: 'unusable', text: '受限' },
+      { kind: 'listen', text: '没在听' },
+    ]);
+    expect(both.some((s) => s.kind === 'mic_only')).toBe(false);
+  });
+
+  it('AUD-5：翻译健康压过「只收麦克风」，但麦克风兜底不置受限', () => {
+    expect(
+      deriveTopStatus({ ...base, listenOn: true, micOnly: true, translateBroken: true })[0],
+    ).toEqual({ kind: 'unusable', text: '翻译服务好像断了' });
+    expect(topStatusTone({ ...base, listenOn: true, micOnly: true })).toBe('warn');
+  });
+
   it('顶栏不出现完整七态词，也不出现属于说话条的「原声 →」', () => {
     const inputs: TopStatusInput[] = [
       base,

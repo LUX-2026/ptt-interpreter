@@ -516,3 +516,22 @@ fn hud_phase_labels_exist_and_idle_is_not_serialized() {
         Some(&json!("translating"))
     );
 }
+
+/// #153：`stream.silent_ms` 一帧未到时缺省（`skip_serializing_if`），与模块约定一致。
+#[test]
+fn stream_snap_omits_silent_ms_when_no_frame_arrived() {
+    let snap = StreamSnap {
+        last_frame_at: None,
+        frames_1s: 0,
+        nonzero_rms_1s: 0.0,
+        silent_ms: None,
+        silent_frames_after_ms: 60_000,
+    };
+    let v = serde_json::to_value(&snap).unwrap();
+    assert!(v.get("silent_ms").is_none(), "silent_ms 缺省时不出现：{v}");
+    assert_eq!(v["silent_frames_after_ms"], 60_000);
+    assert_eq!(
+        serde_json::from_value::<StreamSnap>(v).unwrap().silent_ms,
+        None
+    );
+}

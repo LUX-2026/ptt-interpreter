@@ -38,6 +38,10 @@ async fn disk_full_pauses_saving_once_keeps_subtitles_and_resumes_when_space_ret
     );
     o.clock = Some(clock.clone());
     let rig = Rig::new(o);
+    // 本用例只验证“不保存历史”横幅；系统音频权限视为已授，避免 #153 权限横幅按既有优先级压过它。
+    rig.caps
+        .system_audio_perm
+        .set_preflight(ptt_platform::TccPreflight::Granted);
     *rig.write_fault.lock().unwrap() = Some(ptt_store::StoreError::DiskFull);
     rig.start_session().await;
     rig.play(&tone_stream(3, 1000, 1000)).await;

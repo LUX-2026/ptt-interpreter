@@ -9,7 +9,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use ptt_core::scene::{Mru, UndoLog};
 use serde_json::{json, Value};
 
-use crate::quick::{Banner, BannerKind, ListenHealth, RoomLegSnap};
+use crate::quick::{
+    Banner, BannerKind, ListenHealth, ListenSourceActual, ListenStatusSnap, RoomLegSnap,
+    SystemAudioPermission,
+};
 
 /// 窗口宿主：快捷操作里“要动窗口”的那几项（字幕显示/隐藏）。
 pub trait QuickHost: Send + Sync {
@@ -143,6 +146,10 @@ pub struct QuickService {
     translate: Mutex<(u32, bool)>,
     /// `both` 听源下房间影子腿的运行时状态（N-1293）；事实由 listen actor 写，这里只存快照。
     room_leg: Mutex<Option<RoomLegSnap>>,
+    /// 听状态快照（#153）：权限 / 来源腿 / 帧事实；事实由 listen actor 写，这里只存快照。
+    listen_status: Mutex<Option<ListenStatusSnap>>,
+    /// 权限缺失/麦克风兜底的横幅（#153）：与 `banner`（引导）分槽，合并进同一个 `TrayState.banner`。
+    listen_perm_banner: Mutex<Option<Banner>>,
     banner: Mutex<Option<Banner>>,
     /// “本次不保存历史”（`BannerKind::Storage`）：与 `banner`（权限/模型/虚拟麦）分槽，互不覆盖；合并规则见 [`Self::banner`]。
     storage_banner: Mutex<Option<Banner>>,
@@ -162,6 +169,34 @@ pub struct QuickService {
 /// “刚送出”角标的持续时间（毫秒）。
 pub const SENT_BADGE_MS: u64 = 2_000;
 
+/// #153：权限缺失/麦克风兜底 → 同一条 `BannerKind::Perm` 横幅（首句与 HUD/S2 同句）。
+/// `room`（`not_applicable`）永不出现；权限恢复即 `None`。
+fn listen_permission_banner(snap: &ListenStatusSnap) -> Option<Banner> {
+    let permission = snap.permission.system_audio;
+    let missing = matches!(
+        permission,
+        SystemAudioPermission::Denied
+            | SystemAudioPermission::NotDetermined
+            | SystemAudioPermission::Unknown
+    );
+    if !missing {
+        return None;
+    }
+    let key = if snap.source == ListenSourceActual::Microphone {
+        "overlay.restricted.mic_fallback"
+    } else {
+        "overlay.restricted.fact"
+    };
+    Some(Banner {
+        kind: BannerKind::Perm,
+        text: crate::tray::text(key),
+        action: crate::quick::BannerAction {
+            label: crate::tray::text("overlay.restricted.action"),
+            cmd: "cmd.window.permissions".into(),
+        },
+    })
+}
+
 impl QuickService {
     /// `state_path` = `state.json` 路径（取不到数据目录时为 None：只记内存）。
     pub fn new(state_path: Option<PathBuf>) -> Self {
@@ -172,6 +207,8 @@ impl QuickService {
             health: Mutex::new(ListenHealth::Ok),
             translate: Mutex::new((0, false)),
             room_leg: Mutex::new(None),
+            listen_status: Mutex::new(None),
+            listen_perm_banner: Mutex::new(None),
             banner: Mutex::new(None),
             storage_banner: Mutex::new(None),
             on_change: RwLock::new(None),
@@ -303,6 +340,41 @@ impl QuickService {
         (*lock(&self.room_leg)).clone()
     }
 
+    /// 旁听 actor 上报听状态快照（#153）：写 `tray_state.permission/source/stream`，
+    /// 同时只在权限缺失/麦克风兜底时挂同一条 `BannerKind::Perm` 横幅（恢复/没在听即撤下）。
+    /// `None` = 当前没在听：快照与权限横幅一起清空，前端回落旧行为。
+    /// `CaptureFailed` 是“采集死掉”，由既有失败横幅承载，不得同时出现「去授权」。
+    /// 变化才通知聚合状态（≤2Hz，随 actor tick）。
+    pub fn set_listen_status(&self, snap: Option<ListenStatusSnap>) -> bool {
+        let health = *lock(&self.health);
+        let banner = match &snap {
+            Some(s) if !matches!(health, ListenHealth::CaptureFailed) => {
+                listen_permission_banner(s)
+            }
+            _ => None,
+        };
+        let changed = {
+            let mut g = lock(&self.listen_status);
+            let changed = *g != snap;
+            *g = snap;
+            changed
+        };
+        let banner_changed = {
+            let mut g = lock(&self.listen_perm_banner);
+            let changed = *g != banner;
+            *g = banner;
+            changed
+        };
+        if changed || banner_changed {
+            self.notify_changed();
+        }
+        changed || banner_changed
+    }
+
+    pub fn listen_status(&self) -> Option<ListenStatusSnap> {
+        (*lock(&self.listen_status)).clone()
+    }
+
     pub fn set_health_hook(&self, f: HealthHook) {
         *self
             .health_hook
@@ -382,7 +454,10 @@ impl QuickService {
     /// 当前对外横幅（前端同一时刻最多显示 1 条）：权限、模型缺失最优先（没有它们连会议都开不了），
     /// 其次“本次不保存历史”，最后虚拟麦。
     pub fn banner(&self) -> Option<Banner> {
+        let listen_perm = lock(&self.listen_perm_banner).clone();
         let ext = lock(&self.banner).clone();
+        // #153 的听权限横幅是权限类：与引导横幅同槽竞争时优先（它描述“现在没在录”的即时事实）。
+        let ext = listen_perm.or(ext);
         let storage = lock(&self.storage_banner).clone();
         match (ext, storage) {
             (Some(e), _) if matches!(e.kind, BannerKind::Perm | BannerKind::Model) => Some(e),
@@ -545,6 +620,113 @@ mod tests {
                 cmd: "cmd.window.settings".into(),
             },
         }
+    }
+
+    fn status_snap(
+        permission: SystemAudioPermission,
+        source: ListenSourceActual,
+    ) -> ListenStatusSnap {
+        ListenStatusSnap {
+            permission: crate::quick::PermissionSnap {
+                system_audio: permission,
+            },
+            source,
+            stream: crate::quick::StreamSnap {
+                last_frame_at: None,
+                frames_1s: 0,
+                nonzero_rms_1s: 0.0,
+                silent_ms: None,
+                silent_frames_after_ms: 60_000,
+            },
+        }
+    }
+
+    /// AUD-5：权限缺失同一句「听不到系统声音」；`not_determined` / `unknown` 共用文案与动作；
+    /// 麦克风兜底换成兜底句；`granted` / `not_applicable` 不出现；`CaptureFailed` 不得挂「去授权」。
+    #[test]
+    fn listen_permission_banner_covers_missing_and_fallback_without_stealing_capture_failed() {
+        let q = QuickService::new(None);
+        let fact = crate::tray::text("overlay.restricted.fact");
+        let mic = crate::tray::text("overlay.restricted.mic_fallback");
+
+        assert!(q.set_listen_status(Some(status_snap(
+            SystemAudioPermission::NotDetermined,
+            ListenSourceActual::None
+        ))));
+        let b = q.banner().expect("not_determined 应有权限横幅");
+        assert_eq!(b.kind, BannerKind::Perm);
+        assert_eq!(b.text, fact);
+        assert_eq!(b.action.cmd, "cmd.window.permissions");
+        assert_eq!(
+            b.action.label,
+            crate::tray::text("overlay.restricted.action")
+        );
+
+        // unknown 与 not_determined 同一句、同一动作（快照仍区分，见 listen/status.rs 单测）。
+        assert!(q.set_listen_status(Some(status_snap(
+            SystemAudioPermission::Unknown,
+            ListenSourceActual::None
+        ))));
+        assert_eq!(q.banner().map(|b| b.text), Some(fact));
+        assert_eq!(
+            q.listen_status().map(|s| s.permission.system_audio),
+            Some(SystemAudioPermission::Unknown),
+            "快照保留 unknown"
+        );
+
+        // 麦克风兜底：同一横幅槽，换兜底句。
+        assert!(q.set_listen_status(Some(status_snap(
+            SystemAudioPermission::Denied,
+            ListenSourceActual::Microphone
+        ))));
+        assert_eq!(q.banner().map(|b| b.text), Some(mic));
+
+        // 授权 / room：无横幅。
+        assert!(q.set_listen_status(Some(status_snap(
+            SystemAudioPermission::Granted,
+            ListenSourceActual::SystemAudio
+        ))));
+        assert!(q.banner().is_none());
+        assert!(q.set_listen_status(Some(status_snap(
+            SystemAudioPermission::NotApplicable,
+            ListenSourceActual::Microphone
+        ))));
+        assert!(q.banner().is_none());
+
+        // 采集死掉（CaptureFailed）：由既有失败横幅承载，不出现「去授权」。
+        q.set_listen_status(Some(status_snap(
+            SystemAudioPermission::Denied,
+            ListenSourceActual::None,
+        )));
+        assert!(q.banner().is_some());
+        q.set_health(ListenHealth::CaptureFailed);
+        q.set_listen_status(Some(status_snap(
+            SystemAudioPermission::Denied,
+            ListenSourceActual::None,
+        )));
+        assert!(
+            q.banner().is_none(),
+            "CaptureFailed 不得渲染权限横幅（AUD-5）"
+        );
+        assert!(q.listen_status().is_some(), "权限事实本身仍保留在快照里");
+    }
+
+    #[test]
+    fn clearing_listen_status_drops_snapshot_and_banner() {
+        let q = QuickService::new(None);
+        let n = counter(&q);
+        q.set_listen_status(Some(status_snap(
+            SystemAudioPermission::Denied,
+            ListenSourceActual::None,
+        )));
+        assert!(q.listen_status().is_some());
+        assert!(q.banner().is_some());
+
+        assert!(q.set_listen_status(None));
+        assert!(q.listen_status().is_none());
+        assert!(q.banner().is_none(), "没在听就撤下权限横幅");
+        assert!(!q.set_listen_status(None), "重复清空不算变化");
+        assert!(n.load(Ordering::SeqCst) >= 2);
     }
 
     #[test]

@@ -197,6 +197,9 @@ pub trait ListenSink: Send + Sync {
     /// `both` 听源下房间影子腿的运行时状态（N-1293）：就绪 `Some(active)`、失效 `Some(failed)`、
     /// 采集停止/切走 `None`。只在变化时调用；默认忽略。
     fn room_leg(&self, _snap: Option<crate::quick::RoomLegSnap>) {}
+    /// 听状态快照（#153）：权限 / 来源腿 / 帧事实；变化时调用（≤2Hz，随 tick）。
+    /// 生产 = 写 `QuickService`，经既有 `tray_state` 合并发布。`None` = 当前没在听（清空快照与权限横幅）。
+    fn listen_status(&self, _snap: Option<crate::quick::ListenStatusSnap>) {}
     /// 未念 N / 最早未念句 / 暂停原因变化（`subtitle_unread`，≤2Hz 合并）。默认忽略。
     fn subtitle_unread(&self, _e: UnreadEvent) {}
     /// 会话保存暂停/恢复（`true` = 写库失败或磁盘满、本场暂停保存，字幕与翻译不受影响；`false` = 已恢复）。
@@ -274,6 +277,9 @@ impl ListenSink for SinkSlot {
     }
     fn room_leg(&self, snap: Option<crate::quick::RoomLegSnap>) {
         self.with(|s| s.room_leg(snap));
+    }
+    fn listen_status(&self, snap: Option<crate::quick::ListenStatusSnap>) {
+        self.with(|s| s.listen_status(snap));
     }
     fn save_paused(&self, paused: bool) {
         self.with(|s| s.save_paused(paused));
