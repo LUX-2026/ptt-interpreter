@@ -118,7 +118,7 @@ bash scripts/setup-worktree.sh          # 从主检出软链上述资源；--dry
 
 - 软链是本地资源，收尾用 `--unlink` 清掉，不要提交。
 - 只按路径 `git add <文件>`；共享 worktree 内不要 `git stash`、`reset`、`checkout --`、`clean`，会混掉并行改动。
-- 不要在 worktree 里重跑 `pnpm install`（会替换 node_modules 软链）；直接用其中的工具。删掉 worktree 后要查共享 node_modules 有没有死链（`find apps/desktop/node_modules -maxdepth 1 -type l ! -exec test -e {} \; -print` 列出指向已删目录的项），有就在主检出 `cd apps/desktop && CI=true pnpm install --frozen-lockfile` 重链，否则 lint 起不来；`--frozen-lockfile` 不改 lockfile 与源码。
+- 不要在 worktree 里重跑 `pnpm install`（会替换 node_modules 软链）；直接用其中的工具。删掉 worktree 后要在主检出查共享 node_modules 有没有死链（`find apps/desktop/node_modules -maxdepth 1 -type l ! -exec test -e {} \; -print` 列出指向已删目录的项；worktree 里 node_modules 是软链，find 不下降，查了也是空的），有就在主检出 `cd apps/desktop && CI=true pnpm install --frozen-lockfile` 重链，否则 lint 起不来；`--frozen-lockfile` 不改 lockfile 与源码。
 - 长命令用 `scripts/wt-run.sh` 限时并落日志；输出太大时接 `scripts/filter-cargo-output.sh`。
 - 每个 worktree 用自己的 `target/`（共享编译缓存用 sccache，不要共享 `CARGO_TARGET_DIR`，会等锁）；磁盘紧张时先 `bash scripts/clean-build.sh --worktrees --dry-run` 看清单，确认后去掉 `--dry-run`：清本仓库其他 git worktree 的整个 `target/`（含 release，不含当前检出），不碰 `.cache/`、`.secrets/` 与源码；有 cargo 在跑时拒绝执行。
 
