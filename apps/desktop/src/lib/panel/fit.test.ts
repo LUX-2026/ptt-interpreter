@@ -1,7 +1,7 @@
 // item 194：面板窗口高度必须按内容量，不能按 `<main>` 自己的盒子（它被 `100vh` 夹在当前窗口高度上）。
 // 这里锁住三件事：占位阶段不上报；就绪后上报「固定区上 + 滚动区内容 + 固定区下」；底部固定区不能漏。
 import { describe, expect, it } from 'vitest';
-import { fitPanelHeight, measurePanelFit } from './fit';
+import { fitPanelHeight, frameHeightOf, measurePanelFit } from './fit';
 
 describe('fitPanelHeight（窗口高度取内容口径）', () => {
   it('占位阶段（未就绪）不上报，保留建窗高度', () => {
@@ -75,5 +75,23 @@ describe('measurePanelFit（从 DOM 量的三个数）', () => {
     expect(measurePanelFit(null, fakeScroller(404), fakeBlock(93))).toBeNull();
     expect(measurePanelFit(fakeBlock(100), null, fakeBlock(93))).toBeNull();
     expect(measurePanelFit(fakeBlock(100), fakeScroller(404), null)).toBeNull();
+  });
+});
+
+describe('frameHeightOf（`.panel` 自己的竖向内边距 + 边框也要装进窗口）', () => {
+  it('读出上下内边距与上下边框之和（本面板 10+10 内边距 + 1+1 边框）', () => {
+    const el = document.createElement('div');
+    el.style.paddingTop = '10px';
+    el.style.paddingBottom = '10px';
+    el.style.borderTopWidth = '1px';
+    el.style.borderBottomWidth = '1px';
+    el.style.borderStyle = 'solid';
+    document.body.appendChild(el);
+    expect(frameHeightOf(el)).toBe(22);
+    el.remove();
+  });
+
+  it('没有根元素时按 0 计，不因此阻止上报', () => {
+    expect(frameHeightOf(null)).toBe(0);
   });
 });

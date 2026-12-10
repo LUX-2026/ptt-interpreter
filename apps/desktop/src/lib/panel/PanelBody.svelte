@@ -11,7 +11,7 @@
   import { speakBlockedByListenSource, type ListenSource, type ListenSourceView } from '$lib/listen/source';
   import DeviceGroup from './DeviceGroup.svelte';
   import ExitGroup from './ExitGroup.svelte';
-  import { fitPanelHeight, measurePanelFit } from './fit';
+  import { fitPanelHeight, frameHeightOf, measurePanelFit } from './fit';
   import GlossaryGroup from './GlossaryGroup.svelte';
   import LanguageGroup from './LanguageGroup.svelte';
   import ListenGroup from './ListenGroup.svelte';
@@ -218,13 +218,14 @@
    * 把「内容高度」报给窗口（item 194）：占位阶段不报，就绪后按固定区 + 滚动区内容量。
    * 不能报 `<main>` 自己的盒子——它被 `max-height: …100vh` 夹在当前窗口高度上，
    * 报一次占位矮值就把窗口钉死在那，之后再也长不高（听源所在分组被切在窗外）。
+   * 再加上 `.panel` 自己的竖向内边距与边框（{@link frameHeightOf}）：三块之外那 22px 也要装进窗口。
    */
   function reportHeight(): void {
     const height = fitPanelHeight(
       configState === 'ready',
       measurePanelFit(pinTopEl, scrollerEl, pinBottomEl),
     );
-    if (height !== null) onHeight?.(height);
+    if (height !== null) onHeight?.(height + frameHeightOf(root));
   }
 
   // 配置就绪这一刻内容才真正出现：补量一次（占位阶段 reportHeight 自己不上报）。

@@ -51,3 +51,23 @@ export function measurePanelFit(
     pinBottomHeight: pinBottom.getBoundingClientRect().height,
   };
 }
+
+/**
+ * `<main class="panel">` 自己的竖向框（上下内边距 + 上下边框），加在三块内容之外。
+ *
+ * 这三块量的是内容，窗口要把 `.panel` 的框一起装下；框的宽度不是 100vh 管的，但它同样
+ * 不进三块之和，漏掉时窗口比内容矮 2px 边框 + 2×内边距（本面板 22px），上限吃得住时看不出来。
+ * 只读逐边属性，不读 `getBoundingClientRect().height`——后者被 `max-height: …100vh` 夹住。
+ * 拿不到计算样式（单测壳、非浏览器环境）按 0 计，不因此放弃上报。
+ */
+export function frameHeightOf(root: HTMLElement | null): number {
+  if (!root || typeof getComputedStyle !== 'function') return 0;
+  const style = getComputedStyle(root);
+  const px = (v: string): number => Number.parseFloat(v) || 0;
+  return (
+    px(style.paddingTop) +
+    px(style.paddingBottom) +
+    px(style.borderTopWidth) +
+    px(style.borderBottomWidth)
+  );
+}
