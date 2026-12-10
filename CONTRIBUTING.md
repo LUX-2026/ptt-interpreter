@@ -216,7 +216,7 @@ A PR that only changes README, CONTRIBUTING or explanatory docs and does not tou
 
 ### CI switches
 
-A PR runs every group `.github/ci-paths.yml` selects, and it must be all green before it goes to review or gets auto-merge. Running the full suite locally is still the floor before you push; the remote run does not replace it. One round takes about 21 minutes, so plan the queue around how many lines a person is running and how long the review queue is, not around runner capacity.
+A PR runs every group `.github/ci-paths.yml` selects, and it must be all green before it goes to review or gets auto-merge. Running the groups your machine can run locally is still the floor before you push; the remote run does not replace it, and a group your machine cannot run is covered by whoever runs it on another machine, named in the body. One round takes about 21 minutes, so plan the queue around how many lines a person is running and how long the review queue is, not around runner capacity.
 
 The `SKIP_*` labels are reserved for one extreme case: a group that cannot run on your machine. When you use one, state in the body why it cannot run and who ran it elsewhere. A normal PR never carries them.
 
