@@ -1351,4 +1351,20 @@ fn e2e_offline_replay_rmi4_new_run_with_a_missing_wav_still_fails() {
         rig.hub.current().run_id.is_none(),
         "被拒绝的新跑不得留在入口"
     );
+
+    // 另一半：`hub.start` 已经点下去、文件在 worker 打开前不见了（这里直接用执行器复现那一跳）。
+    // 新跑没有断点要保，所以不套续跑那套「保持 interrupted」，就是 Missing（裁定 3）。
+    let dir2 = tmp("rmi4b");
+    let gone2 = dir2.path().join("vanished-after-start.wav");
+    assert!(!gone2.exists(), "这条用例的前提是文件真的不在");
+    let req = request(dir2.path(), &gone2, ReplayMode::RecognizeTranslate, "rmi4b");
+    assert!(req.resume.is_none(), "这条走新跑路径，不带断点");
+    let control = ReplayControl::default();
+    let translator = EchoTranslator;
+    let mut sink = |_: &ReplayLine| {};
+    let out = run_replay(&req, None, None, &translator, None, &control, &mut sink);
+    match out {
+        Err(ReplayError::Missing) => {}
+        other => panic!("新跑缺源文件要报 Missing：{other:?}"),
+    }
 }
