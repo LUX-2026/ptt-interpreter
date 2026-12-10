@@ -26,6 +26,7 @@
 边界：
 
 - 保留期不参与重跑门槛：`privacy.audio_retention_hours`（默认 24，1–168）只约束 `asr_spill` 单句副本的清理，回放只读用户自己的录音，录音再旧也能回放。
+- 界面要显示的「模式」取自用户在这次回放里的选择（`replay_start` 的 `mode` 入参），不是命令返回：`replay_current`/`replay_status` 都不含 `mode`，界面不读 `.meta.json` 取它，也不为展示新增字段。
 - 回放使用独立的 VAD 与识别实例；并发进行中的实时会话仍用自己那份 `VadConfig`，分段结果不受回放影响（OFF-4）。
 - 相同 PCM + 相同 `VadConfig` 下，回放的分段边界与实时链路逐样本一致（OFF-3）。
 - 回放只在本地解码与推理；`translate_only` 只发文字，识别与翻译路径与实时链路共用既有实现。
