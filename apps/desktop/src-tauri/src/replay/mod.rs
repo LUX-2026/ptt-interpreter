@@ -328,7 +328,8 @@ fn disabled(
     }
 }
 
-/// 同目录里 `<原文件名>.replay-*.jsonl` 中最新的一条（先比修改时刻，再比文件名）。
+/// 同目录里 `<原文件名>.replay-<run_id>.jsonl` 中最新的一条（先比修改时刻，再比文件名）。
+/// run id 里不含 `.`；带 `.` 的尾巴属于另一段录音（例如 `a.wav.replay-copy.wav` 的产物），不算。
 fn latest_replay_output(path: &Path) -> Option<(PathBuf, i64)> {
     let name = path.file_name()?.to_str()?;
     let prefix = format!("{name}.replay-");
@@ -339,7 +340,13 @@ fn latest_replay_output(path: &Path) -> Option<(PathBuf, i64)> {
         let Some(fname) = candidate.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if !fname.starts_with(&prefix) || !fname.ends_with(".jsonl") || !candidate.is_file() {
+        let Some(run_id) = fname
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.strip_suffix(".jsonl"))
+        else {
+            continue;
+        };
+        if run_id.is_empty() || run_id.contains('.') || !candidate.is_file() {
             continue;
         }
         let mtime = fs::metadata(&candidate)
@@ -489,4 +496,31 @@ pub fn discard_outputs(jsonl: &Path, meta: &Path) -> Result<(), ReplayError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::latest_replay_output;
+
+    /// `a.wav` 只认自己的 `.replay-<run>.jsonl`，别把 `a.wav.replay-copy.wav` 的产物算进来。
+    #[test]
+    fn latest_output_stays_with_the_same_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("a.wav");
+        let decoy_source = dir.path().join("a.wav.replay-copy.wav");
+        std::fs::write(&source, b"src").unwrap();
+        std::fs::write(&decoy_source, b"decoy").unwrap();
+        let own = dir.path().join("a.wav.replay-r1.jsonl");
+        std::fs::write(&own, b"{}\n").unwrap();
+        // 另一段录音的产物更新，若按前缀匹配会被误当成 `a.wav` 的最新产物。
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let decoy = dir.path().join("a.wav.replay-copy.wav.replay-r2.jsonl");
+        std::fs::write(&decoy, b"{}\n").unwrap();
+
+        let (path, _) = latest_replay_output(&source).expect("有本段录音的产物");
+        assert_eq!(path, own);
+        let (decoy_path, _) = latest_replay_output(&decoy_source).expect("另一段录音也有产物");
+        assert_eq!(decoy_path, decoy);
+    }
 }

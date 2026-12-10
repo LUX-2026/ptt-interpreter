@@ -33,9 +33,51 @@ fn end_ms(start_sample: u64, len: usize) -> u64 {
     ms_of(start_sample.saturating_add(len as u64))
 }
 
-fn write_meta(path: &Path, meta: &ReplayMeta) -> Result<(), ReplayError> {
+/// `exclusive` 只在第一次写新跑的 meta 时为真：与 `.jsonl` 一样用 `create_new` 打开，
+/// 绝不覆盖已有文件；之后更新同一次运行的 meta 才截断重写。
+fn write_meta(path: &Path, meta: &ReplayMeta, exclusive: bool) -> Result<(), ReplayError> {
     let bytes = serde_json::to_vec_pretty(meta).map_err(|_| ReplayError::Io)?;
-    std::fs::write(path, bytes).map_err(|_| ReplayError::Io)
+    let mut opts = OpenOptions::new();
+    opts.write(true);
+    if exclusive {
+        opts.create_new(true);
+    } else {
+        opts.create(true).truncate(true);
+    }
+    let mut file = opts.open(path).map_err(|_| ReplayError::Io)?;
+    file.write_all(&bytes).map_err(|_| ReplayError::Io)
+}
+
+/// 续跑时已有 `.jsonl` 里的句数：`line_count` 报的是总句数，不是本次追加的句数。
+fn count_rows(path: &Path) -> Result<u64, ReplayError> {
+    let body = std::fs::read_to_string(path).map_err(|_| ReplayError::Io)?;
+    Ok(body.lines().filter(|l| !l.trim().is_empty()).count() as u64)
+}
+
+/// 续跑前把已写出的句子放进上下文：断点续跑与不中断的一段，翻下一句时看到的上下文相同。
+fn seed_history(path: &Path, before_index: u64, context_turns: usize) -> Vec<ContextTurn> {
+    let Ok(body) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let keep = context_turns.clamp(0, 20);
+    if keep == 0 {
+        return Vec::new();
+    }
+    let mut out: Vec<ContextTurn> = body
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str::<ReplayLine>(l).ok())
+        .filter(|line| line.index < before_index)
+        .map(|line| ContextTurn {
+            speaker: line.speaker,
+            src: line.raw,
+            dst: line.translated,
+        })
+        .collect();
+    if out.len() > keep {
+        out.drain(..out.len() - keep);
+    }
+    out
 }
 
 fn base_meta(req: &ReplayRunRequest, run_id: &str, now: i64) -> ReplayMeta {
@@ -98,7 +140,7 @@ fn push_context(
         src: raw.to_string(),
         dst: translated.to_string(),
     });
-    let keep = req.settings.context_turns.clamp(1, 20);
+    let keep = req.settings.context_turns.clamp(0, 20);
     if history.len() > keep {
         let drop = history.len() - keep;
         history.drain(..drop);
@@ -113,21 +155,24 @@ struct LineWriter {
 
 impl LineWriter {
     fn new(path: &Path, resume: bool) -> Result<Self, ReplayError> {
-        let file = if resume {
-            OpenOptions::new()
+        let (file, count) = if resume {
+            let count = count_rows(path)?;
+            let file = OpenOptions::new()
                 .append(true)
                 .open(path)
-                .map_err(|_| ReplayError::Io)?
+                .map_err(|_| ReplayError::Io)?;
+            (file, count)
         } else {
-            OpenOptions::new()
+            let file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(path)
-                .map_err(|_| ReplayError::Io)?
+                .map_err(|_| ReplayError::Io)?;
+            (file, 0)
         };
         Ok(Self {
             w: BufWriter::new(file),
-            count: 0,
+            count,
             next_index: 0,
         })
     }
@@ -176,18 +221,30 @@ pub fn run_replay(
     let mut writer = match LineWriter::new(&req.output_jsonl, resume) {
         Ok(w) => w,
         Err(e) => {
-            meta.state = ReplayState::Failed;
-            meta.failure = Some(e.detail_code().to_string());
-            meta.finished_at_ms = Some(now);
-            let _ = write_meta(&req.output_meta, &meta);
+            // `.jsonl` 没拿到就没有本次运行的产物：不写 meta（写 meta 会碰不属于这次的路径）。
             return Err(e);
         }
     };
     writer.next_index = req.resume.as_ref().map(|r| r.next_index).unwrap_or(0);
     meta.next_index = writer.next_index;
-    write_meta(&req.output_meta, &meta)?;
+    if write_meta(&req.output_meta, &meta, !resume).is_err() {
+        // meta 拿不到（例如同名文件已存在）：撤掉刚建的 `.jsonl`，整体按失败处理。
+        if !resume {
+            let _ = std::fs::remove_file(&req.output_jsonl);
+        }
+        return Err(ReplayError::Io);
+    }
 
-    let mut history: Vec<ContextTurn> = Vec::new();
+    // 续跑：把已写出的句子补回上下文，断点前后的翻译请求看到同样的历史。
+    let mut history: Vec<ContextTurn> = if resume {
+        seed_history(
+            &req.output_jsonl,
+            writer.next_index,
+            req.settings.context_turns,
+        )
+    } else {
+        Vec::new()
+    };
     let result = run_inner(
         req,
         engine,
@@ -205,12 +262,7 @@ pub fn run_replay(
         Ok(state) => {
             meta.state = *state;
             meta.next_index = writer.next_index;
-            meta.line_count = writer.count
-                + if resume {
-                    req.resume.as_ref().map_or(0, |r| r.next_index)
-                } else {
-                    0
-                };
+            meta.line_count = writer.count;
         }
         Err(e) => {
             meta.state = ReplayState::Failed;
@@ -219,7 +271,7 @@ pub fn run_replay(
         }
     }
     meta.finished_at_ms = Some(finished);
-    write_meta(&req.output_meta, &meta)?;
+    write_meta(&req.output_meta, &meta, false)?;
 
     match result {
         Ok(state) => Ok(ReplayOutcome {
@@ -292,7 +344,14 @@ fn run_inner(
     let recognizer = recognizer.ok_or(ReplayError::Asr)?;
     let mut segments = WavSegments::new(&req.wav, DynVad(engine), req.vad.clone())?;
     let mut index = 0u64;
-    while let Some(seg) = segments.next_segment()? {
+    loop {
+        // 分段扫描可能在一段长静音里跑很久；扫描返回后先看取消，别把扫完当成「跑完」。
+        if control.is_cancelled() {
+            return Ok(ReplayState::Interrupted);
+        }
+        let Some(seg) = segments.next_segment()? else {
+            break;
+        };
         let current = index;
         index += 1;
         if current < writer.next_index {
@@ -346,4 +405,122 @@ pub fn validate_vad(cfg: &VadConfig) -> Result<(), ReplayError> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::{count_rows, seed_history};
+
+    fn line(index: u64, raw: &str, translated: &str) -> String {
+        format!(
+            r#"{{"index":{index},"start_sample":0,"start_ms":0,"end_ms":0,"forced":false,"speaker":null,"raw":"{raw}","translated":"{translated}"}}"#
+        )
+    }
+
+    /// 续跑时 `line_count` 报总句数：已写出的行也算进去。
+    #[test]
+    fn row_count_includes_the_rows_already_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.wav.replay-r1.jsonl");
+        std::fs::write(
+            &path,
+            format!("{}\n{}\n", line(0, "a", "甲"), line(1, "b", "乙")),
+        )
+        .unwrap();
+        assert_eq!(count_rows(&path).unwrap(), 2);
+    }
+
+    struct EchoTranslator;
+
+    impl super::ReplayTranslator for EchoTranslator {
+        fn translate(
+            &self,
+            input: &super::ReplayTranslateInput,
+        ) -> Result<String, super::ReplayError> {
+            Ok(format!("译:{}", input.text))
+        }
+    }
+
+    fn tone_wav(path: &std::path::Path) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(path, spec).unwrap();
+        for i in 0..3_200u64 {
+            let x = 0.3 * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 16_000.0).sin();
+            w.write_sample((x * 32767.0).round() as i16).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    /// 新跑的输出用 `create_new`：meta 已在同名路径上时整体失败，不覆盖旧文件、也不留半份 jsonl。
+    #[test]
+    fn an_existing_meta_file_stops_a_new_run_and_keeps_the_old_files() {
+        use crate::replay::{ReplayMode, ReplayRunRequest, ReplaySettings};
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("s.wav");
+        tone_wav(&wav);
+        let transcript = dir.path().join("t.jsonl");
+        std::fs::write(&transcript, format!("{}\n", line(0, "a", "甲"))).unwrap();
+        let jsonl = dir.path().join("s.wav.replay-r1.jsonl");
+        let meta = dir.path().join("s.wav.replay-r1.meta.json");
+        std::fs::write(&meta, b"old-meta").unwrap();
+
+        let req = ReplayRunRequest {
+            run_id: "r1".to_string(),
+            wav,
+            mode: ReplayMode::TranslateOnly,
+            transcript: Some(transcript),
+            vad: ptt_audio::VadConfig::default(),
+            settings: ReplaySettings::default(),
+            now_ms: 1,
+            output_jsonl: jsonl.clone(),
+            output_meta: meta.clone(),
+            resume: None,
+        };
+        let err = super::run_replay(
+            &req,
+            None,
+            None,
+            &EchoTranslator,
+            None,
+            &crate::replay::ReplayControl::default(),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, crate::replay::ReplayError::Io), "{err}");
+        assert!(!jsonl.exists(), "本次拿不到 meta 就撤掉刚建的 jsonl");
+        assert_eq!(std::fs::read(&meta).unwrap(), b"old-meta", "旧文件原样");
+    }
+
+    /// 续跑前的上下文从已写出的句子来，且只取游标之前、按 `context_turns` 截断。
+    #[test]
+    fn resume_history_comes_from_committed_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.wav.replay-r1.jsonl");
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n{}\n{}\n",
+                line(0, "a", "甲"),
+                line(1, "b", "乙"),
+                line(2, "c", "丙")
+            ),
+        )
+        .unwrap();
+
+        let seeded = seed_history(&path, 3, 2);
+        assert_eq!(seeded.len(), 2);
+        assert_eq!(seeded[0].src, "b");
+        assert_eq!(seeded[1].src, "c");
+
+        // 游标之前的行才进上下文；0 条预算就是不要上下文。
+        let before = seed_history(&path, 2, 8);
+        assert_eq!(before.len(), 2);
+        assert!(seed_history(&path, 3, 0).is_empty());
+    }
 }

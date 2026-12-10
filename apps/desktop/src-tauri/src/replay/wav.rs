@@ -41,20 +41,18 @@ fn ext_is_wav(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
 }
 
-/// 读 WAV 头并校验格式。非 WAV、非 16 kHz 单声道、非 16-bit PCM/32-bit float 都返回
-/// [`ReplayError::UnsupportedFormat`]，消息直接点名“WAV”。
-pub fn probe_wav(path: &Path) -> Result<WavInfo, ReplayError> {
-    if !ext_is_wav(path) {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("未知格式");
-        return Err(ReplayError::UnsupportedFormat(format!(
-            "{ext}：只支持 WAV（16 kHz 单声道 16-bit PCM 或 float32）"
-        )));
-    }
-    let reader = hound::WavReader::open(path)
-        .map_err(|_| ReplayError::UnsupportedFormat("不是有效的 WAV 文件".to_string()))?;
+fn not_wav(path: &Path) -> ReplayError {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("未知格式");
+    ReplayError::UnsupportedFormat(format!(
+        "{ext}：只支持 WAV（16 kHz 单声道 16-bit PCM 或 float32）"
+    ))
+}
+
+/// 校验一个已经打开的 WAV 读取器（`probe_wav` 与 [`PcmStream`] 共用，避免校验一份、解码另一份）。
+fn verify_reader(reader: &hound::WavReader<BufReader<File>>) -> Result<WavInfo, ReplayError> {
     let spec = reader.spec();
     let layout_ok = spec.channels == 1
         && spec.sample_rate == REPLAY_SAMPLE_RATE
@@ -76,6 +74,17 @@ pub fn probe_wav(path: &Path) -> Result<WavInfo, ReplayError> {
     })
 }
 
+/// 读 WAV 头并校验格式。非 WAV、非 16 kHz 单声道、非 16-bit PCM/32-bit float 都返回
+/// [`ReplayError::UnsupportedFormat`]，消息直接点名“WAV”。
+pub fn probe_wav(path: &Path) -> Result<WavInfo, ReplayError> {
+    if !ext_is_wav(path) {
+        return Err(not_wav(path));
+    }
+    let reader = hound::WavReader::open(path)
+        .map_err(|_| ReplayError::UnsupportedFormat("不是有效的 WAV 文件".to_string()))?;
+    verify_reader(&reader)
+}
+
 /// 流式 PCM 读取：一次只持有一小块样本，不把整段录音读进内存（OFF-7）。
 pub struct PcmStream {
     reader: hound::WavReader<BufReader<File>>,
@@ -85,8 +94,12 @@ pub struct PcmStream {
 
 impl PcmStream {
     pub fn open(path: &Path) -> Result<Self, ReplayError> {
-        let info = probe_wav(path)?;
+        if !ext_is_wav(path) {
+            return Err(not_wav(path));
+        }
+        // 校验与解码用同一个读取器：两次打开之间文件被换掉也不会绕过布局检查。
         let reader = hound::WavReader::open(path).map_err(|_| ReplayError::Decode)?;
+        let info = verify_reader(&reader)?;
         Ok(Self {
             reader,
             float: info.bits_per_sample == 32,

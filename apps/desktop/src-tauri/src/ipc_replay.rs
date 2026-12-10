@@ -63,13 +63,17 @@ fn settings_of(cfg: &Config) -> ReplaySettings {
     ReplaySettings {
         src_lang: cfg.get_str("lang.peer").unwrap_or("en").to_string(),
         dst_lang: cfg.get_str("lang.mine").unwrap_or("zh").to_string(),
-        context_turns: usize::try_from(n("llm.tasks.translate.ctx_turns", 8).max(1))
-            .unwrap_or(8)
-            .clamp(1, 20),
+        context_turns: ctx_turns_of(n("llm.tasks.translate.ctx_turns", 8)),
         context_max_chars: usize::try_from(n("llm.tasks.translate.ctx_max_chars", 1200).max(100))
             .unwrap_or(1200)
             .clamp(100, 4000),
     }
+}
+
+/// `ctx_turns` 的合法区间是 0..=20（`spec/config.schema.json`）；0 是明确关掉上下文，
+/// 不能悄悄抬成 1，否则第二句起会把上一句塞进翻译请求。
+fn ctx_turns_of(v: i64) -> usize {
+    usize::try_from(v.clamp(0, 20)).unwrap_or(8)
 }
 
 /// 判一段录音能否回放（只读）。`mode` 决定是否要求 `transcript`。
@@ -153,4 +157,20 @@ pub fn replay_abandon(state: State<'_, AppState>, run_id: String) -> Res<()> {
 #[specta::specta]
 pub fn replay_discard(state: State<'_, AppState>, run_id: String) -> Res<()> {
     hub(&state)?.discard(&run_id).map_err(fail)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::ctx_turns_of;
+
+    /// `ctx_turns` 的合法区间是 0..=20；0 必须原样传下去（不是 1）。
+    #[test]
+    fn ctx_turns_keeps_the_config_range_including_zero() {
+        assert_eq!(ctx_turns_of(0), 0);
+        assert_eq!(ctx_turns_of(8), 8);
+        assert_eq!(ctx_turns_of(20), 20);
+        assert_eq!(ctx_turns_of(-3), 0);
+        assert_eq!(ctx_turns_of(99), 20);
+    }
 }

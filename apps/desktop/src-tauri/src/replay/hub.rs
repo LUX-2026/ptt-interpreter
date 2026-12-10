@@ -135,7 +135,8 @@ impl RunEntry {
 
     fn push_line(&self, line: &ReplayLine) {
         let mut st = self.lock_state();
-        st.done = line.index + 1;
+        // `done` = 已写出的句数（`spec/ipc/21`）；空段不产出句子，index 会跳号，不能用 index+1。
+        st.done += 1;
         st.next_index = line.index + 1;
         st.lines.push_back(line.clone());
         if st.lines.len() > MAX_STATUS_LINES {
@@ -195,6 +196,15 @@ impl ReplayRecognizer for AsrAdapter {
             .map(|o| o.text)
             .map_err(|_| ReplayError::Asr)
     }
+}
+
+/// 说话人标注只在 `everything` 模式启用（`spec/ipc/21`）：其余模式即使配置了标注器也不调用，
+/// 否则状态与 `.meta.json` 说 `diarization:"off"`，句子却带了 speaker。
+fn diarizer_for(mode: ReplayMode, tagger: Option<Arc<dyn SpeakerTagger>>) -> Option<TaggerAdapter> {
+    if mode != ReplayMode::Everything {
+        return None;
+    }
+    tagger.filter(|t| t.enabled()).map(TaggerAdapter)
 }
 
 /// 真实说话人标注端口。
@@ -342,7 +352,11 @@ impl ReplayHub {
         }
         runs.insert(run_id.clone(), Arc::clone(&entry));
         drop(runs);
-        self.spawn(entry.clone(), None);
+        // 线程没起来就没有 worker 去改写状态：撤掉记录，别把这次当作在跑。
+        if self.spawn(entry.clone(), None).is_err() {
+            self.runs().remove(&run_id);
+            return Err(ReplayError::Io);
+        }
         Ok(run_dto(&entry))
     }
 
@@ -363,7 +377,11 @@ impl ReplayHub {
             st.next_index
         };
         entry.control.reset();
-        self.spawn(entry.clone(), Some(next));
+        // 线程没起来：退回 interrupted（还能再续跑），不留在 running 卡住入口。
+        if self.spawn(entry.clone(), Some(next)).is_err() {
+            entry.lock_state().state = Some(ReplayState::Interrupted);
+            return Err(ReplayError::Io);
+        }
         Ok(run_dto(&entry))
     }
 
@@ -466,7 +484,7 @@ impl ReplayHub {
         Ok(())
     }
 
-    fn spawn(&self, entry: Arc<RunEntry>, resume: Option<u64>) {
+    fn spawn(&self, entry: Arc<RunEntry>, resume: Option<u64>) -> std::io::Result<()> {
         let worker = Arc::clone(&entry);
         let asr = Arc::clone(&self.asr);
         let vad = Arc::clone(&self.vad);
@@ -505,7 +523,7 @@ impl ReplayHub {
                     rt,
                     settings,
                 };
-                let mut tagger = tagger.filter(|t| t.enabled()).map(TaggerAdapter);
+                let mut tagger = diarizer_for(mode, tagger);
                 let req = worker.spec_for(resume);
                 let line_entry = Arc::clone(&worker);
                 let mut on_line = move |line: &ReplayLine| line_entry.push_line(line);
@@ -513,10 +531,11 @@ impl ReplayHub {
                 let dia = tagger.as_mut().map(|d| d as &mut dyn ReplayDiarizer);
                 let out = run_replay(&req, engine, rec, &chat, dia, &worker.control, &mut on_line);
                 worker.finish(out);
-            });
+            })?;
         if let Ok(mut slot) = entry.thread.lock() {
-            *slot = handle.ok();
+            *slot = Some(handle);
         }
+        Ok(())
     }
 }
 
@@ -606,5 +625,77 @@ mod tests {
             std::path::PathBuf::from("/x/session.wav.replay-r1.meta.json")
         );
         assert_ne!(j, std::path::PathBuf::from("/x/session.wav"));
+    }
+
+    struct FakeTagger {
+        enabled: bool,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl SpeakerTagger for FakeTagger {
+        fn tag(&self, _utt_id: u64, _pcm_16k: &[f32]) -> Option<String> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some("spk1".to_string())
+        }
+        fn enabled(&self) -> bool {
+            self.enabled
+        }
+    }
+
+    /// 标注只在 `everything` 下接上；其它模式即使标注器可用也不调用。
+    #[test]
+    fn diarizer_is_only_wired_in_everything_mode() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tagger = || {
+            Some(Arc::new(FakeTagger {
+                enabled: true,
+                calls: Arc::clone(&calls),
+            }) as Arc<dyn SpeakerTagger>)
+        };
+        assert!(diarizer_for(ReplayMode::TranslateOnly, tagger()).is_none());
+        assert!(diarizer_for(ReplayMode::RecognizeTranslate, tagger()).is_none());
+        assert!(diarizer_for(ReplayMode::Everything, tagger()).is_some());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// `done` 是已写出的句数：空段不产句子、index 会跳号，不能拿 index+1 当句数。
+    #[test]
+    fn done_counts_written_rows_not_segment_index() {
+        let entry = RunEntry::new(RunSpec {
+            wav: PathBuf::from("/x/s.wav"),
+            mode: ReplayMode::RecognizeTranslate,
+            transcript: None,
+            settings: ReplaySettings::default(),
+            vad: ptt_audio::VadConfig::default(),
+            run_id: "r1".to_string(),
+            output_jsonl: PathBuf::from("/x/s.wav.replay-r1.jsonl"),
+            output_meta: PathBuf::from("/x/s.wav.replay-r1.meta.json"),
+        });
+        let line = |index: u64| ReplayLine {
+            index,
+            start_sample: 0,
+            start_ms: 0,
+            end_ms: 0,
+            forced: false,
+            speaker: None,
+            raw: "a".to_string(),
+            translated: "甲".to_string(),
+        };
+        entry.push_line(&line(0));
+        entry.push_line(&line(2));
+        let st = entry.lock_state();
+        assert_eq!(st.done, 2, "两句写出就该是 2，即使 index 跳到了 2");
+        assert_eq!(st.next_index, 3, "续跑游标仍是下一段的 index");
+    }
+
+    /// 标注器自己关着时，`everything` 也不接（沿用 `unavailable` 回退）。
+    #[test]
+    fn disabled_tagger_stays_unavailable_in_everything_mode() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tagger = Some(Arc::new(FakeTagger {
+            enabled: false,
+            calls,
+        }) as Arc<dyn SpeakerTagger>);
+        assert!(diarizer_for(ReplayMode::Everything, tagger).is_none());
     }
 }
