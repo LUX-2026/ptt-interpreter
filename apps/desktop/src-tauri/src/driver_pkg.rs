@@ -136,7 +136,10 @@ impl ManifestDriverPkg {
                 // download_verified 已删文件；这里清掉空目录（句柄已释放）。
                 let _ = tokio::fs::remove_dir_all(&dir).await;
                 Err(match e {
-                    ModelError::HashMismatch { .. } => DriverPkgError::Verify,
+                    // 长度/完整性不符与 sha 不符同属校验失败：文案是「校验未通过」，不是「网络失败」。
+                    ModelError::HashMismatch { .. } | ModelError::SizeMismatch { .. } => {
+                        DriverPkgError::Verify
+                    }
                     _ => DriverPkgError::Download,
                 })
             }
@@ -265,8 +268,9 @@ mod tests {
         assert!(is_empty(sb.path()), "校验失败不留残片");
     }
 
+    /// 长度不符与 sha 不符同属「校验未通过」，不是网络失败。
     #[tokio::test]
-    async fn fetch_length_mismatch_is_download_and_leaves_nothing() {
+    async fn fetch_length_mismatch_is_verify_and_leaves_nothing() {
         let body = b"short".to_vec();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -280,10 +284,7 @@ mod tests {
         };
         let sb = sandbox();
         let src = ManifestDriverPkg::with_spec_in(spec, fast_cfg(), sb.path().to_path_buf());
-        assert_eq!(
-            src.fetch_async().await.err(),
-            Some(DriverPkgError::Download)
-        );
+        assert_eq!(src.fetch_async().await.err(), Some(DriverPkgError::Verify));
         assert!(is_empty(sb.path()), "长度不符不留残片");
     }
 

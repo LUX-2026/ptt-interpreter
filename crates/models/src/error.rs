@@ -16,6 +16,9 @@ pub enum ModelError {
         expected: String,
         actual: String,
     },
+    /// 长度与清单不符：属校验失败，不是网络失败（下载没走完导致的长度差走 `Download`）。
+    #[error("内容长度不符: 期望 {expected} 字节，实际 {actual} 字节")]
+    SizeMismatch { expected: u64, actual: u64 },
     #[error("下载失败: {0}")]
     Download(String),
     #[error("所有镜像均失败: {0}")]

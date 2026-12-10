@@ -251,9 +251,10 @@ async fn download_verified_inner(
     // `Content-Length` 与清单不一致：在写盘前中止。
     if let Some(len) = resp.content_length() {
         if len != expected_size {
-            return Err(dl_err(format!(
-                "内容长度 {len} 与清单 {expected_size} 不符，已中止安装"
-            )));
+            return Err(ModelError::SizeMismatch {
+                expected: expected_size,
+                actual: len,
+            });
         }
     }
     let mut file = tokio::fs::File::create(dest).await?;
@@ -270,9 +271,10 @@ async fn download_verified_inner(
         };
         downloaded = downloaded.saturating_add(chunk.len() as u64);
         if downloaded > expected_size {
-            return Err(dl_err(format!(
-                "下载内容超过清单大小 {expected_size} 字节，已中止安装"
-            )));
+            return Err(ModelError::SizeMismatch {
+                expected: expected_size,
+                actual: downloaded,
+            });
         }
         hasher.update(&chunk);
         file.write_all(&chunk).await?;
@@ -280,9 +282,10 @@ async fn download_verified_inner(
     file.flush().await?;
     drop(file);
     if downloaded != expected_size {
-        return Err(dl_err(format!(
-            "下载不完整：{downloaded}/{expected_size}，已中止安装"
-        )));
+        return Err(ModelError::SizeMismatch {
+            expected: expected_size,
+            actual: downloaded,
+        });
     }
     let actual = format!("{:x}", hasher.finalize());
     if !actual.eq_ignore_ascii_case(expected_sha256) {
@@ -550,7 +553,10 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(e.to_string().contains("长度"), "{e}");
+        assert!(
+            matches!(e, ModelError::SizeMismatch { .. }),
+            "长度不符要归到校验，不是下载失败: {e}"
+        );
         assert!(!p.exists(), "长度不符必须删除临时文件");
     }
 

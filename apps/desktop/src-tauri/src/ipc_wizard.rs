@@ -1314,6 +1314,28 @@ mod tests {
         assert_eq!(admin.installs(), 0, "已装好不重复安装");
     }
 
+    /// 修复场景（驱动在盘但没枚举到）：装配层直接视为已安装，不重复下载/安装，等设备出现。
+    #[test]
+    fn install_with_driver_on_disk_does_not_fetch_or_install() {
+        let (p, h) = mock::build();
+        set_driver_on_disk(&h);
+        let opener = LoopOpener {
+            mic: Arc::clone(&h.mic),
+            silent: true,
+            missing: false,
+        };
+        let pkg = FakePkg::ok();
+        let admin = FakeAdmin::new(AdminOutcome::Ok);
+        let io = setup(&p, &opener, &pkg, &admin);
+        assert_eq!(
+            p.vmic.guide_state(),
+            VirtualMicState::DriverOnDiskNotVisible
+        );
+        assert_eq!(io.install(), InstallOutcome::Installed);
+        assert_eq!(pkg.fetches(), 0, "驱动在盘未枚举不走下载");
+        assert_eq!(admin.installs(), 0, "驱动在盘未枚举不走安装器");
+    }
+
     /// 2a：修复 = 管理员重启音频服务；成功后驱动状态回到 ready，再等回环测试。
     #[test]
     fn repair_success_returns_to_ready_state() {
