@@ -347,26 +347,45 @@ describe('中断态出口（RUI-16 / RUI-17 / 丢弃）', () => {
     expect(screen.getByTestId('replay-phase')).toHaveTextContent('中断');
   });
 
-  it('两个确认框互斥：丢弃确认展开后点换文件，只剩换文件确认（门 2 minor 1）', async () => {
+  it('两个确认框互斥：丢弃确认展开后触发换文件，只剩换文件确认（门 2 minor 1）', async () => {
     const { c } = await interrupted(fakeApi());
     mount(c);
     await fireEvent.click(screen.getByTestId('replay-discard'));
     expect(screen.getByTestId('replay-discard-confirm-box')).toBeTruthy();
-    await fireEvent.click(screen.getByTestId('replay-change'));
+    // 确认框展开时动作行已收起（门 3 去重），第二个入口直接驱动控制器，仍须互斥。
+    await c.changeFile();
     await vi.advanceTimersByTimeAsync(0);
     expect(screen.getByTestId('replay-change-confirm-box')).toBeTruthy();
     expect(screen.queryByTestId('replay-discard-confirm-box')).toBeNull();
   });
 
-  it('两个确认框互斥：换文件确认展开后点丢弃，只剩丢弃确认（门 2 minor 1）', async () => {
+  it('两个确认框互斥：换文件确认展开后触发丢弃，只剩丢弃确认（门 2 minor 1）', async () => {
     const { c } = await interrupted(fakeApi());
     mount(c);
     await fireEvent.click(screen.getByTestId('replay-change'));
     await vi.advanceTimersByTimeAsync(0);
     expect(screen.getByTestId('replay-change-confirm-box')).toBeTruthy();
-    await fireEvent.click(screen.getByTestId('replay-discard'));
+    await c.discard();
     expect(screen.getByTestId('replay-discard-confirm-box')).toBeTruthy();
     expect(screen.queryByTestId('replay-change-confirm-box')).toBeNull();
+  });
+
+  it('确认框展开时动作行收起：同屏只有一个「换文件」/「丢弃」可点（门 3 去重）', async () => {
+    const { c } = await interrupted(fakeApi());
+    mount(c);
+    expect(screen.getAllByRole('button', { name: '换文件' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: '丢弃' })).toHaveLength(1);
+    await fireEvent.click(screen.getByTestId('replay-change'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByTestId('replay-change-confirm-box')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: '换文件' })).toHaveLength(1);
+    expect(screen.queryByTestId('replay-change')).toBeNull();
+    await fireEvent.click(screen.getByTestId('replay-change-cancel'));
+    await vi.advanceTimersByTimeAsync(0);
+    await fireEvent.click(screen.getByTestId('replay-discard'));
+    expect(screen.getByTestId('replay-discard-confirm-box')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: '丢弃' })).toHaveLength(1);
+    expect(screen.queryByTestId('replay-discard')).toBeNull();
   });
 });
 

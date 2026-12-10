@@ -192,6 +192,7 @@
       {#if controller.notice}
         <p role="alert" class="m-0 mb-2 text-body text-[var(--danger-ink)]" data-testid="replay-notice">{t(controller.notice)}</p>
       {/if}
+      {#if controller.pendingChange || controller.discardOpen}
       {#if controller.pendingChange}
         <div class="mb-2 rounded-[var(--radius)] border border-[var(--line-strong)] bg-[var(--surface-2)] px-3 py-2" data-testid="replay-change-confirm-box">
           <p class="m-0 mb-2 text-body text-[var(--ink)]" data-testid="replay-change-confirm-text">
@@ -220,6 +221,7 @@
           </div>
         </div>
       {/if}
+      {:else}
       <div class="flex flex-wrap gap-2">
         <Button size="sm" variant="primary" disabled={controller.busy} data-testid="replay-continue" onclick={() => void controller.resume()}>
           {t('replay.action.continue')}
@@ -232,6 +234,7 @@
         </Button>
         <Button size="sm" data-testid="replay-close" onclick={() => controller.close()}>{t('replay.action.close')}</Button>
       </div>
+      {/if}
     {:else if controller.phase === 'complete'}
       <p class="m-0 mb-1 text-body text-[var(--ink)]" data-testid="replay-progress">{tf('replay.progress', { n: String(controller.done) })}</p>
       {#if controller.runMode}
