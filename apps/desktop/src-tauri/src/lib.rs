@@ -10,6 +10,7 @@ pub mod build_info;
 mod build_info_logic;
 pub mod close_hint;
 pub mod composition;
+pub mod driver_pkg;
 pub mod dto;
 pub mod e2e_hooks;
 pub mod frame_memory;

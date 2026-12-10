@@ -122,7 +122,7 @@ sherpa-onnx 静态库需 x86_64 与 arm64 各一份，缺则分别 `cargo build 
 - **打包体积**：推荐包需计入 tts_melo ≈167MB（tar）与 tts_vctk ≈152MB（tar；解包 203MB）；Kokoro 的可选下载包不计入推荐包，但发布端仍需保留其 URL/sha256 供应用内下载。压缩包本体不随包（排除规则同其他模型）。
 
 ## BlackHole 安装方式
-**DMG 不带 BlackHole 官方 pkg**：上游官方页面与 README 明确官方编译产物与安装包为 All rights reserved，只有源码是 GPL-3.0；任何再分发都不允许（<https://existential.audio/blackhole/>）。安装包只给官方下载页与 sha256 校验，由用户从官方渠道取得 pkg；`build-dmg.sh` 的缓存 pkg 附带逻辑已删除，构建后断言 staged 目录与挂载卷内均无 `*.pkg`。**安装由 macOS 系统安装器完成**：引导页给「打开官方下载页」，用户在系统安装器里点两下完成，管理员授权与密码由系统负责。**软件不静默安装、不代填管理员密码、不调用 `osascript … with administrator privileges` 代执行 `installer`**。软件只负责三态检测（未安装 / 装了但系统没认到 / 就绪）与文字引导；装完提示「需要重启电脑后生效」（coreaudiod 需重启），不自动 `killall coreaudiod`、不修改系统默认设备。
+**DMG 不带 BlackHole 官方 pkg**：上游官方页面与 README 明确官方编译产物与安装包为 All rights reserved，只有源码是 GPL-3.0；任何再分发都不允许（<https://existential.audio/blackhole/>）。安装包不随包分发：清单只登记官方直链与 sha256，由用户点「安装」后从官方渠道取得 pkg；`build-dmg.sh` 的缓存 pkg 附带逻辑已删除，构建后断言 staged 目录与挂载卷内均无 `*.pkg`。**安装由用户在应用内触发、由 macOS 系统安装器完成**：应用从清单 `driver.urls.official` 下载 pkg 到临时目录，边下边校验清单的 `size_bytes` 与 `sha256`（不符即中止并删除），再经 `osascript … with administrator privileges` 在同一次授权里执行 `installer -pkg <pkg> -target / && { killall coreaudiod || true; }`；管理员授权与密码由系统弹框负责，应用不代填、不保存密码，安装包用完即删。安装/修复都会重启系统音频服务（`killall coreaudiod`，提示语先说明声音会中断 1-2 秒）让驱动重新枚举；不修改系统默认设备。下载的 pkg 不加也不检查 `com.apple.quarantine`：应用未启用 App Sandbox、`Info.plist` 无 `LSFileQuarantineEnabled`，本机 curl 下载实测只带 `com.apple.provenance`；`installer` 二进制不含 quarantine/spctl 相关字符串，故无需 `xattr` 清理（`installer` 不做 Gatekeeper 评估这一点为推断，未在干净机器上逐字验证）。
 
 ## xattr 脚本（dmg 内 `打开说明/解除隔离.command`）
 ```

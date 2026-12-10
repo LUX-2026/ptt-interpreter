@@ -16,7 +16,7 @@
 - **目标**：`VirtualMicTarget { uid, name }` 由 `devices.virtual_mic_uid` / `devices.virtual_mic` 构造，`recommended()` 仅给 BlackHole 2ch 作推荐默认。`find_target` 的解析顺序：uid 非空 → 只按 uid 命中（**不存在即不命中，不按名称冒充**）；uid 为空 → 按名称兜底（大小写不敏感，物理传输不参与）；uid 与名称都为空 → 回落到推荐目标（等同于推荐 BlackHole）。`same_device` 同理：双方 uid 非空比 uid；否则名称都非空时按名称；无法证明是同一台则 false。
 - **状态**：`VirtualMicState::{ Ready{device_id,display_name}, NotInstalled, DriverOnDiskNotVisible, ReadFailed }`，**没有单一 installed**。`detect_state` 按设备实况每次重算（冷启动/轮询一致，不缓存“已安装”）：命中所选侧设备 → Ready；否则仅 BlackHole 目标且驱动在盘 → DriverOnDiskNotVisible；否则 NotInstalled。设备枚举失败用 `probe` 收成 ReadFailed，**不得伪装成未安装**。16ch/64ch BlackHole 都可以是目标。
 - **安装引导**：`InstallSession` 由清单 `driver.urls.official` 的 URL 构造；`start` 打开官方下载页并进入 Waiting；`tick` 每 2s 给 CheckNow，满 10 分钟转 ManualRecheck（界面按钮「我装好了，重新检查」）；`foreground` 回前台立即 CheckNow；`recheck` 立即查并重新计时。会话只产出动作，查设备与打开 URL 由上层执行。
-- **重启分开**：`restart_actions()` 固定三项：应用重启（`app_can_execute = true`）、音频服务重启（只给可复制命令 `sudo killall coreaudiod`，**应用不执行**）、电脑重启（仅引导）。
+- **重启分开**：`restart_actions()` 固定三项：应用重启（`app_can_execute = true`）、音频服务重启（只给可复制命令 `sudo killall coreaudiod`，**应用不执行**）、电脑重启（仅引导）。向导的「修复」走另一条通道（`DriverAdmin::restart_audio_service`，经 `osascript` 提权执行 `killall coreaudiod`），不改变 `restart_actions()` 的这三项。
 - **已知虚拟麦**：`suggest_known_virtual_mics` 识别 BlackHole / Loopback / VB-Cable / Soundflower / 名称含「虚拟」，返回建议列表，**从不自动选中**；物理输出（内置/USB/蓝牙等传输）即使改名也不识别为虚拟麦，`selection_verdict` 判为 PhysicalOutput，供上层拦截。
 - **确认（ack）**：`confirmation_pending(ready, acknowledged)` = 设备可用且未确认；确认后不再提示；设备丢失不重置确认；目标设备变化时 `ack_after_target_change` 置回未确认。ack 的持久化与 IPC 由 app 层（#21）承担。
 - **先前选择丢失**：`selected_target_missing(target, state)` 只在「非推荐默认目标且当前不可用」时为 true，供界面显示「之前选的设备不在了」并可重选；推荐默认缺失走安装引导。

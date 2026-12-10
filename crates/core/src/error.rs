@@ -59,6 +59,7 @@ error_codes! {
     PermRevoked = ("E_PERM_REVOKED", "权限已被关闭，旁听已暂停", &["打开系统设置"], Retry::No),
     DriverAbsent = ("E_DRIVER_ABSENT", "虚拟声卡未安装，对方听不到你的译音", &["安装"], Retry::No),
     DriverNotLoaded = ("E_DRIVER_NOT_LOADED", "虚拟声卡已安装但未生效", &["一键修复", "重启电脑"], Retry::No),
+    DriverInstall = ("E_DRIVER_INSTALL", "驱动安装没有成功，请重试", &["重试"], Retry::Yes),
     DeviceLost = ("E_DEVICE_LOST", "音频设备已断开，**未自动切换设备**", &["重新检测", "重新选择"], Retry::No),
     DeviceSame = ("E_DEVICE_SAME", "朗读与自听需要戴耳机，否则会被旁听重新听到", &["换成耳机", "我已戴耳机", "开启冷却"], Retry::No),
     SelfExcludeUnavailable = ("E_SELF_EXCLUDE_UNAVAILABLE", "本机无法排除自己播放的声音，已改为耳机模式", &["我已戴耳机", "关闭朗读与自听"], Retry::No),

@@ -65,6 +65,18 @@ fn rebuild_mics_for_override(s: ptt_platform::PlatformServices) -> ptt_platform:
     s
 }
 
+/// 驱动安装/修复的管理员操作（唯一允许 `cfg(target_os)` 的工厂在此）。macOS 走 osascript 提权。
+pub fn driver_admin() -> std::sync::Arc<dyn ptt_platform::DriverAdmin> {
+    #[cfg(target_os = "macos")]
+    {
+        std::sync::Arc::new(ptt_platform_macos::MacDriverAdmin::new())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::sync::Arc::new(ptt_platform::unsupported::Unsupported)
+    }
+}
+
 /// 进程的 `phys_footprint`（字节，含 Metal/GPU 缓冲，内存口径见 X-07）。非 macOS 或读不到返回 `None`（调用方回退 RSS）。
 pub fn process_footprint_bytes(pid: u32) -> Option<u64> {
     #[cfg(target_os = "macos")]

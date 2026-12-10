@@ -12,7 +12,7 @@ pub fn install_guide_for(state: &VirtualMicState, display_name: &str) -> Install
     match state {
         VirtualMicState::NotInstalled => InstallGuide {
             steps: vec![
-                format!("安装虚拟麦克风「{display_name}」（需要管理员密码）"),
+                format!("点「安装」下载并安装「{display_name}」（需要管理员密码）"),
                 "安装时系统音频会中断 1-2 秒，请先暂停会议发言".into(),
                 format!("安装后在会议软件中把麦克风选为「{display_name}」"),
                 "Zoom：设置 > 音频 > 背景噪音消除，选 “原始声音（Original sound）”".into(),
@@ -21,8 +21,8 @@ pub fn install_guide_for(state: &VirtualMicState, display_name: &str) -> Install
         },
         VirtualMicState::DriverOnDiskNotVisible => InstallGuide {
             steps: vec![
-                "驱动已安装但系统尚未识别：在终端执行 sudo killall coreaudiod，或重启 Mac".into(),
-                "重启音频服务时声音会中断 1-2 秒".into(),
+                "驱动已安装但系统尚未识别：点「修复」重启系统音频服务（coreaudiod，需要输入一次电脑密码）".into(),
+                "重启音频服务时声音会中断 1-2 秒，请先暂停会议发言".into(),
             ],
             needs_admin: true,
         },
@@ -128,7 +128,7 @@ mod tests {
         let state = VirtualMicState::DriverOnDiskNotVisible;
         let guide = install_guide_for(&state, "BlackHole 2ch");
         assert!(guide.steps[0].contains("coreaudiod"));
-        assert!(guide.steps[0].contains("重启 Mac"));
+        assert!(guide.steps[0].contains("修复"));
         let state = VirtualMicState::Ready {
             device_id: ptt_platform::DeviceId("1".into()),
             display_name: "BlackHole 2ch".into(),
@@ -137,6 +137,32 @@ mod tests {
         assert!(!guide.needs_admin);
         assert!(guide.steps.is_empty(), "已就绪不给安装步骤");
         assert!(!install_guide_for(&VirtualMicState::ReadFailed, "x").needs_admin);
+    }
+
+    /// 2c：只有「驱动在盘但没加载」给「修复」；其余三态一个「修复」都不能出现。
+    #[test]
+    fn install_guide_only_driver_on_disk_offers_repair() {
+        let visible = install_guide_for(&VirtualMicState::DriverOnDiskNotVisible, "BlackHole 2ch");
+        assert!(visible.needs_admin);
+        let text = visible.steps.join("\n");
+        assert_eq!(text.matches("修复").count(), 1, "只有一个修复入口：{text}");
+        assert!(text.contains("系统音频服务"), "{text}");
+        assert!(text.contains("1-2 秒"), "修复前先说明声音会中断：{text}");
+        let ready = VirtualMicState::Ready {
+            device_id: ptt_platform::DeviceId("1".into()),
+            display_name: "BlackHole 2ch".into(),
+        };
+        for state in [
+            VirtualMicState::NotInstalled,
+            ready,
+            VirtualMicState::ReadFailed,
+        ] {
+            let guide = install_guide_for(&state, "BlackHole 2ch");
+            assert!(
+                !guide.steps.join("\n").contains("修复"),
+                "{state:?} 不得出现「修复」"
+            );
+        }
     }
 
     fn fmt() -> StreamFmt {

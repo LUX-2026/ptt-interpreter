@@ -3,6 +3,7 @@
 
 use crate::error::ModelError;
 use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
@@ -214,6 +215,91 @@ async fn download_once(
     Ok(Some(DownloadOutcome::Completed))
 }
 
+/// 下载到 `dest`，边写边算 sha256；`Content-Length`、最终字节数与 sha256 任一不符即删除 `dest` 并报错。
+/// 任何错误（网络、I/O、校验）都不留残片：调用方拿到 `Err` 时 `dest` 已不存在。
+pub async fn download_verified(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+    cfg: &DownloadConfig,
+) -> Result<(), ModelError> {
+    let res = download_verified_inner(client, url, dest, expected_size, expected_sha256, cfg).await;
+    if res.is_err() {
+        // 校验/网络/写盘任一失败都不留残片（调用方可以直接重试）。
+        let _ = tokio::fs::remove_file(dest).await;
+    }
+    res
+}
+
+async fn download_verified_inner(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+    cfg: &DownloadConfig,
+) -> Result<(), ModelError> {
+    if let Some(dir) = dest.parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    // 服务器接了连接却不回响应头时，`send()` 本身没有超时：首包也按 stall 计时。
+    let resp = tokio::time::timeout(cfg.stall_timeout, client.get(url).send())
+        .await
+        .map_err(|_| dl_err("等待响应超时"))?
+        .map_err(dl_err)?;
+    if !resp.status().is_success() {
+        return Err(dl_err(format!("HTTP {}", resp.status())));
+    }
+    // `Content-Length` 与清单不一致：在写盘前中止。
+    if let Some(len) = resp.content_length() {
+        if len != expected_size {
+            return Err(ModelError::SizeMismatch {
+                expected: expected_size,
+                actual: len,
+            });
+        }
+    }
+    let mut file = tokio::fs::File::create(dest).await?;
+    let mut hasher = Sha256::new();
+    let mut downloaded = 0u64;
+    let mut stream = resp.bytes_stream();
+    loop {
+        let next = tokio::time::timeout(cfg.stall_timeout, stream.next()).await;
+        let chunk = match next {
+            Err(_) => return Err(dl_err("下载停滞超时")),
+            Ok(None) => break,
+            Ok(Some(Err(e))) => return Err(dl_err(e)),
+            Ok(Some(Ok(c))) => c,
+        };
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if downloaded > expected_size {
+            return Err(ModelError::SizeMismatch {
+                expected: expected_size,
+                actual: downloaded,
+            });
+        }
+        hasher.update(&chunk);
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    drop(file);
+    if downloaded != expected_size {
+        // 流提前结束是网络问题，不是「文件不对」：仍按下载失败报，提示用户重试。
+        return Err(dl_err(format!("下载不完整：{downloaded}/{expected_size}")));
+    }
+    let actual = format!("{:x}", hasher.finalize());
+    if !actual.eq_ignore_ascii_case(expected_sha256) {
+        return Err(ModelError::HashMismatch {
+            model_id: "driver".to_string(),
+            expected: expected_sha256.to_string(),
+            actual,
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,5 +504,149 @@ mod tests {
         let out = run(&s.url("/f"), &p, Some(10_000), &t).await.unwrap();
         assert_eq!(out, DownloadOutcome::Cancelled);
         assert_eq!(std::fs::metadata(&p).unwrap().len(), 2000);
+    }
+
+    // ── 驱动安装包式「校验后落盘」下载：成功才留文件，任何失败都不留残片 ──
+
+    fn short_cfg() -> DownloadConfig {
+        DownloadConfig {
+            connect_timeout: Duration::from_millis(200),
+            stall_timeout: Duration::from_secs(2),
+        }
+    }
+
+    #[tokio::test]
+    async fn verified_download_writes_matching_file() {
+        let b = body(4096);
+        let s = TestServer::start(vec![("/driver.pkg", Route::Body(b.clone()))]).await;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("driver.pkg");
+        let cfg = short_cfg();
+        let c = build_client(&cfg).unwrap();
+        download_verified(
+            &c,
+            &s.url("/driver.pkg"),
+            &p,
+            b.len() as u64,
+            &crate::common::sha(&b),
+            &cfg,
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b);
+    }
+
+    #[tokio::test]
+    async fn verified_download_content_length_mismatch_removes_file() {
+        let b = body(1000);
+        let s = TestServer::start(vec![("/driver.pkg", Route::Body(b.clone()))]).await;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("driver.pkg");
+        let cfg = short_cfg();
+        let c = build_client(&cfg).unwrap();
+        // 清单声明 1001 字节，服务器 Content-Length 是 1000：还没写盘就中止。
+        let e = download_verified(
+            &c,
+            &s.url("/driver.pkg"),
+            &p,
+            b.len() as u64 + 1,
+            &crate::common::sha(&b),
+            &cfg,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(e, ModelError::SizeMismatch { .. }),
+            "长度不符要归到校验，不是下载失败: {e}"
+        );
+        assert!(!p.exists(), "长度不符必须删除临时文件");
+    }
+
+    #[tokio::test]
+    async fn verified_download_hash_mismatch_removes_file() {
+        let b = body(2000);
+        let s = TestServer::start(vec![("/driver.pkg", Route::Body(b.clone()))]).await;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("driver.pkg");
+        let cfg = short_cfg();
+        let c = build_client(&cfg).unwrap();
+        let e = download_verified(
+            &c,
+            &s.url("/driver.pkg"),
+            &p,
+            b.len() as u64,
+            &"00".repeat(32),
+            &cfg,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.code(), "E_MODEL_HASH");
+        assert!(!p.exists(), "sha256 不符必须删除临时文件");
+    }
+
+    /// 服务器接了连接却不回响应头：首包也要受 stall 计时约束，不能一直等下去。
+    #[tokio::test]
+    async fn verified_download_gives_up_when_headers_never_come() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let hold = tokio::spawn(async move {
+            let mut socks = Vec::new();
+            for _ in 0..4 {
+                if let Ok((s, _)) = l.accept().await {
+                    socks.push(s);
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            drop(socks);
+        });
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x.pkg");
+        let cfg = DownloadConfig {
+            connect_timeout: Duration::from_millis(200),
+            stall_timeout: Duration::from_millis(100),
+        };
+        let c = build_client(&cfg).unwrap();
+        let e = tokio::time::timeout(
+            Duration::from_secs(2),
+            download_verified(
+                &c,
+                &format!("http://{addr}/x.pkg"),
+                &p,
+                10,
+                &"00".repeat(32),
+                &cfg,
+            ),
+        )
+        .await
+        .expect("首包超时要自己返回，不能靠外面掐")
+        .unwrap_err();
+        assert!(matches!(e, ModelError::Download(_)), "{e}");
+        assert!(!p.exists());
+        hold.abort();
+    }
+
+    #[tokio::test]
+    async fn verified_download_offline_removes_file() {
+        // 先占一个端口再释放：连过去会被拒绝（离线）。
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("driver.pkg");
+        let cfg = short_cfg();
+        let c = build_client(&cfg).unwrap();
+        let e = download_verified(
+            &c,
+            &format!("http://127.0.0.1:{port}/driver.pkg"),
+            &p,
+            10,
+            &"00".repeat(32),
+            &cfg,
+        )
+        .await
+        .unwrap_err();
+        assert!(e.to_string().contains("下载失败"), "{e}");
+        assert!(!p.exists(), "下载失败也要删除临时文件");
     }
 }

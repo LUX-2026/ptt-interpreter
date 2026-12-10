@@ -2,7 +2,7 @@ use crate::mic_routes::MicRoutingFacts;
 use crate::output_apps::AudioAppFacts;
 use crate::types::*;
 use crate::vmic_guide::VirtualMicState;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
@@ -81,6 +81,26 @@ pub trait VirtualMicProvider: Send + Sync {
     fn display_name(&self) -> String;
     fn virtual_mic_in_use(&self) -> PResult<bool>;
 }
+/// 需要管理员权限的一次操作结果。取消是用户的选择（不弹错误、不改状态），失败才需要提示重试。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdminOutcome {
+    Ok,
+    Cancelled,
+    Failed,
+}
+
+/// 驱动安装/修复的管理员操作。blocking：会弹系统密码框，必须由用户点。
+/// 平台实现负责提权（macOS 走 `osascript … with administrator privileges`）；
+/// 业务层只根据 [`AdminOutcome`] 决定状态，不接触系统 API。
+pub trait DriverAdmin: Send + Sync {
+    /// 安装本地 pkg（`installer -pkg <pkg> -target /`）。
+    /// `sha256` 是清单里的期望值：实现必须在提权后、读文件之前重新校验（不能只信调用方用户态的校验结果，
+    /// 密码框开着的这段时间里同用户进程可以换包）。
+    fn install_pkg(&self, pkg: &Path, sha256: &str) -> AdminOutcome;
+    /// 重启系统音频服务（`killall coreaudiod`），让已装驱动重新枚举。
+    fn restart_audio_service(&self) -> AdminOutcome;
+}
+
 /// 虚拟麦写入端（发言链路的真实出口，T-0010）：生产者推 24kHz 单声道 s16，由平台侧重采样到设备格式并在
 /// 实时回调里取走（欠载补零）。写入端持有设备流，drop 即关闭。线程安全；`push` 不得阻塞实时回调。
 /// 与 `VirtualMicProvider`（装机/探测）分开：这里只管“把一句话的 PCM 送进去”。
