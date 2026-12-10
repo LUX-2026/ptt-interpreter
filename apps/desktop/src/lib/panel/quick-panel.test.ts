@@ -618,11 +618,22 @@ describe('语言与术语表', () => {
     expect(onSetLang).toHaveBeenCalledWith('mine', 'en');
   });
 
-  it('折叠摘要只写在用词条总数；一张都没勾时只写「术语表」', () => {
-    expect(glossarySummary(tables)).toBe('术语表 · 6 个词在用');
-    expect(glossarySummary(tables.map((t) => ({ ...t, on: false })))).toBe('术语表');
+  it('折叠摘要只写在用词条总数；一张都没勾时只写状态，不重复组标题', () => {
+    // 产品设计定稿：#170 起摘要不再带「术语表 ·」前缀（标题已经写了「术语表」）。
+    expect(glossarySummary(tables)).toBe('6 个词在用');
+    expect(glossarySummary(tables.map((t) => ({ ...t, on: false })))).toBe('没有在用的词');
+    // PNL-1 / PNL-2：摘要与组标题不能同名、也不能包含标题。
+    expect(zh['panel.glossary.summary_none']).not.toBe(zh['panel.glossary.title']);
+    expect(zh['panel.glossary.summary']).not.toContain(zh['panel.glossary.title']);
+    // 整组可见文字里「术语表」只出现一次（组标题），摘要行只报状态。
+    const countTitle = (el: HTMLElement): number => (el.textContent?.match(/术语表/g) ?? []).length;
+    render(PanelBody, props({ tables: tables.map((t) => ({ ...t, on: false })) }));
+    expect(countTitle(screen.getByTestId('panel-glossary-group'))).toBe(1);
+    expect(screen.getByTestId('panel-glossary-toggle')).toHaveTextContent('没有在用的词');
+    cleanup();
     render(PanelBody, props());
-    expect(screen.getByTestId('panel-glossary-toggle')).toHaveTextContent('术语表 · 6 个词在用');
+    expect(countTitle(screen.getByTestId('panel-glossary-group'))).toBe(1);
+    expect(screen.getByTestId('panel-glossary-toggle')).toHaveTextContent('6 个词在用');
   });
 
   it('展开后按我说 / 对方说两栏列已有表，勾整表即回调', async () => {
