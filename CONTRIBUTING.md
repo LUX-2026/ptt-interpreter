@@ -175,7 +175,8 @@ Steps, dry runs and troubleshooting (models, DMGs, signing, release, local e2e) 
 6. Fill in the body per the PR template; `PR self-check` mechanically validates the sections, the issue, the screenshots and gate loosening, and the common mistakes are in the table below.
 7. If you used AI tools, state in the PR description which tools, which parts the AI contributed, and how you verified the result.
 8. Maintainers may squash-merge; delete the topic branch afterwards.
-9. `.github/CODEOWNERS` declares maintainer ownership: external PRs automatically request a maintainer review. It does not change the merge conditions, which the ruleset still decides.
+9. Commit as the account whose patches you send: `PR self-check` runs `scripts/check-commit-identity.py` over the PR's commits and fails on any author or committer other than `Lux2026 <294643103qq@gmail.com>` or `Lux2026 <lux2026@users.noreply.github.com>`. GitHub credits a commit to its author email, so a stray `user.email` from a global git config adds a second account to the Contributors list; check `git config user.name` and `git config user.email` with the script's allow list before you commit.
+10. `.github/CODEOWNERS` declares maintainer ownership: external PRs automatically request a maintainer review. It does not change the merge conditions, which the ruleset still decides.
 
 ### Language of PRs, issues, commits and reviews
 
