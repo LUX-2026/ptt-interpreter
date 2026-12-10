@@ -293,41 +293,37 @@ def gen_bindings_selftest() -> list[str]:
                 timeout=120,
             )
 
-        # 1. 忙分支：一个叫 cargo 的假进程在跑，gen-bindings 应换独立 target 并继续。
-        decoy_bin = base / "decoy"
-        decoy_bin.mkdir()
-        decoy = decoy_bin / "cargo"
-        # 必须是「进程名 cargo」：脚本的 shebang 进程名是解释器，pgrep -x cargo 抓不到。
-        shutil.copyfile("/bin/sleep", decoy)
-        decoy.chmod(0o755)
-        decoy_proc = subprocess.Popen([str(decoy), "30"])
-        try:
-            log = base / "cargo-target.log"
-            result = run_gen(
-                make_cargo("fast", fast_cargo),
-                {"FAKE_CARGO_LOG": str(log), "GEN_BINDINGS_TIMEOUT": "60"},
+        # 1. 忙分支：pgrep 报告有个 cargo 在跑，gen-bindings 应换独立 target、把超时抬到 580 并继续。
+        # 用 pgrep 桩而不是真 cargo 进程：macOS 不允许执行系统二进制（/bin/sleep）的副本（SIGKILL），
+        # 而机器上别的 cargo 又会让这条用例时绿时红。桩返回本进程 PID，ps 能看到命令行，等价于「有 cargo 在跑」。
+        busy_pids = base / "busy.pids"
+        busy_pids.write_text(f"{os.getpid()}\n", encoding="utf-8")
+        log = base / "cargo-target.log"
+        result = run_gen(
+            make_cargo("fast", fast_cargo, pgrep_out=busy_pids),
+            {"FAKE_CARGO_LOG": str(log), "GEN_BINDINGS_TIMEOUT": "60"},
+        )
+        if result.returncode != 0:
+            failures.append(
+                f"gen-bindings 忙分支: 退出码 {result.returncode}（{result.stderr.strip()[-200:]}）"
             )
-            if result.returncode != 0:
-                failures.append(
-                    f"gen-bindings 忙分支: 退出码 {result.returncode}（{result.stderr.strip()[-200:]}）"
-                )
-            if "自动改用独立 target 目录" not in result.stdout:
-                failures.append(
-                    f"gen-bindings 忙分支: 没有报告改用独立 target（输出 {result.stdout.strip()[-200:]}）"
-                )
-            # 忙分支还负责把超时抬到 580（P-76）；只查「换了目录」删掉那行也照样绿。
-            if "抬到 580 秒" not in result.stdout:
-                failures.append(
-                    f"gen-bindings 忙分支: 没有把超时抬到 580 秒（输出 {result.stdout.strip()[-200:]}）"
-                )
-            chosen = log.read_text(encoding="utf-8").strip() if log.exists() else ""
-            expected = str((root / ".cache/target-gen-bindings").resolve())
-            if not chosen.startswith(expected):
-                failures.append(f"gen-bindings 忙分支: CARGO_TARGET_DIR 是 {chosen or '空'}，不是 {expected}/<键>")
-        finally:
-            decoy_proc.kill()
-            decoy_proc.wait()
-
+        if "自动改用独立 target 目录" not in result.stdout:
+            failures.append(
+                f"gen-bindings 忙分支: 没有报告改用独立 target（输出 {result.stdout.strip()[-200:]}）"
+            )
+        # 忙分支还负责把超时抬到 580（gen-bindings.sh 里 P-76 那行）；只查「换了目录」删掉那行也照样绿。
+        if "抬到 580 秒" not in result.stdout:
+            failures.append(
+                f"gen-bindings 忙分支: 没有把超时抬到 580 秒（输出 {result.stdout.strip()[-200:]}）"
+            )
+        chosen = log.read_text(encoding="utf-8").strip() if log.exists() else ""
+        expected = str((root / ".cache/target-gen-bindings").resolve())
+        # 必须带 worktree 键：少了它所有 worktree 共用一份 target，会串别的分支的 artifact（E0432）。
+        key = chosen[len(expected) + 1 :] if chosen.startswith(expected + "/") else ""
+        if not key.isdigit():
+            failures.append(
+                f"gen-bindings 忙分支: CARGO_TARGET_DIR 是 {chosen or '空'}，不是 {expected}/<worktree 键>"
+            )
         # 1b. 反向：没有 cargo 在跑时不换 target，否则自检分不清「换了」和「总会换」。
         # pgrep 用桩返回空，不受本机其他编译影响；这条只验 gen-bindings 的分支，不验 pgrep 本身。
         empty_pids = base / "no-cargo.pids"
