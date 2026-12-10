@@ -201,16 +201,23 @@ pub fn run_replay(
     on_line: LineSink<'_>,
 ) -> Result<ReplayOutcome, ReplayError> {
     validate_vad(&req.vad)?;
-    let probe: ReplayProbe = probe_recording(&req.wav, req.transcript.as_deref(), req.mode);
-    if !probe.enabled {
-        let reason = probe.reason.unwrap_or(super::ReplayDisabled::Missing);
-        return Err(match reason {
-            super::ReplayDisabled::UnsupportedFormat => ReplayError::UnsupportedFormat(
-                probe.detail.unwrap_or_else(|| "不是 WAV".to_string()),
-            ),
-            super::ReplayDisabled::TranscriptMissing => ReplayError::TranscriptMissing,
-            super::ReplayDisabled::Missing => ReplayError::Missing,
-        });
+    if req.mode == ReplayMode::TranslateOnly {
+        // 这个模式只读上次的 `.jsonl`，录音从来不开——它不在不该挡住续跑（#196 裁定 1）。
+        if super::alignment_input(&req.wav, req.transcript.as_deref(), req.mode).is_none() {
+            return Err(ReplayError::TranscriptMissing);
+        }
+    } else {
+        let probe: ReplayProbe = probe_recording(&req.wav, req.transcript.as_deref(), req.mode);
+        if !probe.enabled {
+            let reason = probe.reason.unwrap_or(super::ReplayDisabled::Missing);
+            return Err(match reason {
+                super::ReplayDisabled::UnsupportedFormat => ReplayError::UnsupportedFormat(
+                    probe.detail.unwrap_or_else(|| "不是 WAV".to_string()),
+                ),
+                super::ReplayDisabled::TranscriptMissing => ReplayError::TranscriptMissing,
+                super::ReplayDisabled::Missing => ReplayError::Missing,
+            });
+        }
     }
 
     let now = now_or(req);

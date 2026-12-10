@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
-"""脚本套件健康检查：语法、孤儿门禁、离线自检。
+"""Health check for the script layer: syntax, orphan gates and offline selftests.
 
-- scripts/ 下每个 `.sh` 过 `bash -n`，每个 `.py` 过一次语法解析（不产生 `__pycache__`）。
-- 每个 `check-*.sh` / `check-*.py` / `scripts/py/check_*.py` 必须至少被另一个文件引用
-  （调用或文档点名），否则是写了没人用的孤儿门禁。
-- CI workflow、`check.sh`、`check-contracts.sh` 里带校验参数（`--check*` / `--selftest`）调用的脚本，
-  必须被 `pr-body-check.py` 的 `GATE_PATTERNS` 命中——改它就可能放宽某处判定。按调用点判，不按
-  「脚本自己实现了 `--check`」判：实现了但没人调用的脚本不是门禁。
-- 运行一组不联网、不需要 cargo/pnpm 的自检，保证门禁脚本自身可红可绿。
+- Every `.sh` under `scripts/` goes through `bash -n`; every `.py` is parsed (no `__pycache__`).
+- Every `check-*.sh` / `check-*.py` / `scripts/py/check_*.py` must be referenced by another file
+  (called, or named in a doc), otherwise it is an orphan gate nobody runs.
+- A script called with a check flag (`--check*` / `--selftest`) from the CI workflows, `check.sh`
+  or `check-contracts.sh` must match a `GATE_PATTERNS` entry in `pr-body-check.py`, because
+  changing it can loosen a decision. Judged by call site, not by what the script implements: a
+  `--check` nobody calls is not a gate.
+- `--selftest` runs the offline selftests of those gate scripts, which need no network and no
+  cargo/pnpm, so a gate that cannot go red is caught. The static group (`check.sh` and CI) passes
+  it, so the selftests are themselves a gate; about 5 s for the whole set.
 
-用法：python3 -I scripts/check-scripts.py [--selftest]
-退出码：0 通过；1 有失败；2 用法错误。
+Usage: python3 -I scripts/check-scripts.py [--selftest]
+Exit code: 0 pass; 1 failures; 2 usage error.
 """
 import ast
 import importlib.util
+import os
 import re
+import shutil
 import subprocess
 import time
 import sys
@@ -33,6 +38,8 @@ SELFTESTS = [
     ("license list", ["bash", "scripts/gen-licenses.sh", "--selftest"], 180),
     ("PR body", ["python3", "-I", "scripts/pr-body-check.py", "--selftest"], 120),
     ("hardcoded UI text", ["python3", "-I", "scripts/py/check_hardcoded_cn.py", "--selftest"], 120),
+    ("discarded results", ["bash", "scripts/check-discarded-results.sh", "--self-test"], 120),
+    ("docs manifest", ["python3", "scripts/check-docs-manifest.py", "--self-test"], 120),
 ]
 # 单项超时之和大于 static 作业预算；整体再设上限，慢自检不能把作业拖超时。
 TOTAL_BUDGET = 480
@@ -228,13 +235,155 @@ def orphan_failures(root: Path) -> list[str]:
     return failures
 
 
+def gen_bindings_selftest() -> list[str]:
+    """gen-bindings 的忙分支与超时：假 cargo 前置，不真编译。
+
+    1. 有 cargo 在跑时自动改用独立 target 目录（`.cache/target-gen-bindings/<键>`）；
+    2. 显式 `GEN_BINDINGS_TARGET_DIR` 时按 `GEN_BINDINGS_TIMEOUT` 超时退出，不无限等。
+    """
+    failures: list[str] = []
+    repo = Path(__file__).resolve().parent.parent
+    fast_cargo = (
+        "#!/bin/sh\n"
+        'printf "%s\\n" "${CARGO_TARGET_DIR:-}" > "$FAKE_CARGO_LOG"\n'
+        "for last; do :; done\n"
+        'printf "// fake bindings\\n" > "$last"\n'
+    )
+    slow_cargo = "#!/bin/sh\nsleep 30\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        root = base / "repo"
+        (root / "scripts/lib").mkdir(parents=True)
+        (root / "apps/desktop/src/lib").mkdir(parents=True)
+        (root / ".cache/sherpa-libs").mkdir(parents=True)
+        for rel in ("scripts/gen-bindings.sh", "scripts/lib/common.sh"):
+            target = root / rel
+            target.write_bytes((repo / rel).read_bytes())
+        out = root / "apps/desktop/src/lib/bindings.ts"
+        out.write_text("// existing\n", encoding="utf-8")
+        # 假 HOME：别让 gen-bindings 把真 ~/.cargo/bin 注入 PATH，否则会真跑 cargo。
+        home = base / "home"
+        home.mkdir()
+        env_base = {
+            "HOME": str(home),
+            "PATH": "",
+            "LANG": "C.UTF-8",
+        }
+
+        def make_cargo(name: str, body: str, pgrep_out=None) -> Path:
+            bindir = base / name
+            bindir.mkdir()
+            exe = bindir / "cargo"
+            exe.write_text(body, encoding="utf-8")
+            exe.chmod(0o755)
+            if pgrep_out is not None:
+                # 空闲分支要确定性：机器上别的 cargo（并行编译）会让 gen-bindings 合法地换目录。
+                pg = bindir / "pgrep"
+                pg.write_text(f'#!/bin/sh\ncat "{pgrep_out}" 2>/dev/null\n', encoding="utf-8")
+                pg.chmod(0o755)
+            return bindir
+
+        def run_gen(bindir: Path, extra: dict[str, str]) -> subprocess.CompletedProcess[str]:
+            env = {
+                **env_base,
+                "PATH": f"{bindir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                **extra,
+            }
+            return subprocess.run(
+                ["bash", "scripts/gen-bindings.sh"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+
+        # 1. 忙分支：pgrep 报告有个 cargo 在跑，gen-bindings 应换独立 target、把超时抬到 580 并继续。
+        # 用 pgrep 桩而不是真 cargo 进程：macOS 不允许执行系统二进制（/bin/sleep）的副本（SIGKILL），
+        # 而机器上别的 cargo 又会让这条用例时绿时红。桩返回本进程 PID，ps 能看到命令行，等价于「有 cargo 在跑」。
+        busy_pids = base / "busy.pids"
+        busy_pids.write_text(f"{os.getpid()}\n", encoding="utf-8")
+        log = base / "cargo-target.log"
+        result = run_gen(
+            make_cargo("fast", fast_cargo, pgrep_out=busy_pids),
+            {"FAKE_CARGO_LOG": str(log), "GEN_BINDINGS_TIMEOUT": "60"},
+        )
+        if result.returncode != 0:
+            failures.append(
+                f"gen-bindings 忙分支: 退出码 {result.returncode}（{result.stderr.strip()[-200:]}）"
+            )
+        if "自动改用独立 target 目录" not in result.stdout:
+            failures.append(
+                f"gen-bindings 忙分支: 没有报告改用独立 target（输出 {result.stdout.strip()[-200:]}）"
+            )
+        # 忙分支还负责把超时抬到 580（gen-bindings.sh 里 P-76 那行）；只查「换了目录」删掉那行也照样绿。
+        if "抬到 580 秒" not in result.stdout:
+            failures.append(
+                f"gen-bindings 忙分支: 没有把超时抬到 580 秒（输出 {result.stdout.strip()[-200:]}）"
+            )
+        chosen = log.read_text(encoding="utf-8").strip() if log.exists() else ""
+        expected = str((root / ".cache/target-gen-bindings").resolve())
+        # 必须带 worktree 键：少了它所有 worktree 共用一份 target，会串别的分支的 artifact（E0432）。
+        key = chosen[len(expected) + 1 :] if chosen.startswith(expected + "/") else ""
+        if not key.isdigit():
+            failures.append(
+                f"gen-bindings 忙分支: CARGO_TARGET_DIR 是 {chosen or '空'}，不是 {expected}/<worktree 键>"
+            )
+        # 1b. 反向：没有 cargo 在跑时不换 target，否则自检分不清「换了」和「总会换」。
+        # pgrep 用桩返回空，不受本机其他编译影响；这条只验 gen-bindings 的分支，不验 pgrep 本身。
+        empty_pids = base / "no-cargo.pids"
+        empty_pids.write_text("", encoding="utf-8")
+        quiet_log = base / "cargo-target-quiet.log"
+        result = run_gen(
+            make_cargo("fast-quiet", fast_cargo, pgrep_out=empty_pids),
+            {"FAKE_CARGO_LOG": str(quiet_log), "GEN_BINDINGS_TIMEOUT": "60"},
+        )
+        if result.returncode != 0:
+            failures.append(
+                f"gen-bindings 空闲分支: 退出码 {result.returncode}（{result.stderr.strip()[-200:]}）"
+            )
+        if "自动改用独立 target 目录" in result.stdout:
+            failures.append(
+                f"gen-bindings 空闲分支: 没有其他 cargo 却换了独立 target（输出 {result.stdout.strip()[-200:]}）"
+            )
+        quiet_chosen = quiet_log.read_text(encoding="utf-8").strip() if quiet_log.exists() else ""
+        if quiet_chosen:
+            failures.append(
+                f"gen-bindings 空闲分支: CARGO_TARGET_DIR 被设成 {quiet_chosen}，应为空"
+            )
+
+        # 2. 超时：显式独立 target + 2 秒预算，假 cargo 睡眠，必须按 GEN_BINDINGS_TIMEOUT 退出。
+        standalone = base / "standalone-target"
+        started = time.monotonic()
+        result = run_gen(
+            make_cargo("slow", slow_cargo),
+            {"GEN_BINDINGS_TARGET_DIR": str(standalone), "GEN_BINDINGS_TIMEOUT": "2"},
+        )
+        elapsed = time.monotonic() - started
+        if result.returncode == 0:
+            failures.append("gen-bindings 超时分支: 睡眠的假 cargo 没有被超时终止（退出码 0）")
+        if "生成超时（2 秒）" not in result.stderr:
+            failures.append(
+                f"gen-bindings 超时分支: 报错里没有「生成超时（2 秒）」（{result.stderr.strip()[-200:]}）"
+            )
+        # 报错文案写的是变量值，改错 with_timeout 的秒数时文案不变；墙钟才抓得住。
+        if not 1.5 <= elapsed <= 8:
+            failures.append(
+                f"gen-bindings 超时分支: 实际用了 {elapsed:.1f}s，不在 2 秒预算的 1.5–8s 内"
+            )
+    return failures
+
+
 def selftest_failures(root: Path) -> list[str]:
     failures = []
     deadline = time.monotonic() + TOTAL_BUDGET
     for name, argv, timeout in SELFTESTS:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            failures.append(f"selftest {name}: 跳过，已用满 {TOTAL_BUDGET}s 总预算")
+            failures.append(
+                f"selftest {name}: skipped, the {TOTAL_BUDGET}s total budget is spent; "
+                f"rerun it alone with: {' '.join(argv)}"
+            )
             continue
         try:
             result = subprocess.run(
@@ -246,11 +395,17 @@ def selftest_failures(root: Path) -> list[str]:
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            failures.append(f"selftest {name}: {exc}")
+            failures.append(f"selftest {name}: {exc}; rerun it alone with: {' '.join(argv)}")
             continue
         if result.returncode != 0:
-            tail = (result.stdout + result.stderr).strip().splitlines()[-3:]
-            failures.append(f"selftest {name} (exit {result.returncode}): {' / '.join(tail)}")
+            # The failing assertion is usually a few lines above the end of the output and the
+            # exit code alone says nothing, so print more of it plus the command that reproduces.
+            output = (result.stdout + result.stderr).strip().splitlines() or ["(no output)"]
+            detail = "\n".join(f"    {line}" for line in output[-20:])
+            failures.append(
+                f"selftest {name} failed (exit {result.returncode}); "
+                f"rerun it alone with: {' '.join(argv)}\n{detail}"
+            )
     return failures
 
 
@@ -261,8 +416,9 @@ def run(root: Path, with_selftests: bool) -> list[str]:
     return failures
 
 
-def selftest() -> int:
-    failures: list[str] = []
+def meta_selftest_failures() -> list[str]:
+    """Prove the checks themselves can go red, on throwaway fixture trees."""
+    failures: list[str] = gen_bindings_selftest()
 
     def write_fixture(root: Path) -> None:
         (root / "scripts").mkdir(parents=True)
@@ -364,28 +520,30 @@ def selftest() -> int:
         root = Path(tmp) / ".cache" / "ptt-interpreter"
         write_fixture(root)
         verify_fixture(root, "checkout 位于 .cache 下")
-    if failures:
-        for failure in failures:
-            print(f"FAIL: {failure}", file=sys.stderr)
-        return 1
-    print("check-scripts selftest: OK（语法错误与孤儿都能判红，被引用的不误报）")
-    return 0
+    return failures
 
 
 def main(argv: list[str]) -> int:
-    if argv and argv[0] == "--selftest":
-        return selftest()
-    if argv:
-        print("用法：python3 -I scripts/check-scripts.py [--selftest]", file=sys.stderr)
+    with_meta = argv == ["--selftest"]
+    if argv and not with_meta:
+        print("Usage: python3 -I scripts/check-scripts.py [--selftest]", file=sys.stderr)
         return 2
     root = Path(__file__).resolve().parent.parent
     failures = run(root, with_selftests=True)
+    if with_meta:
+        # --selftest adds the meta check; it must not replace the checks above, or the static
+        # group would lose syntax, orphan and gate-callsite detection the moment it is wired in.
+        failures += meta_selftest_failures()
     if failures:
         for failure in failures:
             print(f"FAIL: {failure}")
         return 1
     scripts = len(list(root.glob("scripts/**/*.sh"))) + len(list(root.glob("scripts/**/*.py")))
-    print(f"脚本套件：{scripts} 个脚本语法通过；检查脚本均有引用；{len(SELFTESTS)} 个自检通过")
+    print(
+        f"Script suite: {scripts} scripts parse, every check script is referenced, "
+        f"{len(SELFTESTS)} selftests pass"
+        + (", and the checker's own selftest passes" if with_meta else "")
+    )
     return 0
 
 

@@ -33,7 +33,8 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
-    /* 票 21：压缩组间距，首屏把高度还给动作（320×640 记录中可见「停止记录」）。 */
+    min-width: 0;
+    /* Compress group spacing so primary actions stay above the fold on 320x640. */
     padding: 6px 0;
     border-top: 1px solid var(--line);
   }

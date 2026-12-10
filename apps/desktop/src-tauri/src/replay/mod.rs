@@ -368,6 +368,22 @@ fn latest_replay_output(path: &Path) -> Option<(PathBuf, i64)> {
     best
 }
 
+/// 续跑要读的那份「对齐输入」：`translate_only` 读上次的 `.jsonl`，其余模式读录音 WAV。
+///
+/// 返回 `None` 表示缺失或打不开——续跑要停在 `interrupted`，因为文件可能只是暂时不在
+/// （外接盘没挂上），断点不能被烧掉（#196 裁定 1、2）。
+pub fn alignment_input<'a>(
+    wav: &'a Path,
+    transcript: Option<&'a Path>,
+    mode: ReplayMode,
+) -> Option<&'a Path> {
+    let path = match mode {
+        ReplayMode::TranslateOnly => transcript?,
+        _ => wav,
+    };
+    std::fs::File::open(path).ok().map(|_| path)
+}
+
 /// 判断一段录音能否回放（只读，不创建任何文件）。
 pub fn probe_recording(path: &Path, transcript: Option<&Path>, mode: ReplayMode) -> ReplayProbe {
     if !path.is_file() {

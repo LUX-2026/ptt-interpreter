@@ -367,6 +367,23 @@ impl ReplayHub {
             .get(run_id)
             .cloned()
             .ok_or(ReplayError::NotFound)?;
+        // 对齐输入不在就先停在这里：状态、断点、产物一律不动，文件放回来还能接着跑
+        // （#196 裁定 2；只有 `interrupted` 才有断点要保，所以放在状态检查之后）。
+        {
+            let st = entry.lock_state();
+            if st.state != Some(ReplayState::Interrupted) {
+                return Err(ReplayError::BadState);
+            }
+        }
+        if super::alignment_input(
+            &entry.spec.wav,
+            entry.spec.transcript.as_deref(),
+            entry.spec.mode,
+        )
+        .is_none()
+        {
+            return Err(ReplayError::Missing);
+        }
         let next = {
             let mut st = entry.lock_state();
             if st.state != Some(ReplayState::Interrupted) {

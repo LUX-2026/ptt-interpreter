@@ -4,7 +4,7 @@
 
 ## Linked Issue
 
-<!-- Write Fixes #123 / Refs #123; with no issue, write "No issue: <reason>". -->
+<!-- Write Refs #123; with no issue, write "No issue: <reason>". Use Refs, not Fixes: the issue is closed by the project manager after acceptance review. -->
 
 ## Changes
 
