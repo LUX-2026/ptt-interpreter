@@ -58,6 +58,6 @@ PTT_E2E=1 PTT_E2E_PERM_OVERRIDE=granted .cache/e2e-app/同传箱E2E.app/Contents
    screencapture -l <CGWindowID> -o out.png
    ```
 
-2. **Orca 持有窗口时**用 `orca computer`（见 orca-computer-use 技能），不要用全屏 `screencapture`。
+2. **窗口由 GUI 自动化工具持有时**（前台被占用），用该工具自带的单窗口截图；它给不出窗口 id 时仍按上面的 `screencapture -l` 走，不要用全屏 `screencapture`。
 
 **不要**用 `screencapture -x`（整屏）或交互式选区作为 e2e 证据：会带入桌面背景与其它窗口。截图命令原文记进报告，图片随 PR 附上。
