@@ -191,6 +191,10 @@ pub(super) enum Msg {
         perm_evidence: Option<(TccPreflight, Option<ptt_platform::PResult<TapProbe>>)>,
         result: Result<CaptureHandle, AppError>,
     },
+    /// #163：平台报系统音频权限变了（`granted` 是事件方向，不是重读结论）。
+    SystemAudioPermChanged {
+        granted: bool,
+    },
     /// #163：运行中权限变化后在阻塞线程重读的系统音频证据（读法与启动相同）。
     /// `gen` 过期或已停采集时丢弃，不覆盖新一轮采集的结论。
     PermEvidenceRefreshed {
@@ -1683,6 +1687,7 @@ impl Actor {
                 perm_evidence,
                 result,
             } => self.on_capture_started(gen, src, deferred, aec, perm_evidence, result),
+            Msg::SystemAudioPermChanged { granted } => self.on_system_audio_perm_changed(granted),
             Msg::PermEvidenceRefreshed { gen, pre, tap } => {
                 self.on_perm_evidence_refreshed(gen, pre, tap)
             }
@@ -2157,8 +2162,9 @@ impl Actor {
                     let derived = derive_permission(
                         *pre,
                         tap.as_ref(),
-                        // #163：失权后历史非零信号不再算授权证据（它要到停采集才清）。
-                        !self.cap_perm_lost && self.d.system_audio_perm.live_signal_seen(),
+                        // #163：失权后历史非零信号不再算授权证据（它要到停采集才清）——
+                        // 由下面的覆盖位统一按住，这里不再重复判断 `cap_perm_lost`。
+                        self.d.system_audio_perm.live_signal_seen(),
                     );
                     // #163「已失权」覆盖位：新证据回来之前，旧证据（可能是启动时的 granted）
                     // 不得把快照报成 granted；重新探测明确读出授权时由刷新路径解除覆盖。
@@ -2218,6 +2224,22 @@ impl Actor {
             let tap = (pre == TccPreflight::Unavailable).then(|| probe.try_create_tap());
             let _ = tx.send(Msg::PermEvidenceRefreshed { gen, pre, tap });
         });
+    }
+
+    /// #163：平台报系统音频权限变了。方向是「收回」时先按住旧证据（快照立即不再报 granted），
+    /// 两个方向都在后台重读一次证据再定论；不重建 tap、不动任何采集腿。听源 `room` 不读这条权限。
+    fn on_system_audio_perm_changed(&mut self, granted: bool) {
+        if matches!(self.cfg.listen_source, ListenSource::Room) {
+            return;
+        }
+        if !self.want_capture || !matches!(self.cap, CapState::Running(_) | CapState::Warming(_)) {
+            return;
+        }
+        if !granted && !self.cap_perm_lost {
+            self.cap_perm_lost = true;
+            self.refresh_listen_status();
+        }
+        self.spawn_perm_evidence_refresh();
     }
 
     /// 应用一次重新探测到的权限证据（#163）：代际过期/已停采集时丢弃，避免覆盖新一轮结论。

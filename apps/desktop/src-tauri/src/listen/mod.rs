@@ -591,6 +591,10 @@ impl PipelineHandle for ListenPipeline {
         }
     }
 
+    fn system_audio_perm_changed(&self, granted: bool) {
+        self.send(Msg::SystemAudioPermChanged { granted });
+    }
+
     fn panic_stop(&self) {
         // 立即停朗读（不等 actor 排到这条消息）；队列清理与闸门由消息完成。
         self.shared

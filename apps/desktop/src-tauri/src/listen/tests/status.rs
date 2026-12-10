@@ -382,3 +382,126 @@ async fn status_clears_when_listening_stops() {
         "actor 必须显式上报 None 清空"
     );
 }
+
+/// #163 major 1（授权方向）：`both` 启动时系统音频被拒 → 运行中授权——平台事件必须把听 actor 叫醒，
+/// 在后台重读证据后快照回 `granted` / `source = system_audio`；两条采集腿都不重建（不重开 tap、不停房间腿）。
+#[tokio::test]
+async fn both_permission_granted_while_running_refreshes_evidence() {
+    let rig = rig_with(Some(both_patch()));
+    rig.caps
+        .system_audio_perm
+        .set_preflight(TccPreflight::Denied);
+    rig.state.session_start().expect("session_start");
+    assert!(rig.wait_room_ready().await, "both 的房间影子腿应就绪");
+
+    let st = wait_tray(&rig).await;
+    assert_eq!(
+        st.permission.as_ref().expect("permission").system_audio,
+        SystemAudioPermission::Denied
+    );
+    assert_eq!(st.source, Some(ListenSourceActual::Microphone));
+    let taps = rig.caps.system_audio_perm.tap_calls();
+    let room_starts = rig.caps.room_mic.start_count();
+    let sys_starts = rig.caps.capture.start_count();
+
+    // 用户去系统设置里授权：平台发权限事件，听 actor 不凭事件改结论，后台重读证据。
+    rig.caps
+        .system_audio_perm
+        .set_preflight(TccPreflight::Granted);
+    crate::composition::pipeline::PipelineHandle::system_audio_perm_changed(&*rig.pipeline, true);
+
+    assert!(
+        wait_until(5, || {
+            let st = rig.state.tray_state();
+            st.permission
+                .as_ref()
+                .is_some_and(|p| p.system_audio == SystemAudioPermission::Granted)
+                && st.source == Some(ListenSourceActual::SystemAudio)
+        })
+        .await,
+        "授权后快照应回到 granted / 系统腿，实际 {:?}",
+        rig.state.tray_state()
+    );
+    assert_eq!(
+        rig.caps.system_audio_perm.tap_calls(),
+        taps,
+        "授权方向不重建 tap"
+    );
+    assert_eq!(
+        rig.caps.room_mic.start_count(),
+        room_starts,
+        "授权方向不停/不重建房间腿"
+    );
+    assert_eq!(
+        rig.caps.capture.start_count(),
+        sys_starts,
+        "授权方向不重建系统腿"
+    );
+    rig.state.session_end();
+}
+
+/// #163 门 3 minor：失权瞬间那一帧。`PermissionLost` 处理完立即发布「已失权」口径，
+/// 重读还没回来——此刻证据仍是启动时的 `granted`，快照只能报 `unknown`，不得继续报 granted。
+/// 用 preflight 延迟把重读按住，断言这一帧是确定的（不靠轮询碰运气）。
+#[tokio::test]
+async fn both_permission_lost_publishes_unknown_before_the_reread_lands() {
+    let rig = rig_with(Some(both_patch()));
+    rig.caps
+        .system_audio_perm
+        .set_preflight(TccPreflight::Granted);
+    rig.state.session_start().expect("session_start");
+    assert!(rig.wait_room_ready().await, "both 的房间影子腿应就绪");
+    assert_eq!(
+        wait_tray(&rig)
+            .await
+            .permission
+            .expect("permission")
+            .system_audio,
+        SystemAudioPermission::Granted
+    );
+
+    // 重读被按住 500ms：这段时间里快照的权限只能来自「已失权」覆盖位。
+    rig.caps
+        .system_audio_perm
+        .set_preflight_delay(Some(std::time::Duration::from_millis(500)));
+    rig.caps
+        .system_audio_perm
+        .set_preflight(TccPreflight::Denied);
+    rig.caps.capture.emit(CaptureEvent::PermissionLost);
+
+    assert!(
+        wait_until(2, || {
+            rig.state
+                .tray_state()
+                .permission
+                .as_ref()
+                .is_some_and(|p| p.system_audio != SystemAudioPermission::Granted)
+        })
+        .await,
+        "失权后不得继续报 granted"
+    );
+    assert_eq!(
+        rig.state
+            .tray_state()
+            .permission
+            .expect("permission")
+            .system_audio,
+        SystemAudioPermission::Unknown,
+        "重读回来之前的这一帧必须是 unknown（证据仍是启动时的 granted）"
+    );
+
+    // 放行重读：落 denied。
+    rig.caps.system_audio_perm.set_preflight_delay(None);
+    assert!(
+        wait_until(5, || {
+            rig.state
+                .tray_state()
+                .permission
+                .as_ref()
+                .is_some_and(|p| p.system_audio == SystemAudioPermission::Denied)
+        })
+        .await,
+        "重读回来后应落 denied"
+    );
+    rig.state.session_end();
+}
