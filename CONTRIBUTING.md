@@ -356,7 +356,13 @@ PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模
 
 三个标签已在仓库里建好，标签本身的描述就是上表的效果；贴或摘都会重跑本 PR。
 
-贴或摘标签会重跑本 PR（`labeled` / `unlabeled` 触发），不必推空提交。判定只有一处：`scripts/ci_policy.py`，`changes` 作业调它，其余作业只读它的输出。标签只作用于 pull request 事件：`main` 的 push 一律跑全量（那一轮是唯一见过 squash 提交的 CI），`merge_group` 事件也永远全量（规则集里已没有合并队列，这段判定留着，队列回来时仍然成立）。
+贴或摘**任何**标签都会重跑整轮 CI（`pull_request` 带 `labeled` / `unlabeled`，而 PR run 是 cancel-in-progress）：新的一轮会顶掉在途那一轮，被顶掉的作业显示 cancelled。
+
+所以 `docs-approved` 这类非 CI 标签请在 CI 跑完后贴；在途时贴等于主动放弃那一轮。这是有意接受的代价，不是故障。
+
+想在某轮省掉某一组，开 PR 时就贴上 `SKIP_CI_*`；事后再贴同样要走「放弃在途那一轮再重跑」。
+
+不按标签区分触发的原因：GitHub 不能在触发层按标签名过滤，job 级 `if` 也拦不住取消（取消发生在 job 判定之前）。判定只有一处：`scripts/ci_policy.py`，`changes` 作业调它，其余作业只读它的输出。标签只作用于 pull request 事件：`main` 的 push 一律跑全量（那一轮是唯一见过 squash 提交的 CI），`merge_group` 事件也永远全量（规则集里已没有合并队列，这段判定留着，队列回来时仍然成立）。
 
 跳过 mac 的 PR 合入后不必额外补跑：合入本身触发的 `push` 就是一轮全量，跳过的东西在那里补回来。
 
