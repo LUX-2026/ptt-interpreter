@@ -79,7 +79,7 @@
 
 注（语言注册表错误）：`LangError`（`crates/core/src/langs.rs`）经 `From<LangError> for AppError` 映射为 `E_INTERNAL`：`Unknown`/`Disabled`（调用方传了未知或未启用的语言）→ `detail=invalid:lang_unknown` / `invalid:lang_disabled`；`Parse`/`UnsupportedVersion`/`Invalid`（内置 `languages.json` 自身有问题，发布版不会出现）→ `detail=unavailable:lang_registry`。detail 只含原因代号。
 
-注（离线回放）：`replay_*` 命令的拒绝一律 `E_INTERNAL`，原因放 `detail`：不可回放按探活原因 `invalid:missing|unsupported_format|transcript_missing`；运行中重复启动或丢弃为 `invalid:replay_running`；续跑状态不对为 `invalid:replay_state`；模式非法为 `invalid:replay_mode`；运行 id 不存在为 `not_found:replay_run`；回放服务未装配为 `unavailable:replay`。`user_message` 用白话写明原因（如“只支持 WAV”、缺转写），不展示代号；`detail` 不含任何识别/翻译文本与路径。
+注（离线回放）：`replay_*` 命令的拒绝一律 `E_INTERNAL`，原因放 `detail`：不可回放按探活原因 `invalid:missing|invalid:unsupported_format|invalid:transcript_missing`；已有回放在跑为 `invalid:replay_running`，只剩中断记录没结束为 `invalid:replay_unfinished`；运行中丢弃为 `invalid:replay_running`；续跑状态不对为 `invalid:replay_state`；模式非法为 `invalid:replay_mode`；运行 id 不存在为 `not_found:replay_run`；回放服务未装配为 `unavailable:replay`。`user_message` 用白话写明原因（如“只支持 WAV”、缺转写），不展示代号；`detail` 不含任何识别/翻译文本与路径。
 
 注（`unavailable:<标签>` 约定）：功能因**装配期失败**没能启动、用户在应用内无法恢复时，返回 `E_INTERNAL` + `detail=unavailable:<标签>`，按钮沿用 `E_INTERNAL` 的“导出诊断”，`user_message` 直接写白话原因与下一步（不带错误码）。前端不特殊识别：`isNotReady` 只认 `not_ready:` 前缀，`unavailable:` 直接显示 `user_message`。`not_ready:<命令>` 仅表示“功能尚未实现”。已登记标签：`data_dir`（声音导入/列表/删除，文案“数据目录读不到，请检查磁盘权限或重启应用”，`data_dir` 解析失败时）；`speak`（发言命令与快捷操作静音，文案“发言功能没能启动，多半是快捷键设置有误，请检查快捷键后重启应用”，发言运行时未装配时；快捷操作侧由 quick_run 映射为既有 toast 与设置按钮）。
 

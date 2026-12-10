@@ -301,12 +301,19 @@ impl ReplayHub {
                 ReplayDisabled::Missing => ReplayError::Missing,
             });
         }
-        // 同一场录音只允许一个在跑：检查与登记在同一把锁里，避免并发 start 各自通过检查。
+        // 同一时间只允许一次未完成的回放：已有 running 拒（同一场或别的录音都一样），
+        // 只有中断记录也拒——换文件先 `abandon` 再 start。检查与登记在同一把锁里，避免并发 start 各自通过。
         let mut runs = self.runs();
-        if runs.values().any(|r| {
-            r.spec.wav == wav && r.current_state().is_some_and(|s| s == ReplayState::Running)
-        }) {
-            return Err(ReplayError::Running);
+        let mut interrupted = false;
+        for entry in runs.values() {
+            match entry.current_state() {
+                Some(ReplayState::Running) => return Err(ReplayError::Running),
+                Some(ReplayState::Interrupted) => interrupted = true,
+                _ => {}
+            }
+        }
+        if interrupted {
+            return Err(ReplayError::Unfinished);
         }
         let run_id = format!(
             "{}-{:04x}",
@@ -406,24 +413,16 @@ impl ReplayHub {
     /// 现在有没有在跑、或可以先继续的回放：先取在跑的，再取中断的。
     /// 同一类可能有多场不同录音，取 run id 最大的一场（结果稳定）。完成/失败不算。
     pub fn current(&self) -> ReplayCurrentDto {
-        let mut best: Option<(bool, String, ReplayState, u64)> = None;
-        for (id, entry) in self.runs().iter() {
-            let st = entry.lock_state();
-            let Some(state) = st.state else { continue };
-            let running = state == ReplayState::Running;
-            if !running && state != ReplayState::Interrupted {
-                continue;
-            }
-            let better = match &best {
-                None => true,
-                Some((best_running, best_id, _, _)) => (running, id) > (*best_running, best_id),
-            };
-            if better {
-                best = Some((running, id.clone(), state, st.done));
-            }
-        }
-        match best {
-            Some((_, run_id, state, done)) => ReplayCurrentDto {
+        let rows: Vec<(String, ReplayState, u64)> = self
+            .runs()
+            .iter()
+            .filter_map(|(id, entry)| {
+                let st = entry.lock_state();
+                st.state.map(|state| (id.clone(), state, st.done))
+            })
+            .collect();
+        match pick_current(&rows) {
+            Some((run_id, state, done)) => ReplayCurrentDto {
                 run_id: Some(run_id),
                 state: Some(state.as_str().to_string()),
                 done,
@@ -543,9 +542,59 @@ fn outputs_next_to(wav: &std::path::Path, run_id: &str) -> (PathBuf, PathBuf) {
     )
 }
 
+/// 入口该回到哪一次运行：`running` 优先，其次 `interrupted`（同类取 run_id 最大）；完成/失败不回带。
+/// 纯函数，优先级可单测（`start` 只允许一次未完成回放，运行态与中断态同时存在只是并发窗口里的过渡）。
+fn pick_current(rows: &[(String, ReplayState, u64)]) -> Option<(String, ReplayState, u64)> {
+    let mut best: Option<&(String, ReplayState, u64)> = None;
+    for row in rows {
+        let running = row.1 == ReplayState::Running;
+        if !running && row.1 != ReplayState::Interrupted {
+            continue;
+        }
+        let better = match best {
+            None => true,
+            Some(b) => {
+                (running, &row.0) > (b.1 == ReplayState::Running, &b.0)
+            }
+        };
+        if better {
+            best = Some(row);
+        }
+    }
+    best.cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_prefers_running_over_interrupted_and_ignores_finished() {
+        let running = "a-0001".to_string();
+        let rows = vec![
+            ("z-0002".to_string(), ReplayState::Interrupted, 7),
+            (running.clone(), ReplayState::Running, 3),
+            ("m-0003".to_string(), ReplayState::Complete, 9),
+            ("n-0004".to_string(), ReplayState::Failed, 9),
+        ];
+        let picked = pick_current(&rows).expect("有未完成的回放");
+        assert_eq!(picked.0, running, "running 优先，即使 run_id 更小");
+        assert_eq!(picked.1, ReplayState::Running);
+        assert_eq!(picked.2, 3, "带回该次运行的 done");
+        // 没有 running：中断记录照常带回，同类取 run_id 最大的一条。
+        let interrupted = vec![
+            ("a-0001".to_string(), ReplayState::Interrupted, 3),
+            ("z-0002".to_string(), ReplayState::Interrupted, 5),
+        ];
+        let picked = pick_current(&interrupted).expect("中断记录要带回");
+        assert_eq!((picked.0.as_str(), picked.2), ("z-0002", 5));
+        // 完成/失败不算未完成，也不回带。
+        let finished = vec![
+            ("a-0001".to_string(), ReplayState::Complete, 9),
+            ("z-0002".to_string(), ReplayState::Failed, 9),
+        ];
+        assert!(pick_current(&finished).is_none(), "完成/失败不回带");
+    }
 
     #[test]
     fn outputs_are_next_to_the_source_and_marked() {

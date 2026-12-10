@@ -235,8 +235,11 @@ pub enum ReplayError {
     Missing,
     #[error("翻译-only 回放需要上次的识别结果（.jsonl）")]
     TranscriptMissing,
-    #[error("回放需要单独启动；同一场录音已有回放在跑")]
+    #[error("已有一个回放在跑：同一时间只允许一次未完成的回放")]
     Running,
+    /// 还有一次没做完（中断）的回放：同一时间只允许一次未完成的回放，换文件先结束它。
+    #[error("还有一次没做完的回放，先结束它再开始新的")]
+    Unfinished,
     #[error("当前状态不能这样操作")]
     BadState,
     #[error("找不到这次回放")]
@@ -259,6 +262,7 @@ impl ReplayError {
             Self::Missing => "invalid:missing",
             Self::TranscriptMissing => "invalid:transcript_missing",
             Self::Running => "invalid:replay_running",
+            Self::Unfinished => "invalid:replay_unfinished",
             Self::BadState => "invalid:replay_state",
             Self::NotFound => "not_found:replay_run",
             Self::Io => "replay_io",

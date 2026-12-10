@@ -1058,6 +1058,87 @@ fn e2e_offline_replay_abandon_keeps_artifacts() {
     assert_eq!(err.detail_code(), "not_found:replay_run");
 }
 
+/// 同一时间只允许一次未完成的回放：别的录音在跑也拒；中断记录没结束也拒（换文件先 abandon）。
+#[test]
+fn e2e_offline_replay_start_refuses_while_another_run_is_unfinished() {
+    let dir = tmp("off-one-unfinished");
+    let first = dir.path().join("first.wav");
+    let second = dir.path().join("second.wav");
+    write_pattern_wav(&first, 4_000);
+    write_pattern_wav(&second, 4_000);
+    // 每句 200 ms：断言期间第一次回放必须还在跑。
+    let rig = hub_rig(Duration::from_millis(200));
+    let run = rig
+        .hub
+        .start(first, ReplayMode::RecognizeTranslate, None, settings())
+        .expect("start");
+
+    // 另一段录音也不行：不是「同一场」才算冲突。
+    let err = rig
+        .hub
+        .start(
+            second.clone(),
+            ReplayMode::RecognizeTranslate,
+            None,
+            settings(),
+        )
+        .expect_err("已有回放在跑时拒绝");
+    assert_eq!(err.detail_code(), "invalid:replay_running");
+
+    // 中断记录同样算未完成：先结束它，或继续跑完。
+    rig.hub.cancel(&run.run_id).expect("cancel");
+    rig.wait(&run.run_id, Duration::from_secs(30), |s| {
+        s.state == "interrupted"
+    });
+    let err = rig
+        .hub
+        .start(
+            second.clone(),
+            ReplayMode::RecognizeTranslate,
+            None,
+            settings(),
+        )
+        .expect_err("有中断记录时拒绝");
+    assert_eq!(
+        err.detail_code(),
+        "invalid:replay_unfinished",
+        "中断记录要给可分辨的拒绝原因"
+    );
+
+    // 结束中断记录（不删产物）后就能开始新的。
+    rig.hub.abandon(&run.run_id).expect("abandon");
+    rig.hub
+        .start(second, ReplayMode::RecognizeTranslate, None, settings())
+        .expect("结束了未完成回放就能开始新的");
+}
+
+/// abandon 只收中断记录：运行中、已完成/失败都要拒绝（`invalid:replay_state`），记录与产物不动。
+#[test]
+fn e2e_offline_replay_abandon_rejects_runs_that_are_not_interrupted() {
+    let dir = tmp("off-abandon-state");
+    let wav = dir.path().join("meeting.wav");
+    write_pattern_wav(&wav, 4_000);
+    let rig = hub_rig(Duration::from_millis(200));
+    let run = rig
+        .hub
+        .start(wav, ReplayMode::RecognizeTranslate, None, settings())
+        .expect("start");
+    let err = rig.hub.abandon(&run.run_id).expect_err("运行中不能结束");
+    assert_eq!(err.detail_code(), "invalid:replay_state");
+
+    let done = rig.wait(&run.run_id, Duration::from_secs(30), |s| {
+        s.state != "running"
+    });
+    assert_eq!(done.state, "complete");
+    let err = rig.hub.abandon(&run.run_id).expect_err("完成记录不能结束");
+    assert_eq!(err.detail_code(), "invalid:replay_state");
+    // 拒绝不改状态：记录还在，产物也还在。
+    let kept = rig.hub.status(&run.run_id).expect("记录还在");
+    assert_eq!(kept.state, "complete");
+    let jsonl = kept.output_jsonl.expect("完成态有输出");
+    assert!(Path::new(&jsonl).is_file(), "拒绝结束时不删结果文件");
+}
+
 struct FailingAsrFactory;
 
 impl AsrFactory for FailingAsrFactory {
