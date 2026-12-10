@@ -356,15 +356,9 @@ PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模
 
 三个标签已在仓库里建好，标签本身的描述就是上表的效果；贴或摘都会重跑本 PR。
 
-贴或摘**任何**标签都会重跑整轮 CI（`pull_request` 带 `labeled` / `unlabeled`，而 PR run 是 cancel-in-progress）：新的一轮会顶掉在途那一轮，被顶掉的作业显示 cancelled。
+贴或摘**任何**标签都会重跑整轮 CI（`pull_request` 带 `labeled` / `unlabeled`，PR run 是 cancel-in-progress），新的一轮会把在途那轮顶成 cancelled——所以 `docs-approved` 这类非 CI 标签等 CI 跑完再贴。
 
-所以 `docs-approved` 这类非 CI 标签请在 CI 跑完后贴；在途时贴等于主动放弃那一轮。这是有意接受的代价，不是故障。
-
-想在某轮省掉某一组，开 PR 时就贴上 `SKIP_CI_*`；事后再贴同样要走「放弃在途那一轮再重跑」。
-
-不按标签区分触发的原因：GitHub 不能在触发层按标签名过滤，job 级 `if` 也拦不住取消（取消发生在 job 判定之前）。判定只有一处：`scripts/ci_policy.py`，`changes` 作业调它，其余作业只读它的输出。标签只作用于 pull request 事件：`main` 的 push 一律跑全量（那一轮是唯一见过 squash 提交的 CI），`merge_group` 事件也永远全量（规则集里已没有合并队列，这段判定留着，队列回来时仍然成立）。
-
-跳过 mac 的 PR 合入后不必额外补跑：合入本身触发的 `push` 就是一轮全量，跳过的东西在那里补回来。
+想在某轮省掉某一组，开 PR 时就贴上 `SKIP_CI_*`；事后贴同样要放弃在途再重跑。判定只有一处：`scripts/ci_policy.py`，`changes` 作业调它，其余作业只读它的输出。标签只作用于 pull request 事件：`main` 的 push 一律跑全量（那一轮是唯一见过 squash 提交的 CI），`merge_group` 事件也永远全量（规则集里已没有合并队列，这段判定留着，队列回来时仍然成立）。
 
 标签只对允许名单内的人生效（`ALLOWED_ACTORS`，当前为维护者账号）；名单外的人贴的标签直接忽略并按默认跑——不可信的标签只能让 CI 更严。本仓 bot 与维护者同用一个账号，所以这层挡的是外部协作者，不是权限边界。每次运行实际生效的标签、贴标签的人、跳过了哪几组，都写在 `CI OK` 作业的 step summary 里。
 
