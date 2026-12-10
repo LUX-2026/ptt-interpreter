@@ -11,7 +11,7 @@ This guide covers the development environment, commands, contract rules, the com
 | Run Rust tests | `cargo nextest run` (`cargo test` without nextest; the full suite needs models and `scripts/gen-fixtures.sh` first, and CI skips cases that depend on the local machine) |
 | Run frontend tests / smoke | `pnpm -C apps/desktop test`; for smoke, `pnpm -C apps/desktop exec playwright install chromium` first, then `pnpm -C apps/desktop exec playwright test --grep @smoke` |
 | Check before committing | `bash scripts/check.sh --full` |
-| Skip one CI group (mac / frontend / E2E) | Put `SKIP_CI_MAC_TEST` / `SKIP_CI_FRONTEND_TEST` / `SKIP_CI_E2E_TEST` on the PR; see "CI switches" below |
+| Save one CI group on a PR (only when it cannot run on your machine) | Add `SKIP_CI_MAC_TEST` / `SKIP_CI_FRONTEND_TEST` / `SKIP_CI_E2E_TEST` and say in the body why that group cannot run and who ran it elsewhere; see "CI switches" below |
 | Self-check the PR body / screenshots / gate loosening | `python3 scripts/pr-body-check.py --body-file <file> --base origin/main --head HEAD` |
 | Check contracts / platform isolation / config truth | `bash scripts/check-contracts.sh`, `bash scripts/check-platform-isolation.sh`, `bash scripts/check-config-truth.sh` |
 | Fetch / verify models | `bash scripts/fetch-models.sh`, `bash scripts/verify-models.sh` |
@@ -216,7 +216,9 @@ A PR that only changes README, CONTRIBUTING or explanatory docs and does not tou
 
 ### CI switches
 
-By default everything runs: which of mac, frontend and E2E jobs run is decided by the change classification, exactly as with no labels; only labels on the PR skip anything.
+A PR runs every group `.github/ci-paths.yml` selects, and it must be all green before it goes to review or gets auto-merge. Running the groups your machine can run locally is still the floor before you push; the remote run does not replace it, and a group your machine cannot run is covered by whoever runs it on another machine, named in the body. One round takes about 21 minutes, so plan the queue around how many lines a person is running and how long the review queue is, not around runner capacity.
+
+The `SKIP_*` labels are reserved for one extreme case: a group that cannot run on your machine. When you use one, state in the body why it cannot run and who ran it elsewhere. A normal PR never carries them.
 
 | Label | Effect |
 |---|---|
@@ -228,7 +230,7 @@ All three labels already exist in the repository, and their descriptions are the
 
 Adding or removing **any** label reruns the whole CI round (`pull_request` fires on `labeled` / `unlabeled`, and PR runs are cancel-in-progress), so a new round makes the in-flight one cancelled — therefore add non-CI labels such as `docs-approved` only after CI finishes.
 
-To skip one group in a given round, add `SKIP_CI_*` when you open the PR; adding it later also means dropping the in-flight run and starting over. There is exactly one place that decides: `scripts/ci_policy.py`, which the `changes` job calls while every other job only reads its output. Labels apply to pull request events only: a push to `main` always runs everything (that is the only CI round that has seen the squash commit), and `merge_group` events always run everything too (the ruleset no longer has a merge queue, but the decision is kept for when one returns).
+There is exactly one place that decides: `scripts/ci_policy.py`, which the `changes` job calls while every other job only reads its output. Labels apply to pull request events only: a push to `main` always runs everything (that is the only CI round that has seen the squash commit), and `merge_group` events always run everything too (the ruleset no longer has a merge queue, but the decision is kept for when one returns).
 
 Labels only work for people on the allowlist (`ALLOWED_ACTORS`, currently the maintainer account); a label from anyone else is ignored and the default applies — an untrusted label can only make CI stricter. This repository's bots share the maintainer account, so this layer stops outside collaborators, not a permission boundary. Each run records the labels actually in effect, who added them and which groups were skipped in the `CI OK` job's step summary.
 
