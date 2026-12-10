@@ -62,15 +62,21 @@ SECTION_LABELS = {
 REQUIRED_SECTIONS = ("intent", "issue", "changes", "evidence", "contract", "security", "ai")
 
 # Files whose change can loosen a gate; touching one needs a "test changes:" line.
-# `check-*` stays a pattern so the next gate script is covered without anyone
-# remembering this list; a forgotten *name* is caught by check-scripts.py's orphan
-# check instead. `gen-*` are generators whose message text is not a gate, so only
-# the one generator with a file-checking mode (`gen-bindings.sh --check`) is listed.
+# Paths, not contents: pr-check.yml fetches only the PR's changed paths (no head
+# checkout), and a PR could delete the checking branch that content matching
+# would have to find. `check-*` stays a pattern so the next gate script needs no
+# registration (a forgotten name is caught by check-scripts.py's orphan check).
+# Generators are listed only when a gate runs their read-only `--check` mode;
+# e2e.sh, the verify-* probes, mutation-check.sh and contrast-check.py are the
+# read-only gates that live outside `check-*`.
 GATE_PATTERNS = (
     r"^\.github/workflows/[^/]+\.ya?ml$",
     r"^\.github/ci-paths\.yml$",
     r"^scripts/check(?:[-_.][^/]*)?\.(?:sh|py)$",
-    r"^scripts/gen-bindings\.sh$",
+    r"^scripts/(?:gen-bindings\.sh|gen-licenses\.sh|gen-settings-defaults\.py|gen-settings-ranges\.py)$",
+    r"^scripts/e2e\.sh$",
+    r"^scripts/(?:verify-(?:dmg|models|pack-offline|signing-dr)|mutation-check)\.sh$",
+    r"^scripts/contrast-check\.py$",
     r"^scripts/ci-changed-groups\.sh$",
     r"^scripts/pr-body-check\.py$",
     r"^scripts/py/check_[^/]+\.py$",
@@ -1595,18 +1601,22 @@ def selftest() -> int:
         Changes(status={"scripts/check-contracts.sh": "M"}),
         1,
     )
-    case(
-        "gen-bindings --check is a gate",
-        GOOD_BODY,
-        Changes(status={"scripts/gen-bindings.sh": "M"}),
-        1,
-    )
-    case(
-        "a pure generator is not a gate",
-        GOOD_BODY,
-        Changes(status={"scripts/gen-fixtures.sh": "M"}),
-        0,
-    )
+    for gate in (
+        "scripts/gen-bindings.sh",
+        "scripts/gen-licenses.sh",
+        "scripts/gen-settings-defaults.py",
+        "scripts/gen-settings-ranges.py",
+        "scripts/e2e.sh",
+        "scripts/verify-dmg.sh",
+        "scripts/verify-models.sh",
+        "scripts/verify-pack-offline.sh",
+        "scripts/verify-signing-dr.sh",
+        "scripts/mutation-check.sh",
+        "scripts/contrast-check.py",
+    ):
+        case(f"read-only check is a gate: {gate}", GOOD_BODY, Changes(status={gate: "M"}), 1)
+    for pure in ("scripts/gen-fixtures.sh", "scripts/gen-icons.sh", "scripts/gen-eval-corpus.sh"):
+        case(f"a pure generator is not a gate: {pure}", GOOD_BODY, Changes(status={pure: "M"}), 0)
     for gate in ("scripts/ci-changed-groups.sh", "scripts/pr-body-check.py"):
         case(f"gate selector touched: {gate}", GOOD_BODY, Changes(status={gate: "M"}), 1)
         case(
