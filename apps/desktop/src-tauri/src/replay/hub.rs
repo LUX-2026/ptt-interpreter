@@ -553,9 +553,7 @@ fn pick_current(rows: &[(String, ReplayState, u64)]) -> Option<(String, ReplaySt
         }
         let better = match best {
             None => true,
-            Some(b) => {
-                (running, &row.0) > (b.1 == ReplayState::Running, &b.0)
-            }
+            Some(b) => (running, &row.0) > (b.1 == ReplayState::Running, &b.0),
         };
         if better {
             best = Some(row);
