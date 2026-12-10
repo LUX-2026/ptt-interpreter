@@ -42,6 +42,6 @@ bash scripts/clean-build.sh --caches --dry-run      # .cache 下的编译缓存�
 ## 本机环境
 
 ```bash
-bash scripts/install-hooks.sh   # 可选：只警告、不拦提交的 git 钩子
+bash scripts/install-hooks.sh   # 可选：装 pre-commit 钩子；暂存符号链接或平台隔离检查失败会拦提交，契约漂移只提醒
 bash scripts/doctor.sh          # 工具链、locale、签名证书、打包资源、钩子与工作区状态
 ```
