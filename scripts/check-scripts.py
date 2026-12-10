@@ -41,13 +41,66 @@ CHECK_GLOBS = (
     "scripts/**/check-*.py",
     "scripts/py/check_*.py",
 )
-# 带校验参数调用 = 在产出判定。CI workflow、check.sh、check-contracts.sh 里这样调用自己实现的
-# 脚本，改它就可能放宽某处判定，所以必须进 GATE_PATTERNS。
-GATE_SOURCES = ".github/workflows", "scripts/check.sh", "scripts/check-contracts.sh"
+# 带校验参数调用 = 在产出判定。CI workflow、复合 action、check.sh、check-contracts.sh 里这样
+# 调用自己实现的脚本，改它就可能放宽某处判定，所以必须进 GATE_PATTERNS。
+GATE_SOURCES = (
+    ".github/workflows",
+    ".github/actions",
+    "scripts/check.sh",
+    "scripts/check-contracts.sh",
+)
 CHECK_FLAG_RE = re.compile(r"--(?:check(?:-[\w-]+)?|selftest)\b")
 SCRIPT_PATH_RE = re.compile(r"\bscripts/[\w./-]+\.(?:sh|py)\b")
 # 一条命令里用 && / || / ; / | / 重定向分开的段各自判：只有带校验参数的那一段才算。
 SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||;|\||>")
+RUN_BLOCK_RE = re.compile(r"^(\s*)(?:-\s*)?run:\s*[|>][-+]?\s*$")
+
+
+def strip_comment(text: str) -> str:
+    """去掉 shell / YAML 的 `#` 注释，引号里的不算。"""
+    quote = ""
+    for index, char in enumerate(text):
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and (index == 0 or text[index - 1].isspace()):
+            return text[:index]
+    return text
+
+
+def command_lines(is_yaml: bool, text: str):
+    """逐条命令给出 (行号, 命令文本)。
+
+    `run: |` / `run: >` 的块按整块拼成一条（续行里的参数不能漏），`\\` 续行同样拼接；
+    注释在拼接后去掉，免得注释里的 `--check` 假红。
+    """
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        start = index + 1
+        block = RUN_BLOCK_RE.match(line) if is_yaml else None
+        if block:
+            indent = len(block.group(1))
+            parts: list[str] = []
+            index += 1
+            while index < len(lines):
+                nxt = lines[index]
+                if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= indent:
+                    break
+                parts.append(nxt.strip())
+                index += 1
+            yield start, strip_comment(" ".join(part for part in parts if part))
+            continue
+        parts = [line]
+        while parts[-1].rstrip().endswith("\\") and index + 1 < len(lines):
+            parts[-1] = parts[-1].rstrip()[:-1]
+            index += 1
+            parts.append(lines[index])
+        yield start, strip_comment(" ".join(parts))
+        index += 1
 
 
 def load_gate_patterns(root: Path) -> list[re.Pattern[str]]:
@@ -74,7 +127,10 @@ def gate_callsite_failures(root: Path) -> list[str]:
     for entry in GATE_SOURCES:
         path = root / entry
         if path.is_dir():
-            sources += sorted(path.glob("*.yml")) + sorted(path.glob("*.yaml"))
+            # 复合 action 的入口是 action.yml，由 workflow 调起，一样是调用点。
+            names = ("*.yml", "*.yaml") if path.name == "workflows" else ("action.yml", "action.yaml")
+            for pattern in names:
+                sources += sorted(path.rglob(pattern))
         elif path.is_file():
             sources.append(path)
     failures: list[str] = []
@@ -84,8 +140,9 @@ def gate_callsite_failures(root: Path) -> list[str]:
             text = path.read_text(encoding="utf-8-sig")
         except (UnicodeDecodeError, OSError):
             continue
-        for lineno, line in enumerate(text.splitlines(), 1):
-            for segment in SEGMENT_SPLIT_RE.split(line):
+        is_yaml = path.suffix in {".yml", ".yaml"}
+        for lineno, command in command_lines(is_yaml, text):
+            for segment in SEGMENT_SPLIT_RE.split(command):
                 if not CHECK_FLAG_RE.search(segment):
                     continue
                 for rel in SCRIPT_PATH_RE.findall(segment):
@@ -204,8 +261,8 @@ def selftest() -> int:
         (root / "scripts/broken_bom.py").write_text("\ufeffx = 1\n", encoding="utf-8")
         (root / ".gitignore").write_text("scripts/check-orphan.sh\n", encoding="utf-8")
         (root / "scripts/lib.sh").write_text("true\n", encoding="utf-8")
-        # \u95e8\u7981\u53e3\u5f84\uff1a\u5e26\u6821\u9a8c\u53c2\u6570\u88ab\u8c03\u7528\u7684\u5fc5\u987b\u547d\u4e2d GATE_PATTERNS\uff1b\u53ea\u5b9e\u73b0\u4e86 --check\u3001\u6ca1\u4eba\u8c03\u7528
-        # \u7684\u4e0d\u662f\u95e8\u7981\uff0c\u4e0d\u80fd\u7ea2\u3002
+        # 门禁口径：带校验参数被调用的必须命中 GATE_PATTERNS；只实现了 --check、没人调用
+        # 的不是门禁，不能红。
         (root / "scripts/pr-body-check.py").write_text(
             'GATE_PATTERNS = (\n    r"^scripts/check(?:[-_.][^/]*)?\\.(?:sh|py)$",\n)\n',
             encoding="utf-8",
@@ -218,10 +275,22 @@ def selftest() -> int:
             "      - run: bash scripts/gen-unguarded.sh --check\n"
             "      - run: bash scripts/check-used.sh --check\n"
             "      - run: bash scripts/tool-box.sh --help\n"
-            "      - run: bash scripts/lib.sh\n",
+            "      - run: bash scripts/lib.sh\n"
+            "      # - run: bash scripts/gen-commented.sh --check\n"
+            "      - run: |\n"
+            "          bash scripts/gen-inline.sh \\\n"
+            "            --check\n",
+            encoding="utf-8",
+        )
+        (root / ".github/actions/gen").mkdir(parents=True, exist_ok=True)
+        (root / ".github/actions/gen/action.yml").write_text(
+            "runs:\n  using: composite\n  steps:\n    - run: bash scripts/gen-action.sh --check\n",
             encoding="utf-8",
         )
         (root / "scripts/gen-unguarded.sh").write_text("#!/usr/bin/env bash\ntrue\n", encoding="utf-8")
+        (root / "scripts/gen-commented.sh").write_text("#!/usr/bin/env bash\ntrue\n", encoding="utf-8")
+        (root / "scripts/gen-inline.sh").write_text("#!/usr/bin/env bash\ntrue\n", encoding="utf-8")
+        (root / "scripts/gen-action.sh").write_text("#!/usr/bin/env bash\ntrue\n", encoding="utf-8")
         (root / "scripts/tool-box.sh").write_text(
             '#!/usr/bin/env bash\ncase "$1" in --check) true ;; esac\n', encoding="utf-8"
         )
@@ -234,6 +303,8 @@ def selftest() -> int:
             "orphan scripts/check-orphan.sh",
             "orphan scripts/py/check_orphan_underscore.py",
             "gate-callsite scripts/gen-unguarded.sh",
+            "gate-callsite scripts/gen-inline.sh",
+            "gate-callsite scripts/gen-action.sh",
         )
         for key in wanted:
             if not any(item.startswith(key) for item in found):
@@ -245,6 +316,10 @@ def selftest() -> int:
         if any("gate-callsite scripts/tool-box.sh" in item for item in found):
             failures.append(
                 f"selftest of selftest ({label}): 只实现了 --check、没人调用的脚本被误判为门禁（{found}）"
+            )
+        if any("gate-callsite scripts/gen-commented.sh" in item for item in found):
+            failures.append(
+                f"selftest of selftest ({label}): 注释里的 --check 被当成调用（{found}）"
             )
 
     with tempfile.TemporaryDirectory() as tmp:
