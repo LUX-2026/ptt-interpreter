@@ -38,6 +38,8 @@ SELFTESTS = [
     ("license list", ["bash", "scripts/gen-licenses.sh", "--selftest"], 180),
     ("PR body", ["python3", "-I", "scripts/pr-body-check.py", "--selftest"], 120),
     ("hardcoded UI text", ["python3", "-I", "scripts/py/check_hardcoded_cn.py", "--selftest"], 120),
+    ("discarded results", ["bash", "scripts/check-discarded-results.sh", "--self-test"], 120),
+    ("docs manifest", ["python3", "scripts/check-docs-manifest.py", "--self-test"], 120),
 ]
 # 单项超时之和大于 static 作业预算；整体再设上限，慢自检不能把作业拖超时。
 TOTAL_BUDGET = 480
