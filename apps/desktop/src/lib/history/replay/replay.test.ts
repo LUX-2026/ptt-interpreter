@@ -401,6 +401,34 @@ describe('中断态出口（RUI-16 / RUI-17 / 丢弃）', () => {
     expect(screen.getByTestId('replay-continue')).toBeTruthy();
     expect(api.abandon).not.toHaveBeenCalled();
   });
+
+  it('确认框展开接管焦点并带 alertdialog 语义（门 3 焦点/播报）', async () => {
+    const { c } = await interrupted(fakeApi());
+    mount(c);
+    await fireEvent.click(screen.getByTestId('replay-change'));
+    await vi.advanceTimersByTimeAsync(0);
+    const box = screen.getByTestId('replay-change-confirm-box');
+    const text = screen.getByTestId('replay-change-confirm-text');
+    expect(box).toHaveAttribute('role', 'alertdialog');
+    expect(text.id).toBeTruthy();
+    expect(box.getAttribute('aria-labelledby')).toBe(text.id);
+    expect(box.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(screen.getByTestId('replay-change-confirm'));
+  });
+
+  it('丢弃确认框同样接管焦点并带 alertdialog 语义（门 3 焦点/播报）', async () => {
+    const { c } = await interrupted(fakeApi());
+    mount(c);
+    await fireEvent.click(screen.getByTestId('replay-discard'));
+    await vi.advanceTimersByTimeAsync(0);
+    const box = screen.getByTestId('replay-discard-confirm-box');
+    const text = screen.getByTestId('replay-discard-confirm-text');
+    expect(box).toHaveAttribute('role', 'alertdialog');
+    expect(text.id).toBeTruthy();
+    expect(box.getAttribute('aria-labelledby')).toBe(text.id);
+    expect(box.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(screen.getByTestId('replay-discard-confirm'));
+  });
 });
 
 describe('完成与失败（RUI-8 / RUI-10）', () => {

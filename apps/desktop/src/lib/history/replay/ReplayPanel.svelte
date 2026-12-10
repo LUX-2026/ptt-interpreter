@@ -48,6 +48,17 @@
 
   const modes: ReplayModeId[] = ['translate_only', 'recognize_translate', 'everything'];
 
+  let changeConfirmBox: HTMLDivElement | null = $state(null);
+  let discardConfirmBox: HTMLDivElement | null = $state(null);
+
+  // 确认框展开时焦点进入它的第一个按钮：焦点不留在背景按钮上，alertdialog 的句子可被播报（门 3）。
+  $effect(() => {
+    if (controller.pendingChange) changeConfirmBox?.querySelector<HTMLButtonElement>('button')?.focus();
+  });
+  $effect(() => {
+    if (controller.discardOpen) discardConfirmBox?.querySelector<HTMLButtonElement>('button')?.focus();
+  });
+
   // Esc 与「关闭」按钮同义：确认框展开时先收起确认（回中断态），否则关面板；运行不因此中止。
   function onWindowKeydown(e: KeyboardEvent): void {
     if (e.key !== 'Escape' || e.defaultPrevented || !controller.showPanel) return;
@@ -211,8 +222,14 @@
       {/if}
       {#if controller.pendingChange || controller.discardOpen}
       {#if controller.pendingChange}
-        <div class="mb-2 rounded-[var(--radius)] border border-[var(--line-strong)] bg-[var(--surface-2)] px-3 py-2" data-testid="replay-change-confirm-box">
-          <p class="m-0 mb-2 text-body text-[var(--ink)]" data-testid="replay-change-confirm-text">
+        <div
+          bind:this={changeConfirmBox}
+          role="alertdialog"
+          aria-labelledby="replay-change-confirm-text"
+          class="mb-2 rounded-[var(--radius)] border border-[var(--line-strong)] bg-[var(--surface-2)] px-3 py-2"
+          data-testid="replay-change-confirm-box"
+        >
+          <p id="replay-change-confirm-text" class="m-0 mb-2 text-body text-[var(--ink)]" data-testid="replay-change-confirm-text">
             {tf('replay.confirm.change', { n: String(controller.done) })}
           </p>
           <div class="flex flex-wrap gap-2">
@@ -226,8 +243,14 @@
         </div>
       {/if}
       {#if controller.discardOpen}
-        <div class="mb-2 rounded-[var(--radius)] border border-[var(--accent-danger)] bg-[var(--surface)] px-3 py-2" data-testid="replay-discard-confirm-box">
-          <p class="m-0 mb-2 text-body text-[var(--ink)]" data-testid="replay-discard-confirm-text">{t('replay.confirm.discard')}</p>
+        <div
+          bind:this={discardConfirmBox}
+          role="alertdialog"
+          aria-labelledby="replay-discard-confirm-text"
+          class="mb-2 rounded-[var(--radius)] border border-[var(--accent-danger)] bg-[var(--surface)] px-3 py-2"
+          data-testid="replay-discard-confirm-box"
+        >
+          <p id="replay-discard-confirm-text" class="m-0 mb-2 text-body text-[var(--ink)]" data-testid="replay-discard-confirm-text">{t('replay.confirm.discard')}</p>
           <div class="flex flex-wrap gap-2">
             <Button size="sm" variant="danger" disabled={controller.busy} data-testid="replay-discard-confirm" onclick={() => void controller.confirmDiscard()}>
               {t('replay.action.discard')}
