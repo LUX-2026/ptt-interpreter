@@ -46,6 +46,7 @@ pub struct ReplayStatusDto {
     pub output_jsonl: String,
     pub output_meta: String,
     pub failure: Option<String>,
+    pub diarization: Option<String>,
     pub lines: Vec<ReplayLineDto>,
 }
 
@@ -92,6 +93,8 @@ struct RunState {
     done: u64,
     next_index: u64,
     failure: Option<String>,
+    /// `off` / `on` / `unavailable`（`super::diarization_state`），启动时定下、续跑沿用。
+    diarization: Option<String>,
     lines: VecDeque<ReplayLine>,
 }
 
@@ -315,6 +318,10 @@ impl ReplayHub {
         {
             let mut st = entry.lock_state();
             st.state = Some(ReplayState::Running);
+            st.diarization = Some(
+                super::diarization_state(mode, self.tagger.as_ref().is_some_and(|t| t.enabled()))
+                    .to_string(),
+            );
         }
         runs.insert(run_id.clone(), Arc::clone(&entry));
         drop(runs);
@@ -373,6 +380,7 @@ impl ReplayHub {
             output_jsonl: entry.spec.output_jsonl.display().to_string(),
             output_meta: entry.spec.output_meta.display().to_string(),
             failure: st.failure.clone(),
+            diarization: st.diarization.clone(),
             lines: st.lines.iter().map(ReplayLineDto::from).collect(),
         })
     }

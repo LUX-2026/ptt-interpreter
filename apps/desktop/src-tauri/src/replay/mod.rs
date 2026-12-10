@@ -61,6 +61,16 @@ impl ReplayMode {
     }
 }
 
+/// 这次回放说话人标注的处境：`off`（模式不做）/`on`（有可用标注器）/`unavailable`（要标注但没有）。
+/// `status` 与 `.meta.json` 共用这一处判定，免得两边各算一套。
+pub fn diarization_state(mode: ReplayMode, tagger_enabled: bool) -> &'static str {
+    match mode {
+        ReplayMode::Everything if tagger_enabled => "on",
+        ReplayMode::Everything => "unavailable",
+        _ => "off",
+    }
+}
+
 /// 一次回放用到的非音频设置（全部来自调用时刻的配置快照）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplaySettings {
@@ -276,19 +286,6 @@ impl ReplayDisabled {
             Self::TranscriptMissing => "transcript_missing",
         }
     }
-
-    pub fn message(self, detail: Option<&str>) -> String {
-        match self {
-            Self::Missing => "找不到这段录音文件。".to_string(),
-            Self::UnsupportedFormat => {
-                let extra = detail.map(|d| format!("（{d}）")).unwrap_or_default();
-                format!("只支持 WAV（16 kHz 单声道）音频{extra}。")
-            }
-            Self::TranscriptMissing => {
-                "翻译-only 回放需要上次的识别结果（.jsonl）；这个录音还没有可用的转写。".to_string()
-            }
-        }
-    }
 }
 
 /// 探活结果。`enabled=false` 时 `reason` 与 `message` 必填。
@@ -296,7 +293,6 @@ impl ReplayDisabled {
 pub struct ReplayProbe {
     pub enabled: bool,
     pub reason: Option<ReplayDisabled>,
-    pub message: Option<String>,
     pub detail: Option<String>,
     pub recorded_at_ms: i64,
     pub duration_ms: u64,
@@ -314,7 +310,6 @@ fn disabled(reason: ReplayDisabled, detail: Option<String>, recorded_at_ms: i64)
     ReplayProbe {
         enabled: false,
         reason: Some(reason),
-        message: Some(reason.message(detail.as_deref())),
         detail,
         recorded_at_ms,
         duration_ms: 0,
@@ -348,7 +343,6 @@ pub fn probe_recording(
     ReplayProbe {
         enabled: true,
         reason: None,
-        message: None,
         detail: None,
         recorded_at_ms: recorded_at,
         duration_ms: info.duration_ms(),

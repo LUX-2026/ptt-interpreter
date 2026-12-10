@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ptt_app::listen::fakes::{EnergyVad, EnergyVadFactory};
-use ptt_app::listen::ports::{AsrFactory, AsrOut, ListenAsr};
+use ptt_app::listen::ports::{AsrFactory, AsrOut, ListenAsr, SpeakerTagger};
 use ptt_app::replay::{
     discard_outputs, probe_recording, read_transcript, run_replay, PcmStream, ReplayControl,
     ReplayDisabled, ReplayError, ReplayHub, ReplayLine, ReplayMode, ReplayRecognizer,
@@ -741,9 +741,10 @@ fn e2e_offline_replay_off8_rejects_non_wav_naming_format() {
     let probe = probe_recording(&mp3, None, ReplayMode::RecognizeTranslate, now_ms());
     assert!(!probe.enabled);
     assert_eq!(probe.reason, Some(ReplayDisabled::UnsupportedFormat));
-    let msg = probe.message.expect("拒绝要带消息");
-    assert!(msg.contains("WAV"), "消息必须点名 WAV：{msg}");
-    assert!(msg.contains("mp3"), "消息应带上实际收到的格式：{msg}");
+    // 界面文案只按 reason 映射；格式细节仍留在 detail 里供诊断与自检。
+    let detail = probe.detail.expect("拒绝要带格式细节");
+    assert!(detail.contains("WAV"), "细节必须点名 WAV：{detail}");
+    assert!(detail.contains("mp3"), "细节应带上实际收到的格式：{detail}");
 
     let req = request(dir.path(), &mp3, ReplayMode::RecognizeTranslate, "off8");
     let err = run_replay(
@@ -774,8 +775,8 @@ fn e2e_offline_replay_off8_rejects_non_wav_naming_format() {
     w.finalize().expect("finalize");
     let probe = probe_recording(&bad_wav, None, ReplayMode::RecognizeTranslate, now_ms());
     assert_eq!(probe.reason, Some(ReplayDisabled::UnsupportedFormat));
-    let msg = probe.message.expect("消息");
-    assert!(msg.contains("48000"), "消息应带上实际采样率：{msg}");
+    let detail = probe.detail.expect("细节");
+    assert!(detail.contains("48000"), "细节应带上实际采样率：{detail}");
 }
 
 // ───────────── 服务层测试台 ─────────────
@@ -840,6 +841,10 @@ impl HubRig {
 }
 
 fn hub_rig(sleep: Duration) -> HubRig {
+    hub_rig_with(sleep, None)
+}
+
+fn hub_rig_with(sleep: Duration, tagger: Option<Arc<dyn SpeakerTagger>>) -> HubRig {
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let hub = ReplayHub::new(
         Arc::new(AlwaysAsrFactory {
@@ -848,8 +853,86 @@ fn hub_rig(sleep: Duration) -> HubRig {
         }) as Arc<dyn AsrFactory>,
         Arc::new(EnergyVadFactory) as Arc<dyn ptt_app::listen::ports::VadFactory>,
         Arc::new(FakeTranslator::new(Vec::new())) as Arc<dyn ptt_translate::Translator>,
-        None,
+        tagger,
         rt.handle().clone(),
     );
     HubRig { hub, _rt: rt }
+}
+
+/// 标注器桩：`enabled()` 由构造时给定，用来分辨「有标注器但关着」与「真的开着」。
+struct StubTagger {
+    on: bool,
+}
+
+impl SpeakerTagger for StubTagger {
+    fn tag(&self, _utt: u64, _pcm: &[f32]) -> Option<String> {
+        Some("spk1".to_string())
+    }
+    fn enabled(&self) -> bool {
+        self.on
+    }
+}
+
+/// `replay_status.diarization`：界面读不到 `.meta.json`，完成态那句「没有可用标注器」
+/// 只能从 status 来；三档与模式/标注器开闭一一对应。
+#[test]
+fn e2e_offline_replay_status_reports_diarization_state() {
+    let dir = tmp("off-dia");
+    let wav = dir.path().join("talk.wav");
+    write_pcm_wav(&wav, &pcm_of(&[(0.3, 300)]));
+
+    let off = hub_rig(Duration::ZERO);
+    let run = off
+        .hub
+        .start(
+            wav.clone(),
+            ReplayMode::RecognizeTranslate,
+            None,
+            settings(),
+        )
+        .expect("start");
+    let st = off.hub.status(&run.run_id).expect("status");
+    assert_eq!(
+        st.diarization.as_deref(),
+        Some("off"),
+        "不做标注的模式为 off"
+    );
+
+    let no_tagger = hub_rig(Duration::ZERO);
+    let run = no_tagger
+        .hub
+        .start(wav.clone(), ReplayMode::Everything, None, settings())
+        .expect("start");
+    let st = no_tagger.hub.status(&run.run_id).expect("status");
+    assert_eq!(
+        st.diarization.as_deref(),
+        Some("unavailable"),
+        "everything 但没有标注器为 unavailable"
+    );
+
+    let disabled = hub_rig_with(
+        Duration::ZERO,
+        Some(Arc::new(StubTagger { on: false }) as Arc<dyn SpeakerTagger>),
+    );
+    let run = disabled
+        .hub
+        .start(wav.clone(), ReplayMode::Everything, None, settings())
+        .expect("start");
+    let st = disabled.hub.status(&run.run_id).expect("status");
+    assert_eq!(
+        st.diarization.as_deref(),
+        Some("unavailable"),
+        "标注器关着（enabled=false）同样算 unavailable"
+    );
+
+    let on = hub_rig_with(
+        Duration::ZERO,
+        Some(Arc::new(StubTagger { on: true }) as Arc<dyn SpeakerTagger>),
+    );
+    let run = on
+        .hub
+        .start(wav, ReplayMode::Everything, None, settings())
+        .expect("start");
+    let st = on.hub.status(&run.run_id).expect("status");
+    assert_eq!(st.diarization.as_deref(), Some("on"), "有可用标注器为 on");
 }

@@ -40,11 +40,6 @@ fn write_meta(path: &Path, meta: &ReplayMeta) -> Result<(), ReplayError> {
 
 fn base_meta(req: &ReplayRunRequest, run_id: &str, now: i64) -> ReplayMeta {
     let source_bytes = std::fs::metadata(&req.wav).map(|m| m.len()).unwrap_or(0);
-    let diarization = if req.mode == ReplayMode::Everything {
-        "unavailable"
-    } else {
-        "off"
-    };
     ReplayMeta {
         schema: 1,
         run_id: run_id.to_string(),
@@ -65,7 +60,7 @@ fn base_meta(req: &ReplayRunRequest, run_id: &str, now: i64) -> ReplayMeta {
             turns: req.settings.context_turns,
             max_chars: req.settings.context_max_chars,
         },
-        diarization: diarization.to_string(),
+        diarization: String::new(),
         output: req.output_jsonl.display().to_string(),
         failure: None,
     }
@@ -176,9 +171,8 @@ pub fn run_replay(
 
     let now = now_or(req);
     let mut meta = base_meta(req, &req.run_id, now);
-    if req.mode == ReplayMode::Everything && diarizer.is_some() {
-        meta.diarization = "on".to_string();
-    }
+    // 与 `replay_status` 同一判定（`diarization_state`），界面与 meta 不会说不一致的话。
+    meta.diarization = super::diarization_state(req.mode, diarizer.is_some()).to_string();
     let resume = req.resume.is_some();
     let mut writer = match LineWriter::new(&req.output_jsonl, resume) {
         Ok(w) => w,
@@ -218,16 +212,6 @@ pub fn run_replay(
                 } else {
                     0
                 };
-            if *state == ReplayState::Interrupted {
-                meta.diarization = if req.mode == ReplayMode::Everything && meta.diarization == "on"
-                {
-                    "on".to_string()
-                } else if req.mode == ReplayMode::Everything {
-                    "unavailable".to_string()
-                } else {
-                    "off".to_string()
-                };
-            }
         }
         Err(e) => {
             meta.state = ReplayState::Failed;

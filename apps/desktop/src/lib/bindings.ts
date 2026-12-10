@@ -2546,7 +2546,6 @@ export type ReplayLineDto = {
 export type ReplayProbeDto = {
 	enabled: boolean,
 	reason: string | null,
-	message: string | null,
 	recorded_at_ms: number,
 	duration_ms: number,
 	sample_rate: number,
@@ -2578,6 +2577,7 @@ export type ReplayStatusDto = {
 	output_jsonl: string,
 	output_meta: string,
 	failure: string | null,
+	diarization: string | null,
 	lines: ReplayLineDto[],
 };
 
