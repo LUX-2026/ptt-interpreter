@@ -73,7 +73,9 @@ fi
 # .cache 下的大块编译缓存。三项都是可重建的，别的一概不列：模型、venv、sccache、bundle-staging 都不进这里。
 CACHE_TARGETS=()
 if [ "$CACHES" = 1 ]; then
-  [ -d "$PTT_ROOT/.cache/e2e-target" ] && CACHE_TARGETS+=("$PTT_ROOT/.cache/e2e-target") || true
+  if [ -d "$PTT_ROOT/.cache/e2e-target" ]; then
+    CACHE_TARGETS+=("$PTT_ROOT/.cache/e2e-target")
+  fi
   # target-gen-bindings 下每个键是一份按 worktree 隔离的 target；#171 之前的扁平 debug/ 也在这层。
   # 白名单而不是排除表：只认数字键（cksum）与 debug，sherpa-onnx-prebuilt 和将来新增的目录都留着。
   for d in "$PTT_ROOT"/.cache/target-gen-bindings/*/; do
