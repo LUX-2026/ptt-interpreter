@@ -36,15 +36,25 @@ pub struct ReplayRunDto {
     pub output_meta: String,
 }
 
-/// `replay_status` 的返回。
+/// `replay_current` 的返回：入口三种字（无运行 / 运行中 / 有中断）都从这里来。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct ReplayCurrentDto {
+    /// 在跑或可续跑的那次运行；两者都没有（含已跑完、已失败）时 `None`。
+    pub run_id: Option<String>,
+    /// `running` / `interrupted`；没有可回到的运行记录时 `None`。
+    pub state: Option<String>,
+    pub done: u64,
+}
+
+/// `replay_status` 的返回。产物路径只在文件真的在时给出（没产物就是 `None`，不返回指向空处的路径）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct ReplayStatusDto {
     pub run_id: String,
     pub state: String,
     pub done: u64,
     pub next_index: u64,
-    pub output_jsonl: String,
-    pub output_meta: String,
+    pub output_jsonl: Option<String>,
+    pub output_meta: Option<String>,
     pub failure: Option<String>,
     pub diarization: Option<String>,
     pub lines: Vec<ReplayLineDto>,
@@ -377,12 +387,67 @@ impl ReplayHub {
                 .to_string(),
             done: st.done,
             next_index: st.next_index,
-            output_jsonl: entry.spec.output_jsonl.display().to_string(),
-            output_meta: entry.spec.output_meta.display().to_string(),
+            output_jsonl: entry
+                .spec
+                .output_jsonl
+                .is_file()
+                .then(|| entry.spec.output_jsonl.display().to_string()),
+            output_meta: entry
+                .spec
+                .output_meta
+                .is_file()
+                .then(|| entry.spec.output_meta.display().to_string()),
             failure: st.failure.clone(),
             diarization: st.diarization.clone(),
             lines: st.lines.iter().map(ReplayLineDto::from).collect(),
         })
+    }
+
+    /// 现在有没有在跑、或可以先继续的回放：先取在跑的，再取中断的。
+    /// 同一类可能有多场不同录音，取 run id 最大的一场（结果稳定）。完成/失败不算。
+    pub fn current(&self) -> ReplayCurrentDto {
+        let mut best: Option<(bool, String, ReplayState, u64)> = None;
+        for (id, entry) in self.runs().iter() {
+            let st = entry.lock_state();
+            let Some(state) = st.state else { continue };
+            let running = state == ReplayState::Running;
+            if !running && state != ReplayState::Interrupted {
+                continue;
+            }
+            let better = match &best {
+                None => true,
+                Some((best_running, best_id, _, _)) => (running, id) > (*best_running, best_id),
+            };
+            if better {
+                best = Some((running, id.clone(), state, st.done));
+            }
+        }
+        match best {
+            Some((_, run_id, state, done)) => ReplayCurrentDto {
+                run_id: Some(run_id),
+                state: Some(state.as_str().to_string()),
+                done,
+            },
+            None => ReplayCurrentDto {
+                run_id: None,
+                state: None,
+                done: 0,
+            },
+        }
+    }
+
+    /// 结束一段中断的回放记录，**不删**任何产物（界面上是「换文件」）。只收 `interrupted`。
+    pub fn abandon(&self, run_id: &str) -> Result<(), ReplayError> {
+        let entry = self
+            .runs()
+            .get(run_id)
+            .cloned()
+            .ok_or(ReplayError::NotFound)?;
+        if entry.current_state() != Some(ReplayState::Interrupted) {
+            return Err(ReplayError::BadState);
+        }
+        self.runs().remove(run_id);
+        Ok(())
     }
 
     /// 丢弃产物：运行中拒绝；终态删除 `.replay-*` 文件并从状态表移除。

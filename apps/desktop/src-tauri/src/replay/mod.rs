@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ptt_audio::VadConfig;
 use serde::{Deserialize, Serialize};
 
-pub use hub::{ReplayHub, ReplayRunDto, ReplayStatusDto};
+pub use hub::{ReplayCurrentDto, ReplayHub, ReplayRunDto, ReplayStatusDto};
 pub use runner::run_replay;
 pub use wav::{probe_wav, PcmStream, WavInfo, WavSegments};
 
@@ -288,50 +288,102 @@ impl ReplayDisabled {
     }
 }
 
-/// 探活结果。`enabled=false` 时 `reason` 与 `message` 必填。
+/// 探活结果。`enabled=false` 时 `reason` 必填。
+///
+/// WAV 头读得出来时时长/采样率/声道照常给出（缺转写时也不清零）：界面在已选态要显示这组值，
+/// 不能因为翻译-only 缺转写就渲染成 0。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplayProbe {
     pub enabled: bool,
     pub reason: Option<ReplayDisabled>,
+    /// 给 IPC 失败文案用的格式细节（`detail` 不下发，界面按 `reason` 自己映射）。
     pub detail: Option<String>,
     pub duration_ms: u64,
     pub sample_rate: u32,
     pub channels: u16,
+    /// 同一录音最近一次回放产出的 `.jsonl`：隔天重开应用也能「只重新翻译」。
+    pub latest_jsonl: Option<PathBuf>,
+    /// 上面那个文件的修改时刻（诊断用，界面不显示）。
+    pub latest_jsonl_ms: Option<i64>,
 }
 
-fn disabled(reason: ReplayDisabled, detail: Option<String>) -> ReplayProbe {
+fn disabled(
+    reason: ReplayDisabled,
+    detail: Option<String>,
+    info: Option<wav::WavInfo>,
+) -> ReplayProbe {
     ReplayProbe {
         enabled: false,
         reason: Some(reason),
         detail,
-        duration_ms: 0,
-        sample_rate: 0,
-        channels: 0,
+        duration_ms: info.map_or(0, wav::WavInfo::duration_ms),
+        sample_rate: info.map_or(0, |i| i.sample_rate),
+        channels: info.map_or(0, |i| i.channels),
+        latest_jsonl: None,
+        latest_jsonl_ms: None,
     }
+}
+
+/// 同目录里 `<原文件名>.replay-*.jsonl` 中最新的一条（先比修改时刻，再比文件名）。
+fn latest_replay_output(path: &Path) -> Option<(PathBuf, i64)> {
+    let name = path.file_name()?.to_str()?;
+    let prefix = format!("{name}.replay-");
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut best: Option<(PathBuf, i64)> = None;
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let candidate = entry.path();
+        let Some(fname) = candidate.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !fname.starts_with(&prefix) || !fname.ends_with(".jsonl") || !candidate.is_file() {
+            continue;
+        }
+        let mtime = fs::metadata(&candidate)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|d| i64::try_from(d.as_millis()).ok())
+            .unwrap_or(0);
+        let better = match &best {
+            None => true,
+            Some((best_path, best_ms)) => {
+                mtime > *best_ms || (mtime == *best_ms && candidate > *best_path)
+            }
+        };
+        if better {
+            best = Some((candidate, mtime));
+        }
+    }
+    best
 }
 
 /// 判断一段录音能否回放（只读，不创建任何文件）。
 pub fn probe_recording(path: &Path, transcript: Option<&Path>, mode: ReplayMode) -> ReplayProbe {
     if !path.is_file() {
-        return disabled(ReplayDisabled::Missing, None);
+        return disabled(ReplayDisabled::Missing, None, None);
     }
     let info = match probe_wav(path) {
         Ok(i) => i,
         Err(ReplayError::UnsupportedFormat(detail)) => {
-            return disabled(ReplayDisabled::UnsupportedFormat, Some(detail))
+            return disabled(ReplayDisabled::UnsupportedFormat, Some(detail), None)
         }
-        Err(_) => return disabled(ReplayDisabled::Missing, None),
+        Err(_) => return disabled(ReplayDisabled::Missing, None, None),
     };
-    if mode == ReplayMode::TranslateOnly && transcript.is_none_or(|t| !t.is_file()) {
-        return disabled(ReplayDisabled::TranscriptMissing, None);
-    }
+    let (latest_jsonl, latest_jsonl_ms) = match latest_replay_output(path) {
+        Some((p, ms)) => (Some(p), Some(ms)),
+        None => (None, None),
+    };
+    let transcript_missing =
+        mode == ReplayMode::TranslateOnly && transcript.is_none_or(|t| !t.is_file());
     ReplayProbe {
-        enabled: true,
-        reason: None,
+        enabled: !transcript_missing,
+        reason: transcript_missing.then_some(ReplayDisabled::TranscriptMissing),
         detail: None,
         duration_ms: info.duration_ms(),
         sample_rate: info.sample_rate,
         channels: info.channels,
+        latest_jsonl,
+        latest_jsonl_ms,
     }
 }
 

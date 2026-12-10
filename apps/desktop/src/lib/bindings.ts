@@ -463,12 +463,16 @@ export const commands = {
 	replayProbe: (path: string, mode: string, transcript: string | null) => typedError<ReplayProbeDto, AppErrorDto>(__TAURI_INVOKE("replay_probe", { path, mode, transcript })),
 	/**  启动一次离线回放；后台线程执行，返回运行 id 与输出路径。 */
 	replayStart: (path: string, mode: string, transcript: string | null) => typedError<ReplayRunDto, AppErrorDto>(__TAURI_INVOKE("replay_start", { path, mode, transcript })),
+	/**  现在有没有在跑的回放（窗口关掉重开也能回到运行视图）。 */
+	replayCurrent: () => typedError<ReplayCurrentDto, AppErrorDto>(__TAURI_INVOKE("replay_current")),
 	/**  回放进度与最近逐句结果。 */
 	replayStatus: (runId: string) => typedError<ReplayStatusDto, AppErrorDto>(__TAURI_INVOKE("replay_status", { runId })),
 	/**  请求在下一句边界停止；已产出的结果保留。 */
 	replayCancel: (runId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("replay_cancel", { runId })),
 	/**  从 `interrupted` 的 `next_index` 续跑。 */
 	replayResume: (runId: string) => typedError<ReplayRunDto, AppErrorDto>(__TAURI_INVOKE("replay_resume", { runId })),
+	/**  结束一段中断的回放（不删产物，入口回到「从 WAV 文件重跑…」）。 */
+	replayAbandon: (runId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("replay_abandon", { runId })),
 	/**  丢弃回放产物（不删原录音/原转写）。 */
 	replayDiscard: (runId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("replay_discard", { runId })),
 	/**  一场历史会话的逐句与说话人。 */
@@ -2532,6 +2536,15 @@ export type ReplaceReceipt = {
 	session_id: number,
 };
 
+/**  `replay_current` 的返回：入口三种字（无运行 / 运行中 / 有中断）都从这里来。 */
+export type ReplayCurrentDto = {
+	/**  在跑或可续跑的那次运行；两者都没有（含已跑完、已失败）时 `None`。 */
+	run_id: string | null,
+	/**  `running` / `interrupted`；没有可回到的运行记录时 `None`。 */
+	state: string | null,
+	done: number,
+};
+
 /**  一句回放结果（只给界面）。 */
 export type ReplayLineDto = {
 	index: number,
@@ -2549,6 +2562,10 @@ export type ReplayProbeDto = {
 	duration_ms: number,
 	sample_rate: number,
 	channels: number,
+	/**  同一录音最近一次回放产出的 `.jsonl`（没有则 `null`）。 */
+	latest_jsonl: string | null,
+	/**  上面那个文件的修改时刻：诊断用，界面不显示。 */
+	latest_jsonl_ms: number | null,
 };
 
 /**  `replay_start` / `replay_resume` 的返回。 */
@@ -2567,14 +2584,14 @@ export type ReplaySource =
 /**  两条链路的缓存里都没有该句（已被淘汰/会话已结束清空），本次未处理。 */
 "none";
 
-/**  `replay_status` 的返回。 */
+/**  `replay_status` 的返回。产物路径只在文件真的在时给出（没产物就是 `None`，不返回指向空处的路径）。 */
 export type ReplayStatusDto = {
 	run_id: string,
 	state: string,
 	done: number,
 	next_index: number,
-	output_jsonl: string,
-	output_meta: string,
+	output_jsonl: string | null,
+	output_meta: string | null,
 	failure: string | null,
 	diarization: string | null,
 	lines: ReplayLineDto[],

@@ -6,7 +6,8 @@ use tauri::State;
 
 use crate::ipc::{AppErrorDto, AppState, Res};
 use crate::replay::{
-    ReplayError, ReplayHub, ReplayMode, ReplayProbe, ReplayRunDto, ReplaySettings, ReplayStatusDto,
+    ReplayCurrentDto, ReplayError, ReplayHub, ReplayMode, ReplayProbe, ReplayRunDto,
+    ReplaySettings, ReplayStatusDto,
 };
 
 /// `replay_probe` 的返回。
@@ -17,6 +18,10 @@ pub struct ReplayProbeDto {
     pub duration_ms: u64,
     pub sample_rate: u32,
     pub channels: u16,
+    /// 同一录音最近一次回放产出的 `.jsonl`（没有则 `null`）。
+    pub latest_jsonl: Option<String>,
+    /// 上面那个文件的修改时刻：诊断用，界面不显示。
+    pub latest_jsonl_ms: Option<i64>,
 }
 
 impl From<ReplayProbe> for ReplayProbeDto {
@@ -27,6 +32,8 @@ impl From<ReplayProbe> for ReplayProbeDto {
             duration_ms: p.duration_ms,
             sample_rate: p.sample_rate,
             channels: p.channels,
+            latest_jsonl: p.latest_jsonl.map(|l| l.display().to_string()),
+            latest_jsonl_ms: p.latest_jsonl_ms,
         }
     }
 }
@@ -106,6 +113,13 @@ pub fn replay_start(
     .map_err(fail)
 }
 
+/// 现在有没有在跑的回放（窗口关掉重开也能回到运行视图）。
+#[tauri::command]
+#[specta::specta]
+pub fn replay_current(state: State<'_, AppState>) -> Res<ReplayCurrentDto> {
+    Ok(hub(&state)?.current())
+}
+
 /// 回放进度与最近逐句结果。
 #[tauri::command]
 #[specta::specta]
@@ -125,6 +139,13 @@ pub fn replay_cancel(state: State<'_, AppState>, run_id: String) -> Res<()> {
 #[specta::specta]
 pub fn replay_resume(state: State<'_, AppState>, run_id: String) -> Res<ReplayRunDto> {
     hub(&state)?.resume(&run_id).map_err(fail)
+}
+
+/// 结束一段中断的回放（不删产物，入口回到「从 WAV 文件重跑…」）。
+#[tauri::command]
+#[specta::specta]
+pub fn replay_abandon(state: State<'_, AppState>, run_id: String) -> Res<()> {
+    hub(&state)?.abandon(&run_id).map_err(fail)
 }
 
 /// 丢弃回放产物（不删原录音/原转写）。

@@ -935,3 +935,168 @@ fn e2e_offline_replay_status_reports_diarization_state() {
     let st = on.hub.status(&run.run_id).expect("status");
     assert_eq!(st.diarization.as_deref(), Some("on"), "有可用标注器为 on");
 }
+
+// ───────────── probe 最新产物 / replay_current（门 1b 后新增）─────────────
+
+fn set_mtime(path: &Path, secs: i64) {
+    let t = std::time::UNIX_EPOCH + Duration::from_secs(u64::try_from(secs).expect("secs"));
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .expect("open")
+        .set_modified(t)
+        .expect("set mtime");
+}
+
+/// 探活要在同目录里认出**这段录音**最新的那次产物：隔天重开应用也能「只重新翻译」。
+#[test]
+fn e2e_offline_replay_probe_reports_latest_output_of_the_same_recording() {
+    let dir = tmp("off-latest");
+    let wav = dir.path().join("talk.wav");
+    write_pcm_wav(&wav, &pcm_of(&[(0.3, 300)]));
+
+    let older = dir.path().join("talk.wav.replay-0000000000001-0000.jsonl");
+    let newer = dir.path().join("talk.wav.replay-0000000000002-0000.jsonl");
+    let other = dir.path().join("other.wav.replay-0000000000003-0000.jsonl");
+    for p in [&older, &newer, &other] {
+        fs::write(p, "").expect("write artifact");
+    }
+    set_mtime(&older, 1_700_000_000);
+    set_mtime(&newer, 1_700_000_500);
+    set_mtime(&other, 1_700_000_900);
+
+    let probe = probe_recording(&wav, None, ReplayMode::RecognizeTranslate);
+    assert!(probe.enabled, "有 WAV 就能重跑：{probe:?}");
+    assert_eq!(
+        probe.latest_jsonl.as_deref(),
+        Some(newer.as_path()),
+        "只认同一录音的最新产物，别把别的录音算进来"
+    );
+    assert_eq!(probe.latest_jsonl_ms, Some(1_700_000_500_000));
+
+    // 只重新翻译缺上次识别结果：这一档不可用，但最新产物与文件事实照常给出
+    // （界面据此判这一档可用性；已选态的时长/采样率/声道不因此变 0）。
+    let off = probe_recording(&wav, None, ReplayMode::TranslateOnly);
+    assert!(!off.enabled);
+    assert_eq!(off.reason, Some(ReplayDisabled::TranscriptMissing));
+    assert_eq!(off.latest_jsonl.as_deref(), Some(newer.as_path()));
+    assert!(off.duration_ms > 0, "时长不得因缺转写清零：{off:?}");
+    assert_eq!(off.sample_rate, SR);
+    assert_eq!(off.channels, 1);
+}
+
+/// `replay_current`：窗口关掉重开要能回到运行视图；跑完/app 重启后不报「在跑」。
+#[test]
+fn e2e_offline_replay_current_tracks_the_running_run() {
+    let dir = tmp("off-current");
+    let wav = dir.path().join("meeting.wav");
+    write_pattern_wav(&wav, 4_000);
+    // 每句 30 ms：状态在 `start` 里同步置为 running，这里读到的必然是运行中。
+    let rig = hub_rig(Duration::from_millis(30));
+
+    let before = rig.hub.current();
+    assert!(before.run_id.is_none(), "还没开跑：{before:?}");
+    assert!(before.state.is_none());
+
+    let run = rig
+        .hub
+        .start(wav, ReplayMode::RecognizeTranslate, None, settings())
+        .expect("start");
+    let during = rig.hub.current();
+    assert_eq!(
+        during.state.as_deref(),
+        Some("running"),
+        "正在跑：{during:?}"
+    );
+    assert_eq!(during.run_id.as_deref(), Some(run.run_id.as_str()));
+
+    // 中断后关掉面板，入口要能变成「继续未完成的重跑」：中断态也得从 current 报出来。
+    rig.hub.cancel(&run.run_id).expect("cancel");
+    let stopped = rig.wait(&run.run_id, Duration::from_secs(30), |s| {
+        s.state == "interrupted"
+    });
+    assert_eq!(stopped.state, "interrupted");
+    let paused = rig.hub.current();
+    assert_eq!(paused.state.as_deref(), Some("interrupted"), "{paused:?}");
+    assert_eq!(paused.run_id.as_deref(), Some(run.run_id.as_str()));
+
+    // 完成/失败不算：跑完就不再带回来。
+    rig.hub.resume(&run.run_id).expect("resume");
+    let done = rig.wait(&run.run_id, Duration::from_secs(30), |s| {
+        s.state != "running"
+    });
+    assert_eq!(done.state, "complete");
+    let after = rig.hub.current();
+    assert!(after.run_id.is_none(), "跑完就不再带回：{after:?}");
+    assert!(after.state.is_none());
+}
+
+/// 「换文件」：结束中断记录但不删产物；删产物仍只走 discard。入口随后回到普通态。
+#[test]
+fn e2e_offline_replay_abandon_keeps_artifacts() {
+    let dir = tmp("off-abandon");
+    let wav = dir.path().join("meeting.wav");
+    write_pattern_wav(&wav, 4_000);
+    let rig = hub_rig(Duration::from_millis(30));
+    let run = rig
+        .hub
+        .start(wav, ReplayMode::RecognizeTranslate, None, settings())
+        .expect("start");
+    rig.hub.cancel(&run.run_id).expect("cancel");
+    let st = rig.wait(&run.run_id, Duration::from_secs(30), |s| {
+        s.state == "interrupted"
+    });
+    let jsonl = st.output_jsonl.clone().expect("中断态有输出");
+    let meta = st.output_meta.clone().expect("中断态有元数据");
+    assert!(Path::new(&jsonl).exists() && Path::new(&meta).exists());
+
+    rig.hub.abandon(&run.run_id).expect("abandon");
+    assert!(rig.hub.current().run_id.is_none(), "结束时入口要回到普通态");
+    assert!(Path::new(&jsonl).is_file(), "结束不删结果文件");
+    assert!(Path::new(&meta).is_file(), "结束不删元数据");
+    let err = rig.hub.status(&run.run_id).expect_err("记录已结束");
+    assert_eq!(err.detail_code(), "not_found:replay_run");
+}
+
+struct FailingAsrFactory;
+
+impl AsrFactory for FailingAsrFactory {
+    fn create(&self) -> Result<Box<dyn ListenAsr>, AsrError> {
+        Err(AsrError::ModelUnavailable("测试用：模型不可用".to_string()))
+    }
+}
+
+/// 产物路径只在文件真的存在时给出：后台失败到一句都没写出来时是 `null`，不返回指向空处的路径。
+#[test]
+fn e2e_offline_replay_status_hides_outputs_that_do_not_exist() {
+    let dir = tmp("off-noout");
+    let wav = dir.path().join("talk.wav");
+    write_pcm_wav(&wav, &pcm_of(&[(0.3, 300)]));
+
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let hub = ReplayHub::new(
+        Arc::new(FailingAsrFactory) as Arc<dyn AsrFactory>,
+        Arc::new(EnergyVadFactory) as Arc<dyn ptt_app::listen::ports::VadFactory>,
+        Arc::new(FakeTranslator::new(Vec::new())) as Arc<dyn ptt_translate::Translator>,
+        None,
+        rt.handle().clone(),
+    );
+    let run = hub
+        .start(wav, ReplayMode::RecognizeTranslate, None, settings())
+        .expect("start");
+    let st = hub.status(&run.run_id).expect("status");
+    if st.state == "running" {
+        // 引擎创建失败在起跑线程里立刻发生；等到终态再断言。
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while hub.status(&run.run_id).expect("status").state == "running" {
+            assert!(Instant::now() < deadline, "等终态超时");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let st = hub.status(&run.run_id).expect("status");
+    assert_eq!(st.state, "failed");
+    assert_eq!(st.failure.as_deref(), Some("replay_asr_failed"));
+    assert_eq!(st.output_jsonl, None, "没写出结果时不返回路径：{st:?}");
+    assert_eq!(st.output_meta, None, "没写出元数据时不返回路径：{st:?}");
+    drop(rt);
+}

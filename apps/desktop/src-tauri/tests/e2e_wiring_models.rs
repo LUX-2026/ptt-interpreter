@@ -578,6 +578,8 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
             None
         )
     );
+    // 入口三种字只读这一条：没有运行记录时如实回答「没有」，不是错误。
+    call!("replay_current", ptt_app::ipc_replay::replay_current(app.state()));
     call!(
         "replay_status",
         ptt_app::ipc_replay::replay_status(app.state(), "no-such-run".into())
@@ -593,6 +595,10 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
     call!(
         "replay_discard",
         ptt_app::ipc_replay::replay_discard(app.state(), "no-such-run".into())
+    );
+    call!(
+        "replay_abandon",
+        ptt_app::ipc_replay::replay_abandon(app.state(), "no-such-run".into())
     );
     call!(
         "subtitle_listen",
