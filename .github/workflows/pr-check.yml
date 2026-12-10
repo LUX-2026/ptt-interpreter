@@ -13,7 +13,11 @@ name: PR self-check
 # never appears blocks the merge) plus `docs-approved` on any edit of this file or either checker.
 #
 # Everything executed is taken from the base commit; the PR head is fetched as diff data only and is
-# never checked out or run. Keep it that way: no head checkout, no script from the head, no secrets.
+# never checked out. Keep it that way: no head checkout, no secrets. One deliberate exception: the
+# PR body checker runs the head copy of check-docs-manifest.py — never the head copy of itself — in
+# a throwaway repository, because a docs-approved guard disabled behind a condition reads like the
+# real one; that is the same code path the docs-manifest job already runs, with this job's
+# read-only token.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
