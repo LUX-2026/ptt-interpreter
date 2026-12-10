@@ -294,7 +294,7 @@
         class="flex min-w-0 flex-1 flex-col justify-center gap-0.5 rounded-[var(--radius)] border-0 bg-transparent py-2.5 pl-2.5 pr-0 text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
         onclick={() => onSelect(session.id)}
       >
-        <span class="flex min-w-0 items-center gap-2 text-small text-[var(--ink-2)]">
+        <span class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-small text-[var(--ink-2)]">
           <span class="shrink-0 whitespace-nowrap tabular-nums" data-testid="hp-session-time">{rowTime(session.started_at)}</span>
           {#if session.source === 'summary'}<Badge tone="listen">{t('history.summary')}</Badge>{/if}
           {#if schemeTag !== 'none'}
