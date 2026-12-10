@@ -184,7 +184,22 @@
       "max_lines": 160
     }
   ],
-  "pending": [],
+  "pending": [
+    {
+      "path": "docs/worktrees.md",
+      "purpose": "多 worktree 并行开发：准备、删掉 worktree 后的共享 node_modules 重链、磁盘清理。",
+      "audience": "contributors",
+      "topics": ["worktree", "parallel-development", "disk-cleanup"],
+      "reason": "CONTRIBUTING 已顶到 396 行预算，其中的多 worktree 细则外迁；两步准入第一步只登记，下一 PR 建文件并补 linked_from / max_lines。"
+    },
+    {
+      "path": "docs/build-and-package.md",
+      "purpose": "本机构建、打包 DMG 与 E2E 排障的完整步骤。",
+      "audience": "contributors",
+      "topics": ["build-steps", "packaging-steps", "e2e-troubleshooting"],
+      "reason": "同上：从 CONTRIBUTING「构建与打包」小节外迁，先登记 pending，下一 PR 建文件。"
+    }
+  ],
   "agent_roles": {
     "repo-rules": "CONTRIBUTING.md",
     "state": null,
