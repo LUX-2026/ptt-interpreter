@@ -62,11 +62,15 @@ SECTION_LABELS = {
 REQUIRED_SECTIONS = ("intent", "issue", "changes", "evidence", "contract", "security", "ai")
 
 # Files whose change can loosen a gate; touching one needs a "test changes:" line.
-# Patterns, not a list: a hand-maintained list quietly misses the next gate script.
+# `check-*` stays a pattern so the next gate script is covered without anyone
+# remembering this list; a forgotten *name* is caught by check-scripts.py's orphan
+# check instead. `gen-*` are generators whose message text is not a gate, so only
+# the one generator with a file-checking mode (`gen-bindings.sh --check`) is listed.
 GATE_PATTERNS = (
     r"^\.github/workflows/[^/]+\.ya?ml$",
     r"^\.github/ci-paths\.yml$",
-    r"^scripts/(?:check|gen)(?:[-_.][^/]*)?\.(?:sh|py)$",
+    r"^scripts/check(?:[-_.][^/]*)?\.(?:sh|py)$",
+    r"^scripts/gen-bindings\.sh$",
     r"^scripts/ci-changed-groups\.sh$",
     r"^scripts/pr-body-check\.py$",
     r"^scripts/py/check_[^/]+\.py$",
@@ -1590,6 +1594,18 @@ def selftest() -> int:
         GOOD_BODY,
         Changes(status={"scripts/check-contracts.sh": "M"}),
         1,
+    )
+    case(
+        "gen-bindings --check is a gate",
+        GOOD_BODY,
+        Changes(status={"scripts/gen-bindings.sh": "M"}),
+        1,
+    )
+    case(
+        "a pure generator is not a gate",
+        GOOD_BODY,
+        Changes(status={"scripts/gen-fixtures.sh": "M"}),
+        0,
     )
     for gate in ("scripts/ci-changed-groups.sh", "scripts/pr-body-check.py"):
         case(f"gate selector touched: {gate}", GOOD_BODY, Changes(status={gate: "M"}), 1)
