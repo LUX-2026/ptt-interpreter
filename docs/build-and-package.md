@@ -104,7 +104,7 @@ gh workflow run release.yml
 
 每周一 02:23（北京时间，UTC 周日 18:23）会自动跑一次定时演练（`schedule`），与不填版本的手动演练一样构建最小包与推荐包，且从不发布；演练把两个 DMG 构建与两次探针串行执行，避免和仍在飞的 PR 抢 macOS runner。`publish` 任务只在 tag 推送（`github.event_name == 'push'`）时执行，手动与定时运行的产物只作为本次 run 的 artifacts 保留，不会创建 release。
 
-一次成功的演练必须：`verify`（完整 CI）通过，产出 `TongChuanXiang-<version>-minimal-universal.dmg` 与 `-recommended-universal.dmg`，并由 `Attest release artifacts` 生成 `SHA256SUMS`、SBOM 与 provenance 证明。两个 DMG 分别以 `dmg-minimal` / `dmg-recommended` 上传，校验与证明在 `release-artifacts`；以 `.github/workflows/release.yml` 的上传步骤为准。
+一次成功的演练必须：`verify`（完整 CI）通过，产出 `TongChuanXiang-<version>-minimal-universal.dmg` 与 `-recommended-universal.dmg`，并由 `Attest release artifacts` 生成 `SHA256SUMS`、SBOM 与 provenance 证明。两个 DMG 分别以 `dmg-minimal` / `dmg-recommended` 上传，`SHA256SUMS` 与 `sbom.spdx.json` 在 `release-artifacts`，provenance 由 `attest-build-provenance` 生成、挂在本次 run 上；以 `.github/workflows/release.yml` 的上传步骤为准。
 
 演练与 tag 发布只差一步：`Draft GitHub release` 只在 tag 推送时执行。发布页标题 `同传箱 <tag>`，正文由 `.github/release-footer.md` 生成（首段、CHANGELOG 前 3 条、两个 DMG 的同名 `.sha256`、首次打开与升级步骤、已知限制），`.sha256` 与 DMG 一起上传。推荐包的 L1/L2 证据从本次 run 的 `e2e-l1-report`、`e2e-l2-ci-junit`、`e2e-l2-realtime-junit` 重算；L3 不在自动演练内，发布时缺失会被报告而不是静默放行。
 
