@@ -747,7 +747,7 @@ struct ScreenProbe {
 ///
 /// 图标矩形与屏边界都是「全局点坐标 × 各自屏的缩放」，直接比物理值会重叠：2× 内置屏的物理范围
 /// 会盖住 1× 外接屏上大半的图标。所以每块屏都按自己的 scale 还原一份逻辑点再判；同时命中时
-/// 用「图标逻辑高度 ≈ 这块屏菜单栏高度」挑出真正的那块（图标按各自屏缩放，比例一混就分得开）。
+/// 用「图标高 / 菜单栏高 ≈ 这块屏的 scale」挑出真正的那块（图标按各自屏缩放，比例一混就分得开）。
 #[cfg(target_os = "macos")]
 fn pick_monitor_index(screens: &[ScreenProbe], tray: TrayRect) -> Option<usize> {
     let (cx, cy) = (tray.0 + tray.2 / 2.0, tray.1 + tray.3 / 2.0);
@@ -764,7 +764,10 @@ fn pick_monitor_index(screens: &[ScreenProbe], tray: TrayRect) -> Option<usize> 
         if !inside {
             continue;
         }
-        let err = (tray.3 * inv - s.menu_bar).abs();
+        // 图标是按它所在屏的比例缩放的：逻辑高 ≈ 该屏菜单栏高，所以「图标高 / 菜单栏高」应等于这块屏的
+        // scale。按这个误差挑，两块屏菜单栏一样高也分得开；菜单栏高度取不到（0）时退化成先到先得。
+        let implied_scale = tray.3 / s.menu_bar.max(1.0);
+        let err = (implied_scale - s.scale).abs();
         if best.is_none_or(|(_, e)| err < e) {
             best = Some((i, err));
         }
@@ -1467,38 +1470,61 @@ mod tests {
         assert_eq!(panel_height_on(None, 448.0), 448.0);
     }
 
-    /// #169 MPP-4：选屏在混合 DPI 下也要选对。用本机真实布局：2× 内置屏（3024×1964 物理 = 1512×982 点）
-    /// 左侧 + 1× 外接屏（2560×1440 点，贴在 x=1512）。外接屏图标的物理坐标会落进内置屏的物理范围，
-    /// 直接比物理值就会误判回主屏；这条把「永远第一块屏」换成红。
+    /// #169 MPP-4：选屏在混合 DPI 下也要选对。布局按本机实测量级：2× 内置屏（1800×1169 点 =
+    /// 3600×2338 物理，菜单栏 39）与 1× 外接屏（2560×1440 点，菜单栏 25）。外接屏图标的物理坐标会落进
+    /// 内置屏的物理范围，直接比物理值就会误判回主屏；「永远第一块屏」这条会红。
     #[cfg(target_os = "macos")]
     #[test]
     fn panel_goes_to_the_screen_under_the_icon() {
         let screens = [
             ScreenProbe {
-                bounds: (0.0, 0.0, 3024.0, 1964.0),
+                bounds: (0.0, 2880.0, 3600.0, 2338.0),
                 scale: 2.0,
-                menu_bar: 37.0,
+                menu_bar: 39.0,
             },
             ScreenProbe {
-                bounds: (1512.0, 0.0, 2560.0, 1440.0),
+                bounds: (-503.0, 0.0, 2560.0, 1440.0),
                 scale: 1.0,
                 menu_bar: 25.0,
             },
         ];
-        // 外接屏上的图标：逻辑点 (2000, 12)，按 1× 缩放后物理也是 (2000, 12)，同时落在两块屏的物理范围里。
+        // 外接屏上的图标：逻辑点 (1000, 12)，1× 缩放后物理也是 (1000, 12)，同时落在两块屏的物理范围里。
         assert_eq!(
-            pick_monitor_index(&screens, (2000.0, 12.0, 24.0, 24.0)),
+            pick_monitor_index(&screens, (1000.0, 12.0, 24.0, 24.0)),
             Some(1),
             "外接屏上的图标不能回主屏"
         );
-        // 内置屏上的图标：逻辑点 (700, 18)，2× → 物理 (1400, 36)；外接屏的逻辑范围从 1512 起，不命中。
+        // 内置屏上的图标：全局逻辑点 (1700, 1459)，2× → 物理 (3400, 2918)；图标高 78 = 菜单栏 39 × 2。
         assert_eq!(
-            pick_monitor_index(&screens, (1400.0, 36.0, 48.0, 48.0)),
+            pick_monitor_index(&screens, (3400.0, 2918.0, 78.0, 78.0)),
             Some(0)
+        );
+        // 两块屏菜单栏一样高（都是 25）时也要分得开：图标高 / 菜单栏高 应等于该屏 scale。
+        let same_bar = [
+            ScreenProbe {
+                bounds: (0.0, 0.0, 3600.0, 2338.0),
+                scale: 2.0,
+                menu_bar: 25.0,
+            },
+            ScreenProbe {
+                bounds: (1800.0, 0.0, 2560.0, 1440.0),
+                scale: 1.0,
+                menu_bar: 25.0,
+            },
+        ];
+        assert_eq!(
+            pick_monitor_index(&same_bar, (2000.0, 12.0, 25.0, 25.0)),
+            Some(1),
+            "1× 屏上的图标"
+        );
+        assert_eq!(
+            pick_monitor_index(&same_bar, (1000.0, 25.0, 50.0, 50.0)),
+            Some(0),
+            "2× 屏上的图标"
         );
         // 图标中心不在任何屏内 → None（回退主屏）。
         assert_eq!(
-            pick_monitor_index(&screens, (5000.0, 3000.0, 24.0, 24.0)),
+            pick_monitor_index(&screens, (9000.0, 9000.0, 24.0, 24.0)),
             None
         );
     }
