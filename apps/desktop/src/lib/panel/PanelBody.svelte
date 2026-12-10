@@ -11,6 +11,7 @@
   import { speakBlockedByListenSource, type ListenSource, type ListenSourceView } from '$lib/listen/source';
   import DeviceGroup from './DeviceGroup.svelte';
   import ExitGroup from './ExitGroup.svelte';
+  import { fitPanelHeight, frameHeightOf, measurePanelFit } from './fit';
   import GlossaryGroup from './GlossaryGroup.svelte';
   import LanguageGroup from './LanguageGroup.svelte';
   import ListenGroup from './ListenGroup.svelte';
@@ -197,6 +198,9 @@
 
   let root = $state<HTMLElement | null>(null);
   let scrollerEl = $state<HTMLElement | null>(null);
+  /** 固定区上下两块（运行 + 设备 / 出口）：窗口高度必须连它们一起算（item 194）。 */
+  let pinTopEl = $state<HTMLElement | null>(null);
+  let pinBottomEl = $state<HTMLElement | null>(null);
   let fadeBelow = $state(false);
   /** 上次定位时的显示计数；-1 = 本次记录开始后还没定位过（票 29）。 */
   let revealedAtSeq = -1;
@@ -209,6 +213,40 @@
     const el = scrollerEl;
     fadeBelow = !!el && el.clientHeight > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 1;
   }
+
+  /**
+   * 把「内容高度」报给窗口（item 194）：占位阶段不报，就绪后按固定区 + 滚动区内容量。
+   * 不能报 `<main>` 自己的盒子——它被 `max-height: …100vh` 夹在当前窗口高度上，
+   * 报一次占位矮值就把窗口钉死在那，之后再也长不高（听源所在分组被切在窗外）。
+   * 再加上 `.panel` 自己的竖向内边距与边框（{@link frameHeightOf}）：三块之外那 22px 也要装进窗口。
+   */
+  function reportHeight(): void {
+    const height = fitPanelHeight(
+      configState === 'ready',
+      measurePanelFit(pinTopEl, scrollerEl, pinBottomEl),
+    );
+    if (height !== null) onHeight?.(height + frameHeightOf(root));
+  }
+
+  // 配置就绪这一刻内容才真正出现：补量一次（占位阶段 reportHeight 自己不上报）。
+  $effect(() => {
+    if (configState !== 'ready') return;
+    queueMicrotask(reportHeight);
+  });
+
+  // 上下两块固定区的盒子变了（字号、换行、设备名变长）也要重算窗口高度：
+  // 它们不在滚动区里，滚动区的 ResizeObserver 看不到这种变化。
+  $effect(() => {
+    const top = pinTopEl;
+    const bottom = pinBottomEl;
+    if (!top || !bottom) return;
+    reportHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(reportHeight);
+    ro.observe(top);
+    ro.observe(bottom);
+    return () => ro.disconnect();
+  });
 
   // 票 21：记录中打开面板时把记录组带到视口顶部，保证「停止记录」首屏可见且不从半截分组开始。
   // 票 29：面板 hide 不销毁；每次由隐藏变可见（displaySeq 递增）都要重新定位，不能只滚一次。
@@ -230,23 +268,31 @@
 
   onMount(() => {
     if (!root) return;
-    const report = () => onHeight?.(root?.getBoundingClientRect().height ?? 0);
-    report();
+    reportHeight();
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(report);
+    const ro = new ResizeObserver(reportHeight);
     ro.observe(root);
     return () => ro.disconnect();
   });
 
-  // 内容增减 / 宽度变化后重算底部淡出；滚动手势由 onscroll 直接更新。
-  onMount(() => {
-    if (!scrollerEl) return;
+  // 内容增减 / 宽度变化后重算底部淡出与窗口高度；滚动手势由 onscroll 直接更新。
+  // 用 `$effect` 盯 `scrollerEl`：配置就绪前滚动区还不存在，挂 `onMount` 会永远挂不上。
+  $effect(() => {
+    const el = scrollerEl;
+    if (!el) return;
     updateFade();
+    reportHeight();
     if (typeof ResizeObserver === 'undefined' || typeof MutationObserver === 'undefined') return;
-    const ro = new ResizeObserver(updateFade);
-    ro.observe(scrollerEl);
-    const mo = new MutationObserver(updateFade);
-    mo.observe(scrollerEl, { childList: true, subtree: true, characterData: true });
+    const ro = new ResizeObserver(() => {
+      updateFade();
+      reportHeight();
+    });
+    ro.observe(el);
+    const mo = new MutationObserver(() => {
+      updateFade();
+      reportHeight();
+    });
+    mo.observe(el, { childList: true, subtree: true, characterData: true });
     return () => {
       ro.disconnect();
       mo.disconnect();
@@ -273,7 +319,7 @@
     </div>
   {:else}
   <!-- 固定区上部（§8 / U-25）：运行与设备两组在任意滚动位置都不滚出视野。 -->
-  <div class="pin" data-testid="panel-fixed-top">
+  <div class="pin" data-testid="panel-fixed-top" bind:this={pinTopEl}>
     <RunGroup
       runEnabled={derived.runEnabled}
       state={derived}
@@ -411,7 +457,7 @@
   {/if}
 
   <!-- 固定区底部（§8 / U-25）：出口始终可达，不被内容挤出。 -->
-  <div class="pin pin-bottom" data-testid="panel-fixed-bottom">
+  <div class="pin pin-bottom" data-testid="panel-fixed-bottom" bind:this={pinBottomEl}>
     <ExitGroup {onOpenMain} {onOpenLast} {onQuit} />
   </div>
 </main>
