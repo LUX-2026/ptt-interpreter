@@ -946,6 +946,31 @@ describe('窗口高度随内容（票 47）与 70% 上限（票 56 / §8 / U-25�
     expect(onHeight.mock.calls[0]?.[0]).toBe(537.4);
     spy.mockRestore();
   });
+
+  // item 194：占位阶段报高度会把窗口钉死在占位矮值上（真机 320×193，内容约 700）。
+  it('加载占位阶段不上报高度（窗口保留建窗高度，等真实内容出现）', async () => {
+    const onHeight = vi.fn();
+    render(PanelBody, props({ onHeight, configState: 'loading' }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(onHeight).not.toHaveBeenCalled();
+  });
+
+  it('就绪后按「固定区 + 滚动区内容」上报，不按被 100vh 夹住的主元素高度', async () => {
+    const onHeight = vi.fn();
+    const spy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({ height: 193, width: 320, top: 0, left: 0, right: 320, bottom: 193, x: 0, y: 0, toJSON: () => ({}) } as DOMRect);
+    render(PanelBody, props({ onHeight }));
+    const scroll = screen.getByTestId('panel-scroll');
+    Object.defineProperty(scroll, 'scrollHeight', { value: 404, configurable: true });
+    // 内容变化 → MutationObserver 重新量一次
+    scroll.append(document.createElement('div'));
+    await new Promise((r) => setTimeout(r, 0));
+    const last = onHeight.mock.calls.at(-1)?.[0];
+    expect(last).toBe(193 + 404);
+    expect(last).not.toBe(193);
+    spy.mockRestore();
+  });
 });
 
 describe('会话进行中的方案控件（票 22）', () => {

@@ -11,6 +11,7 @@
   import { speakBlockedByListenSource, type ListenSource, type ListenSourceView } from '$lib/listen/source';
   import DeviceGroup from './DeviceGroup.svelte';
   import ExitGroup from './ExitGroup.svelte';
+  import { fitPanelHeight, measurePanelFit } from './fit';
   import GlossaryGroup from './GlossaryGroup.svelte';
   import LanguageGroup from './LanguageGroup.svelte';
   import ListenGroup from './ListenGroup.svelte';
@@ -210,6 +211,22 @@
     fadeBelow = !!el && el.clientHeight > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 1;
   }
 
+  /**
+   * 把「内容高度」报给窗口（item 194）：占位阶段不报，就绪后按固定区 + 滚动区内容量。
+   * 不能报 `<main>` 自己的盒子——它被 `max-height: …100vh` 夹在当前窗口高度上，
+   * 报一次占位矮值就把窗口钉死在那，之后再也长不高（听源所在分组被切在窗外）。
+   */
+  function reportHeight(): void {
+    const height = fitPanelHeight(configState === 'ready', measurePanelFit(root, scrollerEl));
+    if (height !== null) onHeight?.(height);
+  }
+
+  // 配置就绪这一刻内容才真正出现：补量一次（占位阶段 reportHeight 自己不上报）。
+  $effect(() => {
+    if (configState !== 'ready') return;
+    queueMicrotask(reportHeight);
+  });
+
   // 票 21：记录中打开面板时把记录组带到视口顶部，保证「停止记录」首屏可见且不从半截分组开始。
   // 票 29：面板 hide 不销毁；每次由隐藏变可见（displaySeq 递增）都要重新定位，不能只滚一次。
   $effect(() => {
@@ -230,23 +247,31 @@
 
   onMount(() => {
     if (!root) return;
-    const report = () => onHeight?.(root?.getBoundingClientRect().height ?? 0);
-    report();
+    reportHeight();
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(report);
+    const ro = new ResizeObserver(reportHeight);
     ro.observe(root);
     return () => ro.disconnect();
   });
 
-  // 内容增减 / 宽度变化后重算底部淡出；滚动手势由 onscroll 直接更新。
-  onMount(() => {
-    if (!scrollerEl) return;
+  // 内容增减 / 宽度变化后重算底部淡出与窗口高度；滚动手势由 onscroll 直接更新。
+  // 用 `$effect` 盯 `scrollerEl`：配置就绪前滚动区还不存在，挂 `onMount` 会永远挂不上。
+  $effect(() => {
+    const el = scrollerEl;
+    if (!el) return;
     updateFade();
+    reportHeight();
     if (typeof ResizeObserver === 'undefined' || typeof MutationObserver === 'undefined') return;
-    const ro = new ResizeObserver(updateFade);
-    ro.observe(scrollerEl);
-    const mo = new MutationObserver(updateFade);
-    mo.observe(scrollerEl, { childList: true, subtree: true, characterData: true });
+    const ro = new ResizeObserver(() => {
+      updateFade();
+      reportHeight();
+    });
+    ro.observe(el);
+    const mo = new MutationObserver(() => {
+      updateFade();
+      reportHeight();
+    });
+    mo.observe(el, { childList: true, subtree: true, characterData: true });
     return () => {
       ro.disconnect();
       mo.disconnect();
