@@ -4,13 +4,13 @@ import { LogicalSize } from '@tauri-apps/api/dpi';
 import { currentMonitor, getCurrentWindow } from '@tauri-apps/api/window';
 import { layoutOf } from '$lib/layout';
 
-/** 面板宽固定 320（L3 面板尺寸；见 `docs/design/DESIGN.md`）。从尺寸真源取，不写死。 */
+/** 面板宽固定 360（窗口尺寸见 `docs/design/DESIGN.md`「窗口尺寸」）。从尺寸真源取，不写死。 */
 export const PANEL_WIDTH = layoutOf('panel').size.w;
 
 /**
  * 把面板窗口高度设为 height（宽度固定 PANEL_WIDTH）。
  * 失败（capability 缺 `core:window:allow-set-size` / 非 Tauri 演示环境）不抛给用户，
- * 只 `console.warn` 记录、不再静默吞掉；内容区由 `PanelBody` 的 `min(70% 可用高, 100vh)`
+ * 只 `console.warn` 记录、不再静默吞掉；内容区由 `PanelBody` 的 `min(可用高 − 48, 100vh)`
  * 封顶自身滚动兜底，出口不会被切在窗口外。
  */
 export async function applyPanelWindowSize(height: number): Promise<void> {

@@ -334,8 +334,16 @@
     min-height: 28px;
   }
   .label {
+    /* 宽行：标签可收缩换行，控件保持自身宽度；放不下时控件整体落到下一行，永不溢出内边距。 */
+    flex: 0 1 auto;
+    min-width: 0;
     font-size: var(--fs-body, 13px);
     color: var(--ink-2);
+  }
+  .row > :global(.ptt-seg),
+  .row > :global([data-slot='native-select-wrapper']) {
+    flex: 0 0 auto;
+    max-width: 100%;
   }
   .note {
     margin: 0;

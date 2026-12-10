@@ -53,7 +53,7 @@ describe('measurePanelFit（从 DOM 量的三个数）', () => {
     if (height === null) return null;
     const el = document.createElement('div');
     el.getBoundingClientRect = () =>
-      ({ height, width: 320, top: 0, left: 0, right: 320, bottom: height, x: 0, y: 0 }) as DOMRect;
+      ({ height, width: 360, top: 0, left: 0, right: 360, bottom: height, x: 0, y: 0 }) as DOMRect;
     return el;
   }
 

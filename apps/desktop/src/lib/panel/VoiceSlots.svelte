@@ -543,12 +543,12 @@
     flex: 0 0 100%;
   }
 
+  /* 声音行的状态（如「暂时无法确认这个声音是否可用」）独立成整行：标签一行、状态一行，
+     重试 / 更换留在控件行，不在窄面板里和按钮挤同一行。 */
   .voice-slots:not(.home) .slot > .status {
-    flex: 1 1 120px;
+    flex: 0 0 100%;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    white-space: normal;
   }
 
   .voice-slots.home .label {

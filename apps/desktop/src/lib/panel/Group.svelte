@@ -32,10 +32,10 @@
   .group {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 8px;
     min-width: 0;
-    /* Compress group spacing so primary actions stay above the fold on 320x640. */
-    padding: 6px 0;
+    /* 组内行距与组标题到首行都是 8；上下各 8 让相邻两组之间为 16。 */
+    padding: 8px 0;
     border-top: 1px solid var(--line);
   }
 

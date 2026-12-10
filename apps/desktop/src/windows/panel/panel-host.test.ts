@@ -1,4 +1,4 @@
-// 票 08：快捷面板宿主空壳。只验入口存在、宽 320 与三条收起出口；8 段内容归票 47。
+// 票 08：快捷面板宿主空壳。只验入口存在、宽 360 与三条收起出口；8 段内容归票 47。
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -21,9 +21,9 @@ describe('快捷面板宿主', () => {
     expect(existsSync(join(ROOT, 'src/windows/panel/index.html'))).toBe(true);
   });
 
-  it('宽度固定 320（取自尺寸真源）', () => {
-    expect(PANEL_WIDTH).toBe(320);
-    expect(layoutOf('panel').size.w).toBe(320);
+  it('宽度固定 360（取自尺寸真源）', () => {
+    expect(PANEL_WIDTH).toBe(360);
+    expect(layoutOf('panel').size.w).toBe(360);
   });
 
   it('出口 1：Esc 收起', () => {

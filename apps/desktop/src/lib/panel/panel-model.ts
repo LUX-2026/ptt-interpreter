@@ -155,6 +155,13 @@ export function glossarySummary(tables: readonly GlossaryLike[]): string {
   return n > 0 ? tf('panel.glossary.summary', { n: String(n) }) : t('panel.glossary.summary_none');
 }
 
+/** 常用语条数（`speak.phrases`）：面板只说有没有，编辑留在设置。 */
+export function phraseCount(config: unknown): number {
+  const speak = config && typeof config === 'object' ? (config as { speak?: unknown }).speak : null;
+  const list = speak && typeof speak === 'object' ? (speak as { phrases?: unknown }).phrases : null;
+  return Array.isArray(list) ? list.length : 0;
+}
+
 /** 展开后的两栏：`both` 同时在两栏出现；空栏不造占位。 */
 export function glossaryColumns(tables: readonly GlossaryLike[]): {
   mine: GlossaryLike[];
@@ -166,23 +173,24 @@ export function glossaryColumns(tables: readonly GlossaryLike[]): {
   };
 }
 
-// ───────── 尺寸：高度随内容（票 47）+ 屏幕可用高度 70% 上限（票 56 / 快捷面板 §8 / U-25） ─────────
+// ───────── 尺寸：宽度固定 360，高度随内容；上限 = 屏幕可用高 − 48 ─────────
 
-/** 面板高度上限占屏幕可用高度的比例（见 `docs/design/令牌.md` `--panel-max-h`）。 */
-export const PANEL_MAX_HEIGHT_RATIO = 0.7;
+/** 面板与屏幕可用区上下边各留的净空（逻辑像素）。 */
+const PANEL_SCREEN_MARGIN = 48;
 
 /**
- * 面板最大高度 = 屏幕可用高度（排除菜单栏 / Dock 的 workArea）的 70%。
- * 拿不到可用高度（非有限值 / ≤0）时返回 Infinity：退化为票 47 的「随内容」，不把面板压成 0。
+ * 面板最大高度 = 屏幕可用高度（排除菜单栏 / Dock 的 workArea）− 48：上下各留 24。
+ * 拿不到可用高度（非有限值 / ≤0）时返回 Infinity：退化为「随内容」，不把面板压成 0。
  */
 export function panelMaxHeight(availableHeight: number): number {
   if (!Number.isFinite(availableHeight) || availableHeight <= 0) return Number.POSITIVE_INFINITY;
-  return Math.max(1, Math.floor(availableHeight * PANEL_MAX_HEIGHT_RATIO));
+  return Math.max(1, Math.floor(availableHeight - PANEL_SCREEN_MARGIN));
 }
 
 /**
  * 由内容高度得到窗口高度：向上取整、最小 1、上限为 `panelMaxHeight(availableHeight)`。
- * 不写死 480/600；内容超出上限时窗口停在上限，滚动由面板内部（运行 / 设备固定，其余滚动）承担。
+ * 不写死 480/600；内容不超过上限时不出现滚动条，超过时窗口停在上限、只有中部滚动区滚动
+ * （运行 / 设备固定在顶，出口固定在底）。
  */
 export function clampPanelHeight(
   contentHeight: number,
