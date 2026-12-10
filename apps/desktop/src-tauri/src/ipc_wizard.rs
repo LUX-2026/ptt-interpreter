@@ -3,8 +3,9 @@
 //!
 //! 取舍（均已登记为后续评估）：
 //! - `bench_run`（V2-8b 起）：真实基准——识别/说话人/TTS/克隆/并发压力探测（`composition/bench_svc.rs`），结果写 `state.json`；一项都测不到时回退为按 `expected_tier` 的预计档位（旧基础版行为，保向导兼容）。
-//! - `driver_install` 不做真安装（macOS 平台层 `install` 恒 Unsupported）：进入“按引导手动安装 → 轮询等设备出现”，
-//!   引导步骤取自平台 `install_guide()`；`driver_repair` 不重启 coreaudiod（需管理员权限，未实现），失败路径直接建议重启电脑。
+//! - `driver_install` 现在做真安装：从清单 `driver.urls.official` 下载并用清单大小/sha256 校验，
+//!   再经平台 `DriverAdmin`（macOS `osascript … with administrator privileges`）在**同一次授权**里
+//!   安装 pkg 并重启 coreaudiod；已装好不重复下载，用户取消不算失败。`driver_repair` 只在「驱动在盘但没枚举到」时重启 coreaudiod。
 //! - 模型下载在 `ipc_models.rs`（`models_download` 等，经 `composition::models_svc`）；本文件只做下载前的磁盘检查。
 
 use std::cell::Cell;
@@ -13,21 +14,26 @@ use std::time::{Duration, Instant};
 
 use ptt_capability::env::VmicStatus;
 use ptt_capability::wizard_steps::{
-    hardware_check, plan_download, CheckOutcome, DiskProbe, DownloadVerdict, InstallResult,
-    LoopbackResult, ModelNeed, VmicFlow, VmicPhase, VmicSetup,
+    hardware_check, plan_download, AdminResult, CheckOutcome, DiskProbe, DownloadVerdict,
+    InstallFailure, InstallOutcome, LoopbackResult, ModelNeed, VmicFlow, VmicPhase, VmicSetup,
 };
 use ptt_capability::{
     run_bench, BenchOutcome, BenchProbes, BenchStep, Chip, HardwareInfo, OsVersion, TierRules,
 };
 use ptt_core::{AppError, Chain, Config, ErrorCode, Lang, UtteranceId};
 use ptt_models::manifest::Manifest;
-use ptt_platform::{MicCapture, MicOpts, PlatformError, VirtualMicOpener, VirtualMicProvider};
+use ptt_platform::vmic_guide::VirtualMicState;
+use ptt_platform::{
+    AdminOutcome, DriverAdmin, MicCapture, MicOpts, PlatformError, VirtualMicOpener,
+    VirtualMicProvider,
+};
 use ptt_translate::{TrKind, TranslateError, TranslateRequest, Translator};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
 
 use crate::composition::bench_svc::AppProbes;
+use crate::driver_pkg::{DriverPkgError, DriverPkgSource};
 use crate::ipc::{AppErrorDto, AppState, Res};
 
 // ───────────── translate_test ─────────────
@@ -432,12 +438,16 @@ fn phase_str(p: VmicPhase) -> &'static str {
     }
 }
 
-/// 真实平台上的 `VmicSetup`：状态来自 `VirtualMicProvider::detect`；安装 = 引导（不静默安装）；
-/// 回环测试 = 经虚拟麦写一段测试音，再从这个设备的输入端收（见 [`run_loopback`]）。
+/// 真实平台上的 `VmicSetup`：状态来自 `VirtualMicProvider::guide_state`；安装 = 清单下载校验 + 管理员安装；
+/// 修复 = 管理员重启音频服务；回环测试 = 经虚拟麦写一段测试音，再从这个设备的输入端收（见 [`run_loopback`]）。
 pub struct PlatformVmicSetup<'a> {
     pub vmic: &'a dyn VirtualMicProvider,
     pub mic: &'a dyn MicCapture,
     pub opener: &'a dyn VirtualMicOpener,
+    /// 安装包来源（生产 = 清单 + 官方直链；测试 = 假实现）。
+    pub pkg: &'a dyn DriverPkgSource,
+    /// 管理员操作（生产 = osascript；测试 = 假实现）。
+    pub admin: &'a dyn DriverAdmin,
     last_loopback: Cell<Option<LoopbackResult>>,
 }
 
@@ -446,11 +456,15 @@ impl<'a> PlatformVmicSetup<'a> {
         vmic: &'a dyn VirtualMicProvider,
         mic: &'a dyn MicCapture,
         opener: &'a dyn VirtualMicOpener,
+        pkg: &'a dyn DriverPkgSource,
+        admin: &'a dyn DriverAdmin,
     ) -> Self {
         Self {
             vmic,
             mic,
             opener,
+            pkg,
+            admin,
             last_loopback: Cell::new(None),
         }
     }
@@ -460,17 +474,44 @@ impl VmicSetup for PlatformVmicSetup<'_> {
     fn detect(&self) -> VmicStatus {
         VmicStatus::from_state(&self.vmic.guide_state())
     }
-    /// 不静默安装：有引导步骤就进入“等用户装好 → 轮询设备”；平台没有引导（不支持）视为失败。
-    fn install(&self) -> InstallResult {
-        if self.vmic.install_guide().steps.is_empty() {
-            InstallResult::Failed
-        } else {
-            InstallResult::Ok
+    /// 已就绪不重复下载；未安装才下载 + 校验 + 管理员安装。
+    /// 用户取消密码框 = 取消（无错误、无残留）；安装包/安装器失败记录原因。
+    fn install(&self) -> InstallOutcome {
+        match self.vmic.guide_state() {
+            VirtualMicState::Ready { .. } => InstallOutcome::Installed,
+            VirtualMicState::NotInstalled => {
+                let pkg = match self.pkg.fetch() {
+                    Ok(p) => p,
+                    Err(DriverPkgError::Verify) => {
+                        return InstallOutcome::Failed(InstallFailure::Verify)
+                    }
+                    Err(DriverPkgError::Unsupported) => {
+                        return InstallOutcome::Failed(InstallFailure::Unsupported)
+                    }
+                    Err(DriverPkgError::Download) => {
+                        return InstallOutcome::Failed(InstallFailure::Download)
+                    }
+                };
+                // pkg 在本次调用结束时 drop → 临时目录删除（成功/取消/失败都不留）。
+                match self.admin.install_pkg(pkg.path()) {
+                    AdminOutcome::Ok => InstallOutcome::Installed,
+                    AdminOutcome::Cancelled => InstallOutcome::Cancelled,
+                    AdminOutcome::Failed => InstallOutcome::Failed(InstallFailure::Installer),
+                }
+            }
+            // 驱动已在盘上但没枚举到：这是「修复」的场景，不重复安装，等设备出现。
+            VirtualMicState::DriverOnDiskNotVisible => InstallOutcome::Installed,
+            // 读不到设备就无从判断该装什么；不猜。
+            VirtualMicState::ReadFailed => InstallOutcome::Failed(InstallFailure::Unsupported),
         }
     }
-    /// 重启 coreaudiod 需要管理员权限，v1 不做：返回 false，流程建议“重启电脑后继续”。
-    fn restart_audio_service(&self) -> bool {
-        false
+    /// 重启 coreaudiod（管理员权限）；取消/失败由流程区分：取消保持原状态，失败建议重启电脑。
+    fn restart_audio_service(&self) -> AdminResult {
+        match self.admin.restart_audio_service() {
+            AdminOutcome::Ok => AdminResult::Ok,
+            AdminOutcome::Cancelled => AdminResult::Cancelled,
+            AdminOutcome::Failed => AdminResult::Failed,
+        }
     }
     fn loopback_test(&self) -> LoopbackResult {
         let r = run_loopback(self.vmic, self.mic, self.opener);
@@ -579,12 +620,12 @@ pub(crate) enum DriverOp {
     Loopback,
 }
 
-/// 在进程内会话上执行一次操作，返回操作后的阶段与（回环操作时）原始回环结果。
+/// 在进程内会话上执行一次操作，返回操作后的阶段、回环原始结果与（安装失败时的）原因。
 pub(crate) fn drive(
     session: &Mutex<Option<VmicSession>>,
     io: &PlatformVmicSetup<'_>,
     op: DriverOp,
-) -> (VmicPhase, Option<LoopbackResult>) {
+) -> (VmicPhase, Option<LoopbackResult>, Option<InstallFailure>) {
     let mut g = session.lock().unwrap_or_else(PoisonError::into_inner);
     let s = g.get_or_insert_with(VmicSession::new);
     match op {
@@ -604,7 +645,11 @@ pub(crate) fn drive(
         DriverOp::Repair => s.flow.repair(io),
         DriverOp::Loopback => s.flow.run_loopback(io),
     }
-    (s.flow.phase(), io.last_loopback.take())
+    let failure = match op {
+        DriverOp::Install => s.flow.last_failure(),
+        _ => None,
+    };
+    (s.flow.phase(), io.last_loopback.take(), failure)
 }
 
 fn status_dto(vmic: &dyn VirtualMicProvider, phase: VmicPhase) -> DriverStatus {
@@ -623,13 +668,34 @@ fn status_dto(vmic: &dyn VirtualMicProvider, phase: VmicPhase) -> DriverStatus {
     }
 }
 
-async fn driver_op(op: DriverOp) -> Res<(DriverStatus, Option<LoopbackResult>)> {
+/// 安装失败 → 白话错误（可重试）。`detail` 只给诊断包，说明是哪一步失败。
+fn install_failure_dto(failure: InstallFailure) -> AppErrorDto {
+    let (message, detail) = match failure {
+        InstallFailure::Download => ("下载失败，请检查网络后重试。", "driver.download"),
+        InstallFailure::Verify => ("安装包校验未通过，已中止安装", "driver.verify"),
+        InstallFailure::Installer => ("没有安装成功，请重试。", "driver.installer"),
+        InstallFailure::Unsupported => (
+            "这台电脑暂时无法一键安装驱动，请按引导手动安装。",
+            "driver.unsupported",
+        ),
+    };
+    let mut dto = AppErrorDto::with_user_message(ErrorCode::DriverInstall, message);
+    dto.detail = Some(detail.to_string());
+    dto
+}
+
+async fn driver_op(
+    op: DriverOp,
+) -> Res<(DriverStatus, Option<LoopbackResult>, Option<InstallFailure>)> {
     tauri::async_runtime::spawn_blocking(move || {
         let p = crate::platform::services();
         let opener = crate::platform::vmic_opener();
-        let io = PlatformVmicSetup::new(&*p.vmic, &*p.mic, &*opener);
-        let (phase, lb) = drive(&VMIC_SESSION, &io, op);
-        (status_dto(&*p.vmic, phase), lb)
+        let admin = crate::platform::driver_admin();
+        let pkg =
+            crate::driver_pkg::ManifestDriverPkg::from_manifest(crate::ipc_models::MANIFEST_JSON);
+        let io = PlatformVmicSetup::new(&*p.vmic, &*p.mic, &*opener, &pkg, &*admin);
+        let (phase, lb, failure) = drive(&VMIC_SESSION, &io, op);
+        (status_dto(&*p.vmic, phase), lb, failure)
     })
     .await
     .map_err(|_| AppError::internal("driver_join").into())
@@ -646,25 +712,42 @@ pub async fn driver_status(fresh: Option<bool>) -> Res<DriverStatus> {
     .0)
 }
 
-/// [安装]：不做真安装，进入“按引导手动安装 → 等设备出现”（最长 5 分钟）。
+/// [安装]：下载官方 pkg → 校验 → 一次授权里安装并重启系统音频服务（最长等设备 5 分钟）。
+/// 已装好不重复下载；用户取消不算失败。
 #[tauri::command]
 #[specta::specta]
 pub async fn driver_install() -> Res<DriverStatus> {
-    Ok(driver_op(DriverOp::Install).await?.0)
+    let (st, _, failure) = driver_op(DriverOp::Install).await?;
+    match failure {
+        Some(f) => Err(install_failure_dto(f)),
+        None => Ok(st),
+    }
 }
 
-/// [一键修复]：v1 不重启系统音频服务（需管理员权限），直接进入“重启电脑后继续”。
+/// [一键修复]：只在「驱动在盘但没枚举到」时重启系统音频服务；取消保持原状态，失败提示重试。
 #[tauri::command]
 #[specta::specta]
 pub async fn driver_repair() -> Res<DriverStatus> {
-    Ok(driver_op(DriverOp::Repair).await?.0)
+    let (st, _, _) = driver_op(DriverOp::Repair).await?;
+    repair_outcome(st)
+}
+
+/// `RebootRequired` 是流程在管理员重启失败后的落点：给白话提示而不是假装成功。
+fn repair_outcome(st: DriverStatus) -> Res<DriverStatus> {
+    if st.phase == phase_str(VmicPhase::RebootRequired) {
+        return Err(AppErrorDto::with_user_message(
+            ErrorCode::DriverInstall,
+            "重启系统音频服务没有成功，请重试；仍不行就重启电脑后继续。",
+        ));
+    }
+    Ok(st)
 }
 
 /// [测试虚拟麦克风]：回环测试，通过才算完成。
 #[tauri::command]
 #[specta::specta]
 pub async fn driver_loopback_test() -> Res<DriverLoopback> {
-    let (st, lb) = driver_op(DriverOp::Loopback).await?;
+    let (st, lb, _) = driver_op(DriverOp::Loopback).await?;
     let (result, peak_dbfs) = match lb {
         Some(LoopbackResult::Level(p)) => ("level", Some(p)),
         Some(LoopbackResult::Silent) => ("silent", None),
@@ -963,10 +1046,391 @@ mod tests {
         }
     }
 
+    /// 假安装包源：记录 fetch 次数；成功时造一个真实临时目录，便于断言“不留安装包”。
+    struct FakePkg {
+        fetches: std::sync::atomic::AtomicUsize,
+        fail: Option<DriverPkgError>,
+        last_dir: Mutex<Option<std::path::PathBuf>>,
+    }
+
+    impl FakePkg {
+        fn ok() -> Self {
+            Self {
+                fetches: std::sync::atomic::AtomicUsize::new(0),
+                fail: None,
+                last_dir: Mutex::new(None),
+            }
+        }
+        fn failing(e: DriverPkgError) -> Self {
+            Self {
+                fetches: std::sync::atomic::AtomicUsize::new(0),
+                fail: Some(e),
+                last_dir: Mutex::new(None),
+            }
+        }
+        fn fetches(&self) -> usize {
+            self.fetches.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        /// 上一次成功 fetch 交给安装器的目录（drop 后应不存在）。
+        fn last_dir(&self) -> Option<std::path::PathBuf> {
+            self.last_dir.lock().unwrap().clone()
+        }
+    }
+
+    impl DriverPkgSource for FakePkg {
+        fn fetch(&self) -> Result<crate::driver_pkg::DriverPkg, DriverPkgError> {
+            self.fetches
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(e) = self.fail {
+                return Err(e);
+            }
+            static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "ptt-test-driver-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("driver.pkg");
+            std::fs::write(&path, b"pkg").unwrap();
+            *self.last_dir.lock().unwrap() = Some(dir.clone());
+            Ok(crate::driver_pkg::DriverPkg::for_test(path, dir))
+        }
+    }
+
+    /// 假管理员操作：记录调用次数；`on_restart` 用来模拟重启后设备出现。
+    struct FakeAdmin {
+        outcome: AdminOutcome,
+        installs: std::sync::atomic::AtomicUsize,
+        restarts: std::sync::atomic::AtomicUsize,
+        on_restart: Option<Arc<mock::MockVmic>>,
+    }
+
+    impl FakeAdmin {
+        fn new(outcome: AdminOutcome) -> Self {
+            Self {
+                outcome,
+                installs: std::sync::atomic::AtomicUsize::new(0),
+                restarts: std::sync::atomic::AtomicUsize::new(0),
+                on_restart: None,
+            }
+        }
+        fn restarts(&self) -> usize {
+            self.restarts.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn installs(&self) -> usize {
+            self.installs.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl DriverAdmin for FakeAdmin {
+        fn install_pkg(&self, pkg: &std::path::Path) -> AdminOutcome {
+            assert!(pkg.exists(), "安装器拿到的 pkg 必须已落盘");
+            self.installs
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.outcome
+        }
+        fn restart_audio_service(&self) -> AdminOutcome {
+            self.restarts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(v) = &self.on_restart {
+                v.set_state(VmicState::Present {
+                    device_id: DeviceId("bh".into()),
+                });
+            }
+            self.outcome
+        }
+    }
+
+    fn setup<'a>(
+        p: &'a ptt_platform::PlatformServices,
+        opener: &'a dyn VirtualMicOpener,
+        pkg: &'a FakePkg,
+        admin: &'a FakeAdmin,
+    ) -> PlatformVmicSetup<'a> {
+        PlatformVmicSetup::new(&*p.vmic, &*p.mic, opener, pkg, admin)
+    }
+
     fn present(h: &mock::MockHandles) {
         h.vmic.set_state(VmicState::Present {
             device_id: DeviceId("bh".into()),
         });
+    }
+
+    fn set_driver_on_disk(h: &mock::MockHandles) {
+        h.vmic.set_state(VmicState::Installing);
+    }
+
+    #[test]
+    fn driver_flow_guides_then_detects_then_requires_loopback_to_finish() {
+        let (p, h) = mock::build();
+        let opener = LoopOpener {
+            mic: Arc::clone(&h.mic),
+            silent: true,
+            missing: false,
+        };
+        let pkg = FakePkg::ok();
+        let admin = FakeAdmin::new(AdminOutcome::Ok);
+        let io = setup(&p, &opener, &pkg, &admin);
+        let session = Mutex::new(None);
+        // 没装：进入本步是说明页；平台有引导步骤。
+        let (ph, ..) = drive(&session, &io, DriverOp::Status { fresh: true });
+        assert_eq!(ph, VmicPhase::Explain);
+        assert!(!p.vmic.install_guide().steps.is_empty());
+        // 还没装就点测试：不执行回环（lb=None → 命令返回 skipped），阶段不变，也没碰麦克风。
+        let (ph, lb, _) = drive(&session, &io, DriverOp::Loopback);
+        assert_eq!((ph, lb), (VmicPhase::Explain, None));
+        assert_eq!(h.mic.start_count(), 0);
+        // 点安装：真下载 + 管理员安装 → 等设备（不假装装好）。
+        let (ph, _, failure) = drive(&session, &io, DriverOp::Install);
+        assert_eq!((ph, failure), (VmicPhase::WaitingDevice, None));
+        assert_eq!(pkg.fetches(), 1);
+        assert_eq!(admin.installs(), 1);
+        assert!(!pkg.last_dir().unwrap().exists(), "安装包用完即删");
+        let (ph, ..) = drive(&session, &io, DriverOp::Status { fresh: false });
+        assert_eq!(ph, VmicPhase::WaitingDevice);
+        // 用户装好后，轮询看到设备 → 待回环测试，还不算完成。
+        present(&h);
+        let (ph, ..) = drive(&session, &io, DriverOp::Status { fresh: false });
+        assert_eq!(ph, VmicPhase::ReadyToTest);
+        // 回环没信号 → 失败；不会打勾。
+        let (ph, lb, _) = drive(&session, &io, DriverOp::Loopback);
+        assert_eq!(ph, VmicPhase::LoopbackFailed);
+        assert_eq!(lb, Some(LoopbackResult::Silent));
+    }
+
+    /// 1c：取消密码框 = 回到说明页（idle），不报错、不留安装包。
+    #[test]
+    fn install_cancel_returns_to_idle_and_leaves_no_package() {
+        let (p, h) = mock::build();
+        let opener = LoopOpener {
+            mic: Arc::clone(&h.mic),
+            silent: true,
+            missing: false,
+        };
+        let pkg = FakePkg::ok();
+        let admin = FakeAdmin::new(AdminOutcome::Cancelled);
+        let io = setup(&p, &opener, &pkg, &admin);
+        let session = Mutex::new(None);
+        let (ph, ..) = drive(&session, &io, DriverOp::Status { fresh: true });
+        assert_eq!(ph, VmicPhase::Explain);
+        let (ph, _, failure) = drive(&session, &io, DriverOp::Install);
+        assert_eq!(ph, VmicPhase::Explain, "取消后回到 idle");
+        assert_eq!(failure, None, "取消不是失败，不弹错误");
+        let dir = pkg.last_dir().expect("确实下载过");
+        assert!(!dir.exists(), "取消也要删掉安装包");
+        // 取消后可以立刻重试。
+        let (ph, ..) = drive(&session, &io, DriverOp::Status { fresh: true });
+        assert_eq!(ph, VmicPhase::Explain);
+    }
+
+    /// 1d/1e：下载/校验/安装器失败都要记录原因，且不会调用到不该调的那一步。
+    #[test]
+    fn install_failures_are_recorded_and_do_not_fake_success() {
+        let (p, h) = mock::build();
+        let opener = LoopOpener {
+            mic: Arc::clone(&h.mic),
+            silent: true,
+            missing: false,
+        };
+        for (pkg_err, want) in [
+            (DriverPkgError::Download, InstallFailure::Download),
+            (DriverPkgError::Verify, InstallFailure::Verify),
+        ] {
+            let pkg = FakePkg::failing(pkg_err);
+            let admin = FakeAdmin::new(AdminOutcome::Ok);
+            let io = setup(&p, &opener, &pkg, &admin);
+            let session = Mutex::new(None);
+            let (ph, _, failure) = drive(&session, &io, DriverOp::Install);
+            assert_eq!(ph, VmicPhase::InstallFailed);
+            assert_eq!(failure, Some(want));
+            assert_eq!(admin.installs(), 0, "包不可用时不调用安装器");
+        }
+        // 安装器失败。
+        let pkg = FakePkg::ok();
+        let admin = FakeAdmin::new(AdminOutcome::Failed);
+        let io = setup(&p, &opener, &pkg, &admin);
+        let session = Mutex::new(None);
+        let (ph, _, failure) = drive(&session, &io, DriverOp::Install);
+        assert_eq!(
+            (ph, failure),
+            (VmicPhase::InstallFailed, Some(InstallFailure::Installer))
+        );
+        assert_eq!(admin.installs(), 1);
+        assert!(!pkg.last_dir().unwrap().exists(), "失败也不留安装包");
+    }
+
+    /// 1e：每种失败都给白话文案与重试按钮（E_DRIVER_INSTALL）。
+    #[test]
+    fn install_failure_messages_are_plain_language() {
+        let verify = install_failure_dto(InstallFailure::Verify);
+        assert_eq!(verify.code, "E_DRIVER_INSTALL");
+        assert_eq!(verify.user_message, "安装包校验未通过，已中止安装");
+        assert!(verify.retryable);
+        assert_eq!(verify.buttons, vec!["重试".to_string()]);
+        assert!(install_failure_dto(InstallFailure::Download)
+            .user_message
+            .contains("网络"));
+        assert!(install_failure_dto(InstallFailure::Installer)
+            .user_message
+            .contains("没有安装成功"));
+        assert!(install_failure_dto(InstallFailure::Unsupported)
+            .user_message
+            .contains("手动安装"));
+        // 不把技术细节写进用户文案（detail 只进诊断包）。
+        for f in [
+            InstallFailure::Download,
+            InstallFailure::Verify,
+            InstallFailure::Installer,
+            InstallFailure::Unsupported,
+        ] {
+            let dto = install_failure_dto(f);
+            assert!(!dto.user_message.contains("E_"));
+            assert!(!dto.user_message.contains("sha"));
+        }
+    }
+
+    /// 1f：已装好 → 点安装不重新下载、不重复安装。
+    #[test]
+    fn install_when_already_ready_does_not_download() {
+        let (p, h) = mock::build();
+        let opener = LoopOpener {
+            mic: Arc::clone(&h.mic),
+            silent: true,
+            missing: false,
+        };
+        let pkg = FakePkg::ok();
+        let admin = FakeAdmin::new(AdminOutcome::Ok);
+        let io = setup(&p, &opener, &pkg, &admin);
+        present(&h);
+        let session = Mutex::new(None);
+        let (ph, ..) = drive(&session, &io, DriverOp::Status { fresh: true });
+        assert_eq!(ph, VmicPhase::ReadyToTest);
+        let (_, _, failure) = drive(&session, &io, DriverOp::Install);
+        assert_eq!(failure, None);
+        // 流程层（phase 已不在 Explain）与装配层都不该去下载：直接调装配层验证后者。
+        assert_eq!(io.install(), InstallOutcome::Installed);
+        assert_eq!(pkg.fetches(), 0, "已装好不重新下载");
+        assert_eq!(admin.installs(), 0, "已装好不重复安装");
+    }
+
+    /// 2a：修复 = 管理员重启音频服务；成功后驱动状态回到 ready，再等回环测试。
+    #[test]
+    fn repair_success_returns_to_ready_state() {
+        let (p, h) = mock::build();
+        set_driver_on_disk(&h);
+        let opener = LoopOpener {
+            mic: Arc::clone(&h.mic),
+            silent: true,
+            missing: false,
+        };
+        let pkg = FakePkg::ok();
+        let mut admin = FakeAdmin::new(AdminOutcome::Ok);
+        admin.on_restart = Some(Arc::clone(&h.vmic));
+        let io = setup(&p, &opener, &pkg, &admin);
+        let session = Mutex::new(None);
+        // 进本步：驱动在盘但没枚举到 → 缺失页，且提醒重启会中断 1-2 秒。
+        let (ph, ..) = drive(&session, &io, DriverOp::Status { fresh: true });
+        assert_eq!(ph, VmicPhase::DeviceMissing);
+        let before = status_dto(&*p.vmic, ph);
+        assert_eq!(
+            p.vmic.guide_state(),
+            VirtualMicState::DriverOnDiskNotVisible
+        );
+        assert!(before.needs_admin);
+        assert!(!before.steps.is_empty());
+        // 具体文案（唯一「修复」入口、1-2 秒预告）由 platform-macos 的四态文案测试守。
+        // 点修复 → 重启音频服务 → 驱动就绪，直接进入回环测试页（不假装已完成）。
+        let (ph, _, _) = drive(&session, &io, DriverOp::Repair);
+        assert_eq!(ph, VmicPhase::ReadyToTest);
+        assert_eq!(admin.restarts(), 1);
+        let after = status_dto(&*p.vmic, ph);
+        assert!(
+            matches!(p.vmic.guide_state(), VirtualMicState::Ready { .. }),
+            "修复后驱动状态回到 ready"
+        );
+        assert!(after.steps.is_empty());
+    }
+
+    /// 2b：修复时取消密码框 → 状态原样不动，不报错。
+    #[test]
+    fn repair_cancel_keeps_state() {
+        let (p, h) = mock::build();
+        set_driver_on_disk(&h);
+        let opener = LoopOpener {
+            mic: Arc::clone(&h.mic),
+            silent: true,
+            missing: false,
+        };
+        let pkg = FakePkg::ok();
+        let admin = FakeAdmin::new(AdminOutcome::Cancelled);
+        let io = setup(&p, &opener, &pkg, &admin);
+        let session = Mutex::new(None);
+        let (ph, ..) = drive(&session, &io, DriverOp::Status { fresh: true });
+        assert_eq!(ph, VmicPhase::DeviceMissing);
+        let (ph, _, _) = drive(&session, &io, DriverOp::Repair);
+        assert_eq!(ph, VmicPhase::DeviceMissing, "取消后状态不变");
+        assert_eq!(
+            p.vmic.guide_state(),
+            VirtualMicState::DriverOnDiskNotVisible
+        );
+        assert_eq!(admin.restarts(), 1);
+    }
+
+    /// 2a 失败路径：管理员重启失败 → 建议重启电脑，并给可重试的白话错误。
+    #[test]
+    fn repair_failure_suggests_reboot_and_reports_retryable_error() {
+        let (p, h) = mock::build();
+        set_driver_on_disk(&h);
+        let opener = LoopOpener {
+            mic: Arc::clone(&h.mic),
+            silent: true,
+            missing: false,
+        };
+        let pkg = FakePkg::ok();
+        let admin = FakeAdmin::new(AdminOutcome::Failed);
+        let io = setup(&p, &opener, &pkg, &admin);
+        let session = Mutex::new(None);
+        let (ph, ..) = drive(&session, &io, DriverOp::Status { fresh: true });
+        assert_eq!(ph, VmicPhase::DeviceMissing);
+        let (ph, _, _) = drive(&session, &io, DriverOp::Repair);
+        assert_eq!(ph, VmicPhase::RebootRequired);
+        let dto = repair_outcome(status_dto(&*p.vmic, ph)).unwrap_err();
+        assert_eq!(dto.code, "E_DRIVER_INSTALL");
+        assert!(dto.retryable);
+        assert!(dto.user_message.contains("重启电脑"));
+    }
+
+    /// 平台完全不支持（读不到设备/非 macOS）：安装失败，不假装进入等待。
+    #[test]
+    fn install_on_unsupported_platform_fails_without_download() {
+        let (u, h) = mock::build();
+        let opener = LoopOpener {
+            mic: Arc::clone(&h.mic),
+            silent: true,
+            missing: false,
+        };
+        let pkg = FakePkg::ok();
+        let admin = FakeAdmin::new(AdminOutcome::Ok);
+        let un = ptt_platform::unsupported::Unsupported;
+        let io = PlatformVmicSetup::new(&un, &*u.mic, &opener, &pkg, &admin);
+        assert_eq!(
+            io.install(),
+            InstallOutcome::Failed(InstallFailure::Unsupported)
+        );
+        assert_eq!(pkg.fetches(), 0);
+        assert_eq!(admin.installs(), 0);
+    }
+
+    #[test]
+    fn status_dto_hides_guide_once_ready() {
+        let (p, _h) = mock::build();
+        let d = status_dto(&*p.vmic, VmicPhase::Explain);
+        assert_eq!(d.phase, "explain");
+        assert!(!d.steps.is_empty());
+        let r = status_dto(&*p.vmic, VmicPhase::Ready);
+        assert_eq!(r.phase, "ready");
+        assert!(r.steps.is_empty());
     }
 
     #[test]
@@ -1017,76 +1481,6 @@ mod tests {
         assert_eq!(t.len(), 2_400);
         let peak = t.iter().map(|s| s.unsigned_abs()).max().unwrap();
         assert!((9_000..=10_100).contains(&peak), "{peak}");
-    }
-
-    #[test]
-    fn driver_flow_guides_then_detects_then_requires_loopback_to_finish() {
-        let (p, h) = mock::build();
-        let opener = LoopOpener {
-            mic: Arc::clone(&h.mic),
-            silent: true,
-            missing: false,
-        };
-        let io = PlatformVmicSetup::new(&*p.vmic, &*p.mic, &opener);
-        let session = Mutex::new(None);
-        // 没装：进入本步是说明页；平台有引导步骤。
-        let (ph, _) = drive(&session, &io, DriverOp::Status { fresh: true });
-        assert_eq!(ph, VmicPhase::Explain);
-        assert!(!p.vmic.install_guide().steps.is_empty());
-        // 还没装就点测试：不执行回环（lb=None → 命令返回 skipped），阶段不变，也没碰麦克风。
-        let (ph, lb) = drive(&session, &io, DriverOp::Loopback);
-        assert_eq!((ph, lb), (VmicPhase::Explain, None));
-        assert_eq!(h.mic.start_count(), 0);
-        // 点安装 → 等设备（不假装装好）。
-        let (ph, _) = drive(&session, &io, DriverOp::Install);
-        assert_eq!(ph, VmicPhase::WaitingDevice);
-        let (ph, _) = drive(&session, &io, DriverOp::Status { fresh: false });
-        assert_eq!(ph, VmicPhase::WaitingDevice);
-        // 用户装好后，轮询看到设备 → 待回环测试，还不算完成。
-        present(&h);
-        let (ph, _) = drive(&session, &io, DriverOp::Status { fresh: false });
-        assert_eq!(ph, VmicPhase::ReadyToTest);
-        // 回环没信号 → 失败；不会打勾。
-        let (ph, lb) = drive(&session, &io, DriverOp::Loopback);
-        assert_eq!(ph, VmicPhase::LoopbackFailed);
-        assert_eq!(lb, Some(LoopbackResult::Silent));
-    }
-
-    #[test]
-    fn repair_never_claims_success_and_suggests_reboot() {
-        let (p, h) = mock::build();
-        let opener = LoopOpener {
-            mic: Arc::clone(&h.mic),
-            silent: true,
-            missing: true,
-        };
-        let io = PlatformVmicSetup::new(&*p.vmic, &*p.mic, &opener);
-        assert!(!io.restart_audio_service());
-        // 等满上限仍没设备 → 缺失；点修复不假装成功，直接建议重启电脑。
-        let mut s = VmicSession::new();
-        s.flow.start(&io);
-        s.flow.install(&io);
-        s.flow.tick(&io, GUIDED_WAIT_MS);
-        assert_eq!(s.flow.phase(), VmicPhase::DeviceMissing);
-        let session = Mutex::new(Some(s));
-        let (ph, _) = drive(&session, &io, DriverOp::Repair);
-        assert_eq!(ph, VmicPhase::RebootRequired);
-        // 平台不支持引导 → 安装失败而不是“假装进入等待”。
-        let (u, _) = mock::build();
-        let un = ptt_platform::unsupported::Unsupported;
-        let io2 = PlatformVmicSetup::new(&un, &*u.mic, &opener);
-        assert_eq!(io2.install(), InstallResult::Failed);
-    }
-
-    #[test]
-    fn status_dto_hides_guide_once_ready() {
-        let (p, _h) = mock::build();
-        let d = status_dto(&*p.vmic, VmicPhase::Explain);
-        assert_eq!(d.phase, "explain");
-        assert!(!d.steps.is_empty());
-        let r = status_dto(&*p.vmic, VmicPhase::Ready);
-        assert_eq!(r.phase, "ready");
-        assert!(r.steps.is_empty());
     }
 
     // ── models_disk_check ──

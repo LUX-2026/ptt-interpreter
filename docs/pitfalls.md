@@ -27,8 +27,8 @@
 
 - **症状**：向导装完驱动，设备列表仍没有「BlackHole 2ch」。
 - **原因**：CoreAudio 守护进程未重新加载驱动。
-- **正确做法**：提示用户重启 Mac 或执行 `sudo killall coreaudiod`（声音会中断 1–2 秒）；设备名统一为「BlackHole 2ch」。
-- **自动检查**：应用内设备预检与设备能力报告；真机安装需人工确认。
+- **正确做法**：向导的「修复」经 `osascript … with administrator privileges` 重启系统音频服务（`killall coreaudiod`），提示语先说明声音会中断 1-2 秒；失败再建议重启 Mac。设备名统一为「BlackHole 2ch」。
+- **自动检查**：`vmic_logic` 的四态文案测试（只有 `driver_on_disk_not_visible` 出现「修复」）+ 流程测试（修复成功 → `ready`，取消不变，失败 → `reboot_required`）；真机安装需人工确认。
 
 ## 5. 热键松开事件丢失
 

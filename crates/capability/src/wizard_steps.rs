@@ -975,10 +975,34 @@ pub fn plan_download(models: &[ModelNeed], disk: &dyn DiskProbe) -> DownloadVerd
 
 // ───────────────────────── BlackHole 安装闭环 ─────────────────────────
 
+/// 安装失败的原因（决定给用户哪一句白话与是否可重试）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InstallResult {
+pub enum InstallFailure {
+    /// 连不上下载地址、下载中断或临时文件写不进去。
+    Download,
+    /// 安装包大小或 sha256 与清单不符：已中止，临时文件已删除。
+    Verify,
+    /// 包校验通过，但系统安装器没有装成（非用户取消）。
+    Installer,
+    /// 当前状态或平台不允许自动安装（驱动已在盘但未加载、非 macOS）。
+    Unsupported,
+}
+
+/// [安装] 的结果：`Cancelled` 是用户取消密码框，不是错误。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallOutcome {
+    /// 安装完成（随后仍要等设备出现并做回环测试）。
+    Installed,
+    /// 用户取消了系统密码框：回到初始说明页，不报错。
+    Cancelled,
+    Failed(InstallFailure),
+}
+
+/// 需要管理员权限的动作（重启音频服务）的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdminResult {
     Ok,
-    /// 用户取消了密码框
+    /// 用户取消了密码框：状态不变。
     Cancelled,
     Failed,
 }
@@ -996,10 +1020,10 @@ pub enum LoopbackResult {
 /// 虚拟麦安装与测试的外部能力（经 mock 测试；真实实现在 app 层）。
 pub trait VmicSetup {
     fn detect(&self) -> VmicStatus;
-    /// 调起随包 pkg（需管理员密码）。
-    fn install(&self) -> InstallResult;
+    /// 下载、校验并调起系统安装器（会弹一次管理员密码框）。
+    fn install(&self) -> InstallOutcome;
     /// 重启系统音频服务（coreaudiod）；会让声音中断 1–2 秒。
-    fn restart_audio_service(&self) -> bool;
+    fn restart_audio_service(&self) -> AdminResult;
     /// 用测试音经虚拟麦回环检测。
     fn loopback_test(&self) -> LoopbackResult;
 }
@@ -1032,6 +1056,8 @@ pub struct VmicFlow {
     phase: VmicPhase,
     waited_ms: u64,
     repaired: bool,
+    /// 最近一次 [安装] 失败的原因（界面据此给白话与重试）；成功/取消后清空。
+    last_failure: Option<InstallFailure>,
     /// 等设备出现的最长时间；默认 [`DEVICE_WAIT_MS`]，用户手动安装的引导流程可放宽。
     wait_limit_ms: u64,
 }
@@ -1042,6 +1068,7 @@ impl Default for VmicFlow {
             phase: VmicPhase::Explain,
             waited_ms: 0,
             repaired: false,
+            last_failure: None,
             wait_limit_ms: DEVICE_WAIT_MS,
         }
     }
@@ -1059,16 +1086,21 @@ impl VmicFlow {
     pub fn repaired(&self) -> bool {
         self.repaired
     }
+    /// 最近一次 [安装] 失败的原因；成功或用户取消后为 `None`。
+    pub fn last_failure(&self) -> Option<InstallFailure> {
+        self.last_failure
+    }
     /// 只有回环测试通过才算完成（不是“装了”就打勾）。
     pub fn is_ready(&self) -> bool {
         self.phase == VmicPhase::Ready
     }
 
-    /// 进入本步：设备已在就直接去测试；平台不需要驱动视为已就绪。
+    /// 进入本步：设备已在就直接去测试；驱动在盘但系统没枚举到 → 可修复；平台没有驱动概念 → 已就绪。
     pub fn start(&mut self, io: &dyn VmicSetup) {
         self.phase = match io.detect() {
             VmicStatus::Present => VmicPhase::ReadyToTest,
             VmicStatus::NotApplicable => VmicPhase::Ready,
+            VmicStatus::Installing => VmicPhase::DeviceMissing,
             _ => VmicPhase::Explain,
         };
     }
@@ -1078,14 +1110,20 @@ impl VmicFlow {
         if !matches!(self.phase, VmicPhase::Explain | VmicPhase::InstallFailed) {
             return;
         }
+        self.last_failure = None;
         match io.install() {
-            InstallResult::Ok => {
+            InstallOutcome::Installed => {
                 self.phase = VmicPhase::WaitingDevice;
                 self.waited_ms = 0;
                 self.tick(io, 0);
             }
-            InstallResult::Cancelled | InstallResult::Failed => {
-                self.phase = VmicPhase::InstallFailed
+            InstallOutcome::Cancelled => {
+                // 用户在系统密码框点了取消：回到初始说明页，不报错、不弹错误框。
+                self.phase = VmicPhase::Explain;
+            }
+            InstallOutcome::Failed(kind) => {
+                self.phase = VmicPhase::InstallFailed;
+                self.last_failure = Some(kind);
             }
         }
     }
@@ -1103,18 +1141,21 @@ impl VmicFlow {
         }
     }
 
-    /// 点 [一键修复]：重启音频服务后重新等待；失败则建议重启电脑。
+    /// 点 [一键修复]：重启音频服务后重新等待；用户取消则状态不变，失败才建议重启电脑。
     pub fn repair(&mut self, io: &dyn VmicSetup) {
         if self.phase != VmicPhase::DeviceMissing {
             return;
         }
         self.repaired = true;
-        if io.restart_audio_service() {
-            self.phase = VmicPhase::WaitingDevice;
-            self.waited_ms = 0;
-            self.tick(io, 0);
-        } else {
-            self.phase = VmicPhase::RebootRequired;
+        match io.restart_audio_service() {
+            AdminResult::Ok => {
+                self.phase = VmicPhase::WaitingDevice;
+                self.waited_ms = 0;
+                self.tick(io, 0);
+            }
+            // 密码框取消不是失败：留在原状态，用户可再点一次。
+            AdminResult::Cancelled => {}
+            AdminResult::Failed => self.phase = VmicPhase::RebootRequired,
         }
     }
 
@@ -1816,11 +1857,12 @@ mod tests {
     struct MockVmic {
         detect_seq: RefCell<Vec<VmicStatus>>,
         last: Cell<VmicStatus>,
-        install: InstallResult,
-        restart_ok: bool,
+        install: InstallOutcome,
+        restart: AdminResult,
         restart_appears: bool,
         loopback: LoopbackResult,
         restarts: Cell<u32>,
+        installs: Cell<u32>,
         present_after_restart: Cell<bool>,
     }
     impl MockVmic {
@@ -1828,11 +1870,12 @@ mod tests {
             Self {
                 detect_seq: RefCell::new(detect),
                 last: Cell::new(VmicStatus::Missing),
-                install: InstallResult::Ok,
-                restart_ok: true,
+                install: InstallOutcome::Installed,
+                restart: AdminResult::Ok,
                 restart_appears: true,
                 loopback: LoopbackResult::Level(-20.0),
                 restarts: Cell::new(0),
+                installs: Cell::new(0),
                 present_after_restart: Cell::new(false),
             }
         }
@@ -1848,15 +1891,16 @@ mod tests {
             }
             self.last.get()
         }
-        fn install(&self) -> InstallResult {
+        fn install(&self) -> InstallOutcome {
+            self.installs.set(self.installs.get() + 1);
             self.install
         }
-        fn restart_audio_service(&self) -> bool {
+        fn restart_audio_service(&self) -> AdminResult {
             self.restarts.set(self.restarts.get() + 1);
-            if self.restart_ok && self.restart_appears {
+            if self.restart == AdminResult::Ok && self.restart_appears {
                 self.present_after_restart.set(true);
             }
-            self.restart_ok
+            self.restart
         }
         fn loopback_test(&self) -> LoopbackResult {
             self.loopback
@@ -1928,17 +1972,86 @@ mod tests {
     }
 
     #[test]
-    fn wizard_steps_vmic_install_cancelled_can_retry() {
+    fn wizard_steps_vmic_install_cancelled_returns_to_idle_and_can_retry() {
         let mut io = MockVmic::new(vec![VmicStatus::Missing]);
-        io.install = InstallResult::Cancelled;
+        io.install = InstallOutcome::Cancelled;
+        let mut f = VmicFlow::default();
+        f.start(&io);
+        f.install(&io);
+        assert_eq!(
+            f.phase(),
+            VmicPhase::Explain,
+            "取消密码框回到初始页，不报错"
+        );
+        assert_eq!(f.last_failure(), None, "用户取消不是失败");
+        io.install = InstallOutcome::Installed;
+        io.present_after_restart.set(true);
+        f.install(&io);
+        assert_eq!(f.phase(), VmicPhase::ReadyToTest);
+    }
+
+    #[test]
+    fn wizard_steps_vmic_install_failure_records_reason() {
+        let mut io = MockVmic::new(vec![VmicStatus::Missing]);
+        io.install = InstallOutcome::Failed(InstallFailure::Verify);
         let mut f = VmicFlow::default();
         f.start(&io);
         f.install(&io);
         assert_eq!(f.phase(), VmicPhase::InstallFailed);
-        io.install = InstallResult::Ok;
+        assert_eq!(f.last_failure(), Some(InstallFailure::Verify));
+        // 重试成功后失败原因清空。
+        io.install = InstallOutcome::Installed;
         io.present_after_restart.set(true);
         f.install(&io);
         assert_eq!(f.phase(), VmicPhase::ReadyToTest);
+        assert_eq!(f.last_failure(), None);
+    }
+
+    #[test]
+    fn wizard_steps_vmic_install_when_already_ready_is_noop() {
+        let mut io = MockVmic::new(vec![VmicStatus::Present]);
+        io.install = InstallOutcome::Failed(InstallFailure::Download);
+        let mut f = VmicFlow::default();
+        f.start(&io);
+        assert_eq!(f.phase(), VmicPhase::ReadyToTest);
+        f.install(&io);
+        assert_eq!(f.phase(), VmicPhase::ReadyToTest);
+        assert_eq!(io.installs.get(), 0, "已就绪不得再走安装/下载");
+    }
+
+    #[test]
+    fn wizard_steps_vmic_driver_on_disk_offers_repair() {
+        // 驱动在盘但系统没枚举到：进入可修复态，先说明声音会中断。
+        let io = MockVmic::new(vec![VmicStatus::Installing]);
+        let mut f = VmicFlow::default();
+        f.start(&io);
+        assert_eq!(f.phase(), VmicPhase::DeviceMissing);
+        assert!(f.warns_interruption());
+    }
+
+    #[test]
+    fn wizard_steps_vmic_repair_cancel_keeps_state() {
+        let mut io = MockVmic::new(vec![VmicStatus::Installing]);
+        io.restart = AdminResult::Cancelled;
+        let mut f = VmicFlow::default();
+        f.start(&io);
+        f.repair(&io);
+        assert_eq!(f.phase(), VmicPhase::DeviceMissing, "取消密码框状态不变");
+        assert!(!f.is_ready());
+    }
+
+    #[test]
+    fn wizard_steps_vmic_repair_from_driver_on_disk_reaches_ready() {
+        let io = MockVmic::new(vec![VmicStatus::Installing]);
+        let mut f = VmicFlow::default();
+        f.start(&io);
+        assert_eq!(f.phase(), VmicPhase::DeviceMissing);
+        f.repair(&io);
+        assert_eq!(io.restarts.get(), 1);
+        assert_eq!(f.phase(), VmicPhase::ReadyToTest, "设备重新可见");
+        assert!(!f.is_ready(), "修复只让设备可见，回环测试仍要通过");
+        f.run_loopback(&io);
+        assert_eq!(f.phase(), VmicPhase::Ready);
     }
 
     #[test]
@@ -1970,7 +2083,7 @@ mod tests {
     #[test]
     fn wizard_steps_vmic_repair_failure_requires_reboot_and_repair_works_when_device_appears() {
         let mut io = MockVmic::new(vec![]);
-        io.restart_ok = false;
+        io.restart = AdminResult::Failed;
         let mut f = VmicFlow::default();
         f.start(&io);
         f.install(&io);

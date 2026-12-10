@@ -14,6 +14,7 @@ mod aec;
 mod aec;
 mod capture;
 mod devices;
+mod driver_admin;
 mod hotkey;
 mod logic;
 mod mic;
@@ -79,6 +80,10 @@ pub use coreaudio_vmic::{MacDeviceTable, VmicOutput};
 pub use devices::{diff_snapshots, DeviceSys, MacAudioOutput, RateChange, Snapshot};
 #[cfg(target_os = "macos")]
 pub use devices_sys::NativeDeviceSys;
+pub use driver_admin::{
+    classify_admin_error, install_script, restart_script, AdminRun, AdminRunner, MacDriverAdmin,
+    NativeAdminRunner,
+};
 pub use hotkey::{
     code_from_key, native_hotkey_service, to_hotkey, HotkeyDriver, MacHotkeyService,
     NativeHotkeyService,

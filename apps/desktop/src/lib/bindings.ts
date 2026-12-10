@@ -258,9 +258,12 @@ export const commands = {
 	retrySystemMt: (direction: string, uttId: number | null) => typedError<null, AppErrorDto>(__TAURI_INVOKE("retry_system_mt", { direction, uttId })),
 	/**  虚拟麦步骤状态。`fresh=true`（进入本步）重新探测并重置流程；否则只按真实流逝时间轮询。 */
 	driverStatus: (fresh: boolean | null) => typedError<DriverStatus, AppErrorDto>(__TAURI_INVOKE("driver_status", { fresh })),
-	/**  [安装]：不做真安装，进入“按引导手动安装 → 等设备出现”（最长 5 分钟）。 */
+	/**
+	 *  [安装]：下载官方 pkg → 校验 → 一次授权里安装并重启系统音频服务（最长等设备 5 分钟）。
+	 *  已装好不重复下载；用户取消不算失败。
+	 */
 	driverInstall: () => typedError<DriverStatus, AppErrorDto>(__TAURI_INVOKE("driver_install")),
-	/**  [一键修复]：v1 不重启系统音频服务（需管理员权限），直接进入“重启电脑后继续”。 */
+	/**  [一键修复]：只在「驱动在盘但没枚举到」时重启系统音频服务；取消保持原状态，失败提示重试。 */
 	driverRepair: () => typedError<DriverStatus, AppErrorDto>(__TAURI_INVOKE("driver_repair")),
 	/**  [测试虚拟麦克风]：回环测试，通过才算完成。 */
 	driverLoopbackTest: () => typedError<DriverLoopback, AppErrorDto>(__TAURI_INVOKE("driver_loopback_test")),

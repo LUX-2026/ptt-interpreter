@@ -134,6 +134,14 @@ impl VirtualMicProvider for Unsupported {
         Err(PlatformError::Unsupported)
     }
 }
+impl DriverAdmin for Unsupported {
+    fn install_pkg(&self, _: &std::path::Path) -> AdminOutcome {
+        AdminOutcome::Failed
+    }
+    fn restart_audio_service(&self) -> AdminOutcome {
+        AdminOutcome::Failed
+    }
+}
 impl HotkeyService for Unsupported {
     fn register(&self, _: HotkeyId, _: KeyCombo) -> PResult<()> {
         Err(PlatformError::Unsupported)
