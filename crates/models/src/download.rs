@@ -282,10 +282,8 @@ async fn download_verified_inner(
     file.flush().await?;
     drop(file);
     if downloaded != expected_size {
-        return Err(ModelError::SizeMismatch {
-            expected: expected_size,
-            actual: downloaded,
-        });
+        // 流提前结束是网络问题，不是「文件不对」：仍按下载失败报，提示用户重试。
+        return Err(dl_err(format!("下载不完整：{downloaded}/{expected_size}")));
     }
     let actual = format!("{:x}", hasher.finalize());
     if !actual.eq_ignore_ascii_case(expected_sha256) {
