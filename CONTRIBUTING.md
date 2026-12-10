@@ -172,9 +172,9 @@ pnpm -C apps/desktop test
 8. 维护者可能会 squash 合并；合并后删除主题分支。
 9. `.github/CODEOWNERS` 声明维护者归属：外部 PR 会自动请求维护者评审；它不改变合并条件，必需检查仍由规则集决定。
 
-### PR 与 Issue 的语言
+### PR、Issue 与提交信息的语言
 
-PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模板与 Issue 模板同为英文。代码、命令、标识符、报错与界面文案可按原样引用。这条只约束 PR 与 Issue，README、docs/、spec/ 的语言按各自约定（#73 暂缓）。
+PR 与 Issue 的标题、正文，以及提交信息（`git commit` 与 squash 后的 main 提交）一律用**英文**，不要中英混写；PR 模板与 Issue 模板同为英文。squash 合并时提交信息取自 PR 标题与正文，所以正文里贴的命令输出、表格与 `Test changes:` 说明也算在内——不要为了贴原文而把中文带进来，改写或节选成英文。代码、命令、标识符、报错与界面文案可按原样引用。README、docs/、spec/ 的语言按各自约定（#73 暂缓）。
 
 ### PR 正文常见错误
 
