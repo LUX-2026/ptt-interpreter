@@ -79,6 +79,8 @@
 
 注（语言注册表错误）：`LangError`（`crates/core/src/langs.rs`）经 `From<LangError> for AppError` 映射为 `E_INTERNAL`：`Unknown`/`Disabled`（调用方传了未知或未启用的语言）→ `detail=invalid:lang_unknown` / `invalid:lang_disabled`；`Parse`/`UnsupportedVersion`/`Invalid`（内置 `languages.json` 自身有问题，发布版不会出现）→ `detail=unavailable:lang_registry`。detail 只含原因代号。
 
+注（离线回放）：`replay_*` 命令的拒绝一律 `E_INTERNAL`，原因放 `detail`：不可回放按探活原因 `invalid:missing|invalid:unsupported_format|invalid:transcript_missing`；已有回放在跑为 `invalid:replay_running`，只剩中断记录没结束为 `invalid:replay_unfinished`；运行中丢弃为 `invalid:replay_running`；续跑状态不对为 `invalid:replay_state`；模式非法为 `invalid:replay_mode`；运行 id 不存在为 `not_found:replay_run`；回放服务未装配为 `unavailable:replay`。`user_message` 用白话写明原因（如“只支持 WAV”、缺转写），不展示代号；`detail` 不含任何识别/翻译文本与路径。
+
 注（`unavailable:<标签>` 约定）：功能因**装配期失败**没能启动、用户在应用内无法恢复时，返回 `E_INTERNAL` + `detail=unavailable:<标签>`，按钮沿用 `E_INTERNAL` 的“导出诊断”，`user_message` 直接写白话原因与下一步（不带错误码）。前端不特殊识别：`isNotReady` 只认 `not_ready:` 前缀，`unavailable:` 直接显示 `user_message`。`not_ready:<命令>` 仅表示“功能尚未实现”。已登记标签：`data_dir`（声音导入/列表/删除，文案“数据目录读不到，请检查磁盘权限或重启应用”，`data_dir` 解析失败时）；`speak`（发言命令与快捷操作静音，文案“发言功能没能启动，多半是快捷键设置有误，请检查快捷键后重启应用”，发言运行时未装配时；快捷操作侧由 quick_run 映射为既有 toast 与设置按钮）。
 
 注（“本次不保存历史”横幅，`BannerKind=storage`，经 `tray_state.banner` 展示，不弹 `error` 事件）：①启动时会话库打不开 = `E_DB`：回落内存库，本次不保存；仅“库损坏”类（`SQLITE_CORRUPT/NOTADB`）把 `session.db`（含 `-wal/-shm`）改名为 `session.db.corrupt.<毫秒时间戳>` 保留（权限不变；一键清除时一并删），权限/占用/磁盘满等不改名；②运行中写库失败 = `E_DISK_FULL`（该码的 `{X}` GB 在此场景**未知**，横幅用不带数字的专用白话 `quick.banner.storage_full`）：磁盘满一次、其他写库错误连续 3 次即“会话保存暂停”（内存保留、字幕翻译不受影响，暂停期间的句子 `store_id` 为空、之后的回填只更新字幕），暂停后每 10 秒放行一次探测写，成功即自动恢复并撤横幅，新会话重置；③横幅动作 = `cmd.window.data`（设置→历史）。优先级：权限 > 模型 > 本次不保存历史 > 虚拟麦。日志只写原因分类，不含路径内容与文本。

@@ -879,6 +879,16 @@ pub fn compose(deps: RootDeps<'_>) -> Root {
         rt,
     } = deps;
     let _enter = rt.enter();
+    // 离线回放（票 #135）：装配真实识别/VAD 工厂与当前翻译路由。每次回放新建独立引擎，
+    // 不和实时链路共用实例；识别/翻译仍走既有实现，不新增解码依赖。
+    let replay_hub = Arc::new(crate::replay::ReplayHub::new(
+        Arc::clone(&engines.asr),
+        Arc::clone(&engines.vad),
+        Arc::clone(&services.translator) as Arc<dyn ptt_translate::Translator>,
+        engines.tagger.clone(),
+        rt.clone(),
+    ));
+    let _ = services.replay.set(replay_hub);
     // 启动档位探测（A/B/C 档位判定）：写 `device.detected_tier`，只作展示/诊断；
     // 用户手动档位 `perf.tier_override` 优先级更高。
     super::tier_probe::record_startup_tier(&services.config, &hardware);

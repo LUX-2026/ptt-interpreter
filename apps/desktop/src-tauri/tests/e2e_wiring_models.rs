@@ -559,6 +559,47 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
     call!("speak_undo", ptt_app::ipc::speak_undo(app.state()));
     call!("replay_last", ptt_app::ipc::replay_last(app.state()));
     call!("tts_replay", ptt_app::ipc::tts_replay(app.state(), 1));
+    // —— 离线回放（票 135）：不存在的路径 / 运行 id → 结构化拒绝，不起线程、不落盘 ——
+    call!(
+        "replay_probe",
+        ptt_app::ipc_replay::replay_probe(
+            app.state(),
+            "/nonexistent/ptt-replay.wav".into(),
+            "recognize_translate".into(),
+            None
+        )
+    );
+    call!(
+        "replay_start",
+        ptt_app::ipc_replay::replay_start(
+            app.state(),
+            "/nonexistent/ptt-replay.wav".into(),
+            "recognize_translate".into(),
+            None
+        )
+    );
+    // 入口三种字只读这一条：没有运行记录时如实回答「没有」，不是错误。
+    call!("replay_current", ptt_app::ipc_replay::replay_current(app.state()));
+    call!(
+        "replay_status",
+        ptt_app::ipc_replay::replay_status(app.state(), "no-such-run".into())
+    );
+    call!(
+        "replay_cancel",
+        ptt_app::ipc_replay::replay_cancel(app.state(), "no-such-run".into())
+    );
+    call!(
+        "replay_resume",
+        ptt_app::ipc_replay::replay_resume(app.state(), "no-such-run".into())
+    );
+    call!(
+        "replay_discard",
+        ptt_app::ipc_replay::replay_discard(app.state(), "no-such-run".into())
+    );
+    call!(
+        "replay_abandon",
+        ptt_app::ipc_replay::replay_abandon(app.state(), "no-such-run".into())
+    );
     call!(
         "subtitle_listen",
         ptt_app::ipc::subtitle_listen(app.state(), 1, "listen".into(), "你好".into())
@@ -962,5 +1003,95 @@ async fn e2e_voice_preview_rejects_unavailable_model_and_invalid_args() {
             "{lang}/{engine}"
         );
     }
+    r.shutdown();
+}
+
+// ───────────── ⑤ 离线回放：组合根真接线（票 135） ─────────────
+//
+// 能真失败：把 `services.replay` 的装配删掉 → `replay_probe` 返回 `unavailable:replay`、
+// `enabled=false`；配置里的 `ctx_turns` 没进到翻译请求 → 第二条请求里能看到上一条的译文。
+
+fn write_bursts_wav(path: &std::path::Path, parts: &[(f32, u32)]) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 16_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(path, spec).expect("create wav");
+    let mut idx: u64 = 0;
+    for &(amp, ms) in parts {
+        for _ in 0..ms * 16 {
+            let x = amp * (2.0 * std::f32::consts::PI * 300.0 * idx as f32 / 16_000.0).sin();
+            w.write_sample((x * 32767.0).round() as i16).expect("write");
+            idx += 1;
+        }
+    }
+    w.finalize().expect("finalize");
+}
+
+#[tokio::test]
+async fn e2e_wiring_offline_replay_uses_composed_services_and_config() {
+    use tauri::Manager;
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("meeting.wav");
+    write_bursts_wav(&wav, &[(0.3, 800), (0.0, 1200), (0.3, 800), (0.0, 1200)]);
+    // `ctx_turns=0` 是合法配置（schema 下限 0）：第二句的请求里不该再出现第一句的译文。
+    let r = rig(Opts {
+        patch: json!({"llm": {"tasks": {"translate": {"ctx_turns": 0}}}}),
+        ..Opts::default()
+    })
+    .await;
+    let app = tauri::test::mock_app();
+    app.manage(r.root.state.clone());
+    let path = wav.display().to_string();
+
+    // ① 组合根真接上了 `services.replay`（否则这里就是 unavailable:replay）。
+    let probe = ptt_app::ipc_replay::replay_probe(
+        app.state(),
+        path.clone(),
+        "recognize_translate".into(),
+        None,
+    )
+    .expect("probe");
+    assert!(probe.enabled, "组合根里回放要可用: {:?}", probe.reason);
+    assert_eq!(probe.sample_rate, 16_000);
+    assert!(probe.duration_ms >= 3_000, "WAV 头读得出时长");
+
+    // ② 真跑：ASR → 翻译（假 LLM 接口）→ 逐句回到 status。
+    let run = ptt_app::ipc_replay::replay_start(
+        app.state(),
+        path.clone(),
+        "recognize_translate".into(),
+        None,
+    )
+    .expect("start");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let st = loop {
+        let st =
+            ptt_app::ipc_replay::replay_status(app.state(), run.run_id.clone()).expect("status");
+        if st.state != "running" || std::time::Instant::now() > deadline {
+            break st;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(st.state, "complete", "回放要跑完");
+    assert!(st.done >= 2, "两段语音至少两句，实际 {}", st.done);
+    let last = st.lines.last().expect("有逐句结果");
+    assert_eq!(
+        last.translated, "Translated text",
+        "真实翻译路由的译文要回到逐句结果"
+    );
+
+    // ③ 输入侧：配置（ctx_turns=0）真的到达了翻译请求。
+    let reqs = r.srv.received_requests().await.unwrap_or_default();
+    assert!(reqs.len() >= 2, "两句各发一次翻译请求");
+    let second = String::from_utf8_lossy(&reqs[1].body);
+    assert!(
+        !second.contains("Translated text"),
+        "ctx_turns=0 时第二句不带上一句译文: {second}"
+    );
+
+    ptt_app::ipc_replay::replay_discard(app.state(), run.run_id).expect("discard");
     r.shutdown();
 }
