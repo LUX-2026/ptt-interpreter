@@ -958,7 +958,12 @@ export function handlers(sc: Scenario, config: Record<string, unknown>, emit: Em
     levels_watch: none,
     perms_check: (a) => {
       const q = new URLSearchParams(location.search).get(a.kind === 'microphone' ? 'pmic' : 'psys');
-      return q === 'nd' ? 'not_determined' : q === 'denied' ? 'denied' : 'granted';
+      const state = q === 'nd' ? 'not_determined' : q === 'denied' ? 'denied' : 'granted';
+      // 与后端 `required_perms` 同口径：系统声音恒必需；麦克风只在含发言（非 off）时必需；
+      // 其它权限（输入监控/辅助功能）不在启动必需清单里。
+      const required =
+        a.kind === 'system_audio' || (a.kind === 'microphone' && speakMode !== 'off');
+      return { kind: a.kind, state, required, satisfied: state === 'granted' };
     },
     // 票 32 二级页截图：版本号；麦克风指引两态用 `?vmic=installed` 切换（缺省=还没装好）。
     app_version: () => '1.0.0',

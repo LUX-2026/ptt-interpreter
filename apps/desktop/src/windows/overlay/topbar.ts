@@ -3,7 +3,7 @@
 // 同屏最多两项，优先级：能不能用 > 在不在记 > 在不在听；「在不在听」是唯一常驻位。
 import { t } from '$lib/i18n';
 
-export type TopSlotKind = 'unusable' | 'record' | 'listen';
+export type TopSlotKind = 'unusable' | 'mic_only' | 'record' | 'listen';
 
 export interface TopSlot {
   kind: TopSlotKind;
@@ -26,13 +26,16 @@ export interface TopStatusInput {
   translateBroken: boolean;
   /** 明确不能用：能力受限（权限/设备）。 */
   restricted: boolean;
+  /** #153：系统腿没在收、房间麦兜底（「只收麦克风」）；与 `restricted` 互斥。 */
+  micOnly?: boolean;
 }
 
-/** 状态点的颜色只映射 `deriveTopStatus` 同一份事实，优先级也一致（受限 > 翻译健康 > 在听）。 */
+/** 状态点的颜色只映射 `deriveTopStatus` 同一份事实，优先级也一致（受限 > 翻译健康 > 只收麦克风 > 在听）。 */
 export function topStatusTone(i: TopStatusInput): TopStatusTone {
   if (i.runEnabled && i.restricted) return 'bad';
   if (i.runEnabled && i.translateBroken) return 'warn';
   if (!i.runEnabled) return 'mute';
+  if (i.micOnly) return 'warn';
   return i.listenOn && !i.restricted ? 'on' : 'mute';
 }
 
@@ -62,13 +65,16 @@ export function deriveTopStatus(i: TopStatusInput): TopSlot[] {
   const listen: TopSlot = { kind: 'listen', text: listenOn ? t('overlay.status.listening') : t('overlay.status.not_listening') };
   if (!i.runEnabled) return [listen];
 
-  // 受限是更根本的「不能用」，优先于翻译健康；两者都出现时仍只留一项（UX-7 同屏最多两项）。
+  // 受限是更根本的「不能用」，优先于翻译健康；`micOnly` 只在不受限时出现（互斥）。
+  // 同屏仍最多两项（UX-7），顺序：restricted > translateBroken > micOnly > record。
   const extra: TopSlot | null = i.restricted
     ? { kind: 'unusable', text: t('overlay.status.restricted') }
     : i.translateBroken
       ? { kind: 'unusable', text: t('overlay.status.translate_broken') }
-      : i.recordOn
-        ? { kind: 'record', text: t('hud.rec') }
-        : null;
+      : i.micOnly
+        ? { kind: 'mic_only', text: t('overlay.status.mic_only') }
+        : i.recordOn
+          ? { kind: 'record', text: t('hud.rec') }
+          : null;
   return extra ? [extra, listen] : [listen];
 }

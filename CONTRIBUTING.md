@@ -323,6 +323,7 @@ PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模
 | 截图用本机路径或外链 | 把图拖进 PR 后粘贴 `https://github.com/user-attachments/assets/…`，写成 `![页面名](…)`；没有浏览器会话时用 `gh release upload <tag> <图>`，粘贴本仓 `…/releases/download/<tag>/<image>` 同样有效（只认本仓、只认图片后缀）。用 release 附件时，PR 存续期间不得删除或覆盖该附件与 tag——删了证据就断链，检查脚本看不出来 |
 | 改了 `apps/desktop/src` 下的 `.svelte` / `.css` 或 `apps/desktop/src/windows/*/index.html` 却没截图 | `## UI` 每页一张，标题写页面名 |
 | 改了 `spec/` 但 `Contract Changes` 没点名 | 在 `Contract Changes` 列出受影响的 `spec/` 路径 |
+| 改了文档（`spec/`、`docs/`、`README.md`、`CONTRIBUTING.md`）但 `Docs touched:` 没列全 | 补全清单；漏列按 merge-base 三点 diff 只警告、不阻塞 |
 | 为过 CI 加 `#[allow(clippy::…)]`、裸 `#[ignore]`、`.only`、收窄选组或删测试 | 先补测试；确需放宽就写 `Test changes: <放开什么、为什么、哪条测试补上>` |
 
 ### 合并前会跑什么
@@ -356,9 +357,9 @@ PR 与 Issue 的标题、正文一律用**英文**，不要中英混写；PR 模
 
 三个标签已在仓库里建好，标签本身的描述就是上表的效果；贴或摘都会重跑本 PR。
 
-贴或摘标签会重跑本 PR（`labeled` / `unlabeled` 触发），不必推空提交。判定只有一处：`scripts/ci_policy.py`，`changes` 作业调它，其余作业只读它的输出。标签只作用于 pull request 事件：`main` 的 push 一律跑全量（那一轮是唯一见过 squash 提交的 CI），`merge_group` 事件也永远全量（规则集里已没有合并队列，这段判定留着，队列回来时仍然成立）。
+贴或摘**任何**标签都会重跑整轮 CI（`pull_request` 带 `labeled` / `unlabeled`，PR run 是 cancel-in-progress），新的一轮会把在途那轮顶成 cancelled——所以 `docs-approved` 这类非 CI 标签等 CI 跑完再贴。
 
-跳过 mac 的 PR 合入后不必额外补跑：合入本身触发的 `push` 就是一轮全量，跳过的东西在那里补回来。
+想在某轮省掉某一组，开 PR 时就贴上 `SKIP_CI_*`；事后贴同样要放弃在途再重跑。判定只有一处：`scripts/ci_policy.py`，`changes` 作业调它，其余作业只读它的输出。标签只作用于 pull request 事件：`main` 的 push 一律跑全量（那一轮是唯一见过 squash 提交的 CI），`merge_group` 事件也永远全量（规则集里已没有合并队列，这段判定留着，队列回来时仍然成立）。
 
 标签只对允许名单内的人生效（`ALLOWED_ACTORS`，当前为维护者账号）；名单外的人贴的标签直接忽略并按默认跑——不可信的标签只能让 CI 更严。本仓 bot 与维护者同用一个账号，所以这层挡的是外部协作者，不是权限边界。每次运行实际生效的标签、贴标签的人、跳过了哪几组，都写在 `CI OK` 作业的 step summary 里。
 

@@ -22,10 +22,19 @@ pub fn record_ui(_out: &UiOut) {}
 pub fn note_tts_engine(_lang: &str, _engine: &str) {}
 #[inline]
 pub fn notify_listen_ready(_asr: bool, _draft: bool) {}
+/// H9：缺省构建不含权限覆盖路径（发布二进制里没有 `PTT_E2E_PERM_OVERRIDE` 字符串）。
+#[inline]
+pub fn perm_override() -> Option<ptt_platform::PermState> {
+    None
+}
 #[inline]
 pub fn install(_app: &tauri::AppHandle) {}
 #[inline]
-pub fn wrap_services(s: ptt_platform::PlatformServices) -> ptt_platform::PlatformServices {
+pub fn wrap_perms(s: ptt_platform::PlatformServices) -> ptt_platform::PlatformServices {
+    s
+}
+#[inline]
+pub fn wrap_mic_source(s: ptt_platform::PlatformServices) -> ptt_platform::PlatformServices {
     s
 }
 #[inline]

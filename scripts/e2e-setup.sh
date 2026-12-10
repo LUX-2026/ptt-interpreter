@@ -7,6 +7,8 @@
 #      CARGO_TARGET_DIR=.cache/e2e-target（不动仓库 target/），用本机固定证书 “TongChuanXiang Local Sign” 签名
 #      （重编译后系统授权不失效；证书 SHA-1 由 PTT_SIGN_SHA1 或 .secrets/signing/cert-sha1.txt 提供），产物放 .cache/e2e-app/同传箱E2E.app（不碰 /Applications 里已装的 app）。
 #      源码（apps/ crates/ spec/ Cargo.lock）自上次构建以来没变且工作区干净 → 跳过；--rebuild 强制重建。
+#      构建后硬校验产物身份（E2E-1）：codesign -dv --verbose=4 必须含 Identifier=com.local.tongchuanxiang.e2e 与本机证书 authority，
+#      Info.plist 的 CFBundleIdentifier 必须同 id；不符即失败。
 #   --deps-only  只做第 1 步（无需 cargo/pnpm/证书；L1 与 doctor 够用）。
 #   --skip-build 只做第 1 步 + 打印构建提示。
 #   --debug      构建 debug 版（更快、产物小；**时序不代表发布版**，只用来验证流程，正式 L3 请用默认 release）。
@@ -137,5 +139,7 @@ mkdir -p "$OUT_DIR"
 NEW_TMP="$OUT_DIR/.new.$$.app"
 ditto "$BUILT" "$NEW_TMP"
 atomic_replace_dir "$NEW_TMP" "$APP_OUT" || die "替换 $APP_OUT 失败（旧版若存在仍保留）。"
+verify_bundle_identity "$APP_OUT" "$E2E_BUNDLE_ID" "$CERT_NAME" \
+  || die "产物身份校验失败：$APP_OUT 不是 e2e 测试包。绝不能用生产 bundle id 打包：重编译会丢 TCC 授权，tccutil reset 会清掉生产授权。"
 tree_stamp > "$STAMP"
 say "完成：${APP_OUT}（用时 $(( $(date +%s) - BUILD_START )) 秒）。下一步：bash scripts/e2e-doctor.sh"

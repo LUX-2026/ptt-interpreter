@@ -66,17 +66,19 @@ describe('总结带：不整窗替换，字幕照常可见', () => {
 });
 
 describe('总结与翻译字幕的强制 / 回落', () => {
-  it('总结打开 ⇒ 翻译字幕按开显示、在听原因含「总结」；关总结 ⇒ 回落手动意愿（关）', async () => {
+  it('总结打开 ⇒ 翻译字幕按开显示、状态行写「字幕：开」；关总结 ⇒ 回落手动意愿（关）', async () => {
     const { f } = await setup();
     await waitFor(() => expect(checked(zh['overlay.switch.translate'])).toBe('true'));
     expect(checked(zh['overlay.switch.minutes'])).toBe('true');
-    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.switch.minutes']);
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.subtitle_on']);
+    expect(screen.getByTestId('subtitle-top-status')).not.toHaveTextContent(zh['overlay.switch.minutes']);
 
     await fireEvent.click(screen.getByRole('switch', { name: zh['overlay.switch.minutes'] }));
     await waitFor(() => expect(screen.queryByTestId('summary-band')).toBeNull());
     expect(checked(zh['overlay.switch.minutes'])).toBe('false');
     // 不误留为开：没有写回 listen.enabled，翻译字幕回到用户的手动意愿（关）
     expect(checked(zh['overlay.switch.translate'])).toBe('false');
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.subtitle_off']);
     const patches = vi.mocked(f.api.setConfig).mock.calls.map(([p]) => p);
     expect(patches.every((p) => (p as { listen?: unknown }).listen === undefined)).toBe(true);
   });

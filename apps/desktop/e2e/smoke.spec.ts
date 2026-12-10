@@ -44,7 +44,7 @@ test.describe('@smoke 四窗口', () => {
     await mockTauri(page);
     await page.goto('/src/windows/wizard/index.html');
     await expect(page.getByTestId('wizard-root')).toHaveAttribute('data-step', '1');
-    await expect(page.getByTestId('wizard-progress')).toContainText('1/4');
+    await expect(page.getByTestId('wizard-progress')).toContainText('第 1 步，共 4 步');
   });
 
   test('字幕窗口：读屏播报区', async ({ page }) => {

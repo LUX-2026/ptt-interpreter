@@ -1,5 +1,5 @@
 // 设置二级页的真实 IPC（票 32）：快捷键走既有 hotkeys 服务；这里只包虚拟麦状态 / 打开安装包 /
-// 打开系统声音设置 / 版本号。页面测试可注入替身，不依赖 Tauri。
+// 打开声音设置 / 版本号。页面测试可注入替身，不依赖 Tauri。
 import { commands } from '$lib/bindings';
 import type { PackPlanDto, VirtualMicStatusDto } from '$lib/bindings';
 import { unwrap } from '$lib/ipc';

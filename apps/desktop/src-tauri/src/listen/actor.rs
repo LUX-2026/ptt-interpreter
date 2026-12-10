@@ -21,7 +21,7 @@ use ptt_core::types::PermKind;
 use ptt_core::{Action, AppError, Config, ErrorCode, Event, Lang, PcmRef, UiEvent, UtteranceId};
 use ptt_platform::{
     AudioFrame, CaptureEvent, CaptureHandle, CaptureOpts, DeviceId, FrameSource, MicOpts,
-    PermKind as PlatformPermKind, PermState, PlatformError,
+    PermKind as PlatformPermKind, PermState, PlatformError, TapProbe, TccPreflight,
 };
 use ptt_store::{ChainKind, NewUtterance, Stage};
 use ptt_translate::prompt::{build_request, Hotword, PromptOptions};
@@ -42,8 +42,10 @@ use super::ports::{
 };
 use super::save_guard::{SaveChange, SaveGuard};
 use super::spill::SpillStore;
+use super::status::{derive_permission, permission_snap, resolve_source, StreamCounters};
 use super::{ListenDeps, Shared};
 use crate::quick::RoomLegSnap;
+use crate::quick::{ListenSourceActual, ListenStatusSnap, SystemAudioPermission};
 use crate::speak::audio::{downmix_mono, StreamResampler};
 use crate::speak::gate::GatePath;
 
@@ -185,7 +187,20 @@ pub(super) enum Msg {
         deferred: bool,
         /// 本次房间麦是否请求了 AEC（AC-02）：成功打开即表示回声由平台消除，播报不再暂停送帧。
         aec: bool,
+        /// #153：系统腿权限证据（`src == System` 且有读）；`room` 腿为 `None`。
+        perm_evidence: Option<(TccPreflight, Option<ptt_platform::PResult<TapProbe>>)>,
         result: Result<CaptureHandle, AppError>,
+    },
+    /// #163：平台报系统音频权限变了（`granted` 是事件方向，不是重读结论）。
+    SystemAudioPermChanged {
+        granted: bool,
+    },
+    /// #163：运行中权限变化后在阻塞线程重读的系统音频证据（读法与启动相同）。
+    /// `gen` 过期或已停采集时丢弃，不覆盖新一轮采集的结论。
+    PermEvidenceRefreshed {
+        gen: u64,
+        pre: TccPreflight,
+        tap: Option<ptt_platform::PResult<TapProbe>>,
     },
     /// 识别/VAD/草稿引擎已装载（冷启动时 tap 已先开，期间的帧在 `startup_buf` 里等它）。
     EnginesReady(Box<EngineSet>),
@@ -942,7 +957,10 @@ impl Cfg {
             peer: lang("lang.peer", "en"),
             mine: lang("lang.mine", "zh"),
             // 权威键 `llm.tasks.translate.ctx_turns`（ADR-0012；`listen.context_turns` 是别名，加载时已迁移）。
-            context_turns: n("llm.tasks.translate.ctx_turns", 4),
+            context_turns: n(
+                "llm.tasks.translate.ctx_turns",
+                ptt_translate::prompt::CONTEXT_TURNS_DEFAULT as i64,
+            ),
             context_max_chars: ptt_translate::prompt::clamp_context_chars(
                 c.get_i64("llm.tasks.translate.ctx_max_chars")
                     .and_then(|v| usize::try_from(v.max(0)).ok()),
@@ -1121,6 +1139,16 @@ pub(super) struct Actor {
     cap_events: Option<broadcast::Receiver<CaptureEvent>>,
     /// 当前采集源（`start_capture` 落定；`stop_capture` 据它把句柄交回正确的平台实例）。
     cap_src: CapSrc,
+    /// #153：系统腿本次启动的权限证据（preflight + tap 结果）；`room` 听源或未启动为 `None`。
+    /// tick 时只重读 `live_signal_seen()` 重算，绝不把瞬时 `verify_signal()` 当权限。
+    cap_perm_evidence: Option<(TccPreflight, Option<ptt_platform::PResult<TapProbe>>)>,
+    /// #163：采集运行中收到过系统腿失权信号。置位期间不再拿历史 `live_signal_seen()` 当授权证据
+    /// （它要到停采集才清）；新一次启动或重新探测明确回读 `granted` 时清除。
+    cap_perm_lost: bool,
+    /// 主采集腿（系统 / `room` 听源下的房间麦）最近一秒的帧事实。
+    main_stream: StreamCounters,
+    /// `both` 影子房间腿的帧事实（不进主腿 health）。
+    room_stream: StreamCounters,
     /// 当前房间麦启动时用的设备 UID（与配置比较判定“设备换了要重建”）。
     cap_room_uid: Option<String>,
     /// 配置里的听源/房间麦改过、还没在句边界生效（`on_config` 置位）。
@@ -1316,6 +1344,10 @@ impl Actor {
             frames: None,
             cap_events: None,
             cap_src: CapSrc::System,
+            cap_perm_evidence: None,
+            cap_perm_lost: false,
+            main_stream: StreamCounters::default(),
+            room_stream: StreamCounters::default(),
             cap_room_uid: None,
             src_dirty: false,
             room_perm_reported: false,
@@ -1652,8 +1684,13 @@ impl Actor {
                 src,
                 deferred,
                 aec,
+                perm_evidence,
                 result,
-            } => self.on_capture_started(gen, src, deferred, aec, result),
+            } => self.on_capture_started(gen, src, deferred, aec, perm_evidence, result),
+            Msg::SystemAudioPermChanged { granted } => self.on_system_audio_perm_changed(granted),
+            Msg::PermEvidenceRefreshed { gen, pre, tap } => {
+                self.on_perm_evidence_refreshed(gen, pre, tap)
+            }
             Msg::EnginesReady(e) => self.on_engines_ready(*e),
             Msg::DraftText {
                 gen,
@@ -1662,8 +1699,15 @@ impl Actor {
             } => self.on_draft_text(gen, text, terminator_s),
             Msg::CaptureStopped => {
                 self.cap = CapState::Idle;
+                // #153：采集停了，旧来源腿的帧事实与权限证据都不再适用。
+                self.cap_perm_evidence = None;
+                self.cap_perm_lost = false;
+                self.main_stream.clear();
+                self.room_stream.clear();
                 if self.want_capture {
                     self.start_capture();
+                } else {
+                    self.refresh_listen_status();
                 }
             }
             Msg::AsrDone {
@@ -2106,6 +2150,119 @@ impl Actor {
         a
     }
 
+    /// #153 快照：`intent` 由 `tray_state.listen` 承载，这里只算权限 / 来源腿 / 流。
+    /// `room` 听源固定 `not_applicable`，绝不进系统音频权限映射表。
+    fn listen_status_snapshot(&self) -> ListenStatusSnap {
+        let listening_room = matches!(self.cfg.listen_source, ListenSource::Room);
+        let permission = if listening_room {
+            SystemAudioPermission::NotApplicable
+        } else {
+            match &self.cap_perm_evidence {
+                Some((pre, tap)) => {
+                    let derived = derive_permission(
+                        *pre,
+                        tap.as_ref(),
+                        // #163：失权后历史非零信号不再算授权证据（它要到停采集才清）——
+                        // 由下面的覆盖位统一按住，这里不再重复判断 `cap_perm_lost`。
+                        self.d.system_audio_perm.live_signal_seen(),
+                    );
+                    // #163「已失权」覆盖位：新证据回来之前，旧证据（可能是启动时的 granted）
+                    // 不得把快照报成 granted；重新探测明确读出授权时由刷新路径解除覆盖。
+                    if self.cap_perm_lost && derived == SystemAudioPermission::Granted {
+                        SystemAudioPermission::Unknown
+                    } else {
+                        derived
+                    }
+                }
+                None => SystemAudioPermission::Unknown,
+            }
+        };
+        let room_leg_collecting = self
+            .room
+            .as_ref()
+            .is_some_and(|r| matches!(r.cap, CapState::Running(_)));
+        let room_mode_collecting = self.cap_src == CapSrc::Room
+            && matches!(self.cap, CapState::Running(_) | CapState::Warming(_));
+        let source = resolve_source(
+            listening_room,
+            permission,
+            room_leg_collecting,
+            room_mode_collecting,
+        );
+        // 流事实只取解析出来的来源腿：`both` 的系统腿由 `on_frame` 计数，房间腿由 `on_room_frame` 计数。
+        let counters = match source {
+            ListenSourceActual::Microphone if !listening_room => &self.room_stream,
+            _ => &self.main_stream,
+        };
+        let stream =
+            counters.snapshot(self.d.clock.now_ms(), super::health::SILENT_FRAMES_AFTER_MS);
+        ListenStatusSnap {
+            permission: permission_snap(permission),
+            source,
+            stream,
+        }
+    }
+
+    /// 把当前听状态快照交给 sink（`AppSink` 写入 `QuickService`，经 `tray_state` 发布）。
+    /// 没在听（`want_capture == false`）时上报 `None`：清空快照与权限横幅，前端回落旧行为。
+    fn refresh_listen_status(&self) {
+        let snap = self.want_capture.then(|| self.listen_status_snapshot());
+        self.d.sink.listen_status(snap);
+    }
+
+    /// #163：运行中收到权限变化后，在阻塞线程重读一次系统音频证据（读法与启动路径相同：
+    /// preflight 为主，`Unavailable` 才回退建 tap）。不阻塞 actor 循环，也不动任何采集腿。
+    fn spawn_perm_evidence_refresh(&self) {
+        if !self.want_capture || !matches!(self.cap, CapState::Running(_) | CapState::Warming(_)) {
+            return;
+        }
+        let probe = Arc::clone(&self.d.system_audio_perm);
+        let tx = self.tx.clone();
+        let gen = self.cap_gen;
+        tokio::task::spawn_blocking(move || {
+            let pre = probe.preflight();
+            let tap = (pre == TccPreflight::Unavailable).then(|| probe.try_create_tap());
+            let _ = tx.send(Msg::PermEvidenceRefreshed { gen, pre, tap });
+        });
+    }
+
+    /// #163：平台报系统音频权限变了。方向是「收回」时先按住旧证据（快照立即不再报 granted），
+    /// 两个方向都在后台重读一次证据再定论；不重建 tap、不动任何采集腿。听源 `room` 不读这条权限。
+    fn on_system_audio_perm_changed(&mut self, granted: bool) {
+        if matches!(self.cfg.listen_source, ListenSource::Room) {
+            return;
+        }
+        if !self.want_capture || !matches!(self.cap, CapState::Running(_) | CapState::Warming(_)) {
+            return;
+        }
+        if !granted && !self.cap_perm_lost {
+            self.cap_perm_lost = true;
+            self.refresh_listen_status();
+        }
+        self.spawn_perm_evidence_refresh();
+    }
+
+    /// 应用一次重新探测到的权限证据（#163）：代际过期/已停采集时丢弃，避免覆盖新一轮结论。
+    fn on_perm_evidence_refreshed(
+        &mut self,
+        gen: u64,
+        pre: TccPreflight,
+        tap: Option<ptt_platform::PResult<TapProbe>>,
+    ) {
+        if gen != self.cap_gen
+            || !self.want_capture
+            || !matches!(self.cap, CapState::Running(_) | CapState::Warming(_))
+        {
+            return;
+        }
+        // 新探测明确给出授权（不借历史信号）就解除失权覆盖；否则继续保持，
+        // 免得重新探测前的旧证据借 `live_signal_seen()` 把快照翻回 granted。
+        let granted = derive_permission(pre, tap.as_ref(), false) == SystemAudioPermission::Granted;
+        self.cap_perm_lost = !granted;
+        self.cap_perm_evidence = Some((pre, tap));
+        self.refresh_listen_status();
+    }
+
     /// 停采集句柄并把 `CaptureStopped` 交回 actor（句柄必须交回**开它的那个**平台实例）。
     /// `notify=false` 用于过期代际的迟到句柄：只回收，不影响当前采集状态。
     fn spawn_stop(&self, src: CapSrc, h: CaptureHandle, notify: bool) {
@@ -2286,6 +2443,7 @@ impl Actor {
         self.engines_loading = !defer_engines;
         let capture = Arc::clone(&self.d.capture);
         let room_mic = Arc::clone(&self.d.room_mic);
+        let perm_probe = Arc::clone(&self.d.system_audio_perm);
         let source_cfg = self.cfg.listen_source;
         let asr_factory = (!defer_engines && self.asr.is_none()).then(|| Arc::clone(&self.d.asr));
         let vad_factory = (!defer_engines).then(|| Arc::clone(&self.d.vad));
@@ -2330,6 +2488,15 @@ impl Actor {
             {
                 return;
             }
+            // #153：系统腿启动时读一次权限证据。`try_create_tap` 只在 preflight 不可用时回退；
+            // 瞬时 `verify_signal()` 不参与权限（安静启动 ≠ 没权限）。
+            let perm_evidence = if matches!(src, CapSrc::System) {
+                let pre = perm_probe.preflight();
+                let tap = (pre == TccPreflight::Unavailable).then(|| perm_probe.try_create_tap());
+                Some((pre, tap))
+            } else {
+                None
+            };
             // 两段式启动（N-1056）：先开设备，再装载引擎。装载期间的声音由 actor 缓冲，
             // 不再像旧实现那样“模型就绪后才开 tap”把开头 1–2 秒整段丢掉。
             let t_open = Instant::now();
@@ -2366,6 +2533,7 @@ impl Actor {
                     src,
                     deferred: defer_engines,
                     aec,
+                    perm_evidence,
                     result: opened,
                 })
                 .is_err()
@@ -2490,6 +2658,8 @@ impl Actor {
                 self.spawn_stop(CapSrc::Room, h, false);
             }
         }
+        self.room_stream.clear();
+        self.refresh_listen_status();
     }
 
     /// both 的房间腿失效：只报一次（一次运行内），系统腿继续。
@@ -2676,6 +2846,8 @@ impl Actor {
                 // N-1293：房间腿真正在工作了（听源行撤销「只听电脑声音」）。
                 self.d.sink.room_leg(Some(RoomLegSnap::active()));
                 self.flush_room_startup();
+                // #153：来源腿可能从 `none` 变成 `microphone`（both 兜底），立即公布，不等 tick。
+                self.refresh_listen_status();
             }
             Err(e) => {
                 tracing::warn!(target: "ptt::listen", err = %e, "room vad create failed");
@@ -2741,6 +2913,8 @@ impl Actor {
         if f.source != FrameSource::Mic {
             return;
         }
+        // #153：影子房间腿的帧事实（主腿 health 不碰它；麦克风作为来源腿时只靠这份 `silent_ms`）。
+        self.room_stream.on_frame(self.d.clock.now_ms(), &f.samples);
         if !self.room_echo.accepts_frames() {
             return;
         }
@@ -2881,6 +3055,7 @@ impl Actor {
         src: CapSrc,
         deferred: bool,
         aec: bool,
+        perm_evidence: Option<(TccPreflight, Option<ptt_platform::PResult<TapProbe>>)>,
         result: Result<CaptureHandle, AppError>,
     ) {
         if gen != self.cap_gen {
@@ -2897,6 +3072,12 @@ impl Actor {
             }
             return;
         }
+        // #153：只接受当前代际的权限证据；新一轮采集从空的帧计数开始。
+        self.cap_perm_evidence = perm_evidence;
+        // 新一轮启动重新读过权限，旧的失权信号不再代表当前采集。
+        self.cap_perm_lost = false;
+        self.main_stream.clear();
+        self.room_stream.clear();
         match result {
             Err(e) => {
                 self.engines_deferred = false;
@@ -2958,6 +3139,8 @@ impl Actor {
                 }
             }
         }
+        // #153：权限 / 来源腿 / 帧事实随时可读（不依赖第一个 tick）。
+        self.refresh_listen_status();
     }
 
     fn on_engines_ready(&mut self, r: EngineSet) {
@@ -3085,12 +3268,17 @@ impl Actor {
                 self.fb(Event::DeviceChanged);
             }
             CaptureEvent::PermissionLost => {
+                // #163：快照读的是启动时的证据，失权后必须重读，否则 both 下会一直显示 granted。
+                self.cap_perm_lost = true;
                 self.fb(Event::PermChanged {
                     kind: PermKind::SysAudio,
                     granted: false,
                 });
                 let c = self.health.on_perm_lost(self.d.clock.now_ms());
                 self.emit_health(c);
+                // 先按“已失权”口径发布一次（不再借历史信号），再在阻塞线程重读真实权限。
+                self.refresh_listen_status();
+                self.spawn_perm_evidence_refresh();
             }
             // 没有输出流时 tap 本来就不来帧（真机探针 A3）：正常空闲，保持 tap、不重建、不退避。
             CaptureEvent::Idle => {
@@ -3109,6 +3297,8 @@ impl Actor {
             CaptureEvent::Recovered => {
                 let c = self.health.on_capture_recovered(self.d.clock.now_ms());
                 self.emit_health(c);
+                // #163：恢复也可能来自授权恢复，重读权限证据后再发布快照（不停腿、不重建）。
+                self.spawn_perm_evidence_refresh();
             }
             // 一次声道探测完成（成功或失败）：转给前端刷新裁剪开关，不必再看 `device_changed`
             // 时那次可能落在重建中途的读取（AC-01）。
@@ -3228,7 +3418,10 @@ impl Actor {
         }
         // 健康观测用原始帧峰值（门控置零之前）；VAD 不可用时帧仍然在到，不能因此误报 `idle`。
         let peak = f.samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
-        let c = self.health.on_frame(self.d.clock.now_ms(), peak);
+        let now_ms = self.d.clock.now_ms();
+        // #153：来源腿的帧事实（全零帧也是“在到”，`silent_ms` 区分“有帧但一直零”）。
+        self.main_stream.on_frame(now_ms, &f.samples);
+        let c = self.health.on_frame(now_ms, peak);
         super::signal::on_frame(peak);
         self.emit_health(c);
         let frames_in = f.samples.len() / usize::from(f.channels.max(1));
@@ -6422,6 +6615,8 @@ impl Actor {
         // `idle` / `silent_frames` / `too_quiet` 靠时间推进成立：定时复核。
         let c = self.health.tick(self.d.clock.now_ms());
         self.emit_health(c);
+        // #153：tick 让之后才出现的非零信号（`live_signal_seen`）反映到权限/来源腿；已拒绝的不会被翻案。
+        self.refresh_listen_status();
         // 自愈：VAD 瞬时失败后重建（X-05）；补译定时重试（X-08）；朗读队列过期清理（X-04）。
         self.maybe_rebuild_vad();
         // M7：云端在静音期回落本地时，靠 tick 也要触发延迟加载，不依赖下一帧才暴露缺失模型。

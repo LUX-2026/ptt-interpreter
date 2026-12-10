@@ -54,13 +54,15 @@ END { flush() }
 AWK
 }
 
-# 门禁自检（#107）：文件中部一个字段形态的 #[cfg(test)] 之后，R5 仍必须看到该文件的配置键读者。
+# 门禁自检（#107/#121/PR #154 复查）：字段形态与块形态的 #[cfg(test)] 之后，R5 仍必须看到生产代码里的
+# 配置键读者；块形态里的读者不得被当成生产读者（否则是假绿）。另覆盖：同名字段（union:）不被当 item、
+# 括号定界的 macro_rules 按同种定界符配平、同行块闭合后的剩余生产代码不被丢掉。
 selftest() {
-  local w got
+  local w got missing
   w="$(mktemp -d)"
   trap 'rm -r "$w"' RETURN
   write_ts_typed_awk "$w/ts_typed.awk"
-  printf 'speak.max_record_s\tspeak\tmax_record\tmax_record_s\n' > "$w/keys"
+  printf 'speak.max_record_s\tspeak\tmax_record\tmax_record_s\nspeak.block_only_s\tspeak\tblock\tblock_only_s\nspeak.union_after_s\tspeak\tunion_after\tunion_after_s\nspeak.macro_after_s\tspeak\tmacro_after\tmacro_after_s\nspeak.same_line_after_s\tspeak\tsame_line_after\tsame_line_after_s\nspeak.same_line_test_s\tspeak\tsame_line_test\tsame_line_test_s\n' > "$w/keys"
   cat > "$w/fixture.rs" <<'RS'
 use ptt_config::speak;
 
@@ -70,15 +72,56 @@ struct Guard {
 }
 
 fn read(c: &Cfg) {
+    // 块形态的 #[cfg(test)]：整块是测试代码，里面的 block_only_s 不算生产读者。
+    #[cfg(test)]
+    {
+        let _ = c.speak.max_record_s;
+        let _ = c.speak.block_only_s;
+    }
     let _ = c.speak.max_record_s;
+}
+
+// 字段名恰好是 item 关键字（union:）：只丢该字段，后面的生产读者必须保留。
+struct UnionField {
+    #[cfg(test)]
+    union: u8,
+}
+
+fn after_union(c: &Cfg) {
+    let _ = c.speak.union_after_s;
+}
+
+// 括号定界的 macro_rules：按同种定界符配平，后面的生产读者必须保留。
+#[cfg(test)]
+macro_rules! helper (
+    () => (42);
+);
+
+fn after_macro(c: &Cfg) {
+    let _ = c.speak.macro_after_s;
+}
+
+// 同行块形态：块闭合之后的剩余生产代码必须保留，块内的读者仍不得计入。
+fn after_same_line_block(c: &Cfg) {
+    #[cfg(test)] { let _ = c.speak.same_line_test_s; } let _ = c.speak.same_line_after_s;
 }
 RS
   got="$(python3 "$STRIP_PY" --separator < "$w/fixture.rs" | awk -v keys="$w/keys" -f "$w/ts_typed.awk")"
-  if ! printf '%s\n' "$got" | grep -qx 'speak.max_record_s'; then
-    echo "FAIL: 自检未通过——字段形态 #[cfg(test)] 之后的读者没有被 R5 计入（实际输出：${got:-空}）" >&2
+  missing=""
+  for k in speak.max_record_s speak.union_after_s speak.macro_after_s speak.same_line_after_s; do
+    printf '%s\n' "$got" | grep -qx "$k" || missing="$missing $k"
+  done
+  if [ -n "$missing" ]; then
+    echo "FAIL: 自检未通过——#[cfg(test)] 之后的读者没有被 R5 计入（缺：${missing# }；实际输出：${got:-空}）" >&2
     return 1
   fi
-  echo "check-contract-drift selftest: OK（中段 #[cfg(test)] 之后的读者仍被计入）"
+  for k in speak.block_only_s speak.same_line_test_s; do
+    if printf '%s\n' "$got" | grep -qx "$k"; then
+      echo "FAIL: 自检未通过——#[cfg(test)] 块里的读者被当成生产读者（多出：${k}；实际输出：${got:-空}）" >&2
+      return 1
+    fi
+  done
+  echo "check-contract-drift selftest: OK（字段/块/括号 macro/同行块形态的 #[cfg(test)] 均按测试代码处理）"
 }
 
 cd "$ROOT" || die "无法进入 $ROOT"

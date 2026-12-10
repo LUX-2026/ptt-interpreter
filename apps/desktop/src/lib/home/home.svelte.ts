@@ -52,6 +52,8 @@ export interface HomeApi {
   selftestLastGet(): Promise<SelfTestResult | null>;
   uiStateGet(): Promise<UiState | null>;
   uiStateSet(patch: Record<string, unknown>): Promise<UiState | null>;
+  /** 当前应用版本（一次性提示的版本戳）。 */
+  appVersion(): Promise<string>;
   subtitleFinal: Listen<SubtitleFinalData>;
   subtitlePatch: Listen<SubtitlePatchData>;
   overlayMode: Listen<OverlayModeChangedData>;
@@ -101,6 +103,7 @@ export const tauriHomeApi: HomeApi = {
   selftestLastGet: async () => unwrap(await commands.selftestLastGet()) ?? null,
   uiStateGet: async () => unwrap(await commands.uiStateGet()) ?? null,
   uiStateSet: async (patch) => unwrap(await commands.uiStateSet(patch as never)) ?? null,
+  appVersion: async () => commands.appVersion(),
   subtitleFinal: on(events.subtitleFinal),
   subtitlePatch: on(events.subtitlePatch),
   overlayMode: on(events.overlayModeChanged),
@@ -156,6 +159,8 @@ export class HomeStore {
   speakMode = $state<SpeakMode>('off');
   lastSelftest = $state<SelfTestResult | null>(null);
   ui = $state<UiState | null>(null);
+  /** 当前应用版本（票 #134 6.2：一次性提示按 `(hint id, version)` 记录）；读到前为 null。 */
+  version = $state<string | null>(null);
   preview = $state<PreviewRow[]>([]);
   /** 字幕窗被全屏盖住/被隐藏/被拒时的降级落点（`overlay_mode_changed`）；`main_area` = 预览卡接管。 */
   overlayMode = $state<string>('overlay');
@@ -250,10 +255,15 @@ export class HomeStore {
       /* 事件通道不可用：界面按保守态工作 */
     }
     void this.refreshSelftest();
-    void a
-      .uiStateGet()
-      .then((u) => token === this.token && (this.ui = u))
-      .catch(() => {});
+    // 一次性提示要按当前版本判定（票 #134 6.2）：ui 与版本一起读，读完再返回，避免先按“未看过”闪一帧。
+    const [ui, version] = await Promise.all([
+      a.uiStateGet().catch(() => null),
+      a.appVersion().catch(() => null),
+    ]);
+    if (token === this.token) {
+      this.ui = ui;
+      this.version = version;
+    }
     // 配置：窗口获焦 / 重新可见时重读一次兜底（与面板同一份真值源；事件订阅见上方 configChanged）。
     const onFocus = () => {
       if (token === this.token) {
@@ -557,13 +567,25 @@ export class HomeStore {
     }
   }
 
-  /** 一次性新手提示（02 §9.2）：`ui.hints_seen[]`。 */
+  /**
+   * 一次性新手提示（02 §9.2）：按 `(hint id, version)` 记（票 #134 6.2）。
+   * 同一版本看过就不再出现；升级到新版本后可再出现一次；旧文件迁移来的 `version=null` 条目算已看过。
+   * 读不到 ui 时不显示（不能凭空弹提示）。
+   */
   hintSeen(id: string): boolean {
-    return this.ui?.hints_seen.includes(id) ?? true; // 读不到时不显示（不能凭空弹提示）
+    if (!this.ui) return true;
+    return this.ui.hints_seen.some(
+      (h) => h.id === id && (h.version == null || h.version === this.version),
+    );
   }
 
   async markHint(id: string): Promise<void> {
-    const seen = [...(this.ui?.hints_seen ?? []), id];
+    // 读不到版本就不写：`version` 缺省在语义上是「所有版本都看过」，
+    // 写进去会把以后每个版本的提示永久吞掉（票 #134 评审）。留到下次能读到版本时再记。
+    if (this.version == null) return;
+    // 同一 id 只留当前版本一条：升级后再次标记时替换旧版本，不堆积。
+    const seen = (this.ui?.hints_seen ?? []).filter((h) => h.id !== id);
+    seen.push({ id, version: this.version });
     try {
       this.ui = (await this.api.uiStateSet({ hints_seen: seen })) ?? this.ui;
     } catch {

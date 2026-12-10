@@ -64,16 +64,16 @@
   let opacityDraft = $state<number | null>(null);
   const opacityShown = $derived(opacityDraft ?? opacity);
 
-  /** AC-01：tap 声道探测。null = 还没读到；`probe_ok=false` 时隐藏开关并说明不支持检测。 */
+  /** AC-01：tap 声道探测（三态）。null / `unprobed` = 还没结论（显示「检测中」）；`probe_failed` 显示不支持检测。 */
   let tapCaps = $state<TapCapsDto | null>(null);
-  const trimAvailable = $derived(tapCaps?.probe_ok === true);
+  const trimAvailable = $derived(tapCaps?.state === 'probed');
   /** 读命令的在途序号：`tap_caps` 事件到达即 +1，作废旧读取，慢响应不会盖掉后到的事件。 */
   let tapCapsSeq = 0;
 
-  async function refreshTapCaps(): Promise<void> {
+  async function probeTapCaps(): Promise<void> {
     const seq = ++tapCapsSeq;
     try {
-      const r = await commands.getTapCaps();
+      const r = await commands.probeTapCaps();
       if (seq === tapCapsSeq) tapCaps = r.status === 'ok' ? r.data : null;
     } catch {
       if (seq === tapCapsSeq) tapCaps = null;
@@ -81,7 +81,8 @@
   }
 
   onMount(() => {
-    void refreshTapCaps();
+    // 冷启动时后端还没有探测结论：打开本页触发一次轻量探测（不启动采集），避免把「未探测」误显示成「不支持」。
+    void probeTapCaps();
     const unlisteners: (() => void)[] = [];
     let disposed = false;
     const bind = (p: Promise<() => void>) => {
@@ -94,9 +95,8 @@
           // 事件通道不可用（例如浏览器测试）：保留首读结果。
         });
     };
-    // 设备变更先读一次（重建中会读到 `probe_ok=false`）；探测完成再由 `tap_caps` 事件给出最终结果，
-    // 否则那次读取落在重建中途后，成功的探测结果要等重挂页面才看得到（AC-01）。
-    bind(events.deviceChanged.listen(() => void refreshTapCaps()));
+    // 设备变更后旧结论作废：再轻量探测一次；若采集在重建，`tap_caps` 事件会给出最终结果。
+    bind(events.deviceChanged.listen(() => void probeTapCaps()));
     bind(
       events.tapCaps.listen((e) => {
         // 事件是更新的探测结论：作废在途的命令读取，避免它的慢响应把结果改回去。
@@ -262,7 +262,11 @@
         path="link.listen.trim_output_mic_channels"
         applies="next"
       >
-        {#if tapCaps !== null && !trimAvailable}
+        {#if tapCaps === null || tapCaps.state === 'unprobed'}
+          <span class="text-small" style="color: var(--ink-2)" data-testid="set-subtitle-trim-mic-checking">
+            {t('settings.sub.trim_mic.checking')}
+          </span>
+        {:else if tapCaps.state === 'probe_failed'}
           <span class="text-small" style="color: var(--ink-2)" data-testid="set-subtitle-trim-mic-unsupported-note">
             {t('settings.sub.trim_mic.unsupported')}
           </span>

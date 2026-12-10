@@ -40,6 +40,9 @@ use ptt_platform::{
 use tokio::sync::mpsc;
 
 use super::pipeline::PipelineHandle;
+use crate::quick::{
+    DefaultInputOriginal, DefaultInputRestore, DefaultInputSnap, DefaultInputState,
+};
 use crate::speak::outputs::SelfMonitorStatus;
 use crate::speak::vmic::{self_monitor_target, PreferredOutput};
 
@@ -61,6 +64,8 @@ pub trait PumpSink: Send + Sync {
     fn power_note(&self, kind: &'static str, value: &'static str);
     /// `perm_changed` 事件。
     fn perm_changed(&self, kind: &'static str, state: &'static str);
+    /// 系统音频权限变了（#163）：转给听 actor 在后台重读证据。默认空实现。
+    fn system_audio_perm_changed(&self, _granted: bool) {}
     /// `device_changed` 事件（设备 id 字符串）。
     fn device_changed(
         &self,
@@ -91,6 +96,8 @@ pub trait PumpSink: Send + Sync {
     /// 人不在场事实（GE-2，随 `tick` 约 500ms）：键鼠空闲秒数与屏幕锁定。
     /// `idle_seconds=None` 表示该平台读不到空闲；`locked=false` 表示未锁定或读不到锁屏。默认空实现。
     fn presence_tick(&self, _idle_seconds: Option<u64>, _locked: bool) {}
+    /// 系统默认输入占用提醒的状态变了（票 133）：执行方刷新 `tray_state`。默认空实现。
+    fn default_input_changed(&self) {}
     /// 系统休眠（GA-5 / GE-2）：与锁屏共用同一停记录处理。默认空实现。
     fn presence_sleep(&self) {}
     /// 系统唤醒（GA-5 / GE-2）：重查设备后给一次回执，不自动续录。默认空实现。
@@ -186,15 +193,71 @@ pub fn preferred_tts_out(cfg: &Config) -> PreferredOutput {
     }
 }
 
-/// 自动切换系统默认输入的依赖（票 16）：平台读写口 + 原麦落盘口。
+/// 自动切换系统默认输入的依赖（票 16）：平台读写口 + 原麦落盘口 + 占用探针（票 133）。
 pub struct AutoDefaultDeps {
     pub port: Arc<dyn DefaultInputControl>,
     pub store: Arc<dyn SavedDefaultInputStore>,
+    /// 判「默认输入正在被用」的会议探针（票 133；读不到 → `None`，按占用中处理，不弹横幅）。
+    pub probe: Arc<dyn ptt_platform::meeting::MeetingProbe>,
+}
+
+/// 默认输入占用提醒的轮询节奏（票 133）：独立定时器，不复用 500ms 的 `tick`，也不走热键静音路径。
+pub const AUTO_DEFAULT_POLL_MS: u64 = 2_500;
+
+/// 默认输入占用提醒的轮询状态（票 133）：两次连续相同观测才发布，避免切换时闪横幅。
+#[derive(Default)]
+struct AutoDefaultWatch {
+    pending: DefaultInputState,
+    streak: u8,
+    published: DefaultInputSnap,
+}
+
+impl AutoDefaultWatch {
+    /// 记一次观测；返回需要对外发布的新状态（无变化 → `None`）。
+    /// 恢复正常立即撤下（不必等两次）；出现或换态要连续两次。
+    fn observe(
+        &mut self,
+        next: DefaultInputState,
+        saved: Option<&SavedDefaultInput>,
+        devices: &[ptt_platform::AudioDevice],
+    ) -> Option<DefaultInputSnap> {
+        if next == self.pending {
+            self.streak = self.streak.saturating_add(1);
+        } else {
+            self.pending = next;
+            self.streak = 1;
+        }
+        let published = if next == DefaultInputState::Normal {
+            DefaultInputSnap::default()
+        } else if self.streak >= 2 {
+            DefaultInputSnap {
+                state: next,
+                original: match saved {
+                    Some(s) if resolve_saved(s, devices).is_some() => DefaultInputOriginal::Ready,
+                    Some(_) => DefaultInputOriginal::Gone,
+                    None => DefaultInputOriginal::Unknown,
+                },
+            }
+        } else {
+            self.published
+        };
+        (published != self.published).then(|| {
+            self.published = published;
+            published
+        })
+    }
+
+    fn reset(&mut self) -> bool {
+        let had = self.published != DefaultInputSnap::default();
+        *self = Self::default();
+        had
+    }
 }
 
 struct AutoRuntime {
     port: Arc<dyn DefaultInputControl>,
     store: Arc<dyn SavedDefaultInputStore>,
+    probe: Arc<dyn ptt_platform::meeting::MeetingProbe>,
     state: AutoDefaultInput,
     /// `devices.auto_default_input`。
     enabled: bool,
@@ -206,6 +269,8 @@ struct AutoRuntime {
 
 struct Inner {
     auto: Option<AutoRuntime>,
+    /// 系统默认输入占用提醒（票 133）：独立 2.5s 轮询的状态与上次发布值。
+    default_input: AutoDefaultWatch,
     coalescer: DeviceCoalescer,
     devices: DeviceManager,
     power: PowerCoordinator,
@@ -292,6 +357,7 @@ impl PlatformPump {
             AutoRuntime {
                 port: d.port,
                 store: d.store,
+                probe: d.probe,
                 state: AutoDefaultInput::from_saved(saved),
                 enabled: false,
                 speak_available: true,
@@ -302,6 +368,7 @@ impl PlatformPump {
         let pump = Arc::new(Self {
             inner: Mutex::new(Inner {
                 auto,
+                default_input: AutoDefaultWatch::default(),
                 coalescer: DeviceCoalescer::new(CoalesceConfig::default()),
                 devices: DeviceManager::new(dcfg.clone(), inv.clone()),
                 power: PowerCoordinator::new(WakeConfig::default()),
@@ -411,6 +478,124 @@ impl PlatformPump {
         }
         if exit {
             self.auto_exit();
+        }
+        // 票 133：关掉开关或听源不再是 system 就撤下提醒；重新满足条件从干净状态开始。
+        if !enabled || !speak_available {
+            let changed = self.lock().default_input.reset();
+            if changed {
+                self.sink.default_input_changed();
+            }
+        }
+    }
+
+    /// 系统默认输入占用提醒的当前值（票 133；`tray_state` 读它，前端只渲染）。
+    pub fn default_input_snap(&self) -> DefaultInputSnap {
+        self.lock().default_input.published
+    }
+
+    /// 票 133 的一次轮询（独立 2.5s 定时器调用；开关关着或听源不是 `system` 时一次都不读系统默认输入）。
+    ///
+    /// 节流只由定时器负责，这里每次调用都真的观测一次：定时器延迟后连发两 tick 时，
+    /// 也能在两次观测内完成发布，不会被第二层时间门槛吞掉。
+    /// 默认输入 == 我们的虚拟麦 → 用会议探针分「占用中（Taken over，只给 HUD 行）」与
+    /// 「没在用（Stuck，一次性横幅）」。读不到占用状态按占用中处理：宁可只给安静 HUD 行，不误弹横幅。
+    pub fn poll_auto_default(&self) {
+        let (port, probe, uid, name, devices, saved) = {
+            let mut g = self.lock();
+            let Some(a) = &g.auto else { return };
+            if !a.enabled || !a.speak_available {
+                let changed = g.default_input.reset();
+                drop(g);
+                if changed {
+                    self.sink.default_input_changed();
+                }
+                return;
+            }
+            let Some(a) = g.auto.as_ref() else { return };
+            (
+                Arc::clone(&a.port),
+                Arc::clone(&a.probe),
+                a.virtual_uid.clone(),
+                a.virtual_name.clone(),
+                g.inventory.devices.clone(),
+                a.state.saved().cloned(),
+            )
+        };
+        let next = match virtual_device(&devices, &uid, &name) {
+            Some(vid) => {
+                let on_virtual = port
+                    .default_input()
+                    .ok()
+                    .flatten()
+                    .is_some_and(|cur| cur == vid);
+                if on_virtual {
+                    match probe.default_input_in_use() {
+                        // 只有明确「没在用」才算 Stuck；读不到占用状态按占用中处理。
+                        Some(false) => DefaultInputState::Stuck,
+                        Some(true) | None => DefaultInputState::TakenOver,
+                    }
+                } else {
+                    DefaultInputState::Normal
+                }
+            }
+            None => DefaultInputState::Normal,
+        };
+        let published = {
+            let mut g = self.lock();
+            g.default_input.observe(next, saved.as_ref(), &devices)
+        };
+        if published.is_some() {
+            self.sink.default_input_changed();
+        }
+    }
+
+    /// 票 133「恢复原输入」：与启动恢复同一条路（按记住的原麦 UID 优先、名称回落写回）。
+    /// 原麦不在清单里/没有记录 → 不猜别的设备；写回失败 → 保留记录与接管状态，下次启动/下一批设备继续尝试。
+    /// **先写设备、成功后才结束接管**：先清状态再写会在失败时把默认输入仍指向虚拟麦的事实藏起来，
+    /// 后续设备批次就会把虚拟麦当成逻辑默认输入。
+    pub fn restore_default_input(&self) -> DefaultInputRestore {
+        let (port, store, saved, devices) = {
+            let g = self.lock();
+            let Some(a) = &g.auto else {
+                return DefaultInputRestore::Unavailable;
+            };
+            let saved = a.state.saved().cloned();
+            (
+                Arc::clone(&a.port),
+                Arc::clone(&a.store),
+                saved,
+                g.inventory.devices.clone(),
+            )
+        };
+        let Some(saved) = saved else {
+            return DefaultInputRestore::OriginalGone;
+        };
+        let Some(target) = resolve_saved(&saved, &devices) else {
+            tracing::warn!(target: "ptt::app", "auto default input restore: saved mic not found");
+            // 原麦不见了：系统默认输入很可能仍是虚拟麦，接管状态必须原样保留——
+            // 丢掉 engaged 会让后续设备批次把虚拟麦当成逻辑默认输入传给 DeviceManager。
+            // 记录也保留，等原麦插回或下次启动再试。
+            store.save(Some(&saved));
+            return DefaultInputRestore::OriginalGone;
+        };
+        match port.set_default_input(&target) {
+            Ok(()) => {
+                if let Some(a) = &mut self.lock().auto {
+                    a.state.take_for_restore();
+                }
+                store.save(None);
+                let changed = self.lock().default_input.reset();
+                if changed {
+                    self.sink.default_input_changed();
+                }
+                DefaultInputRestore::Restored
+            }
+            Err(e) => {
+                tracing::warn!(target: "ptt::app", err = %e, "auto default input restore failed");
+                // 状态与记录保持接管中：系统默认输入仍是虚拟麦，设备批次必须继续按占用处理。
+                store.save(Some(&saved));
+                DefaultInputRestore::Failed
+            }
         }
     }
 
@@ -620,9 +805,13 @@ impl PlatformPump {
             }
             if let Some(saved) = logical {
                 inv.default_input = resolve_saved(&saved, &inv.devices).or_else(|| {
+                    // 回落只认 DeviceManager 当前的麦，且绝不能是虚拟麦：接管期间它只是系统默认
+                    // 输入的现状，不是用户选的麦克风。
                     g.devices
                         .current_mic()
-                        .filter(|id| inv.devices.iter().any(|d| d.id == **id && d.is_input))
+                        .filter(|id| {
+                            **id != vid && inv.devices.iter().any(|d| d.id == **id && d.is_input)
+                        })
                         .cloned()
                 });
             }
@@ -856,10 +1045,13 @@ impl PlatformPump {
                     PermKind::InputMonitoring | PermKind::Accessibility => None,
                 };
                 if let Some(kind) = core {
-                    self.sink.core_event(Event::PermChanged {
-                        kind,
-                        granted: matches!(st, PermState::Granted | PermState::NotApplicable),
-                    });
+                    let granted = matches!(st, PermState::Granted | PermState::NotApplicable);
+                    self.sink.core_event(Event::PermChanged { kind, granted });
+                    // #163：授权方向也要有触发点——听 actor 只凭平台事件拿不到「从 denied 变成
+                    // granted」，必须经这里在后台重读一次证据（快照与来源腿据此翻回系统腿）。
+                    if kind == CorePerm::SysAudio {
+                        self.sink.system_audio_perm_changed(granted);
+                    }
                 }
             }
             PermEvent::Snapshot => {}
@@ -1074,6 +1266,16 @@ impl PlatformPump {
                 me.tick(me.now_ms());
             }
         }));
+        // 票 133：默认输入占用提醒用独立 2.5s 定时器（不挂在 500ms 的 `tick` 上，也不走热键静音路径）。
+        let me = Arc::clone(self);
+        tasks.push(tokio::spawn(async move {
+            let mut iv =
+                tokio::time::interval(std::time::Duration::from_millis(AUTO_DEFAULT_POLL_MS));
+            loop {
+                iv.tick().await;
+                me.poll_auto_default();
+            }
+        }));
         // 启动时把当前网络状态喂一次（路由器初始在线状态；之后靠事件）。
         if let Ok(p) = self.power.network_path() {
             self.on_network(&p);
@@ -1165,8 +1367,10 @@ fn dcfg_changed(a: &DeviceConfig, b: &DeviceConfig) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ptt_platform::meeting::StaticMeetingProbe;
     use ptt_platform::mock;
     use ptt_platform::{AudioDevice, Transport};
+    use std::sync::atomic::Ordering;
 
     #[derive(Default)]
     struct Rec {
@@ -1174,6 +1378,7 @@ mod tests {
         errors: Mutex<Vec<(ErrorCode, &'static str)>>,
         notes: Mutex<Vec<(&'static str, &'static str)>>,
         perms: Mutex<Vec<(&'static str, &'static str)>>,
+        perm_evidence: Mutex<Vec<bool>>,
         devs: Mutex<Vec<(Vec<String>, Vec<String>)>>,
         paused: Mutex<Vec<bool>>,
         pause_reasons: Mutex<Vec<(&'static str, bool)>>,
@@ -1184,6 +1389,7 @@ mod tests {
         presence: Mutex<Vec<(Option<u64>, bool)>>,
         sleeps: Mutex<u32>,
         wakes: Mutex<u32>,
+        default_input: Mutex<u32>,
     }
 
     impl PumpSink for Rec {
@@ -1214,6 +1420,9 @@ mod tests {
         fn perm_changed(&self, kind: &'static str, state: &'static str) {
             self.perms.lock().unwrap().push((kind, state));
         }
+        fn system_audio_perm_changed(&self, granted: bool) {
+            self.perm_evidence.lock().unwrap().push(granted);
+        }
         fn device_changed(
             &self,
             added: Vec<String>,
@@ -1234,6 +1443,9 @@ mod tests {
         }
         fn checkpoint(&self) {
             *self.checkpoints.lock().unwrap() += 1;
+        }
+        fn default_input_changed(&self) {
+            *self.default_input.lock().unwrap() += 1;
         }
     }
 
@@ -1460,6 +1672,27 @@ mod tests {
     }
 
     #[test]
+    fn system_audio_perm_events_reach_the_listen_pipeline() {
+        let (p, rec, _inv, _h) = rig(builtin());
+        p.on_perm_event(PermEvent::Changed(PermKind::SystemAudio, PermState::Denied));
+        p.on_perm_event(PermEvent::Changed(
+            PermKind::SystemAudio,
+            PermState::Granted,
+        ));
+        // 麦克风/辅助功能不属于系统音频证据：不得触发听 actor 重读。
+        p.on_perm_event(PermEvent::Changed(PermKind::Microphone, PermState::Granted));
+        p.on_perm_event(PermEvent::Changed(
+            PermKind::Accessibility,
+            PermState::Denied,
+        ));
+        assert_eq!(
+            rec.perm_evidence.lock().unwrap().as_slice(),
+            &[false, true],
+            "只有系统音频权限变化转给听 actor，方向随事件"
+        );
+    }
+
+    #[test]
     fn thermal_network_and_perm_events_map_to_core_events() {
         let (p, rec, _inv, _h) = rig(builtin());
         p.on_power_event(0, PowerEvent::ThermalChanged(ThermalState::Serious));
@@ -1595,5 +1828,391 @@ mod tests {
         for t in tasks {
             t.abort();
         }
+    }
+
+    // ───────────── 票 133：默认输入被虚拟麦占用提醒 ─────────────
+
+    struct TestStore(Mutex<Option<SavedDefaultInput>>);
+
+    impl SavedDefaultInputStore for TestStore {
+        fn load(&self) -> Option<SavedDefaultInput> {
+            self.0.lock().unwrap().clone()
+        }
+        fn save(&self, saved: Option<&SavedDefaultInput>) {
+            *self.0.lock().unwrap() = saved.cloned();
+        }
+    }
+
+    type AutoRig = (
+        Arc<PlatformPump>,
+        Arc<Rec>,
+        Arc<mock::MockDefaultInput>,
+        Arc<StaticMeetingProbe>,
+        Arc<TestStore>,
+    );
+
+    fn auto_cfg(enabled: bool) -> Config {
+        auto_cfg_source(enabled, "system")
+    }
+
+    fn auto_cfg_source(enabled: bool, source: &str) -> Config {
+        Config::from_value(serde_json::json!({
+            "devices": {
+                "auto_default_input": enabled,
+                "virtual_mic_uid": "vmic",
+                "virtual_mic": "同传箱麦克风"
+            },
+            "link": { "listen": { "source": source } }
+        }))
+        .expect("config")
+    }
+
+    fn saved_mic() -> SavedDefaultInput {
+        SavedDefaultInput {
+            uid: "mic".into(),
+            name: "mic".into(),
+        }
+    }
+
+    fn auto_rig(enabled: bool, saved: Option<SavedDefaultInput>) -> AutoRig {
+        let (rig, _inv) = auto_rig_with_inventory(enabled, saved);
+        rig
+    }
+
+    /// 同 [`auto_rig`]，额外给出可改写的设备清单句柄（模拟接管期间设备被拔）。
+    fn auto_rig_with_inventory(
+        enabled: bool,
+        saved: Option<SavedDefaultInput>,
+    ) -> (AutoRig, Shared) {
+        let (svc, h) = mock::build();
+        let devs = vec![
+            dev("mic", true, Transport::BuiltIn),
+            dev("vmic", true, Transport::Virtual),
+            dev("spk", false, Transport::BuiltIn),
+        ];
+        let inv: Shared = Arc::new(Mutex::new(DeviceInventory {
+            default_input: Some(DeviceId("mic".into())),
+            default_output: Some(DeviceId("spk".into())),
+            devices: devs,
+        }));
+        let rec = Arc::new(Rec::default());
+        let probe = Arc::new(StaticMeetingProbe::default());
+        let store = Arc::new(TestStore(Mutex::new(saved)));
+        let i2 = Arc::clone(&inv);
+        let pump = PlatformPump::new(
+            svc.power.clone(),
+            svc.idle.clone(),
+            svc.screen_lock.clone(),
+            Arc::new(move || Some(i2.lock().unwrap().clone())),
+            &Config::default(),
+            rec.clone(),
+            Arc::new(RwLock::new(PreferredOutput::default())),
+            Arc::new(crate::speak::outputs::SelfMonitorStatus::new(false)),
+            Some(AutoDefaultDeps {
+                port: h.default_input.clone(),
+                store: store.clone(),
+                probe: probe.clone(),
+            }),
+        );
+        pump.configure_auto_default(&auto_cfg(enabled));
+        ((pump, rec, h.default_input.clone(), probe, store), inv)
+    }
+
+    /// MIC-1：开关关着时一次都不读系统默认输入，也不判占用。
+    #[test]
+    fn mic1_flag_off_never_reads_or_watches_the_default_input() {
+        let (p, rec, port, probe, _store) = auto_rig(false, Some(saved_mic()));
+        port.set_current(Some(DeviceId("vmic".into())));
+        probe.set(None, Some(false));
+        for _ in 0..3 {
+            p.poll_auto_default();
+        }
+        assert_eq!(port.ops(), 0, "关闭开关时不得读写系统默认输入");
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 0, "也不判占用");
+        assert_eq!(p.default_input_snap(), DefaultInputSnap::default());
+        assert_eq!(
+            *rec.default_input.lock().unwrap(),
+            0,
+            "没有提醒就不通知托盘"
+        );
+    }
+
+    /// 票 133：听源不是 system（room/both）时，轮询一次都不读系统默认输入。
+    #[test]
+    fn mic1_listen_source_room_never_reads_or_watches_the_default_input() {
+        let (p, rec, port, probe, _store) = auto_rig(true, Some(saved_mic()));
+        port.set_current(Some(DeviceId("vmic".into())));
+        probe.set(None, Some(false));
+        p.configure_auto_default(&auto_cfg_source(true, "room"));
+        for _ in 0..3 {
+            p.poll_auto_default();
+        }
+        assert_eq!(port.ops(), 0, "听源不是 system 时不得读系统默认输入");
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 0, "也不判占用");
+        assert_eq!(p.default_input_snap(), DefaultInputSnap::default());
+        assert_eq!(*rec.default_input.lock().unwrap(), 0);
+    }
+
+    /// MIC-2 / MIC-6：两次连续轮询才成立；通话中只报 Taken over，停采集后报 Stuck；
+    /// 「恢复原输入」按记住的原麦还原并立即撤下提醒。
+    #[test]
+    fn mic2_two_consecutive_polls_gate_the_notice_and_restore_puts_it_back() {
+        let (p, rec, port, probe, store) = auto_rig(true, Some(saved_mic()));
+        port.set_current(Some(DeviceId("vmic".into())));
+        probe.set(None, Some(true));
+        p.poll_auto_default();
+        assert_eq!(
+            p.default_input_snap().state,
+            DefaultInputState::Normal,
+            "一次观测不提示（切换不闪横幅）"
+        );
+        p.poll_auto_default();
+        assert_eq!(
+            p.default_input_snap(),
+            DefaultInputSnap {
+                state: DefaultInputState::TakenOver,
+                original: DefaultInputOriginal::Ready
+            },
+            "MIC-2：开关开、默认输入=虚拟麦 → 约 2.5 秒内出现，占用中只报 Taken over"
+        );
+        assert_eq!(
+            *rec.default_input.lock().unwrap(),
+            1,
+            "状态变化才通知托盘刷新"
+        );
+
+        // 停止采集 → Stuck 同样要两次观测。
+        probe.set(None, Some(false));
+        p.poll_auto_default();
+        assert_eq!(
+            p.default_input_snap().state,
+            DefaultInputState::TakenOver,
+            "换态也要连续两次"
+        );
+        p.poll_auto_default();
+        assert_eq!(p.default_input_snap().state, DefaultInputState::Stuck);
+
+        // 一键恢复：走启动恢复同一套「按记录还原」。
+        assert_eq!(p.restore_default_input(), DefaultInputRestore::Restored);
+        assert_eq!(port.current(), Some(DeviceId("mic".into())));
+        assert_eq!(port.sets(), vec![DeviceId("mic".into())]);
+        assert!(store.load().is_none(), "还原成功后清记录");
+        assert_eq!(
+            p.default_input_snap(),
+            DefaultInputSnap::default(),
+            "还原后横幅与 HUD 行立即消失"
+        );
+    }
+
+    /// 票 133：恢复写回失败必须保留接管状态与记录；后续设备批次仍把虚拟麦映射回原麦，只有成功才清占用。
+    #[test]
+    fn mic_restore_failure_keeps_occupation_for_later_device_batches() {
+        let (p, _rec, port, _probe, store) = auto_rig(true, None);
+        port.set_current(Some(DeviceId("mic".into())));
+        p.auto_enter();
+        assert_eq!(
+            port.current(),
+            Some(DeviceId("vmic".into())),
+            "发言开始切到虚拟麦"
+        );
+        assert_eq!(store.load(), Some(saved_mic()));
+
+        // 写回失败：默认输入仍是虚拟麦、记录还在、仍处于接管中。
+        port.fail_next(true);
+        assert_eq!(p.restore_default_input(), DefaultInputRestore::Failed);
+        assert_eq!(port.current(), Some(DeviceId("vmic".into())));
+        assert_eq!(store.load(), Some(saved_mic()), "失败保留记录");
+        assert!(
+            p.lock().auto.as_ref().is_some_and(|a| a.state.is_engaged()),
+            "失败后仍算接管中，设备批次才按占用处理"
+        );
+
+        // 后续设备批次：系统默认输入读数还是虚拟麦，业务看到的必须是原麦。
+        let inv = p.auto_adjust_inventory(DeviceInventory {
+            default_input: Some(DeviceId("vmic".into())),
+            default_output: Some(DeviceId("spk".into())),
+            devices: vec![
+                dev("mic", true, Transport::BuiltIn),
+                dev("vmic", true, Transport::Virtual),
+                dev("spk", false, Transport::BuiltIn),
+            ],
+        });
+        assert_eq!(
+            inv.default_input,
+            Some(DeviceId("mic".into())),
+            "不得把虚拟麦选成默认输入"
+        );
+        assert_eq!(store.load(), Some(saved_mic()), "记录只在成功时清");
+
+        // 成功路径：写回原麦后才结束接管并清记录。
+        assert_eq!(p.restore_default_input(), DefaultInputRestore::Restored);
+        assert_eq!(port.current(), Some(DeviceId("mic".into())));
+        assert!(store.load().is_none(), "成功后清记录");
+        assert!(
+            p.lock()
+                .auto
+                .as_ref()
+                .is_some_and(|a| !a.state.is_engaged()),
+            "成功后才结束接管"
+        );
+    }
+
+    /// 接管期间原麦被拔：恢复失败也必须保留接管（engaged），否则后续设备批次会把虚拟麦
+    /// 当成逻辑默认输入传给 `DeviceManager`。
+    #[test]
+    fn original_mic_unplugged_during_takeover_keeps_occupation() {
+        let ((p, _rec, port, _probe, store), inv) = auto_rig_with_inventory(true, None);
+        port.set_current(Some(DeviceId("mic".into())));
+        p.auto_enter();
+        assert_eq!(
+            port.current(),
+            Some(DeviceId("vmic".into())),
+            "发言开始切到虚拟麦"
+        );
+        assert_eq!(store.load(), Some(saved_mic()));
+
+        // 原麦被拔：清单里不再有它，系统默认输入仍是虚拟麦。
+        {
+            let mut i = inv.lock().unwrap();
+            i.devices.retain(|d| d.id != DeviceId("mic".into()));
+            i.default_input = Some(DeviceId("vmic".into()));
+        }
+        p.handle_batch(&DeviceBatch {
+            added: Vec::new(),
+            removed: vec![DeviceId("mic".into())],
+            reappeared: Vec::new(),
+            default_changed: None,
+            snapshot: true,
+        });
+
+        assert_eq!(p.restore_default_input(), DefaultInputRestore::OriginalGone);
+        assert!(
+            p.lock().auto.as_ref().is_some_and(|a| a.state.is_engaged()),
+            "原麦缺失也要保持接管，设备批次才继续按占用处理"
+        );
+        assert_eq!(store.load(), Some(saved_mic()), "记录保留，插回后可恢复");
+
+        let adjusted = p.auto_adjust_inventory(DeviceInventory {
+            default_input: Some(DeviceId("vmic".into())),
+            default_output: Some(DeviceId("spk".into())),
+            devices: vec![
+                dev("mic2", true, Transport::BuiltIn),
+                dev("vmic", true, Transport::Virtual),
+                dev("spk", false, Transport::BuiltIn),
+            ],
+        });
+        assert_ne!(
+            adjusted.default_input,
+            Some(DeviceId("vmic".into())),
+            "不得把虚拟麦选成默认输入"
+        );
+    }
+
+    /// MIC-2 防闪：一次观测后立刻切回，永远不会出现提醒。
+    #[test]
+    fn mic2_a_brief_switch_never_shows() {
+        let (p, _rec, port, probe, _store) = auto_rig(true, Some(saved_mic()));
+        port.set_current(Some(DeviceId("vmic".into())));
+        probe.set(None, Some(false));
+        p.poll_auto_default();
+        port.set_current(Some(DeviceId("mic".into())));
+        p.poll_auto_default();
+        assert_eq!(p.default_input_snap(), DefaultInputSnap::default());
+    }
+
+    /// 恢复正常立即撤下，不等第二次观测——问题已消失还挂着提示是更坏的错。
+    #[test]
+    fn mic2_returning_to_the_original_mic_withdraws_at_once() {
+        let (p, _rec, port, probe, _store) = auto_rig(true, Some(saved_mic()));
+        port.set_current(Some(DeviceId("vmic".into())));
+        probe.set(None, Some(true));
+        p.poll_auto_default();
+        p.poll_auto_default();
+        assert_eq!(p.default_input_snap().state, DefaultInputState::TakenOver);
+        port.set_current(Some(DeviceId("mic".into())));
+        p.poll_auto_default();
+        assert_eq!(
+            p.default_input_snap(),
+            DefaultInputSnap::default(),
+            "一次观测到恢复正常就撤下"
+        );
+    }
+
+    /// MIC-3：启动恢复已经把原麦放回去了 → 没有任何提醒。
+    #[test]
+    fn mic3_startup_recovery_leaves_no_notice() {
+        let (p, rec, port, _probe, _store) = auto_rig(true, Some(saved_mic()));
+        port.set_current(Some(DeviceId("vmic".into())));
+        p.recover_auto_default();
+        assert_eq!(
+            port.current(),
+            Some(DeviceId("mic".into())),
+            "启动恢复按记录还原原麦"
+        );
+        p.poll_auto_default();
+        p.poll_auto_default();
+        assert_eq!(
+            p.default_input_snap(),
+            DefaultInputSnap::default(),
+            "恢复后不再有提醒"
+        );
+        assert_eq!(*rec.default_input.lock().unwrap(), 0);
+    }
+
+    /// MIC-4：原麦已拔出 → 提醒仍成立，但 facts 说明只能去系统声音设置；恢复不猜别的设备，记录保留。
+    #[test]
+    fn mic4_original_gone_keeps_the_record_and_never_guesses() {
+        let gone = SavedDefaultInput {
+            uid: "gone".into(),
+            name: "拔掉的麦克风".into(),
+        };
+        let (p, _rec, port, probe, store) = auto_rig(true, Some(gone.clone()));
+        port.set_current(Some(DeviceId("vmic".into())));
+        probe.set(None, Some(false));
+        p.poll_auto_default();
+        p.poll_auto_default();
+        let snap = p.default_input_snap();
+        assert_eq!(snap.state, DefaultInputState::Stuck);
+        assert_eq!(
+            snap.original,
+            DefaultInputOriginal::Gone,
+            "原麦不在清单里：文案改说去系统声音设置"
+        );
+        assert_eq!(p.restore_default_input(), DefaultInputRestore::OriginalGone);
+        assert!(port.sets().is_empty(), "找不到原麦就不猜别的设备");
+        assert_eq!(store.load(), Some(gone), "记录保留，插回来还能用");
+    }
+
+    /// MIC-4：从未记下原麦（用户自己把默认输入设成虚拟麦）→ 同样只能去系统声音设置。
+    #[test]
+    fn mic4_without_a_record_the_hud_says_the_original_is_unknown() {
+        let (p, _rec, port, probe, _store) = auto_rig(true, None);
+        port.set_current(Some(DeviceId("vmic".into())));
+        probe.set(None, Some(false));
+        p.poll_auto_default();
+        p.poll_auto_default();
+        assert_eq!(p.default_input_snap().state, DefaultInputState::Stuck);
+        assert_eq!(
+            p.default_input_snap().original,
+            DefaultInputOriginal::Unknown,
+            "从未记下原麦：文案说去系统声音设置重选"
+        );
+        assert_eq!(p.restore_default_input(), DefaultInputRestore::OriginalGone);
+        assert!(port.sets().is_empty());
+    }
+
+    /// 读不到占用状态（`None`）按「占用中」处理：宁可只给安静 HUD 行，不误弹横幅。
+    #[test]
+    fn mic8_unreadable_in_use_falls_back_to_the_quiet_state() {
+        let (p, _rec, port, probe, _store) = auto_rig(true, Some(saved_mic()));
+        port.set_current(Some(DeviceId("vmic".into())));
+        probe.set(None, None);
+        p.poll_auto_default();
+        p.poll_auto_default();
+        assert_eq!(
+            p.default_input_snap().state,
+            DefaultInputState::TakenOver,
+            "读不到占用 → 不判 Stuck（不弹横幅）"
+        );
     }
 }

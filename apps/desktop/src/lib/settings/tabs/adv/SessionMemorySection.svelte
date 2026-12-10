@@ -2,10 +2,11 @@
   import { t, tf } from '$lib/i18n';
   import SelectField from '$lib/components/SelectField.svelte';
   import Switch from '$lib/components/Switch.svelte';
+  import { Button } from '$lib/components/ui/button';
   import SettingGroup from '../../SettingGroup.svelte';
   import SettingRow from '../../SettingRow.svelte';
   import NumberField from '../../NumberField.svelte';
-  import { getPath } from '../../logic';
+  import { deriveContextChars, getPath } from '../../logic';
   import { TRANSLATE_RANGES } from '../../ranges';
   import { isWizardDraftBackend, providerName, translatePrimary } from '../../ai/logic';
   import type { ConfigView, LangOption, PatchFn } from '../../types';
@@ -85,6 +86,43 @@
     const next = fixedDraft.slice(0, fixedMax);
     fixedDraft = null;
     if (next !== fixedText) void patch('background.fixed', next, 'set-adv-memory-bg-fixed');
+  }
+
+  // ---- 翻译上下文（票 136）：句数控件 + 只读字数上限 + 高级字段 + 改回自动 ----
+  // 自动态判据：存值 == derive(存值句数)。盘上没有第三种状态；「改回自动」与清空字段是同一条写。
+  const ctxTurns = $derived(num('llm.tasks.translate.ctx_turns', 8));
+  const ctxBudget = $derived(num('llm.tasks.translate.ctx_max_chars', deriveContextChars(ctxTurns)));
+  const ctxAutomatic = $derived(ctxBudget === deriveContextChars(ctxTurns));
+  const ctxKnown = $derived(ready && view !== null);
+  // 轮数正在保存、视图还没跟上时，`ctxTurns` 仍是旧值；这时「改回自动」不能拿它推预算。
+  let pendingTurns = $state<number | null>(null);
+  const turnsPending = $derived(pendingTurns !== null);
+  $effect(() => {
+    if (pendingTurns !== null && ctxTurns === pendingTurns) pendingTurns = null;
+  });
+  async function saveCtxTurns(n: number) {
+    pendingTurns = n;
+    try {
+      // 生产 `patch` 保存失败时不抛错、resolve false，视图回滚到旧值：这时必须自己放开挂起，
+      // 否则「改回自动」与清空字数上限会一直禁用，直到重开设置页。
+      const ok = await patch('llm.tasks.translate.ctx_turns', n, 'set-adv-memory-ctx');
+      if (ok === false) pendingTurns = null;
+    } catch {
+      pendingTurns = null;
+    }
+  }
+  const ctxBudgetText = $derived(
+    !ctxKnown
+      ? '—'
+      : ctxAutomatic
+        ? tf('settings.tr.ctx.budget.auto', { n: String(ctxBudget) })
+        : tf('settings.tr.ctx.budget.manual', { n: String(ctxBudget) }),
+  );
+  function saveCtxBudget(n: number | null) {
+    // 清空/改回自动要用当前轮数推预算；轮数还在保存时等视图跟上再点。
+    if (n === null && turnsPending) return;
+    const next = n === null ? deriveContextChars(ctxTurns) : n;
+    void patch('llm.tasks.translate.ctx_max_chars', next, 'set-adv-memory-ctx');
   }
 </script>
 
@@ -253,17 +291,55 @@
       title={t('settings.tr.ctx.row')}
       description={t('settings.tr.ctx.desc')}
       testid="set-adv-memory-ctx"
-      path="llm.tasks.translate.ctx_turns"
+      path="llm.tasks.translate.ctx_turns,llm.tasks.translate.ctx_max_chars"
     >
+      {#snippet descriptionSnippet()}
+        <span class="block">{t('settings.tr.ctx.desc')}</span>
+        <span class="block" data-testid="set-adv-memory-ctx-budget">{ctxBudgetText}</span>
+      {/snippet}
       <NumberField
-        value={num('llm.tasks.translate.ctx_turns', 4)}
+        value={ctxTurns}
         min={TRANSLATE_RANGES.ctxTurns.minimum}
         max={TRANSLATE_RANGES.ctxTurns.maximum}
         testid="set-adv-memory-ctx-input"
         ariaLabelledby="lbl-set-adv-memory-ctx"
         {disabled}
-        onSave={(n) => patch('llm.tasks.translate.ctx_turns', n, 'set-adv-memory-ctx')}
+        onSave={(n) => (n === null ? undefined : saveCtxTurns(n))}
       />
+      {#snippet below()}
+        <div class="flex flex-wrap items-start justify-between gap-3 pt-1" data-testid="set-adv-memory-ctx-budget-row">
+          <div class="min-w-0">
+            <span id="lbl-set-adv-memory-ctx-budget" class="block text-body font-medium">{t('settings.tr.ctx.budget.advanced')}</span>
+            <span class="block text-small" style="color: var(--ink-2)">{t('settings.tr.ctx.budget.advanced_desc')}</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <NumberField
+              value={ctxAutomatic ? null : ctxBudget}
+              min={TRANSLATE_RANGES.ctxMaxChars.minimum}
+              max={TRANSLATE_RANGES.ctxMaxChars.maximum}
+              nullable
+              placeholder={t('settings.tr.ctx.budget.auto_placeholder')}
+              testid="set-adv-memory-ctx-budget-input"
+              ariaLabelledby="lbl-set-adv-memory-ctx-budget"
+              {disabled}
+              onSave={saveCtxBudget}
+            />
+            {#if ctxKnown && !ctxAutomatic}
+              <Button
+                type="button"
+                variant="link"
+                size="xs"
+                class="h-auto px-0 text-small"
+                data-testid="set-adv-memory-ctx-budget-reset"
+                disabled={disabled || turnsPending}
+                onclick={() => saveCtxBudget(null)}
+              >
+                {t('settings.tr.ctx.budget.reset')}
+              </Button>
+            {/if}
+          </div>
+        </div>
+      {/snippet}
     </SettingRow>
 
     <SettingRow

@@ -63,6 +63,37 @@ extract_dr() {
   printf '%s\n' "$1" | sed -n 's/^designated => //p' | head -n 1
 }
 
+# 产物身份硬校验（E2E-1）：`codesign -dv --verbose=4` 必须同时打印 `Identifier=<期望 id>` 与本机固定证书的
+# `Authority=<证书名>`，且 `Info.plist` 的 `CFBundleIdentifier` 与之一致。任一不符返回 1 并打印实际值。
+# 逐行精确比较，不做子串匹配：`com.local.tongchuanxiang.e2e.probe3` 含 `com.local.tongchuanxiang.e2e` 前缀，
+# 子串匹配会把临时探针包当成 e2e 包放行。
+# 用法：verify_bundle_identity <app> <期望 bundle id> <期望 authority>
+verify_bundle_identity() {
+  local app="$1" want_id="$2" want_auth="$3" plist info_id dv actual_id actual_auth
+  plist="$app/Contents/Info.plist"
+  if [ ! -f "$plist" ]; then
+    warn "身份校验失败：$app 不是 .app（缺 Contents/Info.plist）"
+    return 1
+  fi
+  info_id="$(plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null || true)"
+  if [ "$info_id" != "$want_id" ]; then
+    warn "身份校验失败：Info.plist CFBundleIdentifier='${info_id}'，期望 '${want_id}'"
+    return 1
+  fi
+  dv="$(codesign -dv --verbose=4 "$app" 2>&1 || true)"
+  actual_id="$(printf '%s\n' "$dv" | sed -n 's/^Identifier=//p' | head -n 1)"
+  if [ "$actual_id" != "$want_id" ]; then
+    warn "身份校验失败：codesign Identifier='${actual_id}'，期望 '${want_id}'"
+    return 1
+  fi
+  actual_auth="$(printf '%s\n' "$dv" | sed -n 's/^Authority=//p' | head -n 1)"
+  if [ "$actual_auth" != "$want_auth" ]; then
+    warn "身份校验失败：codesign Authority='${actual_auth:-<无>}'，期望 '${want_auth}'"
+    return 1
+  fi
+  return 0
+}
+
 # 并行签 app 内的嵌套 Mach-O（build-dmg.sh 用）。
 # 用法：sign_nested_parallel <app> <主可执行文件> <entitlements> <签名身份>    并发数 PTT_SIGN_JOBS（默认逻辑核数）
 # 每个文件独立 `codesign --force`，互不依赖，顺序无关；只签 file 判定为 Mach-O 的文件（脚本/资源跳过）；主可执行文件另行最后签。

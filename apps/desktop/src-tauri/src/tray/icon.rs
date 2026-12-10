@@ -345,14 +345,17 @@ fn render_motion(spec: IconSpec, motion: Motion) -> Vec<u8> {
     c.to_rgba(if motion.flash { 0.45 } else { 1.0 })
 }
 
-/// 悬停提示（05 `menu.tooltip`）：`同传箱 · {胶囊文案}`，有问题时追加 ` · {问题一句}`。
+/// 悬停提示（05 `menu.tooltip`）：`同传箱 · {阶段} · {胶囊文案}`，有问题时追加 ` · {问题一句}`。
+/// 阶段与字幕窗 HUD 读同一份 `TrayState.phase`（票 #134 6.1：只派生一次）。
 pub fn tooltip(st: &TrayState, pill: &Pill) -> String {
     let pill_text = if pill.show_translate_on {
         format!("{} {}", pill.text, super::text("status.pill.tr_on_suffix"))
     } else {
         pill.text.clone()
     };
-    let mut s = super::text("menu.tooltip").replace("{pill}", &pill_text);
+    let mut s = super::text("menu.tooltip")
+        .replace("{phase}", &st.phase.label())
+        .replace("{pill}", &pill_text);
     let problem = if pill.is_red() {
         pill.why.clone()
     } else {
@@ -732,5 +735,25 @@ mod tests {
 
     fn has_hex_colour(svg: &str) -> bool {
         svg.contains("=\"#")
+    }
+
+    /// HUD-1：托盘 tooltip 与字幕窗 HUD 读同一个 `TrayState.phase`，四态都叫同一个既有词条。
+    #[test]
+    fn tooltip_names_the_same_pipeline_phase_as_the_hud() {
+        use crate::quick::HudPhase;
+        let mut st = tray_state();
+        for (phase, key) in [
+            (HudPhase::Idle, "status.idle"),
+            (HudPhase::Listening, "status.listening"),
+            (HudPhase::Translating, "status.translating"),
+            (HudPhase::Speaking, "status.speaking"),
+        ] {
+            st.phase = phase;
+            let pill = crate::tray::pill::derive(&st.pill);
+            let tip = tooltip(&st, &pill);
+            let label = crate::tray::text(key);
+            assert!(tip.contains(&label), "{phase:?} 的阶段文案缺失：{tip}");
+            assert!(!tip.contains('{'), "占位符没替换干净：{tip}");
+        }
     }
 }

@@ -20,6 +20,50 @@ pub const MAX_VERSION_LEN: usize = 64;
 pub const MAX_HINTS: usize = 64;
 pub const MAX_HINT_LEN: usize = 64;
 
+/// 一条“已看过的一次性提示”（票 #134 6.2）：`(hint id, version)`。
+///
+/// `version` = 用户看过该提示时的应用版本（“每个版本只提示一次”的判据）。
+/// 旧文件里的 `hints_seen: ["id"]` 迁移为 `version: None`（看过、但没记版本），
+/// [`UiState::hint_seen`] 对 `None` 一律算已看过——老用户升级后不会被重新打扰。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HintSeen {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+impl HintSeen {
+    fn parse(v: &Value) -> Option<Self> {
+        // 旧格式：纯字符串 id（迁移）。
+        if let Some(id) = v.as_str() {
+            return valid_id(id).then(|| Self {
+                id: id.to_string(),
+                version: None,
+            });
+        }
+        let obj = v.as_object()?;
+        let id = obj.get("id")?.as_str()?;
+        if !valid_id(id) {
+            return None;
+        }
+        let version = match obj.get("version") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if !s.is_empty() && s.chars().count() <= MAX_VERSION_LEN => {
+                Some(s.clone())
+            }
+            Some(_) => return None,
+        };
+        Some(Self {
+            id: id.to_string(),
+            version,
+        })
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().count() <= MAX_HINT_LEN
+}
+
 /// `ui_state_set` 的失败。
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum UiStateError {
@@ -44,8 +88,8 @@ pub struct UiState {
     pub wizard_close_hint_seen: bool,
     /// 上次看到的版本号（用于"升级后只提示一次"）；从没记过=None。
     pub last_seen_version: Option<String>,
-    /// 已看过的一次性提示 id 列表（去重、保序）。
-    pub hints_seen: Vec<String>,
+    /// 已看过的一次性提示（`(hint id, version)`，去重保序）。“每个版本提示一次”按 id + 当前版本判定。
+    pub hints_seen: Vec<HintSeen>,
     /// 设置页上次停留的标签（`translate|speak|voice|subtitle|keys|adv`）；没记过=None。
     pub settings_tab: Option<String>,
     /// 麦克风提示条是否已折叠。
@@ -62,6 +106,17 @@ impl UiState {
         "settings_tab",
         "mic_hint_collapsed",
     ];
+
+    /// 该提示在 `version` 这一版是否已经看过（“每个 `(hint id, version)` 只提示一次”的唯一判据）。
+    ///
+    /// - 同 id 且版本相同 → 看过；
+    /// - `version: None`（旧文件迁移来的条目 / 会话内共享标记）→ 一律算看过，老用户升级后不重新打扰；
+    /// - 同 id 但版本不同 → 没看过，可在新版本再提示一次。
+    pub fn hint_seen(&self, id: &str, version: &str) -> bool {
+        self.hints_seen
+            .iter()
+            .any(|h| h.id == id && h.version.as_deref().is_none_or(|v| v == version))
+    }
 
     /// 从 `state.json` 根对象读 `ui`（容错：缺失/类型不对/坏项都当缺省，不崩）。
     pub fn from_state(root: &Value) -> Self {
@@ -101,7 +156,8 @@ impl UiState {
 
     /// 合并补丁。失败时 `self` 不变（先在副本上试）。
     /// 键：`close_hint_seen`/`wizard_close_hint_seen`/`mic_hint_collapsed`（bool）、`last_seen_version`（字符串 ≤64 或 null）、
-    /// `settings_tab`（6 个标签之一或 null）、`hints_seen`（≤64 个、每个 ≤64 字符的非空字符串；去重保序）。
+    /// `settings_tab`（6 个标签之一或 null）、`hints_seen`（每条 `{id, version?}` 或旧格式的纯 id 字符串；
+    /// id ≤64 字符、version ≤64 字符；空 id 丢弃；按 `(id, version)` 去重保序；**去重后**超过 64 条时丢弃最早的）。
     pub fn apply_patch(&mut self, patch: &Value) -> Result<(), UiStateError> {
         let obj = patch.as_object().ok_or(UiStateError::NotObject)?;
         // 先整体验键，再赋值：未知键一个都不收。
@@ -137,18 +193,30 @@ impl UiState {
                 }
                 "hints_seen" => {
                     let arr = v.as_array().ok_or_else(bad)?;
-                    if arr.len() > MAX_HINTS {
-                        return Err(bad());
-                    }
-                    let mut out: Vec<String> = Vec::with_capacity(arr.len());
+                    let mut out: Vec<HintSeen> = Vec::with_capacity(arr.len());
+                    // 去重按 `(id, version)`，用 HashSet 保 O(n)；`out` 保留首次出现的顺序。
+                    let mut seen: std::collections::HashSet<(String, Option<String>)> =
+                        std::collections::HashSet::with_capacity(arr.len());
                     for x in arr {
-                        let s = x.as_str().ok_or_else(bad)?;
-                        if s.is_empty() || s.chars().count() > MAX_HINT_LEN {
+                        // 空 id 是旧数据/调用方的占位：丢弃，不算坏值。
+                        let empty_id = x
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(str::is_empty)
+                            || x.as_str().is_some_and(str::is_empty);
+                        let Some(h) = HintSeen::parse(x) else {
+                            if empty_id {
+                                continue;
+                            }
                             return Err(bad());
+                        };
+                        if seen.insert((h.id.clone(), h.version.clone())) {
+                            out.push(h);
                         }
-                        if !out.iter().any(|o| o == s) {
-                            out.push(s.to_string());
-                        }
+                    }
+                    // 上限按去重后的条目数计；超过时丢弃最早的，保序保留其余（不是入参上限）。
+                    if out.len() > MAX_HINTS {
+                        out.drain(0..out.len() - MAX_HINTS);
                     }
                     next.hints_seen = out;
                 }
@@ -189,7 +257,20 @@ mod tests {
         .unwrap();
         assert!(s.close_hint_seen && s.mic_hint_collapsed && s.wizard_close_hint_seen);
         assert_eq!(s.last_seen_version.as_deref(), Some("1.2.3"));
-        assert_eq!(s.hints_seen, vec!["a", "b"], "去重保序");
+        assert_eq!(
+            s.hints_seen,
+            vec![
+                HintSeen {
+                    id: "a".into(),
+                    version: None
+                },
+                HintSeen {
+                    id: "b".into(),
+                    version: None
+                },
+            ],
+            "旧格式字符串迁移为 (id, 无版本)；去重保序"
+        );
         assert_eq!(s.settings_tab.as_deref(), Some("adv"));
         // 写进 state.json 再读回
         let mut root = json!({"tier": "B", "quick_mru": [1], "ui": {"future_key": 1}});
@@ -245,7 +326,8 @@ mod tests {
             json!({"settings_tab": 1}),
             json!({"hints_seen": "a"}),
             json!({"hints_seen": [1]}),
-            json!({"hints_seen": [""]}),
+            json!({"hints_seen": [{"id": "a", "version": ""}]}),
+            json!({"hints_seen": [{"version": "1.0"}]}),
         ];
         for p in bad {
             let before = s.clone();
@@ -255,8 +337,6 @@ mod tests {
             );
             assert_eq!(s, before, "{p} 不得部分生效");
         }
-        let too_long = json!({"hints_seen": vec!["x"; MAX_HINTS + 1]});
-        assert!(s.apply_patch(&too_long).is_err());
         for t in SETTINGS_TABS {
             s.apply_patch(&json!({ "settings_tab": t })).unwrap();
         }
@@ -307,6 +387,123 @@ mod tests {
         let s = UiState::from_state(&root);
         assert!(s.close_hint_seen && s.wizard_close_hint_seen);
         assert_eq!(s.settings_tab, None);
-        assert_eq!(s.hints_seen, vec!["a"]);
+        assert_eq!(
+            s.hints_seen,
+            vec![HintSeen {
+                id: "a".into(),
+                version: None
+            }]
+        );
+    }
+
+    // ───── HUD-2（票 #134 6.2）：一次性提示按 (hint id, version) 记录，每个版本最多提示一次 ─────
+
+    #[test]
+    fn hints_cap_counts_after_dedup_not_before() {
+        let mut s = UiState::default();
+        // 上限按去重后的条目数计：65 条里有一条重复 = 64 条，不能整批拒绝。
+        let mut list: Vec<Value> = (0..MAX_HINTS)
+            .map(|i| json!({"id": format!("h{i}"), "version": "1.0.0"}))
+            .collect();
+        list.push(json!({"id": "h0", "version": "1.0.0"}));
+        s.apply_patch(&json!({"hints_seen": list}))
+            .expect("去重后 64 条，不该整批拒绝");
+        assert_eq!(s.hints_seen.len(), MAX_HINTS);
+        assert_eq!(s.hints_seen[0].id, "h0", "去重保序");
+
+        // 去重后仍超过 64：丢弃最早的，保留其余且保序。
+        let many: Vec<Value> = (0..MAX_HINTS + 2)
+            .map(|i| json!({"id": format!("n{i}"), "version": "1.0.0"}))
+            .collect();
+        s.apply_patch(&json!({"hints_seen": many})).unwrap();
+        assert_eq!(s.hints_seen.len(), MAX_HINTS);
+        assert_eq!(s.hints_seen[0].id, "n2", "最早的条目先丢");
+        assert_eq!(
+            s.hints_seen[MAX_HINTS - 1].id,
+            format!("n{}", MAX_HINTS + 1),
+            "保留最新的条目"
+        );
+    }
+
+    /// 大输入：3 万条 id 必须线性完成（旧实现 O(n²) = 4.5 亿次比较，会在锁内卡住）。
+    /// 断言条数上限与保留最新的 64 条；时间上限取宽裕的 2 秒，区分度远大于机器差异。
+    #[test]
+    fn hints_dedupe_scales_to_thirty_thousand_ids() {
+        let list: Vec<Value> = (0..30_000)
+            .map(|i| json!({"id": format!("hint-{i}"), "version": "1.0.0"}))
+            .collect();
+        let mut s = UiState::default();
+        let started = std::time::Instant::now();
+        s.apply_patch(&json!({"hints_seen": list})).unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(s.hints_seen.len(), MAX_HINTS);
+        assert_eq!(s.hints_seen[0].id, format!("hint-{}", 30_000 - MAX_HINTS));
+        assert_eq!(s.hints_seen[MAX_HINTS - 1].id, "hint-29999");
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "3 万条去重耗时过长：{elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn hints_empty_ids_are_dropped_not_written() {
+        let mut s = UiState::default();
+        s.apply_patch(&json!({
+            "hints_seen": ["", {"id": ""}, {"id": "a", "version": "1.0.0"}]
+        }))
+        .expect("空 id 是占位，丢弃而不是判坏值");
+        assert_eq!(s.hints_seen.len(), 1);
+        assert_eq!(s.hints_seen[0].id, "a");
+        // 文件里的旧数据同样在迁移时丢弃空 id。
+        let root = json!({"ui": {"hints_seen": ["", {"id": ""}, "b"]}});
+        let migrated = UiState::from_state(&root);
+        assert_eq!(migrated.hints_seen.len(), 1);
+        assert!(migrated.hint_seen("b", "9.9.9"));
+    }
+
+    #[test]
+    fn hud2_hint_is_once_per_id_and_version() {
+        let mut s = UiState::default();
+        // 两个提示分别在第 1、2 版被看过；互不影响。
+        s.apply_patch(&json!({
+            "hints_seen": [
+                {"id": "a", "version": "1.0.0"},
+                {"id": "b", "version": "2.0.0"}
+            ]
+        }))
+        .unwrap();
+        assert!(s.hint_seen("a", "1.0.0"), "同一版本不再提示");
+        assert!(!s.hint_seen("a", "1.0.1"), "升级到下一版后再提示一次");
+        assert!(!s.hint_seen("b", "1.0.0"), "另一个提示的版本独立");
+        assert!(s.hint_seen("b", "2.0.0"));
+        // 在新版本再次标记：原条目被替换为该版本，旧版本记录不再堆积。
+        s.apply_patch(&json!({"hints_seen": [
+            {"id": "a", "version": "1.0.1"},
+            {"id": "b", "version": "2.0.0"}
+        ]}))
+        .unwrap();
+        assert!(s.hint_seen("a", "1.0.1"));
+        assert!(
+            !s.hint_seen("a", "1.0.0"),
+            "看过的那一版已经过去，不冒充本版"
+        );
+    }
+
+    #[test]
+    fn hud2_migration_keeps_legacy_dismissed_hints_hidden() {
+        // 变更前的 state.json：hints_seen 是纯字符串数组。迁移后不得把用户已关掉的提示重新弹出来。
+        let root = json!({"ui": {"hints_seen": ["subtitle_discovery", "menu_bar_hint"]}});
+        let s = UiState::from_state(&root);
+        assert!(s.hint_seen("subtitle_discovery", "9.9.9"));
+        assert!(
+            s.hint_seen("subtitle_discovery", "0.0.1"),
+            "旧条目对所有版本都算看过"
+        );
+        assert!(s.hint_seen("menu_bar_hint", "9.9.9"));
+        assert!(!s.hint_seen("never_seen", "9.9.9"));
+        // 写回后再读仍是同一份（迁移不丢条目）。
+        let mut back = json!({});
+        s.write_into(&mut back);
+        assert_eq!(UiState::from_state(&back), s);
     }
 }

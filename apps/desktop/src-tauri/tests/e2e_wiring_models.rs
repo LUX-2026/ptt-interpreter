@@ -460,8 +460,15 @@ async fn e2e_wiring_every_registered_command_answers_plainly_on_a_fresh_install(
     // 平台只读事实（卡 05 / 06）：读不到是成功返回的降级（readable=false），不是错误。
     call!("mic_routing_facts", ptt_app::ipc_auto::mic_routing_facts().await);
     call!("system_audio_apps", ptt_app::ipc_auto::system_audio_apps().await);
-    // AC-01：声道探测是只读事实；未打开采集时 probe_ok=false 也是成功返回。
+    // AC-01：声道探测是只读事实；未打开采集时 `Unprobed` 也是成功返回。
     call!("get_tap_caps", ptt_app::ipc_auto::get_tap_caps());
+    // AC-01：`probe_tap_caps` 读进程级 `platform::services()`，macOS 下会创建真实临时 CoreAudio tap，
+    // 违反 spec/engineering.md §7（测试不得碰真实设备）；命令体只是 spawn_blocking + DTO 转换。
+    // 探测语义（轻量探测、设备变更后重探）由 crates/platform-macos 的 Fake backend 用例覆盖。
+    skip!(
+        "probe_tap_caps",
+        "读进程级 services() 会创建真实临时 CoreAudio tap（spec/engineering.md §7）；命令体仅为 spawn_blocking + DTO 转换，探测语义见 crates/platform-macos 的 Fake backend 用例"
+    );
     call!("tray_state_get", ptt_app::ipc::tray_state_get(app.state()));
     // 同网络看字幕（ADR-0022，票 07）：只读命令可直接调；开关命令核心由专用装配用例覆盖。
     call!(

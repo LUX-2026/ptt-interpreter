@@ -17,8 +17,9 @@ use ptt_models::roots::{Pack, PackChange};
 use crate::composition::config_svc::ConfigService;
 
 /// 四项地基 → `pending` 枚举（固定顺序，未知值不在此产生）。
-pub fn pending_of(f: Foundations) -> Vec<String> {
-    f.missing()
+/// `speak_required` = 有效发言模式为 hold/auto；只听时麦克风不进 `pending`（票 132 PERM-7）。
+pub fn pending_of(f: Foundations, speak_required: bool) -> Vec<String> {
+    f.missing(speak_required)
         .into_iter()
         .map(|m| m.as_str().to_string())
         .collect()
@@ -56,7 +57,7 @@ pub enum EntryCard {
 }
 
 /// 入口判定的全部输入。全部是枚举/布尔/字符串快照，不含 IO 句柄。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryInputs {
     /// 探测到的包型。
     pub pack: Pack,
@@ -81,6 +82,28 @@ pub struct EntryInputs {
     pub vmic: EntryVmicState,
     /// 用户是否刚按下「说话」；启动/轮询为 false。
     pub speak_requested: bool,
+    /// 有效发言模式为 hold/auto（麦克风是必需权限）；只听（off）时麦克风地基不参与 `done`（票 132 PERM-7）。
+    pub speak_required: bool,
+}
+
+impl Default for EntryInputs {
+    fn default() -> Self {
+        Self {
+            pack: Pack::default(),
+            pack_notice: None,
+            pack_change: None,
+            read_only: false,
+            guided: false,
+            step: 0,
+            persisted_pending: Vec::new(),
+            persisted_done: false,
+            foundations: Foundations::default(),
+            vmic: EntryVmicState::default(),
+            speak_requested: false,
+            // 未声明时按含发言处理：宁可多要麦克风，也不让发言用户漏掉权限（与前端 null 同口径）。
+            speak_required: true,
+        }
+    }
 }
 
 /// 本次要写回的键；`None` 表示不写。
@@ -131,8 +154,8 @@ pub fn entry_state(i: EntryInputs) -> EntryActions {
     } else {
         1
     };
-    let pending = pending_of(i.foundations);
-    let done = i.foundations.all_ok();
+    let pending = pending_of(i.foundations, i.speak_required);
+    let done = i.foundations.all_ok(i.speak_required);
     let change = if i.read_only { None } else { i.pack_change };
     let writes = if i.read_only {
         EntryWrites::default()
@@ -148,7 +171,7 @@ pub fn entry_state(i: EntryInputs) -> EntryActions {
     } else if !i.guided {
         // 向导负责权限/模型/虚拟麦；只有安装包损坏例外，不能让向导空转。
         (i.pack == Pack::Broken).then_some(EntryCard::PackBroken)
-    } else if !i.foundations.system_audio || !i.foundations.microphone {
+    } else if !i.foundations.system_audio || (i.speak_required && !i.foundations.microphone) {
         Some(EntryCard::Permissions)
     } else if i.pack == Pack::Broken {
         Some(EntryCard::PackBroken)
@@ -174,20 +197,32 @@ pub fn entry_state(i: EntryInputs) -> EntryActions {
 }
 
 /// 重算并写回 `onboarding.pending` / `onboarding.done`。只读配置不写；返回是否有变化。
-pub fn refresh(config: &ConfigService, facts: Foundations) -> Result<bool, AppError> {
+///
+/// `allow_done_downgrade=false` 用于**发言模式变化**触发的重算：换模式不是环境变化，权限/模型退化由
+/// 权限、设备、模型事件负责写回；这里只让 `done` 由 false→true（切到 `off` 后麦克风不再是必需项要能补齐），
+/// 不拿同一批地基快照把已完成的 `done` 撤成 false——否则一次 ⌃⌥M 就会把直通与采集闸一起关掉。
+pub fn refresh(
+    config: &ConfigService,
+    facts: Foundations,
+    speak_required: bool,
+    allow_done_downgrade: bool,
+) -> Result<bool, AppError> {
     if config.notes().read_only.is_some() {
         return Ok(false);
     }
-    let pending = pending_of(facts);
-    let done = facts.all_ok();
+    let pending = pending_of(facts, speak_required);
+    let done = facts.all_ok(speak_required);
     let before_pending = config.onboarding_pending();
     let before_done = config.get().get_bool("onboarding.done").unwrap_or(false);
-    if before_pending == pending && before_done == done {
+    let done_write = (before_done != done && (allow_done_downgrade || done)).then_some(done);
+    if before_pending == pending && done_write.is_none() {
         return Ok(false);
     }
-    config.set_patch(&serde_json::json!({
-        "onboarding": { "pending": pending, "done": done }
-    }))?;
+    let mut patch = serde_json::json!({ "onboarding": { "pending": pending } });
+    if let Some(d) = done_write {
+        patch["onboarding"]["done"] = serde_json::Value::Bool(d);
+    }
+    config.set_patch(&patch)?;
     Ok(true)
 }
 
@@ -222,8 +257,11 @@ mod tests {
             translate: false,
             models: false,
         };
-        assert_eq!(pending_of(f), vec!["system_audio", "translate", "models"]);
-        assert!(pending_of(all_ok()).is_empty());
+        assert_eq!(
+            pending_of(f, true),
+            vec!["system_audio", "translate", "models"]
+        );
+        assert!(pending_of(all_ok(), true).is_empty());
     }
 
     /// 验收 25/36：模型补齐后重算 → pending 清空、done 写回；重复调用无副作用。
@@ -234,15 +272,18 @@ mod tests {
             models: false,
             ..all_ok()
         };
-        assert!(refresh(&s, missing_models).unwrap());
+        assert!(refresh(&s, missing_models, true, true).unwrap());
         assert_eq!(s.onboarding_pending(), vec!["models".to_string()]);
         assert!(!s.onboarding_done());
-        assert!(!refresh(&s, missing_models).unwrap(), "重复调用不重复写");
+        assert!(
+            !refresh(&s, missing_models, true, true).unwrap(),
+            "重复调用不重复写"
+        );
 
-        assert!(refresh(&s, all_ok()).unwrap());
+        assert!(refresh(&s, all_ok(), true, true).unwrap());
         assert!(s.onboarding_pending().is_empty());
         assert!(s.onboarding_done(), "四项全通 → done=true");
-        assert!(!refresh(&s, all_ok()).unwrap());
+        assert!(!refresh(&s, all_ok(), true, true).unwrap());
     }
 
     /// 只读配置：不写 pending/done，也不改原文件。
@@ -250,8 +291,48 @@ mod tests {
     fn refresh_never_writes_read_only() {
         let (d, s) = open(br#"{"schema_version": 99}"#);
         let original = fs::read(d.path().join("config.json")).unwrap();
-        assert!(!refresh(&s, Foundations::default()).unwrap());
+        assert!(!refresh(&s, Foundations::default(), true, true).unwrap());
         assert_eq!(fs::read(d.path().join("config.json")).unwrap(), original);
+    }
+
+    /// 模式变化（`allow_done_downgrade=false`）：切到 `off` 后麦克风不再是必需项，`done` 允许 false→true。
+    #[test]
+    fn mode_change_refresh_upgrades_done_when_mic_is_no_longer_required() {
+        let (_d, s) = open(br#"{"schema_version": 6}"#);
+        let mic_missing = Foundations {
+            microphone: false,
+            ..all_ok()
+        };
+        assert!(refresh(&s, mic_missing, true, false).unwrap());
+        assert_eq!(s.onboarding_pending(), vec!["microphone".to_string()]);
+        assert!(!s.onboarding_done());
+        assert!(refresh(&s, mic_missing, false, false).unwrap());
+        assert!(s.onboarding_pending().is_empty());
+        assert!(
+            s.onboarding_done(),
+            "切到 off 后麦克风不再是必需项 → done 补齐"
+        );
+    }
+
+    /// 模式变化不拿同一批地基快照把已完成的 `done` 撤掉（换模式不是环境变化）；
+    /// 同一份事实走权限/设备事件路径（`allow_done_downgrade=true`）才如实降级。
+    #[test]
+    fn mode_change_refresh_never_downgrades_done() {
+        let (_d, s) = open(br#"{"schema_version": 6}"#);
+        assert!(refresh(&s, all_ok(), true, true).unwrap());
+        assert!(s.onboarding_done(), "前置：已完成");
+        let sys_missing = Foundations {
+            system_audio: false,
+            ..all_ok()
+        };
+        assert!(refresh(&s, sys_missing, false, false).unwrap());
+        assert_eq!(s.onboarding_pending(), vec!["system_audio".to_string()]);
+        assert!(
+            s.onboarding_done(),
+            "模式变化不得把已完成的 done 撤成 false"
+        );
+        assert!(refresh(&s, sys_missing, false, true).unwrap());
+        assert!(!s.onboarding_done(), "权限/设备事件路径照常如实降级");
     }
 
     // ───────── entry_state：17 个入口场景（首启 / 升级 / 换包 / 降级 / 换机 / 重装 / 虚拟麦） ─────────
@@ -734,5 +815,35 @@ mod tests {
             .card,
             Some(EntryCard::Vmic)
         );
+    }
+
+    /// PERM-7：只听用户不欠麦克风，不会被 `resume_step` 永久送回修不好的权限步。
+    #[test]
+    fn perm7_listen_only_user_is_not_stuck_on_the_permission_step() {
+        let listen_only = EntryInputs {
+            pack: Pack::Recommended,
+            guided: true,
+            step: 2,
+            foundations: facts(true, false, true, true),
+            speak_required: false,
+            ..EntryInputs::default()
+        };
+        let a = entry_state(listen_only.clone());
+        assert_eq!(a.card, None, "只听用户不该被麦克风权限卡住");
+        assert_eq!(a.writes.done, Some(true), "麦克风不算缺口，done 要写 true");
+        assert_eq!(
+            a.writes.pending, None,
+            "pending 里不该出现 microphone（持久值本来就是空）"
+        );
+
+        // 同一份地基，含发言时麦克风仍是缺口。
+        let speak = EntryInputs {
+            speak_required: true,
+            ..listen_only
+        };
+        let a = entry_state(speak);
+        assert_eq!(a.card, Some(EntryCard::Permissions));
+        assert_eq!(a.writes.pending, Some(vec!["microphone".into()]));
+        assert_eq!(a.writes.done, None, "持久 done 已是 false，不需要重写");
     }
 }

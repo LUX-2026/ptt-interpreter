@@ -12,7 +12,7 @@
 | Recognizing | asr_ok | 说话人标注 → 翻译 | Translating |
 | Translating | tr_ok | 出字幕；output 含 tts 则排队合成 | Idle(该句)/Synthesizing |
 | 任意 | listen_pause | 停采集，清队列 | Idle |
-| 任意 | perm_revoked | E_PERM_REVOKED，暂停 | Error→Idle |
+| 任意（除听源 `both`） | perm_revoked | E_PERM_REVOKED，暂停 | Error→Idle；`both` 不停采集，系统腿缺失由 `tray_state` 与「只收麦克风」受限行表达 |
 | Idle（因 perm_revoked 停） | 系统声音授权恢复（`perm_changed{granted:true}`）/ 用户“重新检测”（listen_resume） | 重建采集（授权前建的 tap 数据全零，必须重建），**不需要退出重开应用**；用户暂停/会话结束后不再自动拉起（`perm_stopped` 标志） | Capturing |
 
 ## 听源与同室收音

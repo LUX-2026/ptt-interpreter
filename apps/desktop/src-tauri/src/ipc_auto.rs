@@ -231,9 +231,11 @@ pub(crate) fn build_capability_report_full(
             dto.perf_defaults = Some(perf_defaults_of(t, measured, kokoro_slow, draft));
         }
         (CheckOutcome::OsUnsupported, _) => {
+            // spec/ipc/05a：系统 <15.0 → tier 空、unknown。先于任何缓存/classify 返回，
+            // 避免把没在低系统上跑过的基准缓存标成 measured。
             dto.measured = false;
             dto.headroom_gb = None;
-            dto.reasons = vec!["macOS 版本低于 14.6，没法判断档位，请先升级系统。".into()];
+            dto.reasons = vec!["macOS 版本低于 15.0，没法判断档位，请先升级系统。".into()];
         }
         _ => {
             dto.measured = false;
@@ -620,26 +622,54 @@ pub async fn system_audio_apps() -> Res<SystemAudioAppsDto> {
 
 // ───────────── get_tap_caps（AC-01） ─────────────
 
-/// 系统声音 tap 的声道探测结果（只读事实）。
+/// 系统声音 tap 的声道探测结果（只读事实，三态）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct TapCapsDto {
-    /// tap 自报的声道数（C）。
-    pub tap_channels: u16,
-    /// 默认输出设备输入域的声道数（N）。
-    pub mic_channels: u16,
-    /// 两项都读到了；false = 未探测/读取失败，设置页隐藏裁剪开关。
-    pub probe_ok: bool,
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum TapCapsDto {
+    /// 还没探测过（冷启动 / 设备变更后旧结论作废）：设置页显示「检测中」并触发一次轻量探测。
+    Unprobed,
+    /// 探测过但读不到 C 或 N：设置页隐藏裁剪开关并写「当前设备不支持检测」。
+    ProbeFailed,
+    /// 两项都读到了（C = tap 自报声道数，N = 默认输出设备输入域声道数）。
+    Probed {
+        tap_channels: u16,
+        mic_channels: u16,
+    },
+}
+
+impl From<ptt_platform::TapCaps> for TapCapsDto {
+    fn from(c: ptt_platform::TapCaps) -> Self {
+        match c {
+            ptt_platform::TapCaps::Unprobed => Self::Unprobed,
+            ptt_platform::TapCaps::ProbeFailed => Self::ProbeFailed,
+            ptt_platform::TapCaps::Probed {
+                tap_channels,
+                mic_channels,
+            } => Self::Probed {
+                tap_channels,
+                mic_channels,
+            },
+        }
+    }
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn get_tap_caps() -> Res<TapCapsDto> {
-    let c = crate::platform::services().capture.tap_caps();
-    Ok(TapCapsDto {
-        tap_channels: c.tap_channels,
-        mic_channels: c.mic_channels,
-        probe_ok: c.probe_ok,
+    Ok(crate::platform::services().capture.tap_caps().into())
+}
+
+/// 轻量探测一次 tap 声道事实（设置页打开时调用；不启动采集）。
+#[tauri::command]
+#[specta::specta]
+pub async fn probe_tap_caps() -> Res<TapCapsDto> {
+    // 建临时 tap / 读 CoreAudio 属性是阻塞调用。
+    let caps = tauri::async_runtime::spawn_blocking(|| {
+        crate::platform::services().capture.probe_tap_caps()
     })
+    .await
+    .map_err(|_| ptt_core::AppError::internal("probe_tap_caps_join"))?;
+    Ok(caps.into())
 }
 
 // ───────────── translate_route_status ─────────────
@@ -830,8 +860,9 @@ mod tests {
             &TierRules::default(),
             None,
         );
+        // spec/ipc/05a：系统 <15.0 → tier 空、unknown（不阻断由启动 warn 负责）。
         assert_eq!((r.tier, r.tier_source.as_str()), (None, "unknown"));
-        assert!(r.perf_defaults.is_none() && r.reasons[0].contains("14.6"));
+        assert!(r.perf_defaults.is_none() && r.reasons[0].contains("15.0"));
     }
 
     #[test]
@@ -1314,10 +1345,12 @@ mod measured_tests {
             None,
             &view(&h, good(), false),
         );
+        // 缓存可用也不得在低系统上判“已实测”：低系统分支先于任何 classify。
         assert_eq!(
-            (r.tier.clone(), r.tier_source.as_str(), r.measured),
+            (r.tier.as_deref(), r.tier_source.as_str(), r.measured),
             (None, "unknown", false)
         );
+        assert!(r.headroom_gb.is_none());
     }
 
     #[test]

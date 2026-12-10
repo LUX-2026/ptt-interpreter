@@ -17,7 +17,7 @@ use objc2_core_audio_types::*;
 use objc2_core_foundation::{CFDictionary, CFRetained, CFString};
 use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSNumber, NSString};
 use ptt_platform::output_apps::{resolve_selected, ProcessObject};
-use ptt_platform::{CaptureOpts, PResult, PlatformError};
+use ptt_platform::{CaptureOpts, PResult, PlatformError, TapCaps};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -128,6 +128,50 @@ fn input_scope_channels(dev: AudioObjectID) -> Option<u16> {
     u16::try_from(channels).ok()
 }
 
+/// 轻量探测 tap 声道事实（AC-01）：建一个临时全局 stereo tap 读 C，再读默认输出设备输入域声道 N。
+/// 不建聚合设备、不起 IOProc；任何一步读不到都返回 `ProbeFailed`（探测过但失败）。
+fn probe_tap_caps() -> TapCaps {
+    let excluded: Vec<Retained<NSNumber>> = Vec::new();
+    let arr = NSArray::from_retained_slice(&excluded);
+    let desc = unsafe {
+        let d = objc2_core_audio::CATapDescription::initStereoGlobalTapButExcludeProcesses(
+            objc2_core_audio::CATapDescription::alloc(),
+            &arr,
+        );
+        d.setPrivate(true);
+        d
+    };
+    let mut tap_id: AudioObjectID = kAudioObjectUnknown;
+    let st = unsafe { AudioHardwareCreateProcessTap(Some(&desc), &mut tap_id) };
+    if st != 0 || tap_id == kAudioObjectUnknown {
+        return TapCaps::ProbeFailed;
+    }
+    let mut asbd = AudioStreamBasicDescription {
+        mSampleRate: 0.0,
+        mFormatID: 0,
+        mFormatFlags: 0,
+        mBytesPerPacket: 0,
+        mFramesPerPacket: 0,
+        mBytesPerFrame: 0,
+        mChannelsPerFrame: 0,
+        mBitsPerChannel: 0,
+        mReserved: 0,
+    };
+    let st = unsafe { get_prop(tap_id, kAudioTapPropertyFormat, None, &mut asbd) };
+    let tap_channels = (st == 0 && asbd.mSampleRate >= 1.0 && asbd.mChannelsPerFrame > 0)
+        .then(|| asbd.mChannelsPerFrame.min(u16::MAX as u32) as u16);
+    // 只读探测：拿到格式立即销毁临时 tap，不建聚合设备、不起 IOProc。
+    unsafe { AudioHardwareDestroyProcessTap(tap_id) };
+    let mic_channels = default_output_device().ok().and_then(input_scope_channels);
+    match (tap_channels, mic_channels) {
+        (Some(c), Some(n)) => TapCaps::Probed {
+            tap_channels: c,
+            mic_channels: n,
+        },
+        _ => TapCaps::ProbeFailed,
+    }
+}
+
 fn default_output_device() -> PResult<AudioObjectID> {
     let mut dev: AudioObjectID = kAudioObjectUnknown;
     let st = unsafe {
@@ -172,7 +216,17 @@ pub(crate) fn string_prop(obj: AudioObjectID, selector: u32) -> Option<String> {
 
 /// 读一个 AudioObjectID 数组属性（scope 固定 global）。
 pub(crate) fn object_list(obj: AudioObjectID, selector: u32) -> Option<Vec<AudioObjectID>> {
-    let a = addr(selector);
+    object_list_scope(obj, selector, kAudioObjectPropertyScopeGlobal)
+}
+
+/// 读一个 AudioObjectID 数组属性（指定 scope；进程对象用 input scope 查它正在用的输入设备）。
+pub(crate) fn object_list_scope(
+    obj: AudioObjectID,
+    selector: u32,
+    scope: u32,
+) -> Option<Vec<AudioObjectID>> {
+    let mut a = addr(selector);
+    a.mScope = scope;
     let mut size = 0u32;
     let st = unsafe {
         AudioObjectGetPropertyDataSize(obj, NonNull::from(&a), 0, null(), NonNull::from(&mut size))
@@ -744,6 +798,10 @@ impl TapBackend for MacTapBackend {
 
     fn take_device_changed(&mut self) -> bool {
         self.device_changed.swap(false, Ordering::AcqRel)
+    }
+
+    fn probe_caps(&mut self, _opts: &CaptureOpts) -> Option<TapCaps> {
+        Some(probe_tap_caps())
     }
 
     fn take_targets_changed(&mut self) -> bool {

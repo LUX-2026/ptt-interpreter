@@ -725,27 +725,60 @@ fn perm_state_name(s: ptt_platform::PermState) -> &'static str {
     }
 }
 
+/// 权限快照的一项（票 132 PERM-8）：状态 + 该用法下是否必需 + 是否已满足。
+/// `required` 由 `ptt_capability::wizard_steps::required_perms` 派生（`speak.mode=off` 只要系统声音），
+/// `satisfied` 与该模块 `perms_satisfied` 共用同一条判定。窗口只读这两项，不再维护第二份权限清单。
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct PermCheckDto {
+    pub kind: String,
+    pub state: String,
+    pub required: bool,
+    pub satisfied: bool,
+}
+
 /// 向导/横幅：读某项系统权限的当前状态（`microphone|system_audio|input_monitoring|accessibility`）。
 /// 不弹系统授权框；权限管理未装配时返回 `not_ready:perms_check`（“没法检查”不能冒充“不需要授权”）。
 /// 系统声音：私有预检不是“已授权”时会做一次**真实探测**（建 tap 拉流最长约 2.5 秒，见数据 = 已授权，结果见 `PermissionManager::verify`），
 /// 所以是异步命令、探测放阻塞线程池，不卡界面线程。
+/// 返回项同时带上 `required` / `satisfied`（PERM-8）：是否必需按有效发言模式（`speak.mode`）判，读不到按含发言算。
 #[tauri::command]
 #[specta::specta]
-pub async fn perms_check(state: State<'_, AppState>, kind: String) -> Res<String> {
+pub async fn perms_check(state: State<'_, AppState>, kind: String) -> Res<PermCheckDto> {
     let perms = state.services().perms.get().cloned();
-    tauri::async_runtime::spawn_blocking(move || perm_state_of(perms.as_deref(), &kind))
-        .await
-        .map_err(|e| AppError::internal(format!("perms_check_join:{e}")))?
+    let speak_required = !matches!(
+        state.services().config.get().speak_mode(),
+        ptt_core::SpeakMode::Off
+    );
+    tauri::async_runtime::spawn_blocking(move || {
+        perm_item_of(perms.as_deref(), &kind, speak_required)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("perms_check_join:{e}")))?
 }
 
-pub(crate) fn perm_state_of(
+/// 权限快照的一项：`required` 取自 `required_perms`，`satisfied` 与 `perms_satisfied` 同一条判定。
+pub(crate) fn perm_item_of(
     perms: Option<&dyn ptt_platform::PermissionManager>,
     kind: &str,
-) -> Res<String> {
+    speak_required: bool,
+) -> Res<PermCheckDto> {
+    use ptt_capability::wizard_steps::{perm_state_satisfied, required_perms, Usage};
     let k = parse_perm_kind(kind).ok_or_else(|| AppError::internal("perm_kind_unknown"))?;
     // 不可达（用户可达性核对）：`composition/root.rs` 装配时无条件 `services.perms.set(platform.perms)`。
     let p = perms.ok_or_else(|| AppErrorDto::not_ready("perms_check"))?;
-    Ok(perm_state_name(p.verify(k)).to_string())
+    let state = p.verify(k);
+    // `off` 之外的发言方式都含“我说”（`Usage::Careful` 是含发言的预设）；未知/读不到由调用方按含发言传入（PERM-9）。
+    let usage = if speak_required {
+        Usage::Careful
+    } else {
+        Usage::SubtitleOnly
+    };
+    Ok(PermCheckDto {
+        kind: kind.to_string(),
+        state: perm_state_name(state).to_string(),
+        required: required_perms(usage).contains(&k),
+        satisfied: perm_state_satisfied(state),
+    })
 }
 
 /// 「去授权」先触发一次系统授权请求（WA-4，2026-11-11 裁定）。只有 `not_determined` 才真正弹系统框；
@@ -2072,10 +2105,59 @@ mod tests {
         assert!(perm_request_of(Some(pm), "camera").is_err());
     }
 
+    /// PERM-8：快照每项自带 `required` / `satisfied`，且与 `required_perms` 同口径——
+    /// `off` 只要系统声音；含发言才把麦克风标成必需。窗口据此渲染与门控，不再自算清单。
+    #[test]
+    fn perms_check_item_carries_required_and_satisfied() {
+        let (_svc, h) = ptt_platform::mock::build();
+        h.perms.set_state(
+            ptt_platform::PermKind::Microphone,
+            ptt_platform::PermState::Denied,
+        );
+        let p: &dyn ptt_platform::PermissionManager = &*h.perms;
+
+        let mic_listen_only = perm_item_of(Some(p), "microphone", false).unwrap();
+        assert_eq!(mic_listen_only.kind, "microphone");
+        assert_eq!(mic_listen_only.state, "denied");
+        assert!(!mic_listen_only.required, "只听不欠麦克风");
+        assert!(!mic_listen_only.satisfied);
+
+        let mic_speak = perm_item_of(Some(p), "microphone", true).unwrap();
+        assert!(mic_speak.required, "含发言时麦克风必需");
+
+        h.perms.set_state(
+            ptt_platform::PermKind::SystemAudio,
+            ptt_platform::PermState::Granted,
+        );
+        let sys = perm_item_of(Some(p), "system_audio", true).unwrap();
+        assert!(sys.required, "系统声音恒必需");
+        assert!(sys.satisfied, "已授权即满足");
+
+        // NotApplicable 与 Granted 同为满足；未确定不算。
+        h.perms.set_state(
+            ptt_platform::PermKind::SystemAudio,
+            ptt_platform::PermState::NotApplicable,
+        );
+        assert!(
+            perm_item_of(Some(p), "system_audio", false)
+                .unwrap()
+                .satisfied
+        );
+        h.perms.set_state(
+            ptt_platform::PermKind::SystemAudio,
+            ptt_platform::PermState::NotDetermined,
+        );
+        assert!(
+            !perm_item_of(Some(p), "system_audio", false)
+                .unwrap()
+                .satisfied
+        );
+    }
+
     #[test]
     fn perms_check_without_a_permission_manager_is_not_ready_not_applicable() {
         // 未装配 ≠ 不需要授权：否则向导会把“没法检查”当成“已通过”。
-        let Err(e) = perm_state_of(None, "microphone") else {
+        let Err(e) = perm_item_of(None, "microphone", true) else {
             panic!("expected not_ready")
         };
         assert!(e.detail.as_deref().unwrap_or("").starts_with("not_ready:"));
@@ -2086,10 +2168,12 @@ mod tests {
         );
         let p: &dyn ptt_platform::PermissionManager = &*h.perms;
         assert_eq!(
-            perm_state_of(Some(p), "microphone").ok().as_deref(),
-            Some("denied")
+            perm_item_of(Some(p), "microphone", true)
+                .ok()
+                .map(|d| d.state),
+            Some("denied".to_string())
         );
-        assert!(perm_state_of(Some(p), "camera").is_err());
+        assert!(perm_item_of(Some(p), "camera", true).is_err());
     }
 
     /// N-290 / 票 03：`perms_open_settings` 认 `sound_output`（输出页）与 `sound_input`（输入页），不当权限；

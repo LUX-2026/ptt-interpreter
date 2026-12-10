@@ -18,9 +18,11 @@
 | 命令 | 载荷 → 返回 | 语义 |
 |---|---|---|
 | `ui_state_get` | `() -> UiState` | 读 `state.json.ui`（内存为准；文件缺失/损坏按默认） |
-| `ui_state_set` | `{patch: object} -> UiState` | 合并补丁。**白名单键**：`close_hint_seen`(bool)、`wizard_close_hint_seen`(bool，引导窗首次关窗 / Esc 轻提示；与主窗口 `close_hint_seen` 独立，互不影响)、`last_seen_version`(string ≤64 或 null)、`hints_seen`(string[]，≤64 条、每条 ≤64 字符、去重保序)、`settings_tab`(`translate\|speak\|voice\|subtitle\|keys\|adv` 或 null)、`mic_hint_collapsed`(bool)。**未知键** → 错误 `E_INTERNAL detail=invalid_key:<键>`；取值/类型不对 → `detail=invalid_value:<键>`；**失败时整个补丁一个字都不生效** |
+| `ui_state_set` | `{patch: object} -> UiState` | 合并补丁。**白名单键**：`close_hint_seen`(bool)、`wizard_close_hint_seen`(bool，引导窗首次关窗 / Esc 轻提示；与主窗口 `close_hint_seen` 独立，互不影响)、`last_seen_version`(string ≤64 或 null)、`hints_seen`(`Array<{id:string,version?:string}>`，上限见下；迁移只在读旧文件时发生一次，写盘一律新形状；空 id 丢弃；id/version 各 ≤64 字符；按 `(id,version)` 去重保序；`version` 缺省 = 旧文件迁移/会话内共享标记，算所有版本都已看过)、`settings_tab`(`translate\|speak\|voice\|subtitle\|keys\|adv` 或 null)、`mic_hint_collapsed`(bool)。**未知键** → 错误 `E_INTERNAL detail=invalid_key:<键>`；取值/类型不对 → `detail=invalid_value:<键>`；**失败时整个补丁一个字都不生效** |
 
-`UiState{close_hint_seen,wizard_close_hint_seen,last_seen_version,hints_seen,settings_tab,mic_hint_collapsed}`。写入落 `state.json` 的 `ui` 子对象（只动 `ui`，其余键 `benchmark/tier/quick_mru/selftest/recovery/record/…` 原样保留；与 `quick_mru` 写回共用锁）；**不进 `config.json`、不进导出、不升 `state_version`**。`state.json` 另预留 `selftest.last`、`recovery.last_abnormal{count,at}`、`record.last_receipt{count,duration_s,ended_at}`——由各批后端直接写，**不经 `ui_state_set`**。
+`hints_seen` 最多 64 条，按**去重后的条目数**计：先按 `(id,version)` 去重保序，再判断是否超过 64；超过时丢弃最早的条目保序保留其余，不报错、不拒绝整次写入。
+
+`UiState{close_hint_seen,wizard_close_hint_seen,last_seen_version,hints_seen:[{id,version?}],settings_tab,mic_hint_collapsed}`。写入落 `state.json` 的 `ui` 子对象（只动 `ui`，其余键 `benchmark/tier/quick_mru/selftest/recovery/record/…` 原样保留；与 `quick_mru` 写回共用锁）；**不进 `config.json`、不进导出、不升 `state_version`**。`state.json` 另预留 `selftest.last`、`recovery.last_abnormal{count,at}`、`record.last_receipt{count,duration_s,ended_at}`——由各批后端直接写，**不经 `ui_state_set`**。
 
 **`close_hint_seen` 的唯一语义**：主窗口首次关窗的一次性轻提示键。写入是幂等的（已 `true` 再写仍为 `true`，不报错、不回退）。**写失败不打断关闭**：调用方吞掉本次错误并照常关窗，键保持未写入，下次关闭仍按未看过处理（再提示一次）。引导窗首次关窗 / Esc 的同一句轻提示改用独立键 `wizard_close_hint_seen`（同一条幂等 / 写失败语义）；两键互不影响——主窗口看过只写 `close_hint_seen`，引导看过只写 `wizard_close_hint_seen`，任一边都不会让另一边跳过首次提示。
 

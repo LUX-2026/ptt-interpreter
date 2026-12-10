@@ -10,6 +10,7 @@
     step = 1,
     integer = true,
     nullable = false,
+    placeholder = '',
     testid,
     ariaLabelledby = undefined,
     ariaLabel = undefined,
@@ -24,6 +25,8 @@
     integer?: boolean;
     /** 允许空串 = null（如云端 keepalive/idle 的“按供应商默认”）。 */
     nullable?: boolean;
+    /** 空值时的提示（如会话记忆上限的「自动」）；不改变 null 的语义。 */
+    placeholder?: string;
     testid: string;
     ariaLabelledby?: string;
     ariaLabel?: string;
@@ -97,9 +100,11 @@
     {min}
     {max}
     {step}
+    placeholder={placeholder || undefined}
     aria-labelledby={ariaLabelledby}
     aria-label={ariaLabel}
     aria-invalid={error !== null ? 'true' : undefined}
+    aria-describedby={error !== null ? `${testid}-error` : undefined}
     {disabled}
     value={text}
     data-testid={testid}
@@ -113,7 +118,7 @@
     onkeydown={onkeydown}
   />
   {#if error}
-    <span class="text-small" style="color: var(--bad)" role="alert" data-testid="{testid}-error">{error}</span>
+    <span class="text-small" style="color: var(--bad)" role="alert" id="{testid}-error" data-testid="{testid}-error">{error}</span>
   {/if}
 </div>
 

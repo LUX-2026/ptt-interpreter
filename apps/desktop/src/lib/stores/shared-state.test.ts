@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   deriveSharedState,
   fromBackend,
+  listenStatusOf,
   LISTEN_CONSUMERS,
   type BackendTray,
   type ConsumerInput,
@@ -188,8 +189,7 @@ describe('deriveSharedState：结论优先级与受限项计数', () => {
   });
 });
 
-describe('fromBackend：真实装配点（tray_state + 配置快照）', () => {
-  it('运行态与菜单栏图标同源：优先 tray.run_enabled（票 10）', () => {
+describe('fromBackend：真实装配点（tray_state + 配置快照）', () => {  it('运行态与菜单栏图标同源：优先 tray.run_enabled（票 10）', () => {
     const trayOff = deriveSharedState(
       fromBackend({
         tray: trayFixture({ run_enabled: false }),
@@ -280,6 +280,193 @@ describe('fromBackend：真实装配点（tray_state + 配置快照）', () => {
       deriveSharedState(fromBackend({ tray: trayFixture({ ai_unconfigured: true }), config: null })).conclusion
         .level,
     ).toBe('setup_incomplete');
+  });
+});
+
+describe('麦克风被拒的专用事实（票 #132 PERM-3）', () => {
+  it('pill.micPerm=denied → micDenied；只有 perm_lost 时不冒充麦克风被拒', async () => {
+    const { api, emit } = fakeApi(null);
+    const s = createSharedState(api);
+    await s.init();
+    emit(trayFixture({ pill: { micPerm: 'denied' }, health: 'ok' }));
+    expect(s.micDenied).toBe(true);
+    expect(s.permissionDenied).toBe(true);
+    emit(trayFixture({ pill: { micPerm: 'granted' }, health: 'perm_lost' }));
+    expect(s.micDenied).toBe(false);
+    expect(s.permissionDenied).toBe(true);
+    s.dispose();
+  });
+});
+
+describe('#153 权限 / 来源腿 / 流快照 → 在听与结论', () => {
+  const listenConfig = { listen: { enabled: true } };
+  const stream = (over: Partial<{ frames_1s: number; silent_ms: number | null }> = {}) => ({
+    frames_1s: 0,
+    silent_ms: null,
+    silent_frames_after_ms: 60_000,
+    ...over,
+  });
+
+  it('AUD-1：not_determined 且 0 帧 → 没在听 + 受限，绝不出现「在听」', () => {
+    const tray = trayFixture({
+      permission: { system_audio: 'not_determined' },
+      source: 'none',
+      stream: stream(),
+    });
+    const facts = listenStatusOf(tray);
+    expect(facts.permissionMissing).toBe(true);
+    expect(facts.micFallback).toBe(false);
+    expect(facts.captureOk).toBe(false);
+
+    const i = fromBackend({ tray, config: listenConfig });
+    const d = deriveSharedState(i);
+    expect(d.listen.text).toBe('没在听');
+    expect(i.problems.permissionUnknown).toBe(true);
+    expect(d.conclusion.level).toBe('restricted');
+  });
+
+  // AUD-6：快照区分 not_determined / unknown，界面同一句 + 同一动作。
+  it('AUD-1 / AUD-6：not_determined 与 unknown 渲染同一句结论，快照仍区分', () => {
+    const mk = (p: string) => {
+      const tray = trayFixture({
+        permission: { system_audio: p },
+        source: 'none',
+        stream: stream(),
+      });
+      return { tray, d: deriveSharedState(fromBackend({ tray, config: listenConfig })) };
+    };
+    const nd = mk('not_determined');
+    const unk = mk('unknown');
+    expect(nd.tray.permission?.system_audio).toBe('not_determined');
+    expect(unk.tray.permission?.system_audio).toBe('unknown');
+    expect(nd.d.conclusion.text).toBe(unk.d.conclusion.text);
+    expect(nd.d.conclusion.level).toBe(unk.d.conclusion.level);
+  });
+
+  it('AUD-2：已授权但静音超阈值 → 受限是静音，不是权限缺失', () => {
+    const i = fromBackend({
+      tray: trayFixture({
+        health: 'silent_frames',
+        permission: { system_audio: 'granted' },
+        source: 'system_audio',
+        stream: stream({ silent_ms: 70_000 }),
+      }),
+      config: listenConfig,
+    });
+    const d = deriveSharedState(i);
+    expect(i.problems.permissionUnknown).toBe(false);
+    expect(d.listen.text).toBe('没在听');
+    expect(d.conclusion.level).toBe('restricted');
+  });
+
+  it('AUD-2：已授权、桌面没放声、未越阈值 → 仍在听（0 帧不是权限问题）', () => {
+    const i = fromBackend({
+      tray: trayFixture({
+        permission: { system_audio: 'granted' },
+        source: 'system_audio',
+        stream: stream(),
+      }),
+      config: listenConfig,
+    });
+    const d = deriveSharedState(i);
+    expect(d.listen.text).toBe('在听 · 翻译字幕');
+    expect(i.problems.permissionUnknown).toBe(false);
+    expect(d.conclusion.level).toBe('ready');
+  });
+
+  it('AUD-4：both 麦克风兜底 →「在听（麦克风）」，不置受限；结论「还差一步」', () => {
+    const i = fromBackend({
+      tray: trayFixture({
+        permission: { system_audio: 'denied' },
+        source: 'microphone',
+        stream: stream({ frames_1s: 5, silent_ms: 1_000 }),
+      }),
+      config: listenConfig,
+    });
+    const d = deriveSharedState(i);
+    expect(d.listen.text).toBe('在听（麦克风） · 翻译字幕');
+    expect(i.problems.restricted).toBe(false);
+    expect(i.problems.permissionUnknown).toBe(true);
+    expect(d.conclusion.level).toBe('permission_unknown');
+    expect(d.conclusion.text).toBe('还差一步 · 去确认权限');
+  });
+
+  it('AUD-4：兜底时系统腿静音不置受限；来源腿自己越阈值才回到「没在听 + 受限」', () => {
+    const systemSilentInput = fromBackend({
+      tray: trayFixture({
+        // health 仍表示系统腿全零，但来源腿是房间麦：不能拿系统腿 health 判受限。
+        health: 'silent_frames',
+        permission: { system_audio: 'denied' },
+        source: 'microphone',
+        stream: stream({ frames_1s: 5, silent_ms: 1_000 }),
+      }),
+      config: listenConfig,
+    });
+    const systemSilent = deriveSharedState(systemSilentInput);
+    expect(systemSilent.listen.text).toBe('在听（麦克风） · 翻译字幕');
+    expect(systemSilentInput.problems.restricted).toBe(false);
+
+    const sourceSilent = deriveSharedState(
+      fromBackend({
+        tray: trayFixture({
+          permission: { system_audio: 'denied' },
+          source: 'microphone',
+          stream: stream({ frames_1s: 0, silent_ms: 70_000 }),
+        }),
+        config: listenConfig,
+      }),
+    );
+    expect(sourceSilent.listen.text).toBe('没在听');
+    expect(sourceSilent.conclusion.level).toBe('restricted');
+  });
+
+  it('AUD-4：听源 room → not_applicable，不提系统声音权限，也不置权限无法确认', () => {
+    const i = fromBackend({
+      tray: trayFixture({
+        permission: { system_audio: 'not_applicable' },
+        source: 'microphone',
+        stream: stream({ frames_1s: 5, silent_ms: 1_000 }),
+      }),
+      config: listenConfig,
+    });
+    const d = deriveSharedState(i);
+    expect(d.listen.text).toBe('在听 · 翻译字幕');
+    expect(i.problems.permissionUnknown).toBe(false);
+    expect(d.conclusion.level).toBe('ready');
+  });
+
+  it('AUD-5：三件事互不冒充——采集死掉不改写权限；缺权限不产生 CaptureFailed', () => {
+    const captureFailedInput = fromBackend({
+      tray: trayFixture({
+        health: 'capture_failed',
+        permission: { system_audio: 'granted' },
+        source: 'none',
+      }),
+      config: listenConfig,
+    });
+    expect(captureFailedInput.problems.permissionUnknown).toBe(false);
+
+    const missingInput = fromBackend({
+      tray: trayFixture({
+        health: 'ok',
+        permission: { system_audio: 'denied' },
+        source: 'none',
+        stream: stream(),
+      }),
+      config: listenConfig,
+    });
+    const missing = deriveSharedState(missingInput);
+    expect(missing.conclusion.level).toBe('restricted');
+    expect(missingInput.problems.permissionUnknown).toBe(true);
+    // 缺权限来自快照，不是把 health 改写成 capture_failed（Ruling 1）。
+    expect(missingInput.problems.restricted).toBe(true);
+  });
+
+  it('旧快照（没有 permission/source/stream）维持旧行为', () => {
+    const i = fromBackend({ tray: trayFixture({ health: 'ok' }), config: listenConfig });
+    const d = deriveSharedState(i);
+    expect(i.problems.permissionUnknown).toBe(false);
+    expect(d.listen.text).toBe('在听 · 翻译字幕');
   });
 });
 

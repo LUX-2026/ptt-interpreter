@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn from_config_reads_values_and_hold_fallback_is_independent_of_record_key() {
     let v = serde_json::json!({
-        "schema_version": 6,
+        "schema_version": ptt_core::config::SCHEMA_VERSION,
         "speak": {"mode": "hold", "max_record_s": 15, "undo_window_ms": 2000, "confirm": false, "trigger": "toggle"},
         "audio": {"lead_in_ms": 350},
         "lang": {"mine": "ja", "peer": "fr"}
@@ -43,7 +43,7 @@ async fn la2_no_record_timeout_after_60s() {
     // LA-2（票 48）：即使配置里仍带着 `speak.max_record_s: 10`，录音也不再按它自动结束。
     // 旧实现会在 10 秒时触发 `MaxRecordReached`（横幅 E_REC_TOO_LONG）并把缓冲截在 11 秒。
     let v = serde_json::json!({
-        "schema_version": 6,
+        "schema_version": ptt_core::config::SCHEMA_VERSION,
         "speak": {"mode": "hold", "max_record_s": 10, "confirm": true}
     });
     let c = SpeakCfg::from_config(&Config::from_value(v).unwrap());
@@ -235,7 +235,7 @@ async fn ticker_emits_ticks_at_interval_and_stops_with_receiver() {
 #[tokio::test(start_paused = true)]
 async fn mine_hotwords_correct_recognized_text_before_confirm() {
     let v = serde_json::json!({
-        "schema_version": 6,
+        "schema_version": ptt_core::config::SCHEMA_VERSION,
         "speak": {"mode": "hold"},
         "hotwords": {"mine": [{"term": "科大讯飞", "on": true}]}
     });
@@ -261,7 +261,7 @@ async fn mine_hotwords_correct_recognized_text_before_confirm() {
 #[test]
 fn hotwords_disabled_or_off_entries_are_ignored() {
     let v = serde_json::json!({
-        "schema_version": 6,
+        "schema_version": ptt_core::config::SCHEMA_VERSION,
         "hotwords": {"enabled": true, "mine": [
             {"term": "甲", "on": true}, {"term": "乙", "on": false}, {"term": "  "}]}
     });
@@ -271,7 +271,7 @@ fn hotwords_disabled_or_off_entries_are_ignored() {
         vec![("甲".to_string(), String::new())]
     );
     let v = serde_json::json!({
-        "schema_version": 6, "hotwords": {"enabled": false, "mine": [{"term": "甲"}]}
+        "schema_version": ptt_core::config::SCHEMA_VERSION, "hotwords": {"enabled": false, "mine": [{"term": "甲"}]}
     });
     assert!(crate::speak::parse_hotwords(&Config::from_value(v).unwrap(), "mine").is_empty());
 }

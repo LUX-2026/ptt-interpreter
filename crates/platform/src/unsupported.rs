@@ -40,6 +40,7 @@ pub fn unsupported_services(caps: PlatformCaps) -> PlatformServices {
         vmic: u.clone(),
         hotkey: u.clone(),
         perms: u.clone(),
+        system_audio_perm: u.clone(),
         overlay: u.clone(),
         tray: u.clone(),
         secrets: u.clone(),
@@ -162,6 +163,16 @@ impl PermissionManager for Unsupported {
     }
     fn events(&self) -> broadcast::Receiver<PermEvent> {
         closed()
+    }
+}
+
+impl crate::perm_probe::SystemAudioPermProbe for Unsupported {
+    fn preflight(&self) -> crate::perm_probe::TccPreflight {
+        // 没有该概念的平台：读不到 → Unavailable，映射层落 unknown。
+        crate::perm_probe::TccPreflight::Unavailable
+    }
+    fn try_create_tap(&self) -> PResult<crate::perm_probe::TapProbe> {
+        Err(PlatformError::Unsupported)
     }
 }
 impl OverlayWindow for Unsupported {

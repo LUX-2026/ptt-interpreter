@@ -8,11 +8,15 @@ import { SETTING_DEFAULTS } from '../../defaultsScope.svelte';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
 
-// AC-01：`tap_caps` 事件与 `get_tap_caps` 命令的先后顺序（慢响应不得覆盖后到的事件）。
+// AC-01：`tap_caps` 事件与 `probe_tap_caps` 命令的先后顺序（慢响应不得覆盖后到的事件）。
 const { commands, events, tapCapsListeners } = vi.hoisted(() => {
   const tapCapsListeners: ((e: { payload: { data: unknown } }) => void)[] = [];
   return {
-    commands: { getTapCaps: vi.fn() },
+    commands: {
+      probeTapCaps: vi.fn(
+        async (): Promise<{ status: string; data: unknown }> => ({ status: 'ok', data: { state: 'unprobed' } }),
+      ),
+    },
     events: {
       deviceChanged: { listen: vi.fn(async () => () => {}) },
       tapCaps: {
@@ -158,27 +162,57 @@ describe('字幕标签：写入键与 rowId', () => {
 });
 
 describe('字幕标签：AC-01 tap 探测结果', () => {
-  it('tap_caps 事件先到、get_tap_caps 慢响应后到：旧结果不得把开关换回“不支持”', async () => {
-    let resolveRead: (v: unknown) => void = () => {};
-    commands.getTapCaps.mockClear();
-    commands.getTapCaps.mockImplementationOnce(
+  it('tap_caps 事件先到、probe_tap_caps 慢响应后到：旧结果不得把开关换回“不支持”', async () => {
+    let resolveRead: (v: { status: string; data: unknown }) => void = () => {};
+    commands.probeTapCaps.mockClear();
+    commands.probeTapCaps.mockImplementationOnce(
       () => new Promise((res) => (resolveRead = res)),
     );
     mount(cfg());
-    await waitFor(() => expect(commands.getTapCaps).toHaveBeenCalled());
+    await waitFor(() => expect(commands.probeTapCaps).toHaveBeenCalled());
     await waitFor(() => expect(tapCapsListeners.length).toBeGreaterThan(0));
 
-    // 探测完成（新的结论）：probe_ok=true → 出现裁剪开关。
-    tapCapsListeners.at(-1)!({ payload: { data: { tap_channels: 2, mic_channels: 1, probe_ok: true } } });
+    // 探测完成（新的结论）：state=probed → 出现裁剪开关。
+    tapCapsListeners.at(-1)!({ payload: { data: { state: 'probed', tap_channels: 2, mic_channels: 1 } } });
     await waitFor(() =>
       expect(within(screen.getByTestId('set-subtitle-trim-mic')).getByRole('switch')).toBeInTheDocument(),
     );
 
-    // 重建中途发出的读取（旧结论 probe_ok=false）此刻才返回：不覆盖事件结果。
-    resolveRead({ status: 'ok', data: { tap_channels: 2, mic_channels: 1, probe_ok: false } });
+    // 重建中途发出的读取（旧结论 state=unprobed）此刻才返回：不覆盖事件结果。
+    resolveRead({ status: 'ok', data: { state: 'unprobed' } });
     await new Promise((r) => setTimeout(r, 0)); // 让命令响应与 Svelte 刷新都落地
     expect(screen.queryByTestId('set-subtitle-trim-mic-unsupported-note')).toBeNull();
+    expect(screen.queryByTestId('set-subtitle-trim-mic-checking')).toBeNull();
     expect(within(screen.getByTestId('set-subtitle-trim-mic')).getByRole('switch')).toBeInTheDocument();
+  });
+
+  it('三态：unprobed 显示「正在检测…」，不出开关也不说“不支持”', async () => {
+    commands.probeTapCaps.mockResolvedValueOnce({ status: 'ok', data: { state: 'unprobed' } });
+    mount(cfg());
+    expect(await screen.findByTestId('set-subtitle-trim-mic-checking')).toBeInTheDocument();
+    expect(within(screen.getByTestId('set-subtitle-trim-mic')).queryByRole('switch')).toBeNull();
+    expect(screen.queryByTestId('set-subtitle-trim-mic-unsupported-note')).toBeNull();
+  });
+
+  it('三态：probe_failed 显示“当前设备不支持检测”，隐藏开关', async () => {
+    commands.probeTapCaps.mockResolvedValueOnce({ status: 'ok', data: { state: 'probe_failed' } });
+    mount(cfg());
+    expect(await screen.findByTestId('set-subtitle-trim-mic-unsupported-note')).toBeInTheDocument();
+    expect(within(screen.getByTestId('set-subtitle-trim-mic')).queryByRole('switch')).toBeNull();
+    expect(screen.queryByTestId('set-subtitle-trim-mic-checking')).toBeNull();
+  });
+
+  it('三态：probed 显示裁剪开关', async () => {
+    commands.probeTapCaps.mockResolvedValueOnce({
+      status: 'ok',
+      data: { state: 'probed', tap_channels: 4, mic_channels: 1 },
+    });
+    mount(cfg());
+    await waitFor(() =>
+      expect(within(screen.getByTestId('set-subtitle-trim-mic')).getByRole('switch')).toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId('set-subtitle-trim-mic-checking')).toBeNull();
+    expect(screen.queryByTestId('set-subtitle-trim-mic-unsupported-note')).toBeNull();
   });
 });
 

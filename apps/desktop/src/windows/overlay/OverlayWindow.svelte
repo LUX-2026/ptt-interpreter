@@ -24,6 +24,8 @@
   import { startRegionReporter } from './regions';
   import { idleHint } from './idleHint';
   import { deriveTopStatus, topStatusTone } from './topbar';
+  // 票 153：听状态快照（权限 / 来源腿 / 流）只经这一个派生入口，不另读第二份权限信号。
+  import { listenStatusOf, type BackendTray } from '$lib/stores/shared-derived';
   import { selectedTermIn, termIssue, addToGlossaryErrorText } from '$lib/glossary/selection';
 
   // 字幕事件经 feed 接入（生产入口 main.ts 注入 tauriSubtitleFeed，默认空操作便于测试）；文案不承诺“他人看不到”。
@@ -89,6 +91,23 @@
   } = $props();
   const cfg: OverlayCfg = $derived(quick ? quick.settings.cfg : cfgProp);
   const qs = $derived(quick?.controller.state);
+  // 票 134 6.1：管线阶段（idle/listening/translating/speaking）由 Rust 在 `TrayState.phase` 只派生一次，
+  // 这里与托盘 tooltip 读同一份；四态沿用 `status.*` 的既有叫法。
+  const PHASE_LABEL = {
+    idle: 'status.idle',
+    listening: 'status.listening',
+    translating: 'status.translating',
+    speaking: 'status.speaking',
+  } as const;
+  const phaseWord = $derived(t(PHASE_LABEL[qs?.tray?.phase ?? 'idle']));
+  // 票 133：系统默认输入被同传箱麦克风占用（由 Rust 轮询；`normal` 缺省无字段）。
+  // 占用中只给这一行安静提示；没在用（stuck）时主窗口另给一次性横幅，这一行始终保留。
+  const defaultInput = $derived(qs?.tray?.default_input ?? null);
+  // 票 134 6.3：空态遇到「缺模型」时，把唯一一句引导换成缺项事实 + 直达下载入口（后端给的 `cmd`）。
+  const modelBanner = $derived.by(() => {
+    const b = qs?.tray?.banner;
+    return b?.kind === 'model' ? b : null;
+  });
   // 方案标识（ADR-0020 票 05）：配置立即反映；运行中方向以 `link_state` 为准（降级回本地显示本地）。
   const linkView = $derived(quick ? quick.settings.link : link);
   let liveLink = $state<RuntimeLinkState>({});
@@ -134,10 +153,31 @@
 
   /** 旁听侧翻译降级（事实来自 `listen_health.translate_broken` / tray 快照，本窗不数失败句）。 */
   const translateBroken = $derived(qs?.translateBroken ?? false);
-  /** 明确不能用（权限/采集失败）：顶栏「能不能用」位。 */
-  const restricted = $derived(qs?.health === 'perm_lost' || qs?.health === 'capture_failed');
-  /** 系统声音权限被拒 / 被撤：窗内受限表面（事实 + 唯一动作「去授权」，帧 L2-09）。 */
-  const permRestricted = $derived(qs?.health === 'perm_lost');
+  /** 票 153：听状态快照（没加载时用空快照，等价旧行为）。 */
+  const listenStatus = $derived(
+    listenStatusOf((qs?.tray as BackendTray | undefined) ?? { health: 'ok', ai_unconfigured: false }),
+  );
+  /** 兜底且来源腿在收：此时系统腿的 perm_lost/capture_failed 不得把麦克风一起停掉（Ruling 4）。 */
+  const micFallbackHealthy = $derived(listenStatus.micFallback && listenStatus.captureOk);
+  /** 明确不能用（权限/设备/来源腿静音或中断）：与面板同一判据 `!captureOk || micDenied`；
+   *  同时保留既有 health 事件通道（`perm_lost` / `capture_failed` 是另一条腿的事实）。 */
+  const restricted = $derived(
+    qs?.health === 'capture_failed' ||
+      (!micFallbackHealthy &&
+        (qs?.health === 'perm_lost' ||
+          !listenStatus.captureOk ||
+          qs?.tray?.pill?.micPerm === 'denied')),
+  );
+  /** 系统腿没在收、房间麦在收且未越静音阈值：HUD 戴「只收麦克风」，不置受限。 */
+  const micOnly = $derived(micFallbackHealthy && !restricted);
+  /** 系统声音权限缺失 / 被撤：窗内受限表面（事实 + 唯一动作「去授权」，帧 L2-09）；兜底时不切麦克风。 */
+  const permRestricted = $derived(
+    listenStatus.permissionMissing || (qs?.health === 'perm_lost' && !micOnly),
+  );
+  /** 常驻受限行的文案：权限缺失「听不到系统声音」，兜底「系统声音没在录，现在只收麦克风」。 */
+  const restrictedLineKey = $derived(
+    micOnly ? 'overlay.restricted.mic_fallback' : 'overlay.restricted.fact',
+  );
   /** 发言方式（`speak.mode`，底栏三态唯一真值；off/hold/auto）。 */
   const speakMode = $derived(qs?.tray?.speak_mode ?? 'off');
   /** 底栏「自动发送」（仅按住模式）：`speak.confirm` 的反面，与设置页同一份配置真值。 */
@@ -149,6 +189,8 @@
     recordOn: pill.rec,
     translateBroken,
     restricted,
+    // 与 restricted 互斥（兜底时 captureOk 为真）；顶栏最多仍是两段。
+    micOnly,
   });
   const topSlots = $derived(deriveTopStatus(topInput));
   /** 状态点的颜色与状态文字同源（A · Console：一个点 + 一句话）。 */
@@ -691,6 +733,7 @@
     void store.confirm;
     void store.cloudDegrades;
     void chains.speak;
+    void defaultInput; // 默认输入行出现/消失 → 需要多撑一行
     // 弹层内容在 portal 里，开关当拍还没挂上：等一帧再量
     void svelteTick().then(() => {
       if (!popoverOpen || typeof requestAnimationFrame !== 'function') return void fit.request(neededHeight());
@@ -886,6 +929,7 @@
         title={t('overlay.region')}
         schemeLabel={schemeLabel}
         phaseLine={store.phaseLine.text}
+        {phaseWord}
         translateOn={translateEffective}
         voiceOn={!!quick && quick.settings.listenVoice}
         minutesOn={!!quick && quick.settings.minutesEnabled}
@@ -935,6 +979,31 @@
       {/if}
       {#if quick}
         <HudHealthNotice controller={quick.controller} empty={view.rows.length === 0} />
+        {#if defaultInput}
+          <div class="row warn" role="status" data-testid="default-input-notice" data-state={defaultInput.state}>
+            <span
+              >{t(
+                defaultInput.original === 'gone'
+                  ? 'overlay.default_input_gone'
+                  : defaultInput.original === 'unknown'
+                    ? 'overlay.default_input_unknown'
+                    : 'overlay.default_input',
+              )}</span
+            >
+            <button
+              type="button"
+              class="hud-btn"
+              data-variant="quiet"
+              data-testid="default-input-restore"
+              onclick={() => void quick?.controller.run('cmd.auto_default.restore')}
+              >{t(
+                defaultInput.original === 'gone' || defaultInput.original === 'unknown'
+                  ? 'overlay.default_input_open_settings'
+                  : 'overlay.default_input_restore',
+              )}</button
+            >
+          </div>
+        {/if}
         <!-- N-140：一键全停/静音我的发言的常驻提示（含“原声也没出去”）与恢复入口 -->
         <OutputPauseNotice controller={quick.controller} skipPanic={view.rows.length === 0} />
         <!-- 票 06：一直说降级/失败/半句丢弃 —— 固定区如实说明停止原因 +「重新开一直说」 -->
@@ -992,10 +1061,11 @@
         {/if}
         {#if view.rows.length === 0}
           <div data-testid="subtitle-empty" class="empty">
-            {#if permRestricted}
-              <!-- L2-09：事实 + 唯一动作「去授权」；不假装在听、不叠第二句解释 -->
+            {#if permRestricted || micOnly}
+              <!-- L2-09：事实 + 唯一动作「去授权」；不假装在听、不叠第二句解释。
+                   票 153：兜底时只陈述“系统声音没在录”，不把麦克风在收说成没在听。 -->
               <div class="restricted" data-testid="subtitle-restricted">
-                <p class="m-0" data-testid="subtitle-restricted-fact">{t('overlay.restricted.fact')}</p>
+                <p class="m-0" data-testid="subtitle-restricted-fact">{t(restrictedLineKey)}</p>
                 <button
                   type="button"
                   class="restricted-action"
@@ -1013,7 +1083,17 @@
               <p class="m-0" data-testid="subtitle-empty-paused">{t('hud.paused')}</p>
               <button type="button" class="hud-btn" data-variant="quiet" data-testid="subtitle-empty-continue" onclick={() => run('cmd.listen.pause_toggle')}>{t('overlay.listen.resume_label')}</button>
             {:else}
-              {#if idle}
+              {#if modelBanner}
+                <!-- 票 134 6.3：缺模型时空态只留一句事实 + 一个直达下载入口；不叠第二句引导、不放权限动作。 -->
+                <p class="m-0" data-testid="subtitle-empty-model-text">{t('overlay.empty.model_missing')}</p>
+                <button
+                  type="button"
+                  class="empty-action"
+                  data-testid="subtitle-empty-model-action"
+                  data-target={modelBanner.action.cmd}
+                  onclick={() => run(modelBanner.action.cmd)}
+                >{modelBanner.action.label}</button>
+              {:else if idle}
                 <!-- 票 76：两句空态引导都是可点动作，不是只读说明。 -->
                 <button
                   type="button"
@@ -1031,10 +1111,10 @@
             {/if}
           </div>
         {:else}
-          {#if permRestricted}
-            <!-- 已有消息时权限被撤：不静默丢弃旧内容，只在正文上方留事实 + 去授权 -->
+          {#if permRestricted || micOnly}
+            <!-- 已有消息时权限被撤 / 麦克风兜底：不静默丢弃旧内容，只在正文上方留事实 + 去授权 -->
             <div class="row warn restricted-banner" data-testid="subtitle-restricted-banner" role="status">
-              <span>{t('overlay.restricted.fact')}</span>
+              <span>{t(restrictedLineKey)}</span>
               <button
                 type="button"
                 class="restricted-action"

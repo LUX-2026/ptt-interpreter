@@ -654,7 +654,7 @@ describe('overlay OverlayWindow 状态灯与文案', () => {
 
   it('初始状态：顶栏只有只读常驻位「没在听」；胶囊与旧状态灯元素都已退役', () => {
     render(OverlayWindow, { store: mk() });
-    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.not_listening']);
+    expect(screen.getByTestId('subtitle-top-status')).toHaveTextContent(zh['overlay.status.subtitle_off']);
     expect(screen.queryByTestId('status-pill')).toBeNull();
     expect(screen.queryByTestId('status-dot')).toBeNull();
   });
@@ -677,7 +677,7 @@ describe('overlay OverlayWindow 状态灯与文案', () => {
     emit({ seq: 2, chain: 'speak', gen: 1, ts: 0, type: 'state', data: { chain: 'speak', state: 'outputting' } } as StateEvent);
     await tick();
     const text = screen.getByTestId('subtitle-top-status').textContent ?? '';
-    expect(text).toContain(zh['overlay.status.not_listening']);
+    expect(text).toContain(zh['overlay.status.subtitle_off']);
     expect(text).not.toContain(zh['status.pill.sending_tr']);
     expect(text).not.toContain('待命');
   });

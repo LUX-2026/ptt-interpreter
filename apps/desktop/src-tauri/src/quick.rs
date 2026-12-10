@@ -415,6 +415,83 @@ pub enum ListenState {
     Paused,
 }
 
+/// 管线阶段（票 #134 6.1）：HUD 与托盘 tooltip 共用的唯一四态。
+///
+/// 只看**链路阶段**（`state` 事件里的 listen/speak 相位），发言链优先（用户自己说话的进度最需要知道）；
+/// 四条文案沿用现有界面叫法：`idle`=未开始、`listening`=旁听中、`translating`=翻译中、`speaking`=说话中。
+/// 不新造第五种状态；等确认/撤回窗口/合成都归入 `translating`（仍在处理中），只有真正输出才是 `speaking`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum HudPhase {
+    #[default]
+    Idle,
+    Listening,
+    Translating,
+    Speaking,
+}
+
+impl HudPhase {
+    /// 该阶段在界面上的既有叫法（`status.*` 词条；HUD 与 tooltip 读同一组键）。
+    pub fn label(self) -> String {
+        crate::tray::text(match self {
+            Self::Idle => "status.idle",
+            Self::Listening => "status.listening",
+            Self::Translating => "status.translating",
+            Self::Speaking => "status.speaking",
+        })
+    }
+
+    /// 由两条链路的当前相位派生（纯函数，只在这里算一次；HUD 与 tooltip 都读 `TrayState.phase`）。
+    /// 发言链非 idle 时以它为准；否则看旁听链。旁听开着但当前没有句子（相位 idle）仍算 `Listening`
+    /// （“在听、还没有可翻译的内容”），旁听关/暂停才是 `Idle`。
+    pub fn of(listen: ListenState, listen_phase: PhaseDto, speak_phase: PhaseDto) -> Self {
+        Self::of_with_pending(listen, listen_phase, speak_phase, false)
+    }
+
+    /// 同 [`Self::of`]，额外带上旁听链的在途处理进度（已送识别、尚未出字幕的句数 > 0）。
+    ///
+    /// 旁听状态机的相位整场只在 `Idle/Capturing` 间切换：等待识别/翻译时 `listen_phase` 仍是
+    /// `Capturing`，只看它会永远显示「旁听中」。有在途句即处理中（`Translating`）；没有在途句时
+    /// 保持采集生命周期原义（`Capturing` → `Listening`）。发言链优先不变。
+    pub fn of_with_pending(
+        listen: ListenState,
+        listen_phase: PhaseDto,
+        speak_phase: PhaseDto,
+        listen_pending: bool,
+    ) -> Self {
+        if let Some(p) = Self::bucket(speak_phase) {
+            return p;
+        }
+        if listen_pending && listen_phase == PhaseDto::Capturing {
+            return Self::Translating;
+        }
+        if let Some(p) = Self::bucket(listen_phase) {
+            return p;
+        }
+        match listen {
+            ListenState::On => Self::Listening,
+            ListenState::Off | ListenState::Paused => Self::Idle,
+        }
+    }
+
+    fn bucket(phase: PhaseDto) -> Option<Self> {
+        match phase {
+            PhaseDto::Idle => None,
+            PhaseDto::Capturing | PhaseDto::Locked | PhaseDto::Recognizing => Some(Self::Listening),
+            PhaseDto::Translating
+            | PhaseDto::AwaitConfirm
+            | PhaseDto::Synthesizing
+            | PhaseDto::Holding => Some(Self::Translating),
+            PhaseDto::Outputting => Some(Self::Speaking),
+        }
+    }
+
+    /// 默认值（Idle）不序列化：旧快照/夹具往返不变。
+    pub fn is_idle(&self) -> bool {
+        *self == Self::Idle
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SpeakSnap {
     pub phase: PhaseDto,
@@ -487,6 +564,22 @@ pub enum BannerKind {
     Model,
     /// 本次不保存历史（会话库打不开 / 写库失败 / 磁盘满，`E_DB` / `E_DISK_FULL`）；字幕与翻译不受影响。
     Storage,
+    /// 系统默认输入还指向同传箱麦克风且没有采集在用（票 133）：一次性横幅 +「恢复原输入」。
+    DefaultInput,
+}
+
+impl BannerKind {
+    /// 与 serde 的 `snake_case` 同一拼写；用于会话级「知道了」的键（票 133）。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ai => "ai",
+            Self::Vmic => "vmic",
+            Self::Perm => "perm",
+            Self::Model => "model",
+            Self::Storage => "storage",
+            Self::DefaultInput => "default_input",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -501,6 +594,60 @@ pub struct Banner {
     pub kind: BannerKind,
     pub text: String,
     pub action: BannerAction,
+}
+
+/// 系统默认输入被同传箱麦克风占用的三态（票 133）：`normal` 为缺省值，不序列化。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultInputState {
+    /// 默认输入不是我们的虚拟麦：什么都不显示。
+    #[default]
+    Normal,
+    /// 默认输入是我们的虚拟麦，且正在被采集使用：只给一行安静的 HUD 行。
+    TakenOver,
+    /// 默认输入是我们的虚拟麦，但没有采集在用：一次性横幅 + HUD 行。
+    Stuck,
+}
+
+/// 记住的原麦现在能不能一键还原（票 133）：决定提醒文案说哪种事实。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultInputOriginal {
+    /// 记录还在、设备也在清单里：可以一键还原。
+    #[default]
+    Ready,
+    /// 记录的原麦已不在设备清单里：只能去系统声音设置重选。
+    Gone,
+    /// 从未记下原麦（用户自己把默认输入设成了虚拟麦）：去系统声音设置重选。
+    Unknown,
+}
+
+/// `TrayState.default_input`：只由 Rust 轮询得出（`devices.auto_default_input` 开时才读）；
+/// 前端只渲染，不做平台判断。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+pub struct DefaultInputSnap {
+    pub state: DefaultInputState,
+    /// 一键恢复是否可用（不可用时动作改为打开系统声音设置，文案说清原因）。
+    pub original: DefaultInputOriginal,
+}
+
+impl DefaultInputSnap {
+    fn is_normal(&self) -> bool {
+        self.state == DefaultInputState::Normal
+    }
+}
+
+/// `cmd.auto_default.restore` 的结果（票 133）：恢复只有一条实现，与启动恢复共用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefaultInputRestore {
+    /// 已按记住的原麦还原。
+    Restored,
+    /// 原麦不在清单里（或没有记录）：不猜别的设备，出路是系统声音设置。
+    OriginalGone,
+    /// 写回失败：记录保留，下次启动继续尝试。
+    Failed,
+    /// 没有自动切换依赖（未装配/测试环境）。
+    Unavailable,
 }
 
 /// 人不在场自动停记录留下的菜单栏事实痕迹（GE-2 / GD-2「都没有」落点）。
@@ -623,6 +770,63 @@ impl RoomLegSnap {
     }
 }
 
+/// `permission.system_audio`（#153）：由 preflight / tap / “是否见过非零信号”判定，不由零帧数推断。
+///
+/// 与 `ptt_platform::PermState` 分开：后者没有 `unknown` / `not_applicable`，且
+/// `MacPermissionManager::state_of` 会让历史信号把 `Denied` 升级为 `Granted`（#155 刻意不统一）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemAudioPermission {
+    Granted,
+    Denied,
+    /// 只有 preflight `NotDetermined` 会产出：这是唯一还能弹系统框的状态。
+    NotDetermined,
+    /// 读不到且没有证据（preflight 不可用、tap 未验证/失败、从未见过非零信号）。
+    #[default]
+    Unknown,
+    /// 听源 `room`：用户主动选麦克风，不需要系统音频权限。
+    NotApplicable,
+}
+
+/// 实际在收的来源腿（#153）。系统腿是否“在收”只看 `permission.system_audio == granted`，
+/// 不看有没有帧：被拒的 tap 仍会送全零帧。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ListenSourceActual {
+    SystemAudio,
+    Microphone,
+    #[default]
+    None,
+}
+
+/// `permission` 快照（#153）：外层按 issue 的 `permission.system_audio` 命名。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PermissionSnap {
+    pub system_audio: SystemAudioPermission,
+}
+
+/// 来源腿最近一秒的帧事实（#153）。`stream` 只描述解析出来的来源腿，不是双腿合并；
+/// `silent_ms` 是“距最近一次非零样本”，从未有过非零时从第一帧起算；还没有任何帧时才是 `None`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct StreamSnap {
+    pub last_frame_at: Option<u64>,
+    pub frames_1s: u32,
+    /// 最近一秒内非零帧的 RMS（没有非零帧 = 0）。
+    pub nonzero_rms_1s: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silent_ms: Option<u64>,
+    /// 现有静音阈值（`SILENT_FRAMES_AFTER_MS`）：前端直接比较 `silent_ms`，不再维护第二份常量。
+    pub silent_frames_after_ms: u64,
+}
+
+/// 一条听状态快照（#153）：intent 仍由 `tray_state.listen` 承载，这里只补权限 / 来源 / 流。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct ListenStatusSnap {
+    pub permission: PermissionSnap,
+    pub source: ListenSourceActual,
+    pub stream: StreamSnap,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct UndoSnap {
     pub op_id: u64,
@@ -646,6 +850,14 @@ pub struct TrayState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elapsed_s: Option<u32>,
     pub listen: ListenState,
+    /// 管线阶段（票 #134 6.1）：由链路相位在 `quick_run::tray_state` 只派生一次，HUD 与托盘 tooltip 都读它；
+    /// `idle`（默认）不序列化，旧快照按未开始。
+    #[serde(default, skip_serializing_if = "HudPhase::is_idle")]
+    pub phase: HudPhase,
+    /// 系统默认输入被同传箱麦克风占用（票 133）：只在 `devices.auto_default_input` 开时由平台泵轮询；
+    /// `normal` 缺省不序列化。
+    #[serde(default, skip_serializing_if = "DefaultInputSnap::is_normal")]
+    pub default_input: DefaultInputSnap,
     pub speak: SpeakSnap,
     pub output_locked: bool,
     pub on_air: bool,
@@ -667,6 +879,15 @@ pub struct TrayState {
     pub can_replay: bool,
     pub onboarding: OnboardingSnap,
     pub health: ListenHealth,
+    /// `permission.system_audio`（#153）：系统音频权限状态；旧快照缺省 = 前端维持旧行为。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<PermissionSnap>,
+    /// 实际在收的来源腿（#153）：`system_audio` / `microphone` / `none`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ListenSourceActual>,
+    /// 来源腿的帧事实（#153）；采集未跑时缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<StreamSnap>,
     /// `both` 听源下房间影子腿的运行时状态（N-1293）：`active` / `failed` + 原因；
     /// 非 both 或采集未跑时缺省（不序列化）。
     #[serde(default, skip_serializing_if = "Option::is_none")]

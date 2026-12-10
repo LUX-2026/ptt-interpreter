@@ -7,13 +7,15 @@
 use std::sync::Arc;
 
 use ptt_core::interpreter::{
-    Direction, Interpreter, InterpreterEvent, LinkPhase, LocalInterpreter, PatchField, Scheme,
-    SubtitleDraftEvent, SubtitleFinalEvent, SubtitlePatchEvent, SubtitleStage, Text,
+    Direction, Interpreter, InterpreterEvent, LinkPhase, LocalInterpreter, PatchField,
+    PatchStatus as PortPatchStatus, Scheme, SubtitleDraftEvent, SubtitleFinalEvent,
+    SubtitlePatchEvent, SubtitleStage, Text,
 };
 
 use crate::listen::ports::{
     BacklogEvent, DraftStage, LangHintEvent, ListenHealthEvent, ListenSink,
-    PatchField as SinkPatch, SubtitleDraft, SubtitleFinal, SubtitlePatch, UnreadEvent,
+    PatchField as SinkPatch, PatchStatus as SinkPatchStatus, SubtitleDraft, SubtitleFinal,
+    SubtitlePatch, UnreadEvent,
 };
 
 /// 两个方向的本地腿解释器；由 `composition::root::compose` 创建并注入。
@@ -105,6 +107,12 @@ impl LocalListenSink {
             scheme: Scheme::Local,
             field,
             text: Text::new(e.text.0.clone()),
+            // 原样映射既有 `subtitle_patch.status`：逃生口失败终态到端口仍是 failed（空文本），
+            // 不会被读成「翻译成功但文本为空」。
+            status: Some(match e.status {
+                SinkPatchStatus::Done => PortPatchStatus::Done,
+                SinkPatchStatus::Failed => PortPatchStatus::Failed,
+            }),
             origin: None,
         }))
     }
@@ -140,6 +148,14 @@ impl ListenSink for LocalListenSink {
 
     fn listen_health(&self, e: ListenHealthEvent) {
         self.inner.listen_health(e);
+    }
+
+    fn room_leg(&self, snap: Option<crate::quick::RoomLegSnap>) {
+        self.inner.room_leg(snap);
+    }
+
+    fn listen_status(&self, snap: Option<crate::quick::ListenStatusSnap>) {
+        self.inner.listen_status(snap);
     }
 
     fn subtitle_unread(&self, e: UnreadEvent) {
@@ -356,5 +372,109 @@ mod tests {
         );
         sink.asr_backlog(3);
         assert_eq!(*inner.backlogs.lock().unwrap(), vec![3]);
+    }
+
+    /// 只记 #153 的 `listen_status` 与 N-1293 的 `room_leg`；其余事件不需要（空实现足够）。
+    #[derive(Default)]
+    struct StatusRecorder {
+        statuses: Mutex<Vec<Option<crate::quick::ListenStatusSnap>>>,
+        room_legs: Mutex<Vec<Option<crate::quick::RoomLegSnap>>>,
+    }
+
+    impl ListenSink for StatusRecorder {
+        fn subtitle_draft(&self, _: SubtitleDraft) {}
+        fn subtitle_final(&self, _: SubtitleFinal) {}
+        fn subtitle_patch(&self, _: SubtitlePatch) {}
+        fn backlog_level(&self, _: BacklogEvent) {}
+        fn lang_hint(&self, _: LangHintEvent) {}
+        fn listen_health(&self, _: ListenHealthEvent) {}
+        fn listen_status(&self, snap: Option<crate::quick::ListenStatusSnap>) {
+            self.statuses.lock().unwrap().push(snap);
+        }
+        fn room_leg(&self, snap: Option<crate::quick::RoomLegSnap>) {
+            self.room_legs.lock().unwrap().push(snap);
+        }
+    }
+
+    /// #153 装配回归：生产链是 `SinkSlot → LocalListenSink → AppSink`，两层装饰器都必须转出
+    /// `listen_status` 与 `room_leg`；漏一层就被 trait 默认空实现静默吞掉，
+    /// `tray_state.permission/source/stream` 恒为 null，权限缺失时用户看不到「去授权」。
+    #[test]
+    fn listen_status_and_room_leg_reach_the_inner_sink_through_the_real_wrappers() {
+        let inner = Arc::new(StatusRecorder::default());
+        let slot = SinkSlot::default();
+        slot.bind(Arc::new(LocalListenSink::new(
+            Arc::clone(&inner) as Arc<dyn ListenSink>,
+            LocalInterpreter::new(Direction::Listen),
+        )));
+        let snap = crate::quick::ListenStatusSnap {
+            permission: crate::quick::PermissionSnap {
+                system_audio: crate::quick::SystemAudioPermission::NotDetermined,
+            },
+            source: crate::quick::ListenSourceActual::None,
+            stream: crate::quick::StreamSnap {
+                last_frame_at: None,
+                frames_1s: 0,
+                nonzero_rms_1s: 0.0,
+                silent_ms: None,
+                silent_frames_after_ms: 60_000,
+            },
+        };
+        slot.listen_status(Some(snap.clone()));
+        slot.room_leg(Some(crate::quick::RoomLegSnap::active()));
+
+        assert_eq!(
+            *inner.statuses.lock().unwrap(),
+            vec![Some(snap)],
+            "listen_status 必须穿过 SinkSlot 与 LocalListenSink"
+        );
+        assert_eq!(
+            *inner.room_legs.lock().unwrap(),
+            vec![Some(crate::quick::RoomLegSnap::active())],
+            "room_leg 必须穿过 SinkSlot 与 LocalListenSink"
+        );
+    }
+
+    /// #123：逃生口失败终态（`status=failed`、空文本）必须以 `status=failed` 到达端口；
+    /// 正常回填带 `done`。否则端口消费者会把空文本 done 读成「翻译成功但文本为空」，
+    /// 且失败行永远停在待补。
+    #[test]
+    fn patch_status_reaches_the_port() {
+        let interp = LocalInterpreter::new(Direction::Listen);
+        let rx = interp.subscribe();
+        let gross = Arc::new(CountAec::default());
+        let sink = LocalListenSink::new(
+            Arc::clone(&gross) as Arc<dyn ListenSink>,
+            Arc::clone(&interp),
+        );
+
+        sink.subtitle_patch(SubtitlePatch {
+            utt_id: 9,
+            field: SinkPatch::Translated,
+            text: crate::listen::ports::Secret(String::new()),
+            speaker_uncertain: None,
+            status: SinkPatchStatus::Failed,
+            ext: Default::default(),
+        });
+        sink.subtitle_patch(SubtitlePatch {
+            utt_id: 9,
+            field: SinkPatch::Translated,
+            text: crate::listen::ports::Secret("译".into()),
+            speaker_uncertain: None,
+            status: SinkPatchStatus::Done,
+            ext: Default::default(),
+        });
+
+        let mut patches = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let InterpreterEvent::SubtitlePatch(p) = ev {
+                patches.push(p);
+            }
+        }
+        assert_eq!(patches.len(), 2, "两条 patch 都必须到端口");
+        assert_eq!(patches[0].status, Some(PortPatchStatus::Failed));
+        assert_eq!(patches[0].text.as_str(), "", "失败终态不写正文");
+        assert_eq!(patches[1].status, Some(PortPatchStatus::Done));
+        assert_eq!(patches[1].text.as_str(), "译");
     }
 }

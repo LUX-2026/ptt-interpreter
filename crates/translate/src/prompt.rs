@@ -6,14 +6,13 @@ use crate::{ContextTurn, TranslateRequest};
 
 /// v3（票 10）：译中纠错 `{translation, fixes}` + 文档级上下文注入。
 pub const PROMPT_VERSION: u32 = 3;
-pub const CONTEXT_TURNS_DEFAULT: usize = 4;
-pub const CONTEXT_TURNS_TIER_C: usize = 3;
-pub const CONTEXT_TURNS_MAX: usize = 20;
+/// 上下文预算的默认值、档位值与派生规则实现在 `ptt_core::config`（配置迁移、档位探测与提示词共用一份）；
+/// 这里再导出，调用方仍从 `ptt_translate::prompt` 取。
+pub use ptt_core::config::{
+    context_turns_for_tier, derive_context_chars, CONTEXT_MAX_CHARS_DEFAULT, CONTEXT_MAX_CHARS_MAX,
+    CONTEXT_MAX_CHARS_MIN, CONTEXT_TURNS_DEFAULT, CONTEXT_TURNS_MAX, CONTEXT_TURNS_TIER_C,
+};
 pub const CONTEXT_TURNS_PRESETS: [usize; 3] = [2, 4, 6];
-/// 上下文总字符第二道闸（对齐 whisper_streaming 200 字符 prompt 思路；见 spec/prompts-and-clustering）。
-pub const CONTEXT_MAX_CHARS_DEFAULT: usize = 400;
-pub const CONTEXT_MAX_CHARS_MIN: usize = 100;
-pub const CONTEXT_MAX_CHARS_MAX: usize = 4000;
 pub const BACKGROUND_FIXED_MAX_CHARS: usize = 80;
 pub const BACKGROUND_AUTO_MAX_CHARS: usize = 220;
 /// ADR-0007：固定段 ≤80 + 自动段 ≤220，合计 ≤300。
@@ -37,17 +36,14 @@ pub const FIX_OUTPUT_HEADROOM: u32 = 96;
 /// fixes 请求的 `max_tokens` 上限（1024 译文 + 96 余量后留一点缓冲）。
 pub const MAX_TOKENS_WITH_FIXES: u32 = 1152;
 
-/// 上下文轮数：用户值缺省取默认（C 档 3），并限制 ≤20。
+/// 上下文轮数：用户值缺省取默认（C 档 5，其余 8），并限制 ≤20。
 pub fn clamp_context_turns(requested: Option<usize>, tier_c: bool) -> usize {
-    let d = if tier_c {
-        CONTEXT_TURNS_TIER_C
-    } else {
-        CONTEXT_TURNS_DEFAULT
-    };
-    requested.unwrap_or(d).min(CONTEXT_TURNS_MAX)
+    requested
+        .unwrap_or_else(|| context_turns_for_tier(tier_c))
+        .min(CONTEXT_TURNS_MAX)
 }
 
-/// 上下文总字符闸：缺省 400，钳到 100–4000。
+/// 上下文总字符闸：缺省 1200，钳到 100–4000。
 pub fn clamp_context_chars(requested: Option<usize>) -> usize {
     requested
         .unwrap_or(CONTEXT_MAX_CHARS_DEFAULT)
@@ -125,9 +121,9 @@ pub struct PromptOptions<'a> {
     /// 复检时的后文（最多 3 句；实时第一遍为空）。
     pub following: &'a [ContextTurn],
     pub hotwords: &'a [Hotword],
-    /// 上下文轮数；缺省取默认（C 档 3），上限 20。
+    /// 上下文轮数；缺省取默认（C 档 5，其余 8），上限 20。
     pub context_turns: Option<usize>,
-    /// 上下文总字符第二道闸；缺省 400，范围 100–4000。始终至少保留最近一轮。
+    /// 上下文总字符第二道闸；缺省 1200，范围 100–4000。始终至少保留最近一轮。
     pub context_max_chars: Option<usize>,
     pub tier_c: bool,
     /// 是否给上下文/当前句加 `[spkN]` 发言人标签。
@@ -665,6 +661,30 @@ mod tests {
             .collect()
     }
 
+    /// 恰好 `n` 个字符：前缀用于定位轮次，其余用同一个汉字补足（字符数用 `chars().count()` 精确断言）。
+    fn exact_chars(n: usize, prefix: &str) -> String {
+        let mut s: String = prefix.chars().take(n).collect();
+        s.push_str(&"文".repeat(n - s.chars().count()));
+        s
+    }
+
+    /// 每轮原文+译文合计恰好 `per_turn` 字（原文取一半，余数给译文），用于把字符闸真正压到。
+    fn turns_of(total: usize, per_turn: usize) -> Vec<ContextTurn> {
+        let src_len = per_turn / 2;
+        let dst_len = per_turn - src_len;
+        (0..total)
+            .map(|i| ContextTurn {
+                speaker: None,
+                src: exact_chars(src_len, &format!("第{i}句原文")),
+                dst: exact_chars(dst_len, &format!("第{i}句译文")),
+            })
+            .collect()
+    }
+
+    fn chars_of(t: &ContextTurn) -> usize {
+        t.src.chars().count() + t.dst.chars().count()
+    }
+
     fn build(text: &str, h: &[ContextTurn], o: &PromptOptions<'_>) -> TranslateRequest {
         build_request(
             UtteranceId(1),
@@ -700,19 +720,176 @@ mod tests {
 
     #[test]
     fn context_turns_rules() {
-        assert_eq!(clamp_context_turns(None, false), 4);
-        assert_eq!(clamp_context_turns(None, true), 3);
+        assert_eq!(clamp_context_turns(None, false), 8);
+        assert_eq!(clamp_context_turns(None, true), 5);
         assert_eq!(clamp_context_turns(Some(99), false), 20);
         assert_eq!(CONTEXT_TURNS_PRESETS, [2, 4, 6]);
         let h = hist(10);
         let r = build("hi", &h, &PromptOptions::default());
-        assert_eq!(r.context.len(), 4);
-        assert_eq!(r.context[0].src, "s6", "取最近 N 句");
+        assert_eq!(r.context.len(), 8);
+        assert_eq!(r.context[0].src, "s2", "取最近 N 句");
         let o = PromptOptions {
             context_turns: Some(6),
             ..Default::default()
         };
         assert_eq!(build("hi", &h, &o).context.len(), 6);
+    }
+
+    /// CTX-1：新装（tier A/B）默认 8 轮 / 1200 字；历史 10 轮时取最近 8 轮，最旧在前。
+    /// 夹具每轮恰好 150 字，8 轮 = 1200 正好在上限内，断言“正好 8 轮”不被字符闸改写。
+    #[test]
+    fn ctx1_fresh_defaults_capture_last_eight_turns_oldest_first() {
+        let cfg = ptt_core::Config::default();
+        let turns = usize::try_from(
+            cfg.get_i64("llm.tasks.translate.ctx_turns")
+                .expect("schema 默认轮数"),
+        )
+        .unwrap();
+        let chars = usize::try_from(
+            cfg.get_i64("llm.tasks.translate.ctx_max_chars")
+                .expect("schema 默认字符预算"),
+        )
+        .unwrap();
+        assert_eq!((turns, chars), (8, 1200));
+        let h = turns_of(10, 150);
+        assert!(h.iter().all(|t| chars_of(t) == 150), "每轮恰好 150 字");
+        assert_eq!(turns * 150, chars, "8 轮恰好 = 1200 字上限");
+        let o = PromptOptions {
+            context_turns: Some(turns),
+            context_max_chars: Some(chars),
+            ..Default::default()
+        };
+        let r = build("现在这句", &h, &o);
+        assert_eq!(r.context.len(), 8, "正好最近 8 轮");
+        for (k, t) in r.context.iter().enumerate() {
+            assert!(
+                t.src.starts_with(&format!("第{}句原文", k + 2)),
+                "第 {k} 轮应是第 {} 句（最旧在前、连续最近 8 轮）：{}",
+                k + 2,
+                t.src
+            );
+        }
+    }
+
+    /// CTX-1 边界：每轮 151 字，8 轮 = 1208 > 1200，字符闸必须丢掉最旧一轮，
+    /// 只剩最近 7 轮、最旧是第 3 句（闸失效时会留 8 轮，本条必红）。
+    #[test]
+    fn ctx1_char_gate_drops_one_turn_at_1208_chars() {
+        let h = turns_of(10, 151);
+        assert!(h.iter().all(|t| chars_of(t) == 151), "每轮恰好 151 字");
+        assert_eq!(8 * 151, 1208, "8 轮已超默认 1200 字上限");
+        let o = PromptOptions {
+            context_turns: Some(8),
+            context_max_chars: Some(1200),
+            ..Default::default()
+        };
+        let r = build("现在这句", &h, &o);
+        assert_eq!(r.context.len(), 7, "1208 > 1200，字符闸必须丢 1 轮");
+        assert!(
+            r.context[0].src.starts_with("第3句原文"),
+            "丢掉最旧一轮后，最旧应是第 3 句：{}",
+            r.context[0].src
+        );
+        assert_eq!(r.context.iter().map(chars_of).sum::<usize>(), 7 * 151);
+    }
+
+    /// CTX-3：自动预算跟随轮数——20 轮 × 150 字 = 3000，20 句都装得下。
+    #[test]
+    fn ctx3_automatic_budget_allows_twenty_turns() {
+        assert_eq!(derive_context_chars(20), 3000);
+        let h = turns_of(25, 150);
+        assert!(h.iter().all(|t| chars_of(t) == 150), "每轮恰好 150 字");
+        assert_eq!(
+            20 * 150,
+            derive_context_chars(20),
+            "20 轮恰好 = 3000 字预算"
+        );
+        let o = PromptOptions {
+            context_turns: Some(20),
+            context_max_chars: Some(derive_context_chars(20)),
+            ..Default::default()
+        };
+        let r = build("现在这句", &h, &o);
+        assert_eq!(r.context.len(), 20);
+        assert!(r.context[0].src.starts_with("第5句原文"), "最旧是第 5 句");
+    }
+
+    /// CTX-3 边界：每轮 160 字，20 轮 = 3200 > 3000，19 轮 = 3040 仍超，只能装最近 18 轮
+    /// （闸失效时会留 20 轮，本条必红）。
+    #[test]
+    fn ctx3_char_gate_keeps_eighteen_of_twenty_at_160_chars() {
+        let h = turns_of(20, 160);
+        assert!(h.iter().all(|t| chars_of(t) == 160), "每轮恰好 160 字");
+        assert_eq!(19 * 160, 3040);
+        assert!(3040 > derive_context_chars(20), "前置：19 轮已超 3000 字");
+        let o = PromptOptions {
+            context_turns: Some(20),
+            context_max_chars: Some(derive_context_chars(20)),
+            ..Default::default()
+        };
+        let r = build("现在这句", &h, &o);
+        assert_eq!(r.context.len(), 18, "3000 字预算下只能装 18 轮");
+        assert!(
+            r.context[0].src.starts_with("第2句原文"),
+            "最旧是第 2 句：{}",
+            r.context[0].src
+        );
+        assert_eq!(r.context.iter().map(chars_of).sum::<usize>(), 18 * 160);
+    }
+
+    /// CTX-4：显式 400 字压过 20 轮；20 轮 × 150 = 3000，只剩最近 2 轮（2×150=300 ≤400，
+    /// 第 3 轮 450 > 400），且最近一轮永不丢（CTX-6）。
+    #[test]
+    fn ctx4_explicit_chars_trim_keeps_last_turn() {
+        let h = turns_of(20, 150);
+        assert!(h.iter().all(|t| chars_of(t) == 150), "每轮恰好 150 字");
+        assert_eq!(20 * 150, 3000);
+        let o = PromptOptions {
+            context_turns: Some(20),
+            context_max_chars: Some(400),
+            ..Default::default()
+        };
+        let r = build("现在这句", &h, &o);
+        assert_eq!(
+            r.context.len(),
+            2,
+            "400 字预算：2×150=300 ≤400，3×150=450 >400"
+        );
+        let total: usize = r.context.iter().map(chars_of).sum();
+        assert_eq!(total, 300, "只剩最近 2 轮，合计 300 字");
+        assert!(
+            r.context[0].src.starts_with("第18句原文"),
+            "最旧是第 18 句：{}",
+            r.context[0].src
+        );
+        assert!(
+            r.context
+                .last()
+                .is_some_and(|t| t.src.starts_with("第19句原文")),
+            "最近一轮必须保留"
+        );
+
+        // 单句比 400 字还长：仍保留这一轮（否则上下文被清空）。
+        let long = vec![ContextTurn {
+            speaker: None,
+            src: "源".repeat(300),
+            dst: "译".repeat(300),
+        }];
+        let r = build("hi", &long, &o);
+        assert_eq!(r.context.len(), 1);
+        assert_eq!(r.context[0].src.chars().count(), 300);
+    }
+
+    #[test]
+    fn derive_context_chars_is_turns_times_150_clamped_to_schema_range() {
+        assert_eq!(derive_context_chars(0), CONTEXT_MAX_CHARS_MIN);
+        assert_eq!(derive_context_chars(1), 150);
+        assert_eq!(derive_context_chars(8), 1200);
+        assert_eq!(derive_context_chars(5), 750);
+        assert_eq!(derive_context_chars(20), 3000);
+        assert_eq!(derive_context_chars(99), CONTEXT_MAX_CHARS_MAX);
+        assert_eq!(CONTEXT_MAX_CHARS_MIN, 100);
+        assert_eq!(CONTEXT_MAX_CHARS_MAX, 4000);
     }
 
     #[test]
@@ -901,7 +1078,7 @@ mod tests {
             })
             .collect();
         let r = build("hi", &h, &PromptOptions::default());
-        assert_eq!(r.context.len(), 4, "400 字内 4 轮都保留");
+        assert_eq!(r.context.len(), 4, "1200 字内 4 轮都保留");
         let o = PromptOptions {
             context_max_chars: Some(120),
             ..Default::default()
@@ -911,7 +1088,7 @@ mod tests {
         assert_eq!(r.context[0].src, h[3].src);
         assert_eq!(clamp_context_chars(Some(1)), 100);
         assert_eq!(clamp_context_chars(Some(9999)), 4000);
-        assert_eq!(clamp_context_chars(None), 400);
+        assert_eq!(clamp_context_chars(None), 1200);
     }
 
     #[test]

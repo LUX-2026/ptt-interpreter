@@ -11,6 +11,7 @@ export const SCENE_FLASH_MS = 1500;
 /** 可重试错误提示的自动消失时间（不可重试的留到用户处理）。 */
 export const ERROR_TTL_MS = 15000;
 
+/** 本会话「知道了」收起的横幅由后端 `AppState` 记住（票 133 MIC-5）：跨主窗重开仍有效，不落盘。 */
 export class QuickStateStore {
   tray = $state<TrayState | null>(null);
   health = $state<ListenHealth>('ok');

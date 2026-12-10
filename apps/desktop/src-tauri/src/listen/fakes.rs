@@ -212,6 +212,8 @@ pub struct CollectSink {
     pub caps: Mutex<Vec<ptt_platform::TapCaps>>,
     /// `asr_backlog` 每次调用带的队列深度（ORD-4）。
     pub asr_backlogs: Mutex<Vec<u32>>,
+    /// 听状态快照（#153）的每次上报；`None` = 没在听时的清空。
+    pub statuses: Mutex<Vec<Option<crate::quick::ListenStatusSnap>>>,
 }
 
 /// 手动推进的毫秒时钟（健康检测的 3 秒/10 秒阈值测试用，不真等）。
@@ -271,6 +273,13 @@ impl CollectSink {
     pub fn asr_backlogs(&self) -> Vec<u32> {
         snap(&self.asr_backlogs)
     }
+    /// 最近一次听状态快照（#153）；`None` = 还没上报过，或最近一次是“没在听”。
+    pub fn last_status(&self) -> Option<crate::quick::ListenStatusSnap> {
+        self.statuses
+            .lock()
+            .ok()
+            .and_then(|g| g.last().cloned().flatten())
+    }
 }
 
 fn push<T>(m: &Mutex<Vec<T>>, v: T) {
@@ -300,6 +309,9 @@ impl ListenSink for CollectSink {
     }
     fn room_leg(&self, snap: Option<crate::quick::RoomLegSnap>) {
         push(&self.room_legs, snap);
+    }
+    fn listen_status(&self, snap: Option<crate::quick::ListenStatusSnap>) {
+        push(&self.statuses, snap);
     }
     fn save_paused(&self, paused: bool) {
         push(&self.save_pauses, paused);
@@ -600,6 +612,8 @@ pub struct RigOpts {
     pub scheme: Option<Arc<dyn super::ports::SchemeSource>>,
     /// 额外的配置补丁（如 `{"lang":{"per_sentence":true}}`），在听侧基础补丁之外应用。
     pub config_patch: Option<serde_json::Value>,
+    /// 方案端口（#123）：传入时出口走生产同款 `LocalListenSink` 装饰，测试可订阅端口事件。
+    pub link: Option<Arc<ptt_core::interpreter::LocalInterpreter>>,
 }
 
 impl RigOpts {
@@ -619,6 +633,7 @@ impl RigOpts {
             spill_dir: None,
             scheme: None,
             config_patch: None,
+            link: None,
         }
     }
 }
@@ -662,6 +677,7 @@ impl Rig {
             // 测试默认按“输出不是耳机”处理；要测耳机分支的用例自行覆盖。
             aec_eligible: Arc::new(|| true),
             perms: caps.perms.clone(),
+            system_audio_perm: caps.system_audio_perm.clone(),
             gate: Arc::clone(&svc.echo_gate),
             asr: Arc::from(o.asr),
             vad: o.vad.unwrap_or_else(|| Arc::new(EnergyVadFactory)),
@@ -740,6 +756,10 @@ impl Rig {
                 self.collect.room_leg(snap.clone());
                 self.inner.room_leg(snap);
             }
+            fn listen_status(&self, snap: Option<crate::quick::ListenStatusSnap>) {
+                self.collect.listen_status(snap.clone());
+                self.inner.listen_status(snap);
+            }
             fn save_paused(&self, paused: bool) {
                 self.collect.save_paused(paused);
                 self.inner.save_paused(paused);
@@ -766,7 +786,7 @@ impl Rig {
             }
         }
         let e = Arc::clone(&emitted);
-        sink_slot.bind(Arc::new(Both {
+        let out_sink: Arc<dyn ListenSink> = Arc::new(Both {
             inner: AppSink {
                 state: state.clone(),
                 send: Arc::new(move |o: &Outbound| {
@@ -776,7 +796,16 @@ impl Rig {
                 }),
             },
             collect: Arc::clone(&sink),
-        }));
+        });
+        // #123：需要断言端口事件的用例，走生产同款装饰器（端口只是同源第二订阅线）。
+        let out_sink = match &o.link {
+            Some(interp) => Arc::new(crate::composition::link::LocalListenSink::new(
+                out_sink,
+                Arc::clone(interp),
+            )) as Arc<dyn ListenSink>,
+            None => out_sink,
+        };
+        sink_slot.bind(out_sink);
         Self {
             state,
             pipeline,

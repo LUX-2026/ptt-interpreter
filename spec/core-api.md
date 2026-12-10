@@ -109,7 +109,9 @@ pub trait Store: Send + Sync {
 ```
 写失败：`E_DB`（重试 1 次）、磁盘满 `E_DISK_FULL`；失败时会话内容保留内存，字幕不丢。
 
-**`StateFile` 字段（`state.json`；全部可选、增键不升 `state_version`，`migrations.md` §1）**：`benchmark`、`tier`、`first_run_done`、`last_migrated_from`、`reminders_dismissed`、`quick_mru`（既有）；**增** `ui:{close_hint_seen:bool,wizard_close_hint_seen:bool,last_seen_version?:string,hints_seen:string[],settings_tab?:"translate"|"speak"|"voice"|"subtitle"|"keys"|"adv",mic_hint_collapsed:bool}`（界面记忆，经 `ui_state_get/ui_state_set` 白名单读写，纯数据与校验在 `ptt_core::ui_state`，不进 config/导出）、`selftest:{last}`、`recovery:{last_abnormal:{count,at,session_id?,run_restored?}}`（异常中断摘要：启动恢复发现被标记 `interrupted` 的场次时后端写，`count` = 该场已落库句数、`at` = 中断时刻毫秒、`run_restored` = 是否因「崩溃前在记录」把运行恢复为开；读取后由 `recovery_abnormal_dismiss` 清除；无中断不写）、`record:{last_receipt:{count,duration_s,ended_at}}`（停止记录时后端写）。**写 `state.json` 一律“读-改-写、只动自己的键、其余键原样保留”，且共用同一把文件锁**（`composition::ui_state_svc::STATE_FILE_LOCK`，`quick_mru` 同用）。
+**`StateFile` 字段（`state.json`；全部可选、增键不升 `state_version`，`migrations.md` §1）**：`benchmark`、`tier`、`first_run_done`、`last_migrated_from`、`reminders_dismissed`、`quick_mru`（既有）；**增** `ui:{close_hint_seen:bool,wizard_close_hint_seen:bool,last_seen_version?:string,hints_seen:Array<{id:string,version?:string}>,settings_tab?:"translate"|"speak"|"voice"|"subtitle"|"keys"|"adv",mic_hint_collapsed:bool}`（界面记忆，经 `ui_state_get/ui_state_set` 白名单读写，纯数据与校验在 `ptt_core::ui_state`，不进 config/导出）、`selftest:{last}`、`recovery:{last_abnormal:{count,at,session_id?,run_restored?}}`（异常中断摘要：启动恢复发现被标记 `interrupted` 的场次时后端写，`count` = 该场已落库句数、`at` = 中断时刻毫秒、`run_restored` = 是否因「崩溃前在记录」把运行恢复为开；读取后由 `recovery_abnormal_dismiss` 清除；无中断不写）、`record:{last_receipt:{count,duration_s,ended_at}}`（停止记录时后端写）。**写 `state.json` 一律“读-改-写、只动自己的键、其余键原样保留”，且共用同一把文件锁**（`composition::ui_state_svc::STATE_FILE_LOCK`，`quick_mru` 同用）。
+
+`ui.hints_seen` 的 `version` 缺省只用于迁移旧的纯 id，表示「该提示在所有版本都已看过」；新写入必须带 `version`。
 
 ## 7. ModelCatalog（`models` crate）
 `status(id)->ModelState`、`verify(id)`、`repair(id)->Stream<DownloadProgress>`、`path(id)->Result<PathBuf,AppError>`（缺失/校验失败 → `E_MODEL_MISSING/E_MODEL_HASH`）。清单字段、`status` 与 null 处理见 models-manifest.json 的 `_note` 与 packaging.md。
@@ -157,7 +159,7 @@ impl LocalInterpreter {
 }
 ```
 
-**范围**：端口只承载**事件**（`LinkState` / `SubtitleDraft` / `SubtitleFinal` / `SubtitlePatch` / `Degraded` / `VoiceFrame`），本地腿把 listen `ListenSink`、speak `Notice` 的既有事件原样映射进来（`scheme=local`，`origin/stable_len/heard/person=None`）。`start/stop/feed_audio/tick` 以**默认 no-op** 加入端口；`LocalInterpreter` 覆写 `stop` 委托既有相位迁移（`stopped`），经 `dyn Interpreter` 调用同样生效（其余三个保持 no-op）。云端腿的运行时内核在 `crates/link/src/runtime.rs`（`CloudRuntime`，由 `composition/` 装配成第二个 `Interpreter` 实现）。本地腿的 `Phase` 仍由既有状态机驱动，端口不映射、不改写。
+**范围**：端口只承载**事件**（`LinkState` / `SubtitleDraft` / `SubtitleFinal` / `SubtitlePatch` / `Degraded` / `VoiceFrame`），本地腿把 listen `ListenSink`、speak `Notice` 的既有事件原样映射进来（`scheme=local`，`origin/stable_len/heard/person=None`）。`SubtitlePatchEvent` 携带 `status: Option<PatchStatus>`：缺省（`None`）= 回填成功，`Some(Failed)` = 逃生口先行定稿的句子最终无译文的失败终态（`text` 为空）——与既有 `subtitle_patch.status` 同义，端口不把空文本失败读成「翻译成功但文本为空」。`start/stop/feed_audio/tick` 以**默认 no-op** 加入端口；`LocalInterpreter` 覆写 `stop` 委托既有相位迁移（`stopped`），经 `dyn Interpreter` 调用同样生效（其余三个保持 no-op）。云端腿的运行时内核在 `crates/link/src/runtime.rs`（`CloudRuntime`，由 `composition/` 装配成第二个 `Interpreter` 实现）。本地腿的 `Phase` 仍由既有状态机驱动，端口不映射、不改写。
 
 已知边界（不改变用户可见行为）：
 - speak 的取消/丢弃走 `UiEvent::Discarded → subtitle_draft{stage:"cancel"}`，不经过 `AppSpeakEvents`，端口暂不承载；待接入统一出口时补齐。

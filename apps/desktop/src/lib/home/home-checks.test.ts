@@ -300,7 +300,7 @@ describe('翻译服务行带「现在用」只读事实（2026-11-22，票 76 �
     };
     await tick();
     // 结论用「翻译服务还没配置」；实时配置文案仍作为事实行优先显示。
-    expect(screen.getByTestId('check-fact-translate')).toHaveTextContent('还没填 Key');
+    expect(screen.getByTestId('check-fact-translate')).toHaveTextContent('还没填密钥');
     expect(screen.getByTestId('check-conclusion-translate')).toHaveTextContent('翻译服务还没配置');
     expect(screen.getByTestId('check-status-translate')).toHaveTextContent('需处理');
     expect(screen.getByTestId('check-status-translate')).not.toHaveTextContent('正常');
@@ -331,20 +331,20 @@ describe('翻译服务行带「现在用」只读事实（2026-11-22，票 76 �
       translateKind: 'in_use',
     }).find((r) => r.key === 'translate')!;
     expect(refilled.state).toBe('waiting');
-    expect(refilled.conclusion).not.toBe('还没填 Key');
+    expect(refilled.conclusion).not.toBe('还没填密钥');
     expect(refilled.fact).toBe('现在用：deepseek-chat');
     expect(refilled.retestEnabled).toBe(true);
   });
 
-  it('自测旧结果仍为 pass 但实时配置为「还没填 Key / 没用通」时，结论不写「还没填 Key」，也不与「正常 · 能用了」共存', () => {
-    const missing = deriveDeviceChecks({ items: healthy, translateInline: '还没填 Key', translateKind: 'missing_key' }).find(
+  it('自测旧结果仍为 pass 但实时配置为「还没填密钥 / 没用通」时，结论不写「还没填密钥」，也不与「正常 · 能用了」共存', () => {
+    const missing = deriveDeviceChecks({ items: healthy, translateInline: '还没填密钥', translateKind: 'missing_key' }).find(
       (r) => r.key === 'translate',
     )!;
     expect(missing.state).toBe('needs');
     expect(missing.status).toBe('需处理');
     expect(missing.conclusion).toBe('翻译服务还没配置');
     // 实时配置文案有值时仍优先显示在事实行。
-    expect(missing.fact).toBe('还没填 Key');
+    expect(missing.fact).toBe('还没填密钥');
     expect(missing.action).toBe('fix');
 
     // 没有实时文案时用兜底事实；与结论同句则只留结论，不重复。
@@ -362,11 +362,11 @@ describe('翻译服务行带「现在用」只读事实（2026-11-22，票 76 �
     expect(bad.action).toBe('fix');
 
     // 票 02：状态只认结构化三态；只有展示文案时不得按字面反推（措辞随方案变化，字面比对必漏）。
-    const textOnly = deriveDeviceChecks({ items: healthy, translateInline: '还没填 Key' }).find(
+    const textOnly = deriveDeviceChecks({ items: healthy, translateInline: '还没填密钥' }).find(
       (r) => r.key === 'translate',
     )!;
     expect(textOnly.state).toBe('ok');
-    expect(textOnly.fact).toBe('还没填 Key');
+    expect(textOnly.fact).toBe('还没填密钥');
 
     const byKindMissing = deriveDeviceChecks({
       items: healthy,
@@ -503,7 +503,7 @@ describe('设备设反提醒（票 71）', () => {
       devices: devices([{ code: 'system_input_is_virtual', action: 'open_settings:sound_input' }]),
     });
     expect(screen.getByTestId('device-warning-system_input_is_virtual')).toHaveTextContent(
-      '系统的麦克风被设成了虚拟设备。会议软件或同传箱如果跟着系统麦克风走，会把你刚翻译的声音当成说话录回去。',
+      '系统的麦克风被设成了同传箱麦克风。会议软件或同传箱如果跟着系统麦克风走，会把你刚翻译的声音当成说话录回去。',
     );
     const fix = screen.getByTestId('device-warning-fix-system_input_is_virtual');
     await fireEvent.click(fix);

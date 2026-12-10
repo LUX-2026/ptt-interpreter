@@ -15,6 +15,8 @@ export function fakeHome(
     cloudStatus?: CloudStatusDto | null;
     recovery?: import('$lib/bindings').RecoveryAbnormalDto | null;
     subtitleContent?: boolean;
+    /** 当前应用版本（一次性提示的版本戳；票 #134 6.2）。null = 读取失败。 */
+    appVersion?: string | null;
     /** 复现「切一直说被同传箱麦克风前置门拦下」：请求 auto 时只回这个旧模式。 */
     vmicBlockedMode?: 'off' | 'hold';
   } = {},
@@ -40,7 +42,7 @@ export function fakeHome(
     close_hint_seen: false,
     wizard_close_hint_seen: false,
     last_seen_version: null,
-    hints_seen: [] as string[],
+    hints_seen: [] as import('$lib/bindings').HintSeenDto[],
     settings_tab: null,
     mic_hint_collapsed: false,
     ...over.ui,
@@ -57,6 +59,10 @@ export function fakeHome(
     speakMute: vi.fn(async () => {}),
     selftestLastGet: vi.fn(async () => over.lastSelftest ?? null),
     uiStateGet: vi.fn(async () => ui),
+    appVersion: vi.fn(async () => {
+      if (over.appVersion === null) throw new Error('version unavailable');
+      return over.appVersion ?? '1.0.0';
+    }),
     uiStateSet: vi.fn(async (patch: Record<string, unknown>) => {
       ui = { ...ui, ...patch } as typeof ui;
       return ui;

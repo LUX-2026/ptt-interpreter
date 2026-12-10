@@ -41,6 +41,7 @@
     sessionRunning = false,
     onOpenPhrases,
     roomBlocked = false,
+    micDenied = false,
   }: {
     mode: SpeakMode;
     /** 面板重新显示计数；隐藏→可见递增时重置「以后再说」。 */
@@ -80,6 +81,8 @@
     onOpenPhrases?: () => void;
     /** 同室收音（ADR-0023 / 票 A4）：听源 room/both 时三态整组不可用，只留只读事实与出路。 */
     roomBlocked?: boolean;
+    /** 麦克风权限被拒（票 132 PERM-3）：发言整组不可用并写明原因；旁听侧照常。 */
+    micDenied?: boolean;
   } = $props();
 
   /** 「以后再说」只收起本次，不写 ack；重新打开面板或换目标后仍会提醒。 */
@@ -106,7 +109,12 @@
         (requestedMode !== null && speakModeBlockedByVmic(requestedMode, mode))),
   );
 
+  /** 发言整组不可用：同室收音占用麦克风，或麦克风权限被拒（票 132 PERM-3）。 */
+  const blocked = $derived(roomBlocked || micDenied);
+
   function requestMode(next: SpeakMode): void {
+    // 置灰时不吃点击：同室收音 / 麦克风被拒都不该从这里改发言方式。
+    if (blocked) return;
     requestedMode = next;
     onSetMode(next);
   }
@@ -127,7 +135,7 @@
 </script>
 
 <Group id="speak" title={t('panel.speak.title')}>
-  <div class="controls" class:muted={roomBlocked} inert={roomBlocked}>
+  <div class="controls" class:muted={blocked} inert={blocked}>
     <div
       class="modes"
       data-testid="panel-speak-mode"
@@ -144,7 +152,7 @@
           role="radio"
           aria-checked={mode === item.id}
           tabindex={mode === item.id ? 0 : -1}
-          disabled={roomBlocked}
+          disabled={blocked}
           data-testid={`panel-speak-${item.id}`}
           onclick={() => requestMode(item.id)}
           >{t(item.label)}</button
@@ -207,6 +215,13 @@
     <p class="room-note" data-testid="panel-speak-room-blocked">
       <span>{t('listen.source.speak_blocked')}</span>
       <span class="room-outlet">{t('listen.source.speak_blocked_outlet')}</span>
+    </p>
+  {/if}
+
+  {#if micDenied}
+    <!-- 票 132 PERM-3：麦克风被拒时说组置灰；只说事实与范围，不冒充「已修好」。 -->
+    <p class="room-note" data-testid="panel-speak-mic-denied">
+      <span>{t('panel.speak.mic_denied')}</span>
     </p>
   {/if}
 

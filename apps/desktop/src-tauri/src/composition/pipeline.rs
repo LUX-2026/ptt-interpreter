@@ -39,6 +39,10 @@ pub trait PipelineHandle: Send + Sync {
 
     /// 当前配置快照（每次分发前推送；actor 自行比对，只在需要时重建内部参数）。默认忽略。
     fn configure(&self, _cfg: &Config) {}
+
+    /// 系统音频权限变了（#163：平台事件只说“变了”，方向由 `granted` 带过去）。
+    /// 旁听 actor 据此在后台重读一次权限证据；不重建采集、不停任何腿。默认忽略。
+    fn system_audio_perm_changed(&self, _granted: bool) {}
 }
 
 /// 串行分发队列：状态机每一步产出的链路调用（配置快照、UI 事件、动作、会话起止）必须按**状态机步进的顺序**
@@ -175,6 +179,11 @@ impl PipelineHandle for FanOutPipeline {
     }
     fn configure(&self, cfg: &Config) {
         self.handles.iter().for_each(|h| h.configure(cfg));
+    }
+    fn system_audio_perm_changed(&self, granted: bool) {
+        self.handles
+            .iter()
+            .for_each(|h| h.system_audio_perm_changed(granted));
     }
 }
 

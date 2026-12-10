@@ -454,6 +454,7 @@
   {undoVisible}
   {undoNotice}
   permissionDenied={shared.permissionDenied}
+  micDenied={shared.micDenied}
   phaseLine={phaseLine.text}
   toast={toastText}
   {maxHeight}

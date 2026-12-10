@@ -204,6 +204,8 @@ pub fn services() -> PlatformServices {
         s.vmic = native_virtual_mic();
         s.hotkey = native_hotkey_service();
         s.perms = native_permission_manager();
+        // #153：旁听 actor 自己读权限探测（与 `perms` 的 `state_of` 分开，避免历史信号把拒绝升级）。
+        s.system_audio_perm = Arc::new(system_audio_perm_probe());
         s.mic = Arc::new(mic_capture(s.perms.clone()));
         // 同室收音的房间麦（ADR-0023 / 票 A2）：独立实例，避免与发言麦抢同一句柄（互斥由 app 层状态机保证）。
         s.room_mic = Arc::new(mic_capture(s.perms.clone()));

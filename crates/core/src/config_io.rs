@@ -722,7 +722,7 @@ mod tests {
         // 老版本文件没有这些键：靠 schema 默认值补齐，不升 schema_version
         let a = applied(config_import(
             &Config::default(),
-            r#"{"schema_version":6,"preset":"fast"}"#,
+            &format!(r#"{{"schema_version":{SCHEMA_VERSION},"preset":"fast"}}"#),
         ));
         assert_eq!(a.config.get("scenes"), Some(&json!([])));
         assert_eq!(a.config.get("last_scene"), Some(&Value::Null));

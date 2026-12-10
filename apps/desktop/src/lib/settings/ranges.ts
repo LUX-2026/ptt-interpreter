@@ -35,4 +35,5 @@ export const SUBTITLE_RANGES = {
 /** 翻译页的数值区间。 */
 export const TRANSLATE_RANGES = {
   ctxTurns: ranges.llm.tasks.translate.ctx_turns,
+  ctxMaxChars: ranges.llm.tasks.translate.ctx_max_chars,
 } as const satisfies Record<string, NumRange>;

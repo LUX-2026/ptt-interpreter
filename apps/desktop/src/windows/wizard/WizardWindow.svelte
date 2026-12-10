@@ -97,11 +97,10 @@
   let modelLater = $state(false);
 
   let step = $state<WizardStepNo>(1);
-  /** 「已走 N/4」：本次实际到达的最远步。 */
+  /** 「第 N 步，共 4 步」：本次实际到达的最远步。 */
   let maxReached = $state<WizardStepNo>(1);
   /** 完成页（不占步骤编号）。 */
   let onCompletion = $state(false);
-  let blocked = $state<string | null>(null);
   let notice = $state<string | null>(null);
   let perms = $state<PermEntry[]>([]);
   /** 首次权限读取还没返回：权限行显示「读取中」，不给动作。 */
@@ -430,11 +429,19 @@
     return currentTranslateName(cfg);
   }
 
+  /**
+   * 这次用途要不要麦克风，只认后端权限快照的 `required`（`required_perms` 按有效发言模式算）。
+   * 快照还没回来时按要求处理（PERM-9）：宁可多要一行，也不让发言用户漏掉麦克风。
+   */
+  const micRequired = $derived(
+    perms.length === 0 || perms.some((p) => p.kind === 'microphone' && p.required),
+  );
   /** 四项地基（虚拟麦不参与）。翻译服务：本机看真实探测结果（ready）、系统翻译看语言包、云端看已验证或已保存 Key。 */
   const foundations = $derived<Foundations>({
     // 系统声音刚授权但还没重启：链路尚未生效，不能算完成；完成页给「重启同传箱」（P2-1）。
     systemAudio: permFoundation(perms, 'system_audio') && !sysAudioRestart,
-    microphone: permFoundation(perms, 'microphone'),
+    // 只听用途不欠麦克风：不该因此挡住完成，也不该在完成页出麦克风缺口行（票 132 PERM-1）。
+    microphone: !micRequired || permFoundation(perms, 'microphone'),
     translate:
       trChoice === 'local'
         ? localProbe?.ready === true
@@ -1098,6 +1105,8 @@
   }
 
   async function next() {
+    // 票 132 PERM-4：条件未满足（按钮禁用）时，程序化点击也不得放行。
+    if (!canNext) return;
     if (step === 3) {
       // 切步即作废在途验证与延迟测试（P2-3）。
       clearTimeout(keyTimer);
@@ -1151,8 +1160,11 @@
   });
 
   const canNext = $derived(
-    blocked !== null
-      ? false
+    step === 2
+      ? // 票 132 PERM-4 / PERM-8：只读权限快照自带的 `required` / `satisfied`（Rust 一份真相），
+        // 任一必需项未满足都不放行；快照还没回来（读取中）也不放行。
+        // 系统声音刚授权未重启的提示留在完成页（WA-5），不在这里拦下一步。
+        perms.length > 0 && perms.every((p) => !p.required || p.satisfied)
       : step === 3
         ? translateReady(trChoice, keyVerified === true, sysmtState === 'installed', realtimeUsable)
         : true,
@@ -1266,6 +1278,8 @@
     if (mode !== null && mode !== 'hold') {
       try {
         await services.setSpeakMode('hold');
+        // 发言方式变了，后端 `required_perms` 随之变：重读快照，完成页立刻按新要求算缺口。
+        await refreshPerms();
       } catch {
         notice = t('wizard.done.try.mode_failed');
       }
@@ -1397,6 +1411,7 @@
           }
         }
         // 第 3/4 步与完成判定都以真实配置初始化（P1-2 / P1-3 / P1-6）。
+        // 完成页的麦克风地基只看权限快照的 required（随有效发言模式刷新），不再另读一次发言模式。
         await refreshConfig(true);
         pending = (await services.openPending?.()) ?? null;
         // 到达过完成页但还没选择出口（guided=false，例如完成页重启同传箱）：重开直接回完成页。
@@ -1450,8 +1465,9 @@
       }
       loaded = true;
       try {
-        const r = await services.runCheck();
-        if (r.outcome === 'os_unsupported') blocked = t('wizard.block.os_unsupported');
+        // 系统版本过低（os_unsupported）只作诊断，启动时已记一条 E_OS_TOO_OLD warn；
+        // 版本门禁只有 Info.plist 的 LSMinimumSystemVersion，界面不得据此弹窗或禁用继续。
+        await services.runCheck();
       } catch (e) {
         notice = friendlyMessage(e);
       }
@@ -1496,6 +1512,26 @@
   const trap = (node: HTMLElement) => trapFocus(node, { initial: true });
 
   const progress = $derived(tf('wizard.step.progress', { n: String(reachedStep(maxReached)), total: String(WIZARD_TOTAL_STEPS) }));
+  // 票 132：只听态标题不提「说」；快照没回来时按含发言处理（PERM-9）。
+  const speakRequired = $derived(micRequired);
+  // 票 132：最小窗口下内容仍溢出时，正文底部给渐隐（不加第二条滚动条）；滚到底即撤掉。
+  let bodyEl = $state<HTMLElement | null>(null);
+  let bodyMore = $state(false);
+  function syncBodyFade(): void {
+    const el = bodyEl;
+    if (!el) return;
+    bodyMore = el.scrollHeight - el.clientHeight - el.scrollTop > 4;
+  }
+  $effect(() => {
+    void step;
+    void onCompletion;
+    void perms;
+    void permsLoading;
+    void vmicStatus;
+    void modelBlockKind;
+    const id = setTimeout(syncBodyFade, 0);
+    return () => clearTimeout(id);
+  });
   /** 步骤内容按步重挂（14 票）：换步时播放 150ms 淡入，不把上一步的浮层状态带进来。 */
   const stepKey = $derived(onCompletion ? 'done' : step);
   const titles: Record<WizardStepNo, MessageKey> = {
@@ -1525,7 +1561,7 @@
       <!-- 第 1 步的标题在正文 hero 里，页头不再重复产品名（票 22）；第 2–4 步与完成页保持左上标题。 -->
       {#if onCompletion || step > 1}
         <h2 id="wiz-title" class="m-0 mt-2 text-display font-semibold" tabindex="-1" data-testid="wizard-title">
-          {t(onCompletion ? COMPLETION_HEADING : titles[step])}
+          {t(onCompletion ? COMPLETION_HEADING : step === 2 && !speakRequired ? 'wizard.perm.heading_listen' : titles[step])}
         </h2>
         {#if !onCompletion}
           <p class="m-0 text-body text-[var(--ink-2)]">{t(descs[step])}</p>
@@ -1535,11 +1571,11 @@
 
     <div
       class="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden break-words px-6 py-4 {!onCompletion && step === 1 ? 'flex flex-col' : ''}"
+      class:body-fade={bodyMore}
+      bind:this={bodyEl}
+      onscroll={syncBodyFade}
       data-testid="wizard-body"
     >
-      {#if blocked}
-        <Alert tone="bad" class="mb-3 break-words" data-testid="wizard-blocked">{blocked}</Alert>
-      {/if}
       {#if notice}
         <Alert tone="info" role="status" class="mb-3 break-words" data-testid="wizard-notice">{notice}</Alert>
       {/if}
@@ -1667,11 +1703,6 @@
         {#if step === 3}
           <Button variant="ghost" onclick={() => void skipTranslate()} data-testid="wizard-tr-later">{t('wizard.tr.later')}</Button>
         {/if}
-        {#if blocked}
-          <Button variant="ghost" onclick={() => void requestClose({ save: !onCompletion })} data-testid="wizard-blocked-close">
-            {t('wizard.block.close')}
-          </Button>
-        {/if}
         <Button
           class={step === 1 ? '' : 'ml-auto'}
           full={step === 1}
@@ -1703,6 +1734,10 @@
   /* 换步内容 160ms 淡入上移 4px；prefers-reduced-motion 由全局规则关闭。 */
   .step-panel {
     animation: wizard-step-in var(--dur) var(--ease) both;
+  }
+  /* 票 132：正文还有内容在视口下方时，底部渐隐提示可继续滚动；滚到底自动撤掉。 */
+  .body-fade {
+    mask-image: linear-gradient(to bottom, black calc(100% - 28px), transparent);
   }
   @keyframes wizard-step-in {
     from {

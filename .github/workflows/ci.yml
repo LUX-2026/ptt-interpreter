@@ -418,6 +418,8 @@ jobs:
 
   # The only consumer of the evidence produced above. It runs on Ubuntu, reads the three artifacts,
   # and recomputes the verdict with `ptt_e2e.gate --ci`; a missing, short or red artifact fails it.
+  # When an upstream job never finished, it names that job and its result before reading artifacts,
+  # so a reclaimed runner is not reported as lost evidence.
   # Runs wherever the Rust job runs (pull requests, `main` pushes, tag pushes, dispatch) and is
   # skipped only when there is no evidence to read.
   e2e-gate:
@@ -430,6 +432,23 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Name an upstream job that never finished
+        env:
+          RUST: ${{ needs.rust.result }}
+          L1: ${{ needs.e2e-l1.result }}
+        run: |
+          # A missing junit is usually not a lost artifact: the job that writes it never finished.
+          # GitHub reports a macOS runner reclaimed while queued as `abandoned`, a queue timeout as
+          # `cancelled`, and neither leaves an artifact — "Artifact not found" then reads like this
+          # gate lost the evidence. Name the job and its result instead. The job still fails, so no
+          # untested code merges, and rerunning the failed jobs is the recovery.
+          for pair in "rust=$RUST" "e2e-l1=$L1"; do
+            result="${pair#*=}"
+            if [ "$result" != "success" ]; then
+              echo "::error title=Upstream job did not finish::${pair%%=*} ended '$result' and produced no evidence. This is not a missing-evidence failure. Recover with: gh run rerun ${{ github.run_id }} --failed"
+              exit 1
+            fi
+          done
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: e2e-l1-report

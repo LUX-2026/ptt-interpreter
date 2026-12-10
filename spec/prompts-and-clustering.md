@@ -16,11 +16,11 @@ system（两条链路各一份，占位符由 Rust 填充）：
 ```
 译文字数 ≤ 原文字数×1.2，口语化，不加解释。原文来自语音识别，可能含同音/漏字/大小写错误，请结合上下文与术语表理解后再翻译。
 ```
-messages：`system` + 最近 `context_turns` 轮（默认 4，C 档 3）`[user:"[说话人标签] <src>原文</src>" / assistant:译文]`（仅 in_context=1）+ 当前 `user:"[说话人标签] <src>原文</src>"`。说话人标签取自聚类结果（spk1/spk2…或用户重命名），说话链路固定 `[我]`；说话人区分关闭时省略标签。
+messages：`system` + 最近 `context_turns` 轮（默认 8，C 档 5）`[user:"[说话人标签] <src>原文</src>" / assistant:译文]`（仅 in_context=1）+ 当前 `user:"[说话人标签] <src>原文</src>"`。说话人标签取自聚类结果（spk1/spk2…或用户重命名），说话链路固定 `[我]`；说话人区分关闭时省略标签。
 参数：temperature 0.2，stream true（`fixes=true` 的定稿句退化为非流式，见 §1.1），`max_tokens`（**单位 token**）= `clamp(ceil(原文字符数 × 3), 64, 1024)`（`fixes=true` 另加 96 余量、上限 1152）。固定部分 ≤800 token（见下“token 预算重定”），上下文另计，仅注入命中的热词；越短首 token 越快。
 **提示注入防护**：①原文、热词（term/target）、主题、背景中的 `<` `>` 统一替换为全角 `＜` `＞`（防任何标签变体）再包裹；②热词条目去换行、单条 ≤40 字符；③输出校验：若译文长度 >原文×4 或含 system 提示片段，则丢弃并用更严格模板重试 1 次，仍失败按 E_TR_BAD 处理；④LLM 响应只当文本显示，不解析为命令、不渲染 HTML（前端文本节点渲染）。
 
-> **量化约束**：术语表/热词注入上限 ≤300 token（超出按使用频次截断）；`context_turns=4` 为初值，待用 testing.md「翻译回归集」对比 0/2/4/6 后锁定。
+> **量化约束**：术语表/热词注入上限 ≤300 token（超出按使用频次截断）；`context_turns=8` 为初值（C 档 5），待用 testing.md「翻译回归集」对比 0/2/4/6/8 后锁定。
 
 ## 1.1 译中纠错 `{translation, fixes}` 与文档级上下文（v3）
 定稿句（旁听链路）一次调用同时返回译文与错词修复，不增加第二轮往返；草稿/续译路径不启用（见下）。
@@ -72,13 +72,13 @@ user: 已确认译文（不得改动、不得重复）：「{confirmed_translati
       请只续译下面新增的原文：「{new_source}」
 ```
 规则：续译输出只含新增部分；若 LLM 返回了已确认部分则按前缀剥离（`ptt_translate::prompt::strip_confirmed_prefix`：去空白后整段前缀匹配，匹配上才剥离；不匹配原样返回，由定稿整句重译兜底）；句尾定稿翻译使用普通模板对整句重译并替换。实现：`ptt_translate::prompt::build_continuation_request()`；已确认原文/译文放在一条 context 对（user=原文、assistant=译文）里，当前 `text` 只放新增原文，system 明示“已确认部分不得重复”。生产接线：草稿通道每次文本更新用 `crates/asr/src/hypothesis.rs`（`HypothesisBuffer`） 取稳定前缀，新增部分 ≥`listen.stable_prefix.min_chars` 且连续一致 ≥`agree_n` 次才发一次续译；续译失败静默忽略，定稿整句翻译兜底。
-**LLM 首 token 预算 ≤800ms**：请求不带无关长上下文（context_turns 默认 4（C 档 3），上限 20；首 token 超预算时优先减少轮数），启用连接复用/HTTP2 与预热请求；超预算计入 `llm_slow`，连续 3 次提示用户换更快模型或关闭稳定前缀。
+**LLM 首 token 预算 ≤800ms**：请求不带无关长上下文（context_turns 默认 8（C 档 5），上限 20；首 token 超预算时优先减少轮数），启用连接复用/HTTP2 与预热请求；超预算计入 `llm_slow`，连续 3 次提示用户换更快模型或关闭稳定前缀。
 VAD 默认：min_silence 0.4s、max_speech 15s、speech_pad 0.3s（扫参并对照 TEN VAD 后锁定；实测 0.1s 会吃首字，起端余量取 0.3s）。提前切句：max_speech 前 5s 起若草稿出现句末终止符则提前切（listen.early_split）。
 识别后处理顺序：ASR 原文 → 标点/大小写还原（listen.punctuation）→ 热词校正 → 说话人标注 → 翻译。
 
 
 ## 附：会议背景块与 token 预算
-- 翻译上下文 = 最近 `llm.tasks.translate.ctx_turns` 句 + 可选会议背景（`use_background`）。**第二道闸 `llm.tasks.translate.ctx_max_chars`（默认 400）**：按轮数截断后，从最旧一轮开始丢，直到上下文原文+译文总字符 ≤N；始终保留最近一轮（对齐 whisper_streaming 200 字符 prompt 思路，防止长轮次撑大首 token 延迟）。背景放 system 末尾，格式 `<background>固定段\n自动段</background>`，固定段（用户写，≤`background.fixed_max_chars`=80 字）优先，自动段（模型随纪要维护）合计 ≤`llm.tasks.background.max_chars`（默认 300 字）。**统一口径：固定段 ≤80 字 + 自动段 ≤220 字（`background.auto_max_chars`），合计 ≤300 字**；注入前同样删除 `<background>` 字样防注入。
+- 翻译上下文 = 最近 `llm.tasks.translate.ctx_turns` 句 + 可选会议背景（`use_background`）。**第二道闸 `llm.tasks.translate.ctx_max_chars`（默认 1200）**：按轮数截断后，从最旧一轮开始丢，直到上下文原文+译文总字符 ≤N；始终保留最近一轮（对齐 whisper_streaming 200 字符 prompt 思路，防止长轮次撑大首 token 延迟）。字符预算的「自动」值 = `derive_context_chars(轮数)` = 轮数×150 钳到 100–4000；设置页把等于该值的存储值显示为自动（「约 {n} 字」），改动轮数时同一次写入跟随；用户手设后不再跟随，「改回自动」/清空写回 `derive_context_chars(当前轮数)`。背景放 system 末尾，格式 `<background>固定段\n自动段</background>`，固定段（用户写，≤`background.fixed_max_chars`=80 字）优先，自动段（模型随纪要维护）合计 ≤`llm.tasks.background.max_chars`（默认 300 字）。**统一口径：固定段 ≤80 字 + 自动段 ≤220 字（`background.auto_max_chars`），合计 ≤300 字**；注入前同样删除 `<background>` 字样防注入。
 - **token 预算**：固定部分（system+术语表≤300+背景≤约 200）≤800 token，上下文另计”；首 token 超 800ms 时先去背景自动段，再减轮数。
 - **纪要 prompt**（`minutes` 任务，低优先级，输出 JSON 对象 `{"ops":[…],"terms":[…],"topics":[…],"title":"…"}`；`PROMPT_VERSION=6`）：输入=当前纪要条目（带代码分配的 id）+ 当前话题与最近结束话题（标题、状态、摘要；用户改过标题的话题注明只能补摘要）+ 游标之后的新增定稿句；`ops` 输出 `[{op:"add"|"update"|"close"|"none", id?, kind:"decision"|"todo"|"point"|"question", text}]`，不得重述已有条目；`terms` 输出本轮新增转写里出现的人名/产品名/项目名等专名的**原词写法**（不写译名、读音或解释），每轮 ≤10 条、单条 ≤40 字，没有就给 `[]`（供 §1.2 回灌翻译）；`topics` 输出话题操作数组（同一轮只取**第一个合法操作**）：`{"op":"open","title":"…"}` 开新话题并关闭当前话题、`{"op":"close"}` 关闭当前话题、`{"op":"update","target":"current"|"recent_closed","title"?,"summary"?}` 更新当前或**最近一个已关闭**话题（`recent_closed` 只指最近关闭的那个，更早的已关闭话题冻结不可改；`title` 留给用户改写过的标题，模型改不动）；标题用输出语言书写、≤14 **字素**（组合 emoji 算 1 个）、不加序号与句末标点；`title` 输出会议标题（≤16 字符，仅在会话尚无标题时采用一次）。本轮新建条目自动挂到**当前话题**（没有当前话题则不挂）；话题没变就省略 `topics` 或给 `[]`；语言判定见下条（`llm.tasks.minutes.lang`）。裸 ops 数组（无 `terms`/`topics`/`title`）仍兼容，视为 `terms=[]`、无话题操作；P0a 的单个 `topic` 字段已移除，同时出现时以 `topics` 为准、`topic` 静默忽略；`terms`/`topics` 单个元素不合法只跳过该条、继续取后面第一个合法操作，不影响 ops 提交；`update` 的目标不存在时整条忽略（不回退到另一个目标）；话题/会议标题缺省、非字符串、空串或超上限一律视为本轮没给（保留上一版，**不截断、不报错、不计失败**），不影响 ops 提交。解析失败重试 1 次，仍失败游标不前进、术语与话题保持上一版。
   - **输出语言判定（借鉴 hyprnote `summary-language.ts`）**：优先级 = **显式设定 > 自动判定 > 跟随字幕目标语言**。`llm.tasks.minutes.lang` 为语言代码时是显式设定，永不自动改写；为 `follow_subtitle`（默认）时，按送入纪要的定稿句累计文字系构成（复用本 crate 既有 CJK/拉丁判定；实现 crate 间不互相依赖）：CJK 记 1、拉丁字母记 0.5；加权样本 <20 视为样本不足，主导占比 <0.6 视为中英各半，二者都回退字幕目标语言。只影响 prompt 的语言代码，不重写已有条目；可观测点仅限语言代码与加权样本计数，识别/翻译文本不写日志（红线），也不随诊断包导出。
