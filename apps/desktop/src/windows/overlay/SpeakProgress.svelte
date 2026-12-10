@@ -220,12 +220,17 @@
 
 <style>
   .bar {
+    flex: none;
+    box-sizing: border-box;
     display: flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
     padding: 4px 10px;
     border-radius: var(--hud-r);
-    /* 琥珀（“我说”通道色）底 + 深色字，≥4.5:1；字幕窗固定深色，不随系统主题变 */
+    /* Amber speak-channel fill + dark ink (>= 4.5:1); HUD stays dark across system themes. */
     background: var(--hud-speak);
     color: var(--hud-on-speak);
     font-size: var(--hud-fs);
@@ -243,8 +248,11 @@
   .label {
     flex: 1;
     min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-weight: 600;
-    /* 录音秒数等宽数字：走秒时不抖动（令牌 §三「数字/时长」） */
+    /* Tabular numerals keep timer digits from jittering while counting. */
     font-variant-numeric: tabular-nums;
   }
   .label.fading {
@@ -275,6 +283,7 @@
     color: var(--hud-on-speak);
     font-size: var(--hud-fs);
     font-weight: 600;
+    white-space: nowrap;
     cursor: pointer;
   }
   .act:hover:not(:disabled) {
