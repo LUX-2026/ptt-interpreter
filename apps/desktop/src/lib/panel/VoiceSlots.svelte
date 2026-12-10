@@ -535,6 +535,22 @@
     white-space: nowrap;
   }
 
+  .voice-slots:not(.home) .slot {
+    gap: 2px 8px;
+  }
+
+  .voice-slots:not(.home) .label {
+    flex: 0 0 100%;
+  }
+
+  .voice-slots:not(.home) .slot > .status {
+    flex: 1 1 120px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .voice-slots.home .label {
     font-size: var(--fs-body, 13px);
   }

@@ -539,12 +539,15 @@
     font-size: var(--fs-small);
   }
 
-  /* 屏幕可用高度太小时（面板窗口 ≤480px）：固定区（运行 + 设备约 326px）与出口（约 80px）
-     已接近上限，中间 5 段会被 flex 压成 0 高而完全不可达（实测 420px 高时 scroller 高度为 0）。
-     此时改为整块面板滚动，保证「听 / 说 / 记 / 语言」永远够得着；正常高度不受影响。 */
-  @media (max-height: 480px) {
+  /* Switch to whole-panel scrolling when viewport height <= 560px so the middle 5 groups
+     retain at least ~96px even when the fixed top/bottom sections show VoiceSlots warnings. */
+  @media (max-height: 560px) {
     .panel {
       overflow-y: auto;
+    }
+
+    .scroll-wrap {
+      flex: 0 0 auto;
     }
 
     .scroller {

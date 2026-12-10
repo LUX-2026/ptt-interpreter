@@ -415,7 +415,7 @@
 
 <svelte:window onkeydown={onWindowKey} />
 
-<div class="flex h-full" data-testid="main-shell">
+<div class="fixed inset-0 flex overflow-hidden" data-testid="main-shell">
   <!-- macOS 左栏（主窗口 §1.3 / §1.7，D1）：一级页固定三项；二级页时收成单个「返回设置」，
        不把三项一级导航同时留在二级页里（spec/ipc/04a:18）。 -->
   <aside class="sidebar" data-testid="main-sidebar">
@@ -598,6 +598,7 @@
   .sidebar {
     flex: none;
     width: 176px;
+    overflow-y: auto;
     padding: 12px 8px;
     border-right: 1px solid var(--line);
     background: var(--surface);
