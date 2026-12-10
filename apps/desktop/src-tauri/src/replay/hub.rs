@@ -266,15 +266,8 @@ impl ReplayHub {
         wav: PathBuf,
         transcript: Option<PathBuf>,
         mode: ReplayMode,
-        settings: &ReplaySettings,
     ) -> super::ReplayProbe {
-        probe_recording(
-            &wav,
-            transcript.as_deref(),
-            mode,
-            settings.retention_hours,
-            now_ms(),
-        )
+        probe_recording(&wav, transcript.as_deref(), mode, now_ms())
     }
 
     /// 启动一次回放；返回运行 id 与输出路径。
@@ -285,18 +278,9 @@ impl ReplayHub {
         transcript: Option<PathBuf>,
         settings: ReplaySettings,
     ) -> Result<ReplayRunDto, ReplayError> {
-        let probe = probe_recording(
-            &wav,
-            transcript.as_deref(),
-            mode,
-            settings.retention_hours,
-            now_ms(),
-        );
+        let probe = probe_recording(&wav, transcript.as_deref(), mode, now_ms());
         if !probe.enabled {
             return Err(match probe.reason.unwrap_or(ReplayDisabled::Missing) {
-                ReplayDisabled::Expired => ReplayError::Expired {
-                    hours: probe.retention_hours,
-                },
                 ReplayDisabled::UnsupportedFormat => ReplayError::UnsupportedFormat(
                     probe.detail.unwrap_or_else(|| "不是 WAV".to_string()),
                 ),

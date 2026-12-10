@@ -8,7 +8,7 @@
 
 | 命令 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `replay_probe` | `{path:string, mode:string, transcript?:string}` | `ReplayProbeDto` | 判是否可回放。`path` = 录音 WAV，`mode` 同 `replay_start`（决定是否要求 `transcript`），`transcript` = 上次回放产出的 `.jsonl`（翻译-only 模式必填）。`enabled=false` 时 `reason` 为 `missing` / `expired` / `unsupported_format` / `transcript_missing`，`message` 是可直接显示的白话（含保留期小时数或支持格式）。`recorded_at_ms` 取文件修改时刻，`expires_at_ms = recorded_at_ms + privacy.audio_retention_hours × 3600_000`。只读，不建任何文件 |
+| `replay_probe` | `{path:string, mode:string, transcript?:string}` | `ReplayProbeDto` | 判是否可回放。`path` = 录音 WAV，`mode` 同 `replay_start`（决定是否要求 `transcript`），`transcript` = 上次回放产出的 `.jsonl`（翻译-only 模式必填）。`enabled=false` 时 `reason` 为 `missing` / `unsupported_format` / `transcript_missing`，`message` 是可直接显示的白话（含支持格式）。`recorded_at_ms` 取文件修改时刻，仅作诊断，不参与任何门槛（界面不显示）。只读，不建任何文件 |
 | `replay_start` | `{path:string, mode:string, transcript?:string}` | `ReplayRunDto` | `mode` = `translate_only` / `recognize_translate` / `everything`。`translate_only` 复用 `transcript` 里的识别文本，**不进入 ASR**；`recognize_translate` 重跑分段 + 识别 + 翻译；`everything` 额外尝试说话人标注（无可用标注器时元数据记 `diarization:"unavailable"`，句子照常产出）。已有同场回放在跑 → `E_INTERNAL` + `detail=invalid:replay_running`；不可回放原因按 `replay_probe.reason` 返回 `E_INTERNAL` + `detail=invalid:<reason>`（含过期与格式）；`mode` 非法 → `invalid:replay_mode`。返回运行 id 与两个输出路径；后台线程执行，不阻塞窗口 |
 | `replay_status` | `{run_id:string}` | `ReplayStatusDto` | 进度与逐句结果：`state` = `running` / `complete` / `interrupted` / `failed`，`done` = 已写出的句数，`lines` = 最近至多 200 句（`{index,start_ms,end_ms,raw,translated,speaker}`，仅供界面；后端不记日志）。`complete` 时 `output_jsonl`/`output_meta` 同 `replay_start`；运行 id 不存在 → `not_found:replay_run` |
 | `replay_cancel` | `{run_id:string}` | `()` | 请求在下一句边界停止；已写出的结果保留，元数据置 `interrupted` 并记录 `next_index`。已在终态 → 幂等成功 |
@@ -23,7 +23,7 @@
 
 边界：
 
-- 保留期只判录音文件年龄（`privacy.audio_retention_hours`，默认 24，1–168）；过期后入口禁用并给出原因，不静默消失。
+- 保留期不参与重跑门槛：`privacy.audio_retention_hours`（默认 24，1–168）只约束 `asr_spill` 单句副本的清理，回放只读用户自己的录音，录音再旧也能回放。
 - 回放使用独立的 VAD 与识别实例；并发进行中的实时会话仍用自己那份 `VadConfig`，分段结果不受回放影响（OFF-4）。
 - 相同 PCM + 相同 `VadConfig` 下，回放的分段边界与实时链路逐样本一致（OFF-3）。
 - 回放只在本地解码与推理；`translate_only` 只发文字，识别与翻译路径与实时链路共用既有实现。

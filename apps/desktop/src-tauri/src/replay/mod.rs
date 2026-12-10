@@ -25,9 +25,6 @@ pub use ptt_audio::VadEngine;
 
 /// 回放统一按 16 kHz 单声道处理（与实时链路一致）。
 pub const REPLAY_SAMPLE_RATE: u32 = 16_000;
-/// 保留期取值边界（`privacy.audio_retention_hours`）。
-pub const RETENTION_HOURS_MIN: i64 = 1;
-pub const RETENTION_HOURS_MAX: i64 = 168;
 
 /// 回放模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,7 +64,6 @@ impl ReplayMode {
 /// 一次回放用到的非音频设置（全部来自调用时刻的配置快照）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplaySettings {
-    pub retention_hours: u32,
     pub src_lang: String,
     pub dst_lang: String,
     pub context_turns: usize,
@@ -77,7 +73,6 @@ pub struct ReplaySettings {
 impl Default for ReplaySettings {
     fn default() -> Self {
         Self {
-            retention_hours: 24,
             src_lang: "en".to_string(),
             dst_lang: "zh".to_string(),
             context_turns: 8,
@@ -228,8 +223,6 @@ pub enum ReplayError {
     UnsupportedFormat(String),
     #[error("找不到这段录音文件")]
     Missing,
-    #[error("这场录音已超过保留期（{hours} 小时），不能回放")]
-    Expired { hours: u32 },
     #[error("翻译-only 回放需要上次的识别结果（.jsonl）")]
     TranscriptMissing,
     #[error("回放需要单独启动；同一场录音已有回放在跑")]
@@ -254,7 +247,6 @@ impl ReplayError {
         match self {
             Self::UnsupportedFormat(_) => "invalid:unsupported_format",
             Self::Missing => "invalid:missing",
-            Self::Expired { .. } => "invalid:expired",
             Self::TranscriptMissing => "invalid:transcript_missing",
             Self::Running => "invalid:replay_running",
             Self::BadState => "invalid:replay_state",
@@ -272,7 +264,6 @@ impl ReplayError {
 #[serde(rename_all = "snake_case")]
 pub enum ReplayDisabled {
     Missing,
-    Expired,
     UnsupportedFormat,
     TranscriptMissing,
 }
@@ -281,16 +272,14 @@ impl ReplayDisabled {
     pub fn code(self) -> &'static str {
         match self {
             Self::Missing => "missing",
-            Self::Expired => "expired",
             Self::UnsupportedFormat => "unsupported_format",
             Self::TranscriptMissing => "transcript_missing",
         }
     }
 
-    pub fn message(self, retention_hours: u32, detail: Option<&str>) -> String {
+    pub fn message(self, detail: Option<&str>) -> String {
         match self {
             Self::Missing => "找不到这段录音文件。".to_string(),
-            Self::Expired => format!("这场录音已超过保留期（{retention_hours} 小时），不能回放。"),
             Self::UnsupportedFormat => {
                 let extra = detail.map(|d| format!("（{d}）")).unwrap_or_default();
                 format!("只支持 WAV（16 kHz 单声道）音频{extra}。")
@@ -310,8 +299,6 @@ pub struct ReplayProbe {
     pub message: Option<String>,
     pub detail: Option<String>,
     pub recorded_at_ms: i64,
-    pub expires_at_ms: i64,
-    pub retention_hours: u32,
     pub duration_ms: u64,
     pub sample_rate: u32,
     pub channels: u16,
@@ -323,21 +310,13 @@ fn mtime_ms(path: &Path) -> Option<i64> {
     i64::try_from(d.as_millis()).ok()
 }
 
-fn disabled(
-    reason: ReplayDisabled,
-    detail: Option<String>,
-    recorded_at_ms: i64,
-    expires_at_ms: i64,
-    retention_hours: u32,
-) -> ReplayProbe {
+fn disabled(reason: ReplayDisabled, detail: Option<String>, recorded_at_ms: i64) -> ReplayProbe {
     ReplayProbe {
         enabled: false,
         reason: Some(reason),
-        message: Some(reason.message(retention_hours, detail.as_deref())),
+        message: Some(reason.message(detail.as_deref())),
         detail,
         recorded_at_ms,
-        expires_at_ms,
-        retention_hours,
         duration_ms: 0,
         sample_rate: 0,
         channels: 0,
@@ -349,53 +328,22 @@ pub fn probe_recording(
     path: &Path,
     transcript: Option<&Path>,
     mode: ReplayMode,
-    retention_hours: u32,
     now_ms: i64,
 ) -> ReplayProbe {
-    let hours = retention_hours.clamp(RETENTION_HOURS_MIN as u32, RETENTION_HOURS_MAX as u32);
     if !path.is_file() {
-        return disabled(ReplayDisabled::Missing, None, 0, 0, hours);
+        return disabled(ReplayDisabled::Missing, None, 0);
     }
+    // 只当诊断用：界面不显示，也不参与任何门槛。
     let recorded_at = mtime_ms(path).unwrap_or(now_ms);
-    let expires_at = recorded_at.saturating_add(i64::from(hours) * 3_600_000);
     let info = match probe_wav(path) {
         Ok(i) => i,
         Err(ReplayError::UnsupportedFormat(detail)) => {
-            return disabled(
-                ReplayDisabled::UnsupportedFormat,
-                Some(detail),
-                recorded_at,
-                expires_at,
-                hours,
-            )
+            return disabled(ReplayDisabled::UnsupportedFormat, Some(detail), recorded_at)
         }
-        Err(_) => {
-            return disabled(
-                ReplayDisabled::Missing,
-                None,
-                recorded_at,
-                expires_at,
-                hours,
-            )
-        }
+        Err(_) => return disabled(ReplayDisabled::Missing, None, recorded_at),
     };
-    if now_ms >= expires_at {
-        return disabled(
-            ReplayDisabled::Expired,
-            None,
-            recorded_at,
-            expires_at,
-            hours,
-        );
-    }
     if mode == ReplayMode::TranslateOnly && transcript.is_none_or(|t| !t.is_file()) {
-        return disabled(
-            ReplayDisabled::TranscriptMissing,
-            None,
-            recorded_at,
-            expires_at,
-            hours,
-        );
+        return disabled(ReplayDisabled::TranscriptMissing, None, recorded_at);
     }
     ReplayProbe {
         enabled: true,
@@ -403,8 +351,6 @@ pub fn probe_recording(
         message: None,
         detail: None,
         recorded_at_ms: recorded_at,
-        expires_at_ms: expires_at,
-        retention_hours: hours,
         duration_ms: info.duration_ms(),
         sample_rate: info.sample_rate,
         channels: info.channels,

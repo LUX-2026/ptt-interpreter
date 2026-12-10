@@ -2548,8 +2548,6 @@ export type ReplayProbeDto = {
 	reason: string | null,
 	message: string | null,
 	recorded_at_ms: number,
-	expires_at_ms: number,
-	retention_hours: number,
 	duration_ms: number,
 	sample_rate: number,
 	channels: number,

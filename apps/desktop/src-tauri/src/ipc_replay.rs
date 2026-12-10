@@ -7,7 +7,6 @@ use tauri::State;
 use crate::ipc::{AppErrorDto, AppState, Res};
 use crate::replay::{
     ReplayError, ReplayHub, ReplayMode, ReplayProbe, ReplayRunDto, ReplaySettings, ReplayStatusDto,
-    RETENTION_HOURS_MAX, RETENTION_HOURS_MIN,
 };
 
 /// `replay_probe` 的返回。
@@ -17,8 +16,6 @@ pub struct ReplayProbeDto {
     pub reason: Option<String>,
     pub message: Option<String>,
     pub recorded_at_ms: i64,
-    pub expires_at_ms: i64,
-    pub retention_hours: u32,
     pub duration_ms: u64,
     pub sample_rate: u32,
     pub channels: u16,
@@ -31,8 +28,6 @@ impl From<ReplayProbe> for ReplayProbeDto {
             reason: p.reason.map(|r| r.code().to_string()),
             message: p.message,
             recorded_at_ms: p.recorded_at_ms,
-            expires_at_ms: p.expires_at_ms,
-            retention_hours: p.retention_hours,
             duration_ms: p.duration_ms,
             sample_rate: p.sample_rate,
             channels: p.channels,
@@ -63,8 +58,6 @@ fn fail(e: ReplayError) -> AppErrorDto {
 fn settings_of(cfg: &Config) -> ReplaySettings {
     let n = |k: &str, d: i64| cfg.get_i64(k).unwrap_or(d);
     ReplaySettings {
-        retention_hours: n("privacy.audio_retention_hours", 24)
-            .clamp(RETENTION_HOURS_MIN, RETENTION_HOURS_MAX) as u32,
         src_lang: cfg.get_str("lang.peer").unwrap_or("en").to_string(),
         dst_lang: cfg.get_str("lang.mine").unwrap_or("zh").to_string(),
         context_turns: usize::try_from(n("llm.tasks.translate.ctx_turns", 8).max(1))
@@ -87,13 +80,11 @@ pub fn replay_probe(
 ) -> Res<ReplayProbeDto> {
     let mode = mode_of(&mode)?;
     let hub = hub(&state)?;
-    let settings = settings_of(&state.services().config.get());
     Ok(hub
         .probe(
             std::path::PathBuf::from(path),
             transcript.map(std::path::PathBuf::from),
             mode,
-            &settings,
         )
         .into())
 }

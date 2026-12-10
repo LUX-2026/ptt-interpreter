@@ -161,19 +161,11 @@ pub fn run_replay(
     on_line: LineSink<'_>,
 ) -> Result<ReplayOutcome, ReplayError> {
     validate_vad(&req.vad)?;
-    let probe: ReplayProbe = probe_recording(
-        &req.wav,
-        req.transcript.as_deref(),
-        req.mode,
-        req.settings.retention_hours,
-        req.now_ms,
-    );
+    let probe: ReplayProbe =
+        probe_recording(&req.wav, req.transcript.as_deref(), req.mode, req.now_ms);
     if !probe.enabled {
         let reason = probe.reason.unwrap_or(super::ReplayDisabled::Missing);
         return Err(match reason {
-            super::ReplayDisabled::Expired => ReplayError::Expired {
-                hours: probe.retention_hours,
-            },
             super::ReplayDisabled::UnsupportedFormat => ReplayError::UnsupportedFormat(
                 probe.detail.unwrap_or_else(|| "不是 WAV".to_string()),
             ),

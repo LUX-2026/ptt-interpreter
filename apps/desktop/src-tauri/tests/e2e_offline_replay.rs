@@ -635,35 +635,29 @@ fn e2e_offline_replay_off5_hub_cancel_resume_discard() {
     ));
 }
 
-// ───────────── OFF-6 ─────────────
+// ───────────── OFF-6（已改判：保留期不再是回放门槛） ─────────────
 
-/// 超过保留期的录音：探活禁用并给出理由，启动被拒。
+/// 录音文件再旧也能回放：保留期只管 `asr_spill` 的单句副本，不参与重跑门槛
+/// （2026-12-10 需求决定；原 OFF-6「超保留期禁用」作废）。
 #[test]
-fn e2e_offline_replay_off6_expired_disabled_with_reason() {
+fn e2e_offline_replay_off6_old_recording_stays_replayable() {
     let dir = tmp("off6");
     let wav = dir.path().join("old.wav");
     write_pcm_wav(&wav, &pcm_of(&[(0.3, 500)]));
-    let now = now_ms();
-    let fresh = probe_recording(&wav, None, ReplayMode::RecognizeTranslate, 24, now);
-    assert!(fresh.enabled, "新录音应可回放");
-    assert!(fresh.expires_at_ms > now);
+    // 把 mtime 拨到 30 天前：远超原来的 24h 保留期。
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 24 * 3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&wav)
+        .expect("open")
+        .set_modified(old)
+        .expect("set mtime");
 
-    // 恰在到期时刻即视为过期（半个样本都不多给）。
-    let expired = probe_recording(
-        &wav,
-        None,
-        ReplayMode::RecognizeTranslate,
-        24,
-        fresh.expires_at_ms,
-    );
-    assert!(!expired.enabled);
-    assert_eq!(expired.reason, Some(ReplayDisabled::Expired));
-    let msg = expired.message.expect("禁用必须带理由");
-    assert!(
-        msg.contains("保留期") && msg.contains("24"),
-        "理由要点明保留期：{msg}"
-    );
-    assert_eq!(expired.duration_ms, 0, "禁用时不给误导性的时长");
+    let probe = probe_recording(&wav, None, ReplayMode::RecognizeTranslate, now_ms());
+    assert!(probe.enabled, "老旧录音不得因保留期被挡：{probe:?}");
+    assert_eq!(probe.reason, None);
+    assert!(probe.recorded_at_ms > 0, "录制时刻仍作诊断保留");
+    assert!(probe.duration_ms > 0);
 }
 
 // ───────────── OFF-7 ─────────────
@@ -744,7 +738,7 @@ fn e2e_offline_replay_off8_rejects_non_wav_naming_format() {
     let dir = tmp("off8");
     let mp3 = dir.path().join("talk.mp3");
     fs::write(&mp3, b"ID3 not really audio").expect("write mp3");
-    let probe = probe_recording(&mp3, None, ReplayMode::RecognizeTranslate, 24, now_ms());
+    let probe = probe_recording(&mp3, None, ReplayMode::RecognizeTranslate, now_ms());
     assert!(!probe.enabled);
     assert_eq!(probe.reason, Some(ReplayDisabled::UnsupportedFormat));
     let msg = probe.message.expect("拒绝要带消息");
@@ -778,7 +772,7 @@ fn e2e_offline_replay_off8_rejects_non_wav_naming_format() {
     let mut w = hound::WavWriter::create(&bad_wav, bad).expect("create 48k");
     w.write_sample(0i16).expect("sample");
     w.finalize().expect("finalize");
-    let probe = probe_recording(&bad_wav, None, ReplayMode::RecognizeTranslate, 24, now_ms());
+    let probe = probe_recording(&bad_wav, None, ReplayMode::RecognizeTranslate, now_ms());
     assert_eq!(probe.reason, Some(ReplayDisabled::UnsupportedFormat));
     let msg = probe.message.expect("消息");
     assert!(msg.contains("48000"), "消息应带上实际采样率：{msg}");
