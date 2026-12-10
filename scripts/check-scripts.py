@@ -73,7 +73,8 @@ def strip_comment(text: str) -> str:
 def command_lines(is_yaml: bool, text: str):
     """逐条命令给出 (行号, 命令文本)。
 
-    `run: |` / `run: >` 的块按整块拼成一条（续行里的参数不能漏），`\\` 续行同样拼接；
+    `run: |` / `run: >` 的块里逐行判：块内一行一条命令，`\\` 续行才拼接。整块拼成一条会两头
+    出错——块内注释在前会把后面的调用截掉（假绿），前一行不带参数会被后一行连累（假红）。
     注释在拼接后去掉，免得注释里的 `--check` 假红。
     """
     lines = text.splitlines()
@@ -84,15 +85,27 @@ def command_lines(is_yaml: bool, text: str):
         block = RUN_BLOCK_RE.match(line) if is_yaml else None
         if block:
             indent = len(block.group(1))
-            parts: list[str] = []
             index += 1
+            pending: list[str] = []
+            pending_line = start
             while index < len(lines):
                 nxt = lines[index]
                 if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= indent:
                     break
-                parts.append(nxt.strip())
+                content = nxt.strip()
                 index += 1
-            yield start, strip_comment(" ".join(part for part in parts if part))
+                if not content:
+                    continue
+                if not pending:
+                    pending_line = index
+                pending.append(content)
+                if content.endswith("\\"):
+                    pending[-1] = content[:-1].rstrip()
+                    continue
+                yield pending_line, strip_comment(" ".join(pending))
+                pending = []
+            if pending:
+                yield pending_line, strip_comment(" ".join(pending))
             continue
         parts = [line]
         while parts[-1].rstrip().endswith("\\") and index + 1 < len(lines):
@@ -138,7 +151,9 @@ def gate_callsite_failures(root: Path) -> list[str]:
     for path in sources:
         try:
             text = path.read_text(encoding="utf-8-sig")
-        except (UnicodeDecodeError, OSError):
+        except (UnicodeDecodeError, OSError) as exc:
+            # 读不到就红：这条门禁的原则是「读不到不能静默通过」，对源文件也一样。
+            failures.append(f"gate-callsite: 读不到源文件 {path.relative_to(root)}（{exc}）")
             continue
         is_yaml = path.suffix in {".yml", ".yaml"}
         for lineno, command in command_lines(is_yaml, text):
@@ -279,7 +294,13 @@ def selftest() -> int:
             "      # - run: bash scripts/gen-commented.sh --check\n"
             "      - run: |\n"
             "          bash scripts/gen-inline.sh \\\n"
-            "            --check\n",
+            "            --check\n"
+            "      - run: |\n"
+            "          # 先说明这一步在做什么\n"
+            "          bash scripts/gen-block-after-comment.sh --check\n"
+            "      - run: |\n"
+            "          bash scripts/gen-block-plain.sh\n"
+            "          bash scripts/gen-block-flag.sh --check\n",
             encoding="utf-8",
         )
         (root / ".github/actions/gen").mkdir(parents=True, exist_ok=True)
@@ -290,6 +311,11 @@ def selftest() -> int:
         (root / "scripts/gen-unguarded.sh").write_text("#!/usr/bin/env bash\ntrue\n", encoding="utf-8")
         (root / "scripts/gen-commented.sh").write_text("#!/usr/bin/env bash\ntrue\n", encoding="utf-8")
         (root / "scripts/gen-inline.sh").write_text("#!/usr/bin/env bash\ntrue\n", encoding="utf-8")
+        (root / "scripts/gen-block-after-comment.sh").write_text(
+            "#!/usr/bin/env bash\ntrue\n", encoding="utf-8"
+        )
+        (root / "scripts/gen-block-plain.sh").write_text("#!/usr/bin/env bash\ntrue\n", encoding="utf-8")
+        (root / "scripts/gen-block-flag.sh").write_text("#!/usr/bin/env bash\ntrue\n", encoding="utf-8")
         (root / "scripts/gen-action.sh").write_text("#!/usr/bin/env bash\ntrue\n", encoding="utf-8")
         (root / "scripts/tool-box.sh").write_text(
             '#!/usr/bin/env bash\ncase "$1" in --check) true ;; esac\n', encoding="utf-8"
@@ -305,6 +331,8 @@ def selftest() -> int:
             "gate-callsite scripts/gen-unguarded.sh",
             "gate-callsite scripts/gen-inline.sh",
             "gate-callsite scripts/gen-action.sh",
+            "gate-callsite scripts/gen-block-after-comment.sh",
+            "gate-callsite scripts/gen-block-flag.sh",
         )
         for key in wanted:
             if not any(item.startswith(key) for item in found):
@@ -320,6 +348,10 @@ def selftest() -> int:
         if any("gate-callsite scripts/gen-commented.sh" in item for item in found):
             failures.append(
                 f"selftest of selftest ({label}): 注释里的 --check 被当成调用（{found}）"
+            )
+        if any("gate-callsite scripts/gen-block-plain.sh" in item for item in found):
+            failures.append(
+                f"selftest of selftest ({label}): 块内不带参数的上一行被下一行连累（{found}）"
             )
 
     with tempfile.TemporaryDirectory() as tmp:
