@@ -4,12 +4,17 @@
 - scripts/ 下每个 `.sh` 过 `bash -n`，每个 `.py` 过一次语法解析（不产生 `__pycache__`）。
 - 每个 `check-*.sh` / `check-*.py` / `scripts/py/check_*.py` 必须至少被另一个文件引用
   （调用或文档点名），否则是写了没人用的孤儿门禁。
+- CI workflow、`check.sh`、`check-contracts.sh` 里带校验参数（`--check*` / `--selftest`）调用的脚本，
+  必须被 `pr-body-check.py` 的 `GATE_PATTERNS` 命中——改它就可能放宽某处判定。按调用点判，不按
+  「脚本自己实现了 `--check`」判：实现了但没人调用的脚本不是门禁。
 - 运行一组不联网、不需要 cargo/pnpm 的自检，保证门禁脚本自身可红可绿。
 
 用法：python3 -I scripts/check-scripts.py [--selftest]
 退出码：0 通过；1 有失败；2 用法错误。
 """
 import ast
+import importlib.util
+import re
 import subprocess
 import time
 import sys
@@ -36,6 +41,62 @@ CHECK_GLOBS = (
     "scripts/**/check-*.py",
     "scripts/py/check_*.py",
 )
+# 带校验参数调用 = 在产出判定。CI workflow、check.sh、check-contracts.sh 里这样调用自己实现的
+# 脚本，改它就可能放宽某处判定，所以必须进 GATE_PATTERNS。
+GATE_SOURCES = ".github/workflows", "scripts/check.sh", "scripts/check-contracts.sh"
+CHECK_FLAG_RE = re.compile(r"--(?:check(?:-[\w-]+)?|selftest)\b")
+SCRIPT_PATH_RE = re.compile(r"\bscripts/[\w./-]+\.(?:sh|py)\b")
+# 一条命令里用 && / || / ; / | / 重定向分开的段各自判：只有带校验参数的那一段才算。
+SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||;|\||>")
+
+
+def load_gate_patterns(root: Path) -> list[re.Pattern[str]]:
+    path = root / "scripts/pr-body-check.py"
+    spec = importlib.util.spec_from_file_location("pr_body_check", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"无法载入 {path} 取 GATE_PATTERNS")
+    module = importlib.util.module_from_spec(spec)
+    # dataclass 之类的装饰器会按 __module__ 回查 sys.modules，不登记就报 NoneType。
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop(spec.name, None)
+    return [re.compile(pattern) for pattern in module.GATE_PATTERNS]
+
+
+def gate_callsite_failures(root: Path) -> list[str]:
+    try:
+        patterns = load_gate_patterns(root)
+    except (OSError, AttributeError, ImportError) as exc:
+        return [f"gate-callsite: 读不到 GATE_PATTERNS（{exc}）"]
+    sources: list[Path] = []
+    for entry in GATE_SOURCES:
+        path = root / entry
+        if path.is_dir():
+            sources += sorted(path.glob("*.yml")) + sorted(path.glob("*.yaml"))
+        elif path.is_file():
+            sources.append(path)
+    failures: list[str] = []
+    reported: set[str] = set()
+    for path in sources:
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except (UnicodeDecodeError, OSError):
+            continue
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for segment in SEGMENT_SPLIT_RE.split(line):
+                if not CHECK_FLAG_RE.search(segment):
+                    continue
+                for rel in SCRIPT_PATH_RE.findall(segment):
+                    if rel in reported or any(p.match(rel) for p in patterns):
+                        continue
+                    reported.add(rel)
+                    rel_source = path.relative_to(root)
+                    failures.append(
+                        f"gate-callsite {rel}: {rel_source}:{lineno} 带校验参数调用，但不在 GATE_PATTERNS"
+                    )
+    return failures
 
 
 def text_files(root: Path):
@@ -122,7 +183,7 @@ def selftest_failures(root: Path) -> list[str]:
 
 
 def run(root: Path, with_selftests: bool) -> list[str]:
-    failures = syntax_failures(root) + orphan_failures(root)
+    failures = syntax_failures(root) + orphan_failures(root) + gate_callsite_failures(root)
     if with_selftests:
         failures += selftest_failures(root)
     return failures
@@ -143,6 +204,27 @@ def selftest() -> int:
         (root / "scripts/broken_bom.py").write_text("\ufeffx = 1\n", encoding="utf-8")
         (root / ".gitignore").write_text("scripts/check-orphan.sh\n", encoding="utf-8")
         (root / "scripts/lib.sh").write_text("true\n", encoding="utf-8")
+        # \u95e8\u7981\u53e3\u5f84\uff1a\u5e26\u6821\u9a8c\u53c2\u6570\u88ab\u8c03\u7528\u7684\u5fc5\u987b\u547d\u4e2d GATE_PATTERNS\uff1b\u53ea\u5b9e\u73b0\u4e86 --check\u3001\u6ca1\u4eba\u8c03\u7528
+        # \u7684\u4e0d\u662f\u95e8\u7981\uff0c\u4e0d\u80fd\u7ea2\u3002
+        (root / "scripts/pr-body-check.py").write_text(
+            'GATE_PATTERNS = (\n    r"^scripts/check(?:[-_.][^/]*)?\\.(?:sh|py)$",\n)\n',
+            encoding="utf-8",
+        )
+        (root / ".github/workflows").mkdir(parents=True)
+        (root / ".github/workflows/ci.yml").write_text(
+            "jobs:\n"
+            "  static:\n"
+            "    steps:\n"
+            "      - run: bash scripts/gen-unguarded.sh --check\n"
+            "      - run: bash scripts/check-used.sh --check\n"
+            "      - run: bash scripts/tool-box.sh --help\n"
+            "      - run: bash scripts/lib.sh\n",
+            encoding="utf-8",
+        )
+        (root / "scripts/gen-unguarded.sh").write_text("#!/usr/bin/env bash\ntrue\n", encoding="utf-8")
+        (root / "scripts/tool-box.sh").write_text(
+            '#!/usr/bin/env bash\ncase "$1" in --check) true ;; esac\n', encoding="utf-8"
+        )
 
     def verify_fixture(root: Path, label: str) -> None:
         found = run(root, with_selftests=False)
@@ -151,6 +233,7 @@ def selftest() -> int:
             "syntax scripts/broken.py",
             "orphan scripts/check-orphan.sh",
             "orphan scripts/py/check_orphan_underscore.py",
+            "gate-callsite scripts/gen-unguarded.sh",
         )
         for key in wanted:
             if not any(item.startswith(key) for item in found):
@@ -159,6 +242,10 @@ def selftest() -> int:
             failures.append(f"selftest of selftest ({label}): BOM 文件被误判为语法错误（{found}）")
         if any("check-used" in item for item in found):
             failures.append(f"selftest of selftest ({label}): 被引用的脚本误报（{found}）")
+        if any("gate-callsite scripts/tool-box.sh" in item for item in found):
+            failures.append(
+                f"selftest of selftest ({label}): 只实现了 --check、没人调用的脚本被误判为门禁（{found}）"
+            )
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
