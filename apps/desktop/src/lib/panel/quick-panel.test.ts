@@ -937,13 +937,23 @@ describe('窗口高度随内容（票 47）与 70% 上限（票 56 / §8 / U-25�
 
   it('内容高度报告给宿主（窗口据此 setSize）', async () => {
     const onHeight = vi.fn();
-    const spy = vi
-      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
-      .mockReturnValue({ height: 537.4, width: 320, top: 0, left: 0, right: 320, bottom: 537.4, x: 0, y: 0, toJSON: () => ({}) } as DOMRect);
+    const rect = (height: number) =>
+      ({ height, width: 320, top: 0, left: 0, right: 320, bottom: height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    // item 194：报的是三块之和（固定区上 + 滚动区内容 + 固定区下），不是 `<main>` 的盒子。
+    const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.dataset.testid === 'panel-fixed-top') return rect(200);
+      if (this.dataset.testid === 'panel-fixed-bottom') return rect(100);
+      return rect(640);
+    });
     render(PanelBody, props({ onHeight }));
-    await Promise.resolve();
+    const scroll = screen.getByTestId('panel-scroll');
+    Object.defineProperty(scroll, 'scrollHeight', { value: 237.4, configurable: true });
+    scroll.append(document.createElement('div'));
+    await new Promise((r) => setTimeout(r, 0));
     expect(onHeight).toHaveBeenCalled();
-    expect(onHeight.mock.calls[0]?.[0]).toBe(537.4);
+    expect(onHeight.mock.calls.at(-1)?.[0]).toBe(537.4);
     spy.mockRestore();
   });
 
@@ -955,20 +965,29 @@ describe('窗口高度随内容（票 47）与 70% 上限（票 56 / §8 / U-25�
     expect(onHeight).not.toHaveBeenCalled();
   });
 
-  it('就绪后按「固定区 + 滚动区内容」上报，不按被 100vh 夹住的主元素高度', async () => {
+  it('就绪后按「固定区上 + 滚动区内容 + 固定区下」上报，不按被 100vh 夹住的主元素高度', async () => {
     const onHeight = vi.fn();
-    const spy = vi
-      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
-      .mockReturnValue({ height: 193, width: 320, top: 0, left: 0, right: 320, bottom: 193, x: 0, y: 0, toJSON: () => ({}) } as DOMRect);
+    // 每块给不同的高度：主元素 386 = 100 + 193(滚动区视口) + 93，内容 404 比视口高。
+    // 这样「主元素盒子 + scrollHeight」会算成 790，只有三块口径才是 597。
+    const rect = (height: number) =>
+      ({ height, width: 320, top: 0, left: 0, right: 320, bottom: height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.dataset.testid === 'panel-fixed-top') return rect(100);
+      if (this.dataset.testid === 'panel-fixed-bottom') return rect(93);
+      return rect(386);
+    });
     render(PanelBody, props({ onHeight }));
     const scroll = screen.getByTestId('panel-scroll');
+    Object.defineProperty(scroll, 'clientHeight', { value: 193, configurable: true });
     Object.defineProperty(scroll, 'scrollHeight', { value: 404, configurable: true });
     // 内容变化 → MutationObserver 重新量一次
     scroll.append(document.createElement('div'));
     await new Promise((r) => setTimeout(r, 0));
     const last = onHeight.mock.calls.at(-1)?.[0];
-    expect(last).toBe(193 + 404);
-    expect(last).not.toBe(193);
+    expect(last).toBe(100 + 404 + 93);
+    expect(last).not.toBe(386 + 404);
     spy.mockRestore();
   });
 });

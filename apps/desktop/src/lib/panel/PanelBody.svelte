@@ -198,6 +198,9 @@
 
   let root = $state<HTMLElement | null>(null);
   let scrollerEl = $state<HTMLElement | null>(null);
+  /** 固定区上下两块（运行 + 设备 / 出口）：窗口高度必须连它们一起算（item 194）。 */
+  let pinTopEl = $state<HTMLElement | null>(null);
+  let pinBottomEl = $state<HTMLElement | null>(null);
   let fadeBelow = $state(false);
   /** 上次定位时的显示计数；-1 = 本次记录开始后还没定位过（票 29）。 */
   let revealedAtSeq = -1;
@@ -217,7 +220,10 @@
    * 报一次占位矮值就把窗口钉死在那，之后再也长不高（听源所在分组被切在窗外）。
    */
   function reportHeight(): void {
-    const height = fitPanelHeight(configState === 'ready', measurePanelFit(root, scrollerEl));
+    const height = fitPanelHeight(
+      configState === 'ready',
+      measurePanelFit(pinTopEl, scrollerEl, pinBottomEl),
+    );
     if (height !== null) onHeight?.(height);
   }
 
@@ -225,6 +231,20 @@
   $effect(() => {
     if (configState !== 'ready') return;
     queueMicrotask(reportHeight);
+  });
+
+  // 上下两块固定区的盒子变了（字号、换行、设备名变长）也要重算窗口高度：
+  // 它们不在滚动区里，滚动区的 ResizeObserver 看不到这种变化。
+  $effect(() => {
+    const top = pinTopEl;
+    const bottom = pinBottomEl;
+    if (!top || !bottom) return;
+    reportHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(reportHeight);
+    ro.observe(top);
+    ro.observe(bottom);
+    return () => ro.disconnect();
   });
 
   // 票 21：记录中打开面板时把记录组带到视口顶部，保证「停止记录」首屏可见且不从半截分组开始。
@@ -298,7 +318,7 @@
     </div>
   {:else}
   <!-- 固定区上部（§8 / U-25）：运行与设备两组在任意滚动位置都不滚出视野。 -->
-  <div class="pin" data-testid="panel-fixed-top">
+  <div class="pin" data-testid="panel-fixed-top" bind:this={pinTopEl}>
     <RunGroup
       runEnabled={derived.runEnabled}
       state={derived}
@@ -436,7 +456,7 @@
   {/if}
 
   <!-- 固定区底部（§8 / U-25）：出口始终可达，不被内容挤出。 -->
-  <div class="pin pin-bottom" data-testid="panel-fixed-bottom">
+  <div class="pin pin-bottom" data-testid="panel-fixed-bottom" bind:this={pinBottomEl}>
     <ExitGroup {onOpenMain} {onOpenLast} {onQuit} />
   </div>
 </main>
