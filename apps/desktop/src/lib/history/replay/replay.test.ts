@@ -387,6 +387,20 @@ describe('中断态出口（RUI-16 / RUI-17 / 丢弃）', () => {
     expect(screen.getAllByRole('button', { name: '丢弃' })).toHaveLength(1);
     expect(screen.queryByTestId('replay-discard')).toBeNull();
   });
+
+  it('Esc 关确认框：回到中断态，不结束断点（门 3 Esc）', async () => {
+    const { c, api } = await interrupted(fakeApi());
+    mount(c);
+    await fireEvent.click(screen.getByTestId('replay-change'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByTestId('replay-change-confirm-box')).toBeTruthy();
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.queryByTestId('replay-change-confirm-box')).toBeNull();
+    expect(screen.getByTestId('replay-phase')).toHaveTextContent('中断');
+    expect(screen.getByTestId('replay-continue')).toBeTruthy();
+    expect(api.abandon).not.toHaveBeenCalled();
+  });
 });
 
 describe('完成与失败（RUI-8 / RUI-10）', () => {
@@ -455,6 +469,22 @@ describe('入口与关闭—重开（RUI-1 / RUI-16）', () => {
     expect(c.entry.key).toBe('replay.entry.interrupted');
     expect(c.phase).toBe('closed');
     expect(api.abandon).not.toHaveBeenCalled();
+  });
+
+  it('Esc 关面板回入口、运行不受影响（门 3 Esc）', async () => {
+    const api = fakeApi();
+    const c = await selected(api);
+    mount(c);
+    await fireEvent.click(screen.getByTestId('replay-start'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByTestId('replay-phase')).toHaveTextContent('重跑中');
+    // 关闭时控制器会重读 replay_current；真实后端在运行中返回 running，入口保持「重跑中」。
+    api.current = vi.fn(() => ok({ run_id: 'r1', state: 'running', done: 0 })) as unknown as ReplayApi['current'];
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.queryByTestId('replay-panel')).toBeNull();
+    expect(api.cancel).not.toHaveBeenCalled();
+    expect(c.entry.key).toBe('replay.entry.running');
   });
 
   it('replay_current 不可用（RUI-12）：点入口不弹文件框，只显示就绪提示与关闭', async () => {

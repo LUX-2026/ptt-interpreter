@@ -47,7 +47,24 @@
         : 'replay.usage.recognize_translate';
 
   const modes: ReplayModeId[] = ['translate_only', 'recognize_translate', 'everything'];
+
+  // Esc 与「关闭」按钮同义：确认框展开时先收起确认（回中断态），否则关面板；运行不因此中止。
+  function onWindowKeydown(e: KeyboardEvent): void {
+    if (e.key !== 'Escape' || e.defaultPrevented || !controller.showPanel) return;
+    e.preventDefault();
+    if (controller.pendingChange) {
+      controller.cancelChange();
+      return;
+    }
+    if (controller.discardOpen) {
+      controller.cancelDiscard();
+      return;
+    }
+    controller.close();
+  }
 </script>
+
+<svelte:window onkeydown={onWindowKeydown} />
 
 {#if controller.showPanel}
   <section
