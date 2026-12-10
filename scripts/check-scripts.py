@@ -10,7 +10,7 @@
   `--check` nobody calls is not a gate.
 - `--selftest` runs the offline selftests of those gate scripts, which need no network and no
   cargo/pnpm, so a gate that cannot go red is caught. The static group (`check.sh` and CI) passes
-  it, so the selftests are themselves a gate; about 5 s for the whole set.
+  it, so the selftests are themselves a gate; about 10 s in CI and up to about 30 s on a laptop.
 
 Usage: python3 -I scripts/check-scripts.py [--selftest]
 Exit code: 0 pass; 1 failures; 2 usage error.
@@ -40,6 +40,7 @@ SELFTESTS = [
     ("hardcoded UI text", ["python3", "-I", "scripts/py/check_hardcoded_cn.py", "--selftest"], 120),
     ("discarded results", ["bash", "scripts/check-discarded-results.sh", "--self-test"], 120),
     ("docs manifest", ["python3", "scripts/check-docs-manifest.py", "--self-test"], 120),
+    ("commit identity", ["python3", "-I", "scripts/check-commit-identity.py", "--selftest"], 120),
 ]
 # 单项超时之和大于 static 作业预算；整体再设上限，慢自检不能把作业拖超时。
 TOTAL_BUDGET = 480
