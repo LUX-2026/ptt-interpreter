@@ -3,7 +3,7 @@
 # 用法: bash scripts/clean-build.sh [--dry-run] [--deep] [--worktrees] [--help]
 #   默认        只清 target/debug/incremental（dev 已关增量，残留的只会占空间）与 target/flycheck*。
 #   --deep      再清 target/debug 整个目录（下次编译靠 sccache 命中，较慢一次）；release 与 sherpa 预编译库保留。
-#   --worktrees 同时清本仓库所有 git worktree 的 target（并行 checkout 与临时检出都算）。
+#   --worktrees 同时清本仓库其他 git worktree 的 target（当前检出除外，它用默认/--deep）。
 #   --scratch D 清 D 下的 *-target 与 target（agent 留在 scratchpad 的独立编译目录；D 必须已存在）。
 #   --dry-run   只列出将删除的目录与大小，不删除。
 # 只清编译产物；绝不碰 .cache/（模型）、.secrets/（签名）、assets/、源码。
@@ -38,14 +38,26 @@ for d in target/flycheck*; do add "$d"; done
 # 本仓库所有 git worktree（并行 checkout、临时检出）的 target，按 worktree 根校验后再删。
 WT_TARGETS=(); WT_ROOTS=()
 if [ "$WT" = 1 ]; then
+  if ! WT_LIST="$(git worktree list --porcelain)"; then
+    die "git worktree list 失败，未做任何删除。"
+  fi
+  PTT_PHYS="$(cd "$PTT_ROOT" && pwd -P)"
+  COMMON_PHYS="$(cd "$PTT_ROOT" && cd "$(git rev-parse --git-common-dir)" && pwd -P)"
   while IFS= read -r wt; do
     [ -n "$wt" ] || continue
-    [ "$wt" = "$PTT_ROOT" ] && continue
+    # 用物理路径比对：从软链进入时，git 报的是物理路径。
+    [ "$(cd "$wt" 2>/dev/null && pwd -P)" = "$PTT_PHYS" ] && continue
     [ -d "$wt/target" ] || continue
+    # 登记过期或旧路径被别的仓库复用时，git 仍会列出它；只采纳共享同一 .git 的检出。
+    wt_common="$(git -C "$wt" rev-parse --git-common-dir 2>/dev/null || true)"
+    case "$wt_common" in
+      "") continue ;;
+      /*) ;;
+      *) wt_common="$wt/$wt_common" ;;
+    esac
+    [ "$(cd "$wt_common" 2>/dev/null && pwd -P)" = "$COMMON_PHYS" ] || continue
     WT_TARGETS+=("$wt/target"); WT_ROOTS+=("$wt")
-  done <<EOF
-$(git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
-EOF
+  done <<< "$(printf '%s\n' "$WT_LIST" | sed -n 's/^worktree //p')"
 fi
 
 SCRATCH_TARGETS=()
