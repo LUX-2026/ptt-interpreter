@@ -336,6 +336,8 @@ export class ReplayController {
       return;
     }
     this.pendingChange = { path, probe: probe.data };
+    // 同一时刻只展开一处确认（门 2 minor 1）：换文件确认出现时收起丢弃确认。
+    this.discardOpen = false;
   }
 
   cancelChange(): void {
@@ -364,6 +366,8 @@ export class ReplayController {
   discard(): void {
     if (this.phase !== 'interrupted') return;
     this.discardOpen = true;
+    // 同一时刻只展开一处确认（门 2 minor 1）：丢弃确认出现时收起换文件确认。
+    this.pendingChange = null;
   }
 
   cancelDiscard(): void {

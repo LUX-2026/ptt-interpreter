@@ -346,6 +346,28 @@ describe('中断态出口（RUI-16 / RUI-17 / 丢弃）', () => {
     expect(screen.getByText('丢弃没完成，再试一次。')).toBeTruthy();
     expect(screen.getByTestId('replay-phase')).toHaveTextContent('中断');
   });
+
+  it('两个确认框互斥：丢弃确认展开后点换文件，只剩换文件确认（门 2 minor 1）', async () => {
+    const { c } = await interrupted(fakeApi());
+    mount(c);
+    await fireEvent.click(screen.getByTestId('replay-discard'));
+    expect(screen.getByTestId('replay-discard-confirm-box')).toBeTruthy();
+    await fireEvent.click(screen.getByTestId('replay-change'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByTestId('replay-change-confirm-box')).toBeTruthy();
+    expect(screen.queryByTestId('replay-discard-confirm-box')).toBeNull();
+  });
+
+  it('两个确认框互斥：换文件确认展开后点丢弃，只剩丢弃确认（门 2 minor 1）', async () => {
+    const { c } = await interrupted(fakeApi());
+    mount(c);
+    await fireEvent.click(screen.getByTestId('replay-change'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByTestId('replay-change-confirm-box')).toBeTruthy();
+    await fireEvent.click(screen.getByTestId('replay-discard'));
+    expect(screen.getByTestId('replay-discard-confirm-box')).toBeTruthy();
+    expect(screen.queryByTestId('replay-change-confirm-box')).toBeNull();
+  });
 });
 
 describe('完成与失败（RUI-8 / RUI-10）', () => {
