@@ -565,3 +565,44 @@ describe('历史页入口（RUI-1 / RUI-12）', () => {
     ).toBeTruthy();
   });
 });
+
+describe('卸载（#135 门 2 minor 2）', () => {
+  it('dispose 后让在途状态请求 resolve，不再排下一次轮询、不再调服务', async () => {
+    let resolveStatus: ((v: unknown) => void) | null = null;
+    const api = fakeApi();
+    api.status = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveStatus = resolve as (v: unknown) => void;
+        }),
+    ) as unknown as ReplayApi['status'];
+    const c = await selected(api);
+    await c.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.status).toHaveBeenCalledTimes(1);
+    c.dispose();
+    resolveStatus!(await ok(status('running')));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(api.status).toHaveBeenCalledTimes(1);
+  });
+
+  it('dispose 后让在途 replay_current resolve，不再排下一次轮询', async () => {
+    let resolveCurrent: ((v: unknown) => void) | null = null;
+    const api = fakeApi();
+    api.current = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveCurrent = resolve as (v: unknown) => void;
+        }),
+    ) as unknown as ReplayApi['current'];
+    const c = new ReplayController(api);
+    const initDone = c.init();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.current).toHaveBeenCalledTimes(1);
+    c.dispose();
+    resolveCurrent!(await ok({ run_id: 'r1', state: 'running', done: 1 }));
+    await initDone;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(api.current).toHaveBeenCalledTimes(1);
+  });
+});

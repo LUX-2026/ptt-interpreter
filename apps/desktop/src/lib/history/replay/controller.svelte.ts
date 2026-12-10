@@ -67,6 +67,8 @@ export class ReplayController {
   private statusTimer: ReturnType<typeof setTimeout> | null = null;
   private currentTimer: ReturnType<typeof setTimeout> | null = null;
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 组件卸载后置真：在途请求 resolve 时不得再改状态或排下一次轮询（门 2 minor 2）。 */
+  private disposed = false;
 
   constructor(private readonly api: ReplayApi = realReplayApi) {}
 
@@ -98,6 +100,7 @@ export class ReplayController {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.clearStatusPoll();
     this.clearCurrentPoll();
     if (this.copyTimer !== null) clearTimeout(this.copyTimer);
@@ -473,6 +476,7 @@ export class ReplayController {
   }
 
   private scheduleStatus(delay: number): void {
+    if (this.disposed) return;
     this.clearStatusPoll();
     this.statusTimer = setTimeout(() => {
       this.statusTimer = null;
@@ -489,6 +493,7 @@ export class ReplayController {
     const runId = this.runId;
     if (!runId) return;
     const r = await this.call(this.api.status(runId));
+    if (this.disposed) return;
     if (!r.ok) {
       if (r.detail === 'not_found:replay_run') {
         // 应用重启过：运行记录只在内存，入口回普通态，不报「找不到这次重跑」（RUI-13）。
@@ -555,6 +560,7 @@ export class ReplayController {
 
   private async refreshCurrent(silent: boolean): Promise<void> {
     const r = await this.call(this.api.current());
+    if (this.disposed) return;
     if (!r.ok) {
       this.current = null;
       if (!silent && r.detail === 'unavailable:replay') this.phase = 'not_ready';
@@ -572,6 +578,7 @@ export class ReplayController {
   }
 
   private scheduleCurrentPoll(): void {
+    if (this.disposed) return;
     if (this.currentTimer !== null) return;
     this.currentTimer = setTimeout(() => {
       this.currentTimer = null;
