@@ -14,7 +14,9 @@
 """
 import ast
 import importlib.util
+import os
 import re
+import shutil
 import subprocess
 import time
 import sys
@@ -228,6 +230,145 @@ def orphan_failures(root: Path) -> list[str]:
     return failures
 
 
+def gen_bindings_selftest() -> list[str]:
+    """gen-bindings 的忙分支与超时：假 cargo 前置，不真编译。
+
+    1. 有 cargo 在跑时自动改用独立 target 目录（`.cache/target-gen-bindings/<键>`）；
+    2. 显式 `GEN_BINDINGS_TARGET_DIR` 时按 `GEN_BINDINGS_TIMEOUT` 超时退出，不无限等。
+    """
+    failures: list[str] = []
+    repo = Path(__file__).resolve().parent.parent
+    fast_cargo = (
+        "#!/bin/sh\n"
+        'printf "%s\\n" "${CARGO_TARGET_DIR:-}" > "$FAKE_CARGO_LOG"\n'
+        "for last; do :; done\n"
+        'printf "// fake bindings\\n" > "$last"\n'
+    )
+    slow_cargo = "#!/bin/sh\nsleep 30\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        root = base / "repo"
+        (root / "scripts/lib").mkdir(parents=True)
+        (root / "apps/desktop/src/lib").mkdir(parents=True)
+        (root / ".cache/sherpa-libs").mkdir(parents=True)
+        for rel in ("scripts/gen-bindings.sh", "scripts/lib/common.sh"):
+            target = root / rel
+            target.write_bytes((repo / rel).read_bytes())
+        out = root / "apps/desktop/src/lib/bindings.ts"
+        out.write_text("// existing\n", encoding="utf-8")
+        # 假 HOME：别让 gen-bindings 把真 ~/.cargo/bin 注入 PATH，否则会真跑 cargo。
+        home = base / "home"
+        home.mkdir()
+        env_base = {
+            "HOME": str(home),
+            "PATH": "",
+            "LANG": "C.UTF-8",
+        }
+
+        def make_cargo(name: str, body: str, pgrep_out=None) -> Path:
+            bindir = base / name
+            bindir.mkdir()
+            exe = bindir / "cargo"
+            exe.write_text(body, encoding="utf-8")
+            exe.chmod(0o755)
+            if pgrep_out is not None:
+                # 空闲分支要确定性：机器上别的 cargo（并行编译）会让 gen-bindings 合法地换目录。
+                pg = bindir / "pgrep"
+                pg.write_text(f'#!/bin/sh\ncat "{pgrep_out}" 2>/dev/null\n', encoding="utf-8")
+                pg.chmod(0o755)
+            return bindir
+
+        def run_gen(bindir: Path, extra: dict[str, str]) -> subprocess.CompletedProcess[str]:
+            env = {
+                **env_base,
+                "PATH": f"{bindir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                **extra,
+            }
+            return subprocess.run(
+                ["bash", "scripts/gen-bindings.sh"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+
+        # 1. 忙分支：pgrep 报告有个 cargo 在跑，gen-bindings 应换独立 target、把超时抬到 580 并继续。
+        # 用 pgrep 桩而不是真 cargo 进程：macOS 不允许执行系统二进制（/bin/sleep）的副本（SIGKILL），
+        # 而机器上别的 cargo 又会让这条用例时绿时红。桩返回本进程 PID，ps 能看到命令行，等价于「有 cargo 在跑」。
+        busy_pids = base / "busy.pids"
+        busy_pids.write_text(f"{os.getpid()}\n", encoding="utf-8")
+        log = base / "cargo-target.log"
+        result = run_gen(
+            make_cargo("fast", fast_cargo, pgrep_out=busy_pids),
+            {"FAKE_CARGO_LOG": str(log), "GEN_BINDINGS_TIMEOUT": "60"},
+        )
+        if result.returncode != 0:
+            failures.append(
+                f"gen-bindings 忙分支: 退出码 {result.returncode}（{result.stderr.strip()[-200:]}）"
+            )
+        if "自动改用独立 target 目录" not in result.stdout:
+            failures.append(
+                f"gen-bindings 忙分支: 没有报告改用独立 target（输出 {result.stdout.strip()[-200:]}）"
+            )
+        # 忙分支还负责把超时抬到 580（gen-bindings.sh 里 P-76 那行）；只查「换了目录」删掉那行也照样绿。
+        if "抬到 580 秒" not in result.stdout:
+            failures.append(
+                f"gen-bindings 忙分支: 没有把超时抬到 580 秒（输出 {result.stdout.strip()[-200:]}）"
+            )
+        chosen = log.read_text(encoding="utf-8").strip() if log.exists() else ""
+        expected = str((root / ".cache/target-gen-bindings").resolve())
+        # 必须带 worktree 键：少了它所有 worktree 共用一份 target，会串别的分支的 artifact（E0432）。
+        key = chosen[len(expected) + 1 :] if chosen.startswith(expected + "/") else ""
+        if not key.isdigit():
+            failures.append(
+                f"gen-bindings 忙分支: CARGO_TARGET_DIR 是 {chosen or '空'}，不是 {expected}/<worktree 键>"
+            )
+        # 1b. 反向：没有 cargo 在跑时不换 target，否则自检分不清「换了」和「总会换」。
+        # pgrep 用桩返回空，不受本机其他编译影响；这条只验 gen-bindings 的分支，不验 pgrep 本身。
+        empty_pids = base / "no-cargo.pids"
+        empty_pids.write_text("", encoding="utf-8")
+        quiet_log = base / "cargo-target-quiet.log"
+        result = run_gen(
+            make_cargo("fast-quiet", fast_cargo, pgrep_out=empty_pids),
+            {"FAKE_CARGO_LOG": str(quiet_log), "GEN_BINDINGS_TIMEOUT": "60"},
+        )
+        if result.returncode != 0:
+            failures.append(
+                f"gen-bindings 空闲分支: 退出码 {result.returncode}（{result.stderr.strip()[-200:]}）"
+            )
+        if "自动改用独立 target 目录" in result.stdout:
+            failures.append(
+                f"gen-bindings 空闲分支: 没有其他 cargo 却换了独立 target（输出 {result.stdout.strip()[-200:]}）"
+            )
+        quiet_chosen = quiet_log.read_text(encoding="utf-8").strip() if quiet_log.exists() else ""
+        if quiet_chosen:
+            failures.append(
+                f"gen-bindings 空闲分支: CARGO_TARGET_DIR 被设成 {quiet_chosen}，应为空"
+            )
+
+        # 2. 超时：显式独立 target + 2 秒预算，假 cargo 睡眠，必须按 GEN_BINDINGS_TIMEOUT 退出。
+        standalone = base / "standalone-target"
+        started = time.monotonic()
+        result = run_gen(
+            make_cargo("slow", slow_cargo),
+            {"GEN_BINDINGS_TARGET_DIR": str(standalone), "GEN_BINDINGS_TIMEOUT": "2"},
+        )
+        elapsed = time.monotonic() - started
+        if result.returncode == 0:
+            failures.append("gen-bindings 超时分支: 睡眠的假 cargo 没有被超时终止（退出码 0）")
+        if "生成超时（2 秒）" not in result.stderr:
+            failures.append(
+                f"gen-bindings 超时分支: 报错里没有「生成超时（2 秒）」（{result.stderr.strip()[-200:]}）"
+            )
+        # 报错文案写的是变量值，改错 with_timeout 的秒数时文案不变；墙钟才抓得住。
+        if not 1.5 <= elapsed <= 8:
+            failures.append(
+                f"gen-bindings 超时分支: 实际用了 {elapsed:.1f}s，不在 2 秒预算的 1.5–8s 内"
+            )
+    return failures
+
+
 def selftest_failures(root: Path) -> list[str]:
     failures = []
     deadline = time.monotonic() + TOTAL_BUDGET
@@ -262,7 +403,7 @@ def run(root: Path, with_selftests: bool) -> list[str]:
 
 
 def selftest() -> int:
-    failures: list[str] = []
+    failures: list[str] = gen_bindings_selftest()
 
     def write_fixture(root: Path) -> None:
         (root / "scripts").mkdir(parents=True)
