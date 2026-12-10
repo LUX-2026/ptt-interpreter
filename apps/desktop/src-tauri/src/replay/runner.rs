@@ -156,8 +156,7 @@ pub fn run_replay(
     on_line: LineSink<'_>,
 ) -> Result<ReplayOutcome, ReplayError> {
     validate_vad(&req.vad)?;
-    let probe: ReplayProbe =
-        probe_recording(&req.wav, req.transcript.as_deref(), req.mode, req.now_ms);
+    let probe: ReplayProbe = probe_recording(&req.wav, req.transcript.as_deref(), req.mode);
     if !probe.enabled {
         let reason = probe.reason.unwrap_or(super::ReplayDisabled::Missing);
         return Err(match reason {

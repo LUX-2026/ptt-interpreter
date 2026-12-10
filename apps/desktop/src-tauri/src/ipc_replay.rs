@@ -14,7 +14,6 @@ use crate::replay::{
 pub struct ReplayProbeDto {
     pub enabled: bool,
     pub reason: Option<String>,
-    pub recorded_at_ms: i64,
     pub duration_ms: u64,
     pub sample_rate: u32,
     pub channels: u16,
@@ -25,7 +24,6 @@ impl From<ReplayProbe> for ReplayProbeDto {
         Self {
             enabled: p.enabled,
             reason: p.reason.map(|r| r.code().to_string()),
-            recorded_at_ms: p.recorded_at_ms,
             duration_ms: p.duration_ms,
             sample_rate: p.sample_rate,
             channels: p.channels,

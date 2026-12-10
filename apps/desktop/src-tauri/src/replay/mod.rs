@@ -294,24 +294,16 @@ pub struct ReplayProbe {
     pub enabled: bool,
     pub reason: Option<ReplayDisabled>,
     pub detail: Option<String>,
-    pub recorded_at_ms: i64,
     pub duration_ms: u64,
     pub sample_rate: u32,
     pub channels: u16,
 }
 
-fn mtime_ms(path: &Path) -> Option<i64> {
-    let t = fs::metadata(path).ok()?.modified().ok()?;
-    let d = t.duration_since(std::time::UNIX_EPOCH).ok()?;
-    i64::try_from(d.as_millis()).ok()
-}
-
-fn disabled(reason: ReplayDisabled, detail: Option<String>, recorded_at_ms: i64) -> ReplayProbe {
+fn disabled(reason: ReplayDisabled, detail: Option<String>) -> ReplayProbe {
     ReplayProbe {
         enabled: false,
         reason: Some(reason),
         detail,
-        recorded_at_ms,
         duration_ms: 0,
         sample_rate: 0,
         channels: 0,
@@ -319,32 +311,24 @@ fn disabled(reason: ReplayDisabled, detail: Option<String>, recorded_at_ms: i64)
 }
 
 /// 判断一段录音能否回放（只读，不创建任何文件）。
-pub fn probe_recording(
-    path: &Path,
-    transcript: Option<&Path>,
-    mode: ReplayMode,
-    now_ms: i64,
-) -> ReplayProbe {
+pub fn probe_recording(path: &Path, transcript: Option<&Path>, mode: ReplayMode) -> ReplayProbe {
     if !path.is_file() {
-        return disabled(ReplayDisabled::Missing, None, 0);
+        return disabled(ReplayDisabled::Missing, None);
     }
-    // 只当诊断用：界面不显示，也不参与任何门槛。
-    let recorded_at = mtime_ms(path).unwrap_or(now_ms);
     let info = match probe_wav(path) {
         Ok(i) => i,
         Err(ReplayError::UnsupportedFormat(detail)) => {
-            return disabled(ReplayDisabled::UnsupportedFormat, Some(detail), recorded_at)
+            return disabled(ReplayDisabled::UnsupportedFormat, Some(detail))
         }
-        Err(_) => return disabled(ReplayDisabled::Missing, None, recorded_at),
+        Err(_) => return disabled(ReplayDisabled::Missing, None),
     };
     if mode == ReplayMode::TranslateOnly && transcript.is_none_or(|t| !t.is_file()) {
-        return disabled(ReplayDisabled::TranscriptMissing, None, recorded_at);
+        return disabled(ReplayDisabled::TranscriptMissing, None);
     }
     ReplayProbe {
         enabled: true,
         reason: None,
         detail: None,
-        recorded_at_ms: recorded_at,
         duration_ms: info.duration_ms(),
         sample_rate: info.sample_rate,
         channels: info.channels,

@@ -653,10 +653,9 @@ fn e2e_offline_replay_off6_old_recording_stays_replayable() {
         .set_modified(old)
         .expect("set mtime");
 
-    let probe = probe_recording(&wav, None, ReplayMode::RecognizeTranslate, now_ms());
+    let probe = probe_recording(&wav, None, ReplayMode::RecognizeTranslate);
     assert!(probe.enabled, "老旧录音不得因保留期被挡：{probe:?}");
     assert_eq!(probe.reason, None);
-    assert!(probe.recorded_at_ms > 0, "录制时刻仍作诊断保留");
     assert!(probe.duration_ms > 0);
 }
 
@@ -738,7 +737,7 @@ fn e2e_offline_replay_off8_rejects_non_wav_naming_format() {
     let dir = tmp("off8");
     let mp3 = dir.path().join("talk.mp3");
     fs::write(&mp3, b"ID3 not really audio").expect("write mp3");
-    let probe = probe_recording(&mp3, None, ReplayMode::RecognizeTranslate, now_ms());
+    let probe = probe_recording(&mp3, None, ReplayMode::RecognizeTranslate);
     assert!(!probe.enabled);
     assert_eq!(probe.reason, Some(ReplayDisabled::UnsupportedFormat));
     // 界面文案只按 reason 映射；格式细节仍留在 detail 里供诊断与自检。
@@ -773,7 +772,7 @@ fn e2e_offline_replay_off8_rejects_non_wav_naming_format() {
     let mut w = hound::WavWriter::create(&bad_wav, bad).expect("create 48k");
     w.write_sample(0i16).expect("sample");
     w.finalize().expect("finalize");
-    let probe = probe_recording(&bad_wav, None, ReplayMode::RecognizeTranslate, now_ms());
+    let probe = probe_recording(&bad_wav, None, ReplayMode::RecognizeTranslate);
     assert_eq!(probe.reason, Some(ReplayDisabled::UnsupportedFormat));
     let detail = probe.detail.expect("细节");
     assert!(detail.contains("48000"), "细节应带上实际采样率：{detail}");
