@@ -1,150 +1,153 @@
-# 贡献指南
+# Contributing
 
-本文覆盖开发环境、命令、契约规则、提交与 PR 流程，以及从源码构建、测试、打包与签名的完整路径。第一次接触项目，按顺序读完即可开工。
+This guide covers the development environment, commands, contract rules, the commit and PR flow, and the full path from source to building, testing, packaging and signing. Read it top to bottom once and you can start.
 
-## 快速索引
+## Quick index
 
-| 我要… | 命令 / 文档 |
+| I want to… | Command / doc |
 |---|---|
-| 初始化开发环境 | `bash scripts/bootstrap.sh` |
-| 开发运行 | `pnpm -C apps/desktop tauri dev` |
-| 跑 Rust 测试 | `cargo nextest run`（没有 nextest 时用 `cargo test`；全量需先准备模型与 `scripts/gen-fixtures.sh`，CI 会跳过依赖本机环境的用例） |
-| 跑前端测试 / 冒烟 | `pnpm -C apps/desktop test`；冒烟先 `pnpm -C apps/desktop exec playwright install chromium`，再 `pnpm -C apps/desktop exec playwright test --grep @smoke` |
-| 提交前检查 | `bash scripts/check.sh --full` |
-| 少跑一组 CI（mac / 前端 / E2E） | PR 上贴 `SKIP_CI_MAC_TEST` / `SKIP_CI_FRONTEND_TEST` / `SKIP_CI_E2E_TEST`；见下文「CI 开关」 |
-| 本地自查 PR 正文 / 截图 / 门禁放宽 | `python3 scripts/pr-body-check.py --body-file <正文文件> --base origin/main --head HEAD` |
-| 检查契约 / 平台隔离 / 配置真值 | `bash scripts/check-contracts.sh`、`bash scripts/check-platform-isolation.sh`、`bash scripts/check-config-truth.sh` |
-| 拉取 / 校验模型 | `bash scripts/fetch-models.sh`、`bash scripts/verify-models.sh` |
-| 打包 DMG | `bash scripts/build-dmg.sh --pack minimal\|recommended`（默认两包） |
-| 创建本地签名证书 | `bash scripts/make-signing-cert.sh`（先预览，再 `--apply`） |
-| 本机环境自检 | `bash scripts/doctor.sh` |
-| 跑端到端测试（可选） | `bash scripts/e2e-setup.sh` → `e2e-doctor.sh` → `e2e.sh` |
-| 新 worktree 准备 | `bash scripts/setup-worktree.sh` |
-| 在指定目录跑长命令（限时 / 落日志） | `bash scripts/wt-run.sh --timeout 280 --log /tmp/x.log <绝对目录> <命令>` |
-| 压缩 cargo 输出 | `cargo nextest run 2>&1 \| bash scripts/filter-cargo-output.sh` |
+| Set up the dev environment | `bash scripts/bootstrap.sh` |
+| Run in development | `pnpm -C apps/desktop tauri dev` |
+| Run Rust tests | `cargo nextest run` (`cargo test` without nextest; the full suite needs models and `scripts/gen-fixtures.sh` first, and CI skips cases that depend on the local machine) |
+| Run frontend tests / smoke | `pnpm -C apps/desktop test`; for smoke, `pnpm -C apps/desktop exec playwright install chromium` first, then `pnpm -C apps/desktop exec playwright test --grep @smoke` |
+| Check before committing | `bash scripts/check.sh --full` |
+| Skip one CI group (mac / frontend / E2E) | Put `SKIP_CI_MAC_TEST` / `SKIP_CI_FRONTEND_TEST` / `SKIP_CI_E2E_TEST` on the PR; see "CI switches" below |
+| Self-check the PR body / screenshots / gate loosening | `python3 scripts/pr-body-check.py --body-file <file> --base origin/main --head HEAD` |
+| Check contracts / platform isolation / config truth | `bash scripts/check-contracts.sh`, `bash scripts/check-platform-isolation.sh`, `bash scripts/check-config-truth.sh` |
+| Fetch / verify models | `bash scripts/fetch-models.sh`, `bash scripts/verify-models.sh` |
+| Build DMGs | `bash scripts/build-dmg.sh --pack minimal\|recommended` (both by default) |
+| Create a local signing certificate | `bash scripts/make-signing-cert.sh` (preview first, then `--apply`) |
+| Self-check the local environment | `bash scripts/doctor.sh` |
+| Run end-to-end tests (optional) | `bash scripts/e2e-setup.sh` → `e2e-doctor.sh` → `e2e.sh` |
+| Prepare a new worktree | `bash scripts/setup-worktree.sh` |
+| Run a long command in a given directory (timeout / log) | `bash scripts/wt-run.sh --timeout 280 --log /tmp/x.log <absolute dir> <command>` |
+| Compact cargo output | `cargo nextest run 2>&1 \| bash scripts/filter-cargo-output.sh` |
 
-## 报告问题与功能建议
+## Reporting bugs and feature requests
 
-- **Bug**：使用仓库的 Bug 报告模板。提交前先搜索已有 Issue；附应用版本、macOS 版本、芯片、安装方式（DMG / 源码）、涉及的音频链路（旁听 / 发言）、复现步骤、预期与实际结果。日志与诊断包请先脱敏，不要包含 API Key、识别/翻译原文、会议内容或个人信息。
-- **功能建议**：使用功能建议模板，说明要解决的问题、期望方案、考虑过的替代方案，以及是否愿意提交 PR。
-- **安全漏洞**：不要开公开 Issue，按 [SECURITY.md](SECURITY.md) 私密报告。
+- **Bug:** use the bug report template. Search existing issues first; include app version, macOS version, chip, install method (DMG / source), the audio path involved (listening / speaking), repro steps, and expected vs actual result. Scrub logs and diagnostics first: no API keys, no recognized or translated text, no meeting content, no personal data.
+- **Feature request:** use the feature request template; state the problem, the solution you want, alternatives you considered, and whether you are willing to send a PR.
+- **Security vulnerabilities:** do not open a public issue; report privately per [SECURITY.md](SECURITY.md).
 
-## 环境要求
+## Requirements
 
-- macOS ≥ 15.0（Apple 芯片或 Intel）。
-- Xcode 命令行工具：`xcode-select --install`。
-- Rust：版本由 `rust-toolchain.toml` 固定（当前 1.99.1），通过 [rustup](https://rustup.rs) 安装。
-- Node.js 24 与 pnpm：仓库提供 `.nvmrc`，`packageManager` 固定 pnpm 版本；推荐 `corepack enable`。
-- 基础工具：`jq`（契约检查）、`sqlite3`（macOS 自带）；一键安装 `brew install jq node pnpm uv`。
-- 可选：`cargo-nextest`（更快的测试）、`cargo-deny`（许可检查）、`cargo-about`（生成随包 `third-party-notices.html`）、`uv`（e2e Python 环境）、BlackHole 2ch（发言写入会议）。
-- 可选：Playwright 浏览器（前端冒烟）。`@playwright/test` 已作为 devDependency 固定在 `apps/desktop/package.json`，`pnpm install` 会装包但不会装浏览器；首次运行前执行 `pnpm -C apps/desktop exec playwright install chromium`。冒烟用例的组织与运行方式见 [前端 Playwright 冒烟测试](apps/desktop/e2e/README.md)，CI 的 `ui-smoke` 作业会在前端路径变化时运行同一套用例。
+- macOS ≥ 15.0 (Apple silicon or Intel).
+- Xcode command line tools: `xcode-select --install`.
+- Rust: the version is pinned by `rust-toolchain.toml` (currently 1.99.1); install via [rustup](https://rustup.rs).
+- Node.js 24 and pnpm: the repo ships `.nvmrc`, and `packageManager` pins the pnpm version; `corepack enable` is recommended.
+- Basic tools: `jq` (contract checks), `sqlite3` (ships with macOS); install everything with `brew install jq node pnpm uv`.
+- Optional: `cargo-nextest` (faster tests), `cargo-deny` (license check), `cargo-about` (generates the shipped `third-party-notices.html`), `uv` (e2e Python environment), BlackHole 2ch (to feed speech into meetings).
+- Optional: Playwright browsers (frontend smoke). `@playwright/test` is already a pinned devDependency in `apps/desktop/package.json`, so `pnpm install` installs the package but not the browser; run `pnpm -C apps/desktop exec playwright install chromium` once before the first run. How the smoke cases are organized and run is described in [Playwright smoke tests](apps/desktop/e2e/README.md); CI's `ui-smoke` job runs the same cases when frontend paths change.
 
-## 初始化
+## Setup
 
 ```bash
 bash scripts/bootstrap.sh
 ```
 
-它会依次检查工具链、安装前端依赖、下载并校验本地模型、拉取 sherpa-onnx 静态库，最后跑一遍基础检查。可重复运行，已就绪的步骤会跳过。
+It checks the toolchain, installs frontend dependencies, downloads and verifies the local models, fetches the sherpa-onnx static libraries, and finally runs the basic checks. It is safe to rerun; steps that are already done are skipped.
 
-构建与开发所需的联网依赖已默认启用（sherpa-onnx、genai、tauri-nspanel、rusqlite、rubato/rtrb 等），跑完 `bootstrap.sh` 即可直接开发/构建；`enable-online-deps.sh` 只用于可选安装 Playwright 冒烟依赖等单项操作。
+Networked dependencies needed to build and develop are enabled by default (sherpa-onnx, genai, tauri-nspanel, rusqlite, rubato/rtrb and others), so after `bootstrap.sh` you can develop and build directly; `enable-online-deps.sh` is only for single optional items such as the Playwright smoke dependencies.
 
-常用参数：
+Common flags:
 
-- `--skip-models`：先不下载模型（只开发界面时可用）。
-- `--skip-frontend`：不安装前端依赖。
-- `--with-dev-tools`：安装 nextest / cargo-deny / cargo-about / typos 等辅助工具。
+- `--skip-models`: skip the model download (fine when you only work on the UI).
+- `--skip-frontend`: do not install frontend dependencies.
+- `--with-dev-tools`: install helper tools such as nextest / cargo-deny / cargo-about / typos.
 
-模型也可以之后单独拉取，命令见 [docs/build-and-package.md](docs/build-and-package.md)「1. 准备模型」；模型写入 `.cache/`（已被 git 忽略），不会进入仓库。
+Models can also be fetched later; see step 1 (preparing models) in [docs/build-and-package.md](docs/build-and-package.md). They are written to `.cache/` (already git-ignored) and never enter the repository.
 
-## 开发运行
+## Running in development
 
 ```bash
 pnpm -C apps/desktop tauri dev
 ```
 
-首次运行需要授予：
+The first run asks for two permissions:
 
-- 「麦克风」：发言与 e2e 录音。
-- 「屏幕与系统音频录制」：旁听系统声音。
+- **Microphone**: for speaking and for e2e recording.
+- **Screen & System Audio Recording**: for listening to system audio.
 
-若要在会议软件里接收译音，请安装 BlackHole 2ch，并把会议软件的麦克风输入选为「BlackHole 2ch」。不安装也能旁听与使用原声直通。
+To receive translated speech in a meeting app, install BlackHole 2ch and set the meeting app's microphone input to it. Without it you can still listen and use original-audio passthrough.
 
-系统翻译 helper（`system-mt-helper`）不用手动构建：首次构建时 `apps/desktop/src-tauri/build.rs` 用 `swiftc` 自动编到 `src-tauri/binaries/`，Tauri 再复制到可执行文件旁；`scripts/build-system-mt-helper.sh` 只用于打包（`build-dmg.sh` 调用）或补开发副本。helper 运行期缺失或崩溃只让系统翻译降级为 `E_TR_SYSMT_UNAVAILABLE`（字幕保留原文），不影响启动与其他翻译方式。
+The system translation helper (`system-mt-helper`) needs no manual build: on the first build `apps/desktop/src-tauri/build.rs` compiles it with `swiftc` into `src-tauri/binaries/`, and Tauri copies it next to the executable. `scripts/build-system-mt-helper.sh` is only for packaging (`build-dmg.sh` calls it) or to refresh the development copy. If the helper is missing or crashes at runtime, only system translation degrades to `E_TR_SYSMT_UNAVAILABLE` (captions keep the source text); startup and the other translation modes are unaffected.
 
-## 测试与检查
+## Tests and checks
 
 ```bash
-# Rust 全量测试（需先准备模型与 tests/fixtures 合成音频）
+# Full Rust suite (models and the synthetic audio in tests/fixtures must exist first)
 cargo nextest run
-# 与 CI 相同的选组（过滤、重试、并行度都在 .config/nextest.toml 的 profile 里；模型与夹具见 [docs/build-and-package.md](docs/build-and-package.md)）：
-# ci 跑并行全量，realtime 单线程带重试地跑时序/速率敏感的用例；两个 profile 合起来就是全量。
+# The same groups CI uses (filters, retries and parallelism live in the profiles in
+# .config/nextest.toml; models and fixtures are covered in docs/build-and-package.md):
+# ci runs the full suite in parallel, realtime runs timing- and rate-sensitive cases
+# single-threaded with retries; together the two profiles are the full suite.
 cargo nextest run --workspace --profile ci
 cargo nextest run -p ptt-app -p ptt-platform-macos --profile realtime
-# 或
+# or
 cargo test
 
-# 单个 crate（更快）
+# A single crate (faster)
 cargo nextest run -p ptt-core
 
-# 前端
+# Frontend
 cd apps/desktop && node_modules/.bin/vitest run
-# 类型检查与 lint
+# Type check and lint
 pnpm -C apps/desktop check
 ```
-同一工作区不要同时跑两个 `cargo nextest` / `cargo test`：后启动的 cargo 会重建测试二进制，正在执行的进程再 spawn 时失败，报 `double-spawn ... No such file or directory`，看起来像某条用例失败。串行跑，或给第二个进程单独的 `CARGO_TARGET_DIR`。
 
-全量本地测试的前置与 CI 相同，只是 CI 在 runner 上做：先 `bash scripts/fetch-models.sh` 拉必需模型，再 `bash scripts/fetch-models.sh --only tts_fixed` 拉 Kokoro，然后 `bash scripts/gen-fixtures.sh` 用 Kokoro 生成 `tests/fixtures/synthetic/`（需要 `uv`）。`tests/audio-golden/` 与 `tests/fixtures/` 的用途与来源见 [测试音频说明](tests/audio-golden/README.md)、[测试夹具说明](tests/fixtures/README.md)。
+Never run two `cargo nextest` / `cargo test` invocations in the same workspace: the second cargo rebuilds the test binary and the running process then fails when it spawns, with `double-spawn ... No such file or directory`, which looks like a failing test case. Run them serially, or give the second process its own `CARGO_TARGET_DIR`.
 
-缺前置不是统一 SKIP：`e2e_replay_*` 直接失败并提示先生成 fixtures；自测装配用例缺必需模型判 `models_broken`；标 `#[ignore]` 的模型集成测试默认不跑，`--ignored` 时缺模型打印 SKIP 后返回。
+The full local suite has the same prerequisites as CI, which does them on the runner: `bash scripts/fetch-models.sh` for the required models, then `bash scripts/fetch-models.sh --only tts_fixed` for Kokoro, then `bash scripts/gen-fixtures.sh` uses Kokoro to generate `tests/fixtures/synthetic/` (needs `uv`). The purpose and origin of `tests/audio-golden/` and `tests/fixtures/` are described in [test audio](tests/audio-golden/README.md) and [test fixtures](tests/fixtures/README.md).
 
-CI 的 `rust` 作业由 `.github/actions/speech-assets` 拉模型：必需模型每次拉并校验 sha256；`tests/fixtures/synthetic/` 与模型目录按 `spec/models-manifest.json`、`scripts/py/gen_fixtures.py` 的哈希缓存，未命中现场生成（PR 只恢复不保存）。默认测试不依赖 Apple Translation helper（用例注入假 shell helper），helper 缺失只影响运行期降级（`E_TR_SYSMT_UNAVAILABLE`）。
+Missing prerequisites are not a uniform SKIP: `e2e_replay_*` fails outright and tells you to generate the fixtures first; self-test assembly cases missing a required model are reported as `models_broken`; model integration tests marked `#[ignore]` do not run by default, and with `--ignored` they print SKIP and return when the model is missing.
 
-提交前跑一键门禁：
+CI's `rust` job fetches models through `.github/actions/speech-assets`: required models are fetched and sha256-verified every run; `tests/fixtures/synthetic/` and the model directory are cached by the hashes in `spec/models-manifest.json` and `scripts/py/gen_fixtures.py` and generated on a miss (PRs restore the cache but never save it). The default tests do not depend on the Apple Translation helper (cases inject a fake shell helper); a missing helper only affects the runtime degradation (`E_TR_SYSMT_UNAVAILABLE`).
+
+Run the one-shot gate before committing:
 
 ```bash
 bash scripts/check.sh --full
 ```
 
-`scripts/check.sh` 并行执行 Rust 组（fmt、clippy、IPC 绑定漂移、许可）、静态组（平台隔离、配置真值、模型计划、拒绝码、命令覆盖、界面文案、脚本套件、丢弃结果、shell 变量编码、设计令牌、文档清单）与前端组（check/test/build）。默认按改动路径选组，规则与 PR 跳过条件见 `spec/engineering.md` §7、§9。`--all` 强制三组全跑；`--full` 在 `--all` 上追加契约检查并要求前端依赖存在，前端依赖缺失直接失败（只想让缺失失败时加 `--require-frontend`）。单项检查仍可单独跑 `bash scripts/check-contracts.sh`、`bash scripts/check-platform-isolation.sh`、`bash scripts/check-config-truth.sh`、`bash scripts/check-contract-drift.sh`。
+`scripts/check.sh` runs the Rust group (fmt, clippy, IPC binding drift, licenses), the static group (platform isolation, config truth, model plan, rejection codes, command coverage, UI copy, script suite, discarded results, shell variable encoding, design tokens, docs manifest) and the frontend group (check/test/build) in parallel. By default it selects groups from the changed paths; the rules and PR skip conditions are in `spec/engineering.md` §7 and §9. `--all` forces all three groups; `--full` adds the contract checks on top of `--all` and requires frontend dependencies to be present, failing when they are missing (use `--require-frontend` if you only want that failure). Single checks can still be run alone with `bash scripts/check-contracts.sh`, `bash scripts/check-platform-isolation.sh`, `bash scripts/check-config-truth.sh`, `bash scripts/check-contract-drift.sh`.
 
-### 多 worktree（并行开发）
+### Multiple worktrees (parallel development)
 
-每个 worktree 都是干净检出，`.cache`、`apps/desktop/node_modules` 与合成音频不在其中；新 worktree 建好后先跑 `bash scripts/setup-worktree.sh`。准备、删 worktree 后的死链重链、清磁盘与本机环境见 [docs/worktrees.md](docs/worktrees.md)。
+Every worktree is a clean checkout, so `.cache`, `apps/desktop/node_modules` and the synthetic audio are not in it; run `bash scripts/setup-worktree.sh` after creating one. Setup, relinking after a worktree is deleted, disk cleanup and the local environment are covered in [docs/worktrees.md](docs/worktrees.md).
 
-- 软链是本地资源，收尾用 `--unlink` 清掉，不要提交。
-- 只按路径 `git add <文件>`；共享 worktree 内不要 `git stash`、`reset`、`checkout --`、`clean`，会混掉并行改动。
-- 不要在 worktree 里重跑 `pnpm install`；每个 worktree 用自己的 `target/`，共享编译缓存用 sccache，不要共享 `CARGO_TARGET_DIR`，会等锁。
-- 删 worktree 后要在主检出查共享 node_modules 的死链并重链，否则 lint 起不来；命令见 docs/worktrees.md。
+- Symlinks are local resources; remove them with `--unlink` when you are done and never commit them.
+- Stage by path only (`git add <file>`); in a shared worktree never run `git stash`, `reset`, `checkout --` or `clean`, which would mix in parallel changes.
+- Do not rerun `pnpm install` inside a worktree; each worktree has its own `target/`, the shared compile cache is sccache, and a shared `CARGO_TARGET_DIR` only makes builds wait on the lock.
+- After deleting a worktree, check the shared `node_modules` in the main checkout for dangling links and relink them, or lint will not start; the commands are in docs/worktrees.md.
 
-## 契约先行
+## Spec first
 
-`spec/` 是行为的唯一真值。以下改动必须先改 `spec/`，再改代码，并在同一个 PR 中提交：
+`spec/` is the single source of truth for behaviour. The following changes must update `spec/` first, then the code, in the same PR:
 
-- 配置键、默认值、范围：`spec/config.schema.json`。
-- IPC 命令、事件、错误码：`spec/ipc.md` 与 `spec/ipc/*.md`、`spec/errors.md`。
-- 状态机：`spec/state-machine.md` 与分册。
-- 数据库结构或迁移：`spec/db.sql`、`spec/migrations.md`。
-- 音频管线：`spec/audio-pipeline.md` 与分册。
-- 打包与模型交付：`spec/packaging.md`、`spec/models-manifest.json`。
+- Config keys, defaults and ranges: `spec/config.schema.json`.
+- IPC commands, events and error codes: `spec/ipc.md`, `spec/ipc/*.md`, `spec/errors.md`.
+- State machines: `spec/state-machine.md` and its parts.
+- Database schema or migrations: `spec/db.sql`, `spec/migrations.md`.
+- Audio pipeline: `spec/audio-pipeline.md` and its parts.
+- Packaging and model delivery: `spec/packaging.md`, `spec/models-manifest.json`.
 
-实现顺序：契约 → trait 与类型（先写 mock 与单元测试）→ 实现 → `app` 命令/事件薄层 → 重新生成 `bindings.ts` → 前端（文案进 `zh-CN.json`）→ 测试 → 同一次提交更新受影响的 spec 与文档。
+Implementation order: contract → traits and types (mock and unit tests first) → implementation → the thin command/event layer in `app` → regenerate `bindings.ts` → frontend (copy goes into `zh-CN.json`) → tests → update the affected specs and docs in the same commit.
 
-改完后运行 `scripts/check-contracts.sh` 与 `scripts/check-contract-drift.sh`。前端 IPC 类型由 tauri-specta 生成，**不要手改** `apps/desktop/src/lib/bindings.ts`；契约变化后运行 `scripts/gen-bindings.sh`。
+After changing a contract, run `scripts/check-contracts.sh` and `scripts/check-contract-drift.sh`. Frontend IPC types are generated by tauri-specta; **do not hand-edit** `apps/desktop/src/lib/bindings.ts`, and run `scripts/gen-bindings.sh` after a contract change.
 
-「先行」在哪一层是机械的：命令、事件、错误码、配置键由 `check-contract-drift.sh` 在同一个 PR 的树上双向对照，代码或 spec 缺任一侧都红；状态机、行为语义与动态拼接的配置键没有符号级对照，靠评审和 PR 正文的「契约变更」小节，写「不涉及」前先核对本节的改动清单。
+"First" is mechanical only where symbols exist: commands, events, error codes and config keys are cross-checked in both directions on the same PR tree by `check-contract-drift.sh`, which fails when either side is missing. State machines, behavioural semantics and dynamically built config keys have no symbol-level counterpart, so they rely on review and the "Contract Changes" section of the PR body; before writing "none", re-read the change list in this section.
 
-## 平台隔离红线
+## Platform isolation red lines
 
-规则与依赖方向见 [spec/engineering.md](spec/engineering.md) §1 与 [docs/architecture.md](docs/architecture.md)；违反即 bug。`scripts/check-platform-isolation.sh` 自动检查（已并入 `scripts/check.sh` 静态组），新增 crate 无需修改脚本。
+The rules and dependency direction are in [spec/engineering.md](spec/engineering.md) §1 and [docs/architecture.md](docs/architecture.md); violating them is a bug. `scripts/check-platform-isolation.sh` checks them automatically (already part of the static group in `scripts/check.sh`), and a new crate needs no script change.
 
-## 其他硬规则
+## Other hard rules
 
-不可违反的产品约束见 [docs/constraints.md](docs/constraints.md)；工程化规则见 [spec/engineering.md](spec/engineering.md)（§10 是规则与检查的对照表），隐私、日志与密钥边界见其 §8、§13。根 [AGENTS.md](AGENTS.md) 是给 AI 代理的入口摘要。发现缺陷时先补能拦住它的检查层（单测、门禁脚本或自检），补不了再写进 [docs/pitfalls.md](docs/pitfalls.md)；没有落点视为未修完。可机械检查的部分由 `bash scripts/check.sh --full` 兜底。
+Product constraints that cannot be violated are in [docs/constraints.md](docs/constraints.md); engineering rules are in [spec/engineering.md](spec/engineering.md) (§10 maps rules to checks), and privacy, logging and key boundaries are its §8 and §13. The root [AGENTS.md](AGENTS.md) is the entry summary for AI agents. When you find a defect, add the check layer that would have caught it first (unit test, gate script or self-check); only if you cannot, write it in [docs/pitfalls.md](docs/pitfalls.md). A fix with no landing spot counts as unfinished. Whatever can be checked mechanically is covered by `bash scripts/check.sh --full`.
 
-## 代码风格
+## Code style
 
-Rust 与前端规则（命名、模块、错误处理、日志、令牌、`bindings.ts`、`platform_caps`、界面审查方向）见 [spec/engineering.md](spec/engineering.md) §2、§3、§10 与 [AGENTS.md](AGENTS.md)「硬规则」。常用命令：
+Rust and frontend rules (naming, modules, error handling, logging, tokens, `bindings.ts`, `platform_caps`, UI review direction) are in [spec/engineering.md](spec/engineering.md) §2, §3, §10 and the "hard rules" in [AGENTS.md](AGENTS.md). Common commands:
 
 ```bash
 cargo fmt --all -- --check
@@ -153,109 +156,111 @@ pnpm -C apps/desktop check
 pnpm -C apps/desktop test
 ```
 
-## 构建与打包
+## Build and packaging
 
-步骤、演练与排障（模型、DMG、签名、release、本地 e2e）见 [docs/build-and-package.md](docs/build-and-package.md)。硬规则：
+Steps, dry runs and troubleshooting (models, DMGs, signing, release, local e2e) are in [docs/build-and-package.md](docs/build-and-package.md). Hard rules:
 
-- 发布（`scripts/release.sh`、tag 推送）必须有同提交 e2e 证据，缺失直接失败；只做本地安装包用 `build-dmg.sh`。
-- 签名默认固定证书；`--adhoc` 只用于临时验证，每次重编译后麦克风与系统音频授权都会失效。
+- A release (`scripts/release.sh`, tag push) requires e2e evidence from the same commit and fails without it; use `build-dmg.sh` when you only need a local installer.
+- Signing uses a fixed certificate by default; `--adhoc` is for temporary verification only, and microphone and system audio permissions are lost after every rebuild.
 
-## 提交与 PR
+## Commits and PRs
 
-1. Fork 仓库，从 `main` 拉出主题分支。
-2. 一个 PR 只做一件事，合并前保持 `main` 可构建；提交信息用 Conventional Commits（例如 `feat(asr): 增加流式草稿`），破坏契约写 `BREAKING CHANGE:`。
-3. 改契约的 PR 必须同时包含 `spec/` 与代码，并在描述里写明契约变更。
-4. 提交前跑完「测试与检查」一节的命令，并在 PR 中附上证据（命令与结果摘要）。
-5. PR 与 `main` 有冲突时，`pull_request` 触发的检查不会启动（没有可用的合并提交），看起来像 CI 没反应；先解决冲突或更新分支再推送，然后等检查。
-6. 按 PR 模板填写正文；`PR self-check` 机械校验小节、Issue、截图与门禁放宽，常见错误见下表。
-7. 如使用 AI 工具辅助，请在 PR 描述中声明所用工具、AI 参与的部分以及你如何验证结果。
-8. 维护者可能会 squash 合并；合并后删除主题分支。
-9. `.github/CODEOWNERS` 声明维护者归属：外部 PR 会自动请求维护者评审；它不改变合并条件，必需检查仍由规则集决定。
+1. Fork the repository and branch from `main`.
+2. One PR does one thing, and `main` stays buildable before the merge; use Conventional Commits for commit messages (for example `feat(asr): add streaming draft`), and write `BREAKING CHANGE:` when a contract breaks.
+3. A PR that changes a contract must contain both `spec/` and the code, and must describe the contract change.
+4. Run the commands in "Tests and checks" before committing and attach the evidence to the PR (the commands and a summary of the results).
+5. When a PR conflicts with `main`, the `pull_request` checks do not start (there is no usable merge commit) and it looks as if CI never ran; resolve the conflict or update the branch, push, then wait for the checks.
+6. Fill in the body per the PR template; `PR self-check` mechanically validates the sections, the issue, the screenshots and gate loosening, and the common mistakes are in the table below.
+7. If you used AI tools, state in the PR description which tools, which parts the AI contributed, and how you verified the result.
+8. Maintainers may squash-merge; delete the topic branch afterwards.
+9. `.github/CODEOWNERS` declares maintainer ownership: external PRs automatically request a maintainer review. It does not change the merge conditions, which the ruleset still decides.
 
-### PR、Issue 与提交信息的语言
+### Language of PRs, issues, commits and reviews
 
-PR 与 Issue 的标题、正文，以及提交信息（`git commit` 与 squash 后的 main 提交）一律用**英文**，不要中英混写；PR 模板与 Issue 模板同为英文。squash 合并时提交信息取自 PR 标题与正文，所以正文里贴的命令输出、表格与 `Test changes:` 说明也算在内——不要为了贴原文而把中文带进来，改写或节选成英文。代码、命令、标识符、报错与界面文案可按原样引用。README、docs/、spec/ 的语言按各自约定（#73 暂缓）。
+PR titles and bodies, PR comments and review replies, commit messages (`git commit` and the squash commit on `main`) and GitHub issue titles and bodies must all be in **English** — do not mix Chinese into them. The PR and issue templates are English too. Because a squash merge takes the commit message from the PR title and body, quoted command output, tables and `Test changes:` notes in the body count as well; rewrite or excerpt them in English instead of pasting Chinese. Code, commands, identifiers, error strings and UI copy may be quoted verbatim, and the prose around a quote stays English. README, `docs/` and `spec/` follow their own language conventions (#73 is deferred).
 
-### PR 正文常见错误
+### Common PR body mistakes
 
-| 错误 | 正确写法 |
+| Mistake | What to do instead |
 |---|---|
-| 小节只留模板提示 | 提示是 HTML 注释，不算内容；每节写实际内容 |
-| 「无 Issue」不写理由 | `No issue: <reason>` |
-| 截图用本机路径或外链 | 把图拖进 PR 后粘贴 `https://github.com/user-attachments/assets/…`，写成 `![页面名](…)`；没有浏览器会话时用 `gh release upload <tag> <图>`，粘贴本仓 `…/releases/download/<tag>/<image>` 同样有效（只认本仓、只认图片后缀）。用 release 附件时，PR 存续期间不得删除或覆盖该附件与 tag——删了证据就断链，检查脚本看不出来 |
-| 改了 `apps/desktop/src` 下的 `.svelte` / `.css` 或 `apps/desktop/src/windows/*/index.html` 却没截图 | `## UI` 每页一张，标题写页面名 |
-| 改了 `spec/` 但 `Contract Changes` 没点名 | 在 `Contract Changes` 列出受影响的 `spec/` 路径 |
-| 改了文档（`spec/`、`docs/`、`README.md`、`CONTRIBUTING.md`）但 `Docs touched:` 没列全 | 补全清单；漏列按 merge-base 三点 diff 只警告、不阻塞 |
-| 为过 CI 加 `#[allow(clippy::…)]`、裸 `#[ignore]`、`.only`、收窄选组或删测试 | 先补测试；确需放宽就写 `Test changes: <放开什么、为什么、哪条测试补上>` |
+| A section left with only the template hint | The hint is an HTML comment and does not count; write real content in every section |
+| "No issue" without a reason | `No issue: <reason>` |
+| Screenshots from a local path or an external host | Drop the image into the PR and paste `https://github.com/user-attachments/assets/…` as `![page name](…)`; without a browser session, `gh release upload <tag> <image>` and the repo's own `…/releases/download/<tag>/<image>` works too (same repo only, image extensions only). While the PR is open, never delete or overwrite that asset or tag — deleting it breaks the evidence link, and the check script cannot tell |
+| `.svelte` / `.css` under `apps/desktop/src` or `apps/desktop/src/windows/*/index.html` changed without screenshots | One entry per page under `## UI`, titled with the page name |
+| `spec/` changed but `Contract Changes` does not name it | List the affected `spec/` paths under `Contract Changes` |
+| Docs changed (`spec/`, `docs/`, `README.md`, `CONTRIBUTING.md`) but `Docs touched:` is incomplete | Complete the list; a missing entry is only a warning against the merge-base three-dot diff, it does not block |
+| `#[allow(clippy::…)]`, a bare `#[ignore]`, `.only`, a narrowed test selection or a deleted test to get past CI | Write the test first; if loosening is really needed, add `Test changes: <what is loosened, why, which test covers it>` |
 
-### 合并前会跑什么
+### What runs before merge
 
-必需检查由仓库规则集定义（不在 git 里），当前是这四条（从 `Rust` 作业合并那次起）；那条 `Rust real-time bounds, run alone (macOS)` 已随作业合并移除：旧必需检查在合并后的 CI 里不再产生，留着它所有 PR 都会永久停在 `Expected`；靠 skipped 过关也不行，skipped 不等于验过。
+The required checks are defined by the repository ruleset (not in git); there are currently four, since the `Rust` jobs were merged. The former `Rust real-time bounds, run alone (macOS)` check was removed with that merge: the old required check no longer appears in the merged CI, so keeping it would leave every PR stuck on `Expected` forever; passing by being skipped does not work either, because skipped is not verified.
 
-| 必需检查 | 拦什么 | 本地复现 |
+| Required check | What it blocks | Local reproduction |
 |---|---|---|
-| `CI OK` | `changes` / `static` / `contracts` / `frontend` / `ui-smoke` / `e2e-l1` / `rust` / `e2e-gate` 的汇总，只接受 success 或 skipped（分组见 [spec/engineering.md](spec/engineering.md) §9）。其中 `ui-smoke` 用 Playwright 跑 mock 了 Tauri IPC 的 `@smoke`，只证明界面渲染，不是 e2e 证据，也不满足发布门禁 | `bash scripts/check.sh --full` |
-| `docs-manifest` | 新/移文档已登记，文档内相对链接与图片目标存在，预算与过程产物门禁 | `python3 scripts/check-docs-manifest.py`；改文档清单或门禁脚本的 PR 需 `docs-approved` |
-| `PR self-check` | 正文必填小节、`Fixes #N` / `Refs #N` 或 `No issue: <reason>`、界面截图、spec 路径、门禁放宽是否已由 `Test changes:` 说明 | `gh pr view --json body --jq .body > /tmp/pr.md`，再 `python3 scripts/pr-body-check.py --body-file /tmp/pr.md --base origin/main --head HEAD` |
-| `Conventional PR title` | 标题为 `type(scope?): 摘要`，类型表在 [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml) | 按该 workflow 的 `types` 人工核对 |
+| `CI OK` | The summary of `changes` / `static` / `contracts` / `frontend` / `ui-smoke` / `e2e-l1` / `rust` / `e2e-gate`, which accepts only success or skipped (groups in [spec/engineering.md](spec/engineering.md) §9). `ui-smoke` runs the `@smoke` Playwright cases against a mocked Tauri IPC, so it proves rendering only — it is not e2e evidence and does not satisfy the release gate | `bash scripts/check.sh --full` |
+| `docs-manifest` | New or moved documents are registered, relative links and image targets inside docs exist, and the budget and process-artifact gates hold | `python3 scripts/check-docs-manifest.py`; PRs that change the docs manifest or the gate scripts need `docs-approved` |
+| `PR self-check` | Required body sections, `Fixes #N` / `Refs #N` or `No issue: <reason>`, UI screenshots, spec paths, and whether gate loosening is explained by `Test changes:` | `gh pr view --json body --jq .body > /tmp/pr.md`, then `python3 scripts/pr-body-check.py --body-file /tmp/pr.md --base origin/main --head HEAD` |
+| `Conventional PR title` | The title is `type(scope?): summary`; the type list is in [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml) | Compare against the `types` in that workflow by hand |
 
-### 合并
+The gate accepts both `Fixes #N` and `Refs #N`, but this team always writes `Refs #N`: the issue is the only tracker, and the project manager closes it after checking the acceptance criteria.
 
-必需检查在 PR 上全绿后用 squash 合入（规则集只允许 squash）：没有合并队列，也不再重跑一次组提交，PR 自己那一轮就是唯一的门；分支不必手动更新到 main，规则集不要求分支最新。后合入的 PR 不会在先合入的提交上重跑，但合入后 `main` 的 push 跑全量（macOS Rust 作业与 E2E 证据门禁都在内），所以两个 PR 组合起来的 macOS 行为由后一次合入的 push 覆盖；`SKIP_*` 标签只缩小 PR 的运行，不会让合入后的那一轮变少。
+### Merging
 
-`rust` 作业把 `ci` 与 `realtime` 顺序跑在同一个 runner 上，单个 PR 约 24 分钟。遇到容量取消（`runner_name` 为空、`cancelled`）可以重跑一次；同一根因连续两次红就停下，开 issue 写清现场，别反复重试。
+Once the required checks are green, merge with squash (the ruleset allows squash only): there is no merge queue and no extra group run, so the PR's own run is the only gate, and the branch does not have to be updated to `main` because the ruleset does not require it to be current. A later merge does not rerun the earlier PR's checks, but the push to `main` after every merge runs the full suite (including the macOS Rust job and the E2E evidence gate), so the macOS behaviour of two PRs combined is covered by the last merge's push. `SKIP_*` labels only shrink the PR run; they never shrink that post-merge run.
 
-还没开 PR 时，把打算写的正文存成文件，用同一命令自查。`PR self-check` 由 `pull_request` 触发，但从 **base 提交**取检查器，所以同一个 PR 里改检查逻辑不会改变它自己的判定；改 `pr-check.yml` 或 `pr-body-check.py` 需要维护者加 `docs-approved`。`bash scripts/check.sh --full` 不覆盖 PR 正文，正文、截图与门禁放宽只能靠上表自查。
+The `rust` job runs the `ci` and `realtime` profiles back to back on one runner, about 24 minutes per PR. If a run is cancelled for capacity (`runner_name` empty, `cancelled`) you may rerun it once; if the same root cause turns red twice in a row, stop, open an issue with the details, and do not keep retrying.
 
-只改 README、CONTRIBUTING 或说明性文档、且不动 `docs/manifest.json` 的 PR 不排独立评审：`docs-manifest`、`PR self-check`、CodeRabbit 全绿，再由一名非作者核对语义，即可由作者 squash 合并。核对人不能是作者，也不能与作者走同一条流水线（自己核对等于自查）；结论贴成 PR 评论，一句话写清语义有没有变，不写评审标签。作者在 PR 正文写一行 `Docs-only: 本段是否为门禁/清理执行写法 = 是/否`，写「是」即回到完整评审——判断落在正文上，不靠核对人的记忆。以下仍走完整评审：`spec/`、`docs/constraints.md`、`PRODUCT.md`、`SECURITY.md`、许可文本、新增或迁移文档，以及改动门禁口径（`GATE_PATTERNS`、CI 作业、合并规则）。分不清算不算说明性文档时按完整评审走。
+Before you open a PR, save the body you intend to use as a file and self-check it with the same command. `PR self-check` is triggered by `pull_request` but takes the checker from the **base commit**, so changing the check logic in a PR does not change its own verdict; changing `pr-check.yml` or `pr-body-check.py` requires a maintainer to add `docs-approved`. `bash scripts/check.sh --full` does not cover the PR body, so the body, screenshots and gate loosening can only be self-checked with the table above.
 
-### CI 开关
+A PR that only changes README, CONTRIBUTING or explanatory docs and does not touch `docs/manifest.json` skips the independent review: once `docs-manifest`, `PR self-check` and CodeRabbit are green, one person who is not the author checks the meaning and the author may squash-merge. The checker must not be the author and must not run on the same pipeline as the author (checking your own work is self-review); the verdict is a PR comment, one sentence on whether the meaning changed, with no review labels. The author writes one line in the PR body, `Docs-only: does this change gate/cleanup wording = yes/no`; a "yes" goes back to the full review — the decision lives in the body, not in the checker's memory. The full review still applies to `spec/`, `docs/constraints.md`, `PRODUCT.md`, `SECURITY.md`, license texts, new or moved documents, and anything that changes gate semantics (`GATE_PATTERNS`, CI jobs, merge rules). If you cannot tell whether a document is explanatory, take the full review.
 
-默认照常：mac、前端、E2E 跑什么由改动分类决定，与没有标签时完全一致；只有 PR 上贴了标签才跳过。
+### CI switches
 
-| 标签 | 效果 |
+By default everything runs: which of mac, frontend and E2E jobs run is decided by the change classification, exactly as with no labels; only labels on the PR skip anything.
+
+| Label | Effect |
 |---|---|
-| `SKIP_CI_MAC_TEST` | 这张 PR 不跑 macOS 的 Rust 作业 |
-| `SKIP_CI_FRONTEND_TEST` | 不跑前端与 UI 冒烟 |
-| `SKIP_CI_E2E_TEST` | 不跑 E2E 层 |
+| `SKIP_CI_MAC_TEST` | This PR does not run the macOS Rust job |
+| `SKIP_CI_FRONTEND_TEST` | No frontend or UI smoke run |
+| `SKIP_CI_E2E_TEST` | No E2E layer |
 
-三个标签已在仓库里建好，标签本身的描述就是上表的效果；贴或摘都会重跑本 PR。
+All three labels already exist in the repository, and their descriptions are the effects above; adding or removing one reruns this PR.
 
-贴或摘**任何**标签都会重跑整轮 CI（`pull_request` 带 `labeled` / `unlabeled`，PR run 是 cancel-in-progress），新的一轮会把在途那轮顶成 cancelled——所以 `docs-approved` 这类非 CI 标签等 CI 跑完再贴。
+Adding or removing **any** label reruns the whole CI round (`pull_request` fires on `labeled` / `unlabeled`, and PR runs are cancel-in-progress), so a new round makes the in-flight one cancelled — therefore add non-CI labels such as `docs-approved` only after CI finishes.
 
-想在某轮省掉某一组，开 PR 时就贴上 `SKIP_CI_*`；事后贴同样要放弃在途再重跑。判定只有一处：`scripts/ci_policy.py`，`changes` 作业调它，其余作业只读它的输出。标签只作用于 pull request 事件：`main` 的 push 一律跑全量（那一轮是唯一见过 squash 提交的 CI），`merge_group` 事件也永远全量（规则集里已没有合并队列，这段判定留着，队列回来时仍然成立）。
+To skip one group in a given round, add `SKIP_CI_*` when you open the PR; adding it later also means dropping the in-flight run and starting over. There is exactly one place that decides: `scripts/ci_policy.py`, which the `changes` job calls while every other job only reads its output. Labels apply to pull request events only: a push to `main` always runs everything (that is the only CI round that has seen the squash commit), and `merge_group` events always run everything too (the ruleset no longer has a merge queue, but the decision is kept for when one returns).
 
-标签只对允许名单内的人生效（`ALLOWED_ACTORS`，当前为维护者账号）；名单外的人贴的标签直接忽略并按默认跑——不可信的标签只能让 CI 更严。本仓 bot 与维护者同用一个账号，所以这层挡的是外部协作者，不是权限边界。每次运行实际生效的标签、贴标签的人、跳过了哪几组，都写在 `CI OK` 作业的 step summary 里。
+Labels only work for people on the allowlist (`ALLOWED_ACTORS`, currently the maintainer account); a label from anyone else is ignored and the default applies — an untrusted label can only make CI stricter. This repository's bots share the maintainer account, so this layer stops outside collaborators, not a permission boundary. Each run records the labels actually in effect, who added them and which groups were skipped in the `CI OK` job's step summary.
 
-自动评审：CodeRabbit 在 PR 打开时自动评审一次并留下代码级评论。它的意见不是必需检查，但未解决的 thread 会挡住合并（规则集要求解决所有 thread），所以阻塞级意见必须处理，非阻塞的由作者汇总回复后一次性 resolve。之后推送修复不会再自动评审，需要再看一轮时在 PR 里评论 `@coderabbitai review`。
+Automated review: CodeRabbit reviews a PR once when it is opened and leaves code-level comments. Its opinion is not a required check, but unresolved threads block the merge (the ruleset requires all threads resolved), so blocking comments must be handled and non-blocking ones get one summary reply from the author and are then resolved in one go. Later pushes are not re-reviewed automatically; to get another round, comment `@coderabbitai review` on the PR.
 
-提交即表示你同意按 [PolyForm Noncommercial 1.0.0](LICENSE) 分发你的贡献（inbound = outbound），并同意版权人可另行授予商业许可。参与本项目即表示同意遵守 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+Submitting a contribution means you agree to license it under [PolyForm Noncommercial 1.0.0](LICENSE) (inbound = outbound) and that the copyright holder may grant commercial licenses separately. Participating means you agree to follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
-新增依赖前请说明用途、许可与维护状态，并确认在 `deny.toml` 允许的许可范围内。
+Before adding a dependency, explain its purpose, license and maintenance status, and confirm the license is allowed by `deny.toml`.
 
-## 文档准入与预算
+## Document admission and budget
 
-`docs/manifest.json` 是产品文档的唯一登记处；不在清单里的文档不能进仓库。
+`docs/manifest.json` is the only registry for product documentation; a document that is not listed cannot enter the repository.
 
-新增文档分两步：先在 PR 中把条目录入 `pending`，取得维护者 `docs-approved` 标签并合并；再提交文件、移入 `documents`。预算（文档/spec 份数与行数、单文档 `max_lines`）定义在 `docs/manifest.json` 的 `policy`，由 `python3 scripts/check-docs-manifest.py` 校验。
+New documents take two steps: first add the entry under `pending` in a PR, get the maintainer's `docs-approved` label and merge; then add the file and move the entry into `documents`. The budget (document and spec counts and lines, per-document `max_lines`) is defined in `policy` in `docs/manifest.json` and enforced by `python3 scripts/check-docs-manifest.py`.
 
-文档只保留最新态：禁止更新记录、修订历史、工作日志等流水账；任务卡、调研、临时设计、会议记录，以及 `docs/agents/`、`docs/product/`、`.personal/` 等过程目录不得入库。过时内容直接删除或并入现有文档，不追加历史章节。
+Documentation keeps only the current state: no changelogs, revision histories or work logs. Task cards, research, temporary designs, meeting notes and process directories such as `docs/agents/`, `docs/product/` and `.personal/` must not enter the repository. Delete outdated content or fold it into an existing document instead of appending a historical section.
 
-文档要写得短，不是把知道的都写下来：
+Write short documents, not everything you know:
 
-- 一句话能说完就不写两句；同一事实只在一处写，别处给链接。
-- 先给命令、判据与例外，理由压到一句；删掉「需要注意的是」「简单来说」这类填充。
-- 能用列表或表格就不用长段落；一段不超过 5 行、单行不超过约 300 字，超了就拆。
-- 修剪只删字，不删事实、命令、例外与报错原文；不为变短改写示例。
-- 预算逼近上限时先删重复内容，不申请加预算。
+- If one sentence says it, do not write two; state each fact in one place and link to it elsewhere.
+- Lead with the command, the criterion and the exception; keep the reason to one sentence; cut filler such as "note that" or "simply put".
+- Prefer lists or tables over long paragraphs; keep a paragraph under 5 lines and a line under about 300 characters, and split anything longer.
+- Trimming removes words, never facts, commands, exceptions or verbatim errors; do not rewrite an example just to make it shorter.
+- When the budget is close to its limit, delete duplicated content first rather than asking for more budget.
 
-提交前运行 `python3 scripts/check-docs-manifest.py`；它同时校验文档里的相对链接与图片目标真实存在（行内代码与围栏代码块里的示例不算链接）。PR 改动文档清单、门禁脚本或 CI（含 `.github/workflows/release.yml`）时必须带 `docs-approved`；具体文件见 `SENSITIVE_PATHS`。维护者需在 GitHub 手工创建 `docs-approved` 标签并配置分支保护。
+Run `python3 scripts/check-docs-manifest.py` before committing; it also verifies that relative links and image targets in the docs really exist (examples inside inline code and fenced blocks do not count as links). A PR that changes the docs manifest, gate scripts or CI (including `.github/workflows/release.yml`) must carry `docs-approved`; the exact files are in `SENSITIVE_PATHS`. A maintainer has to create the `docs-approved` label in GitHub by hand and configure branch protection.
 
-个人本机规则只能用仓根的 `AGENTS.local.md` 或 `CLAUDE.local.md` 定义（二选一或都用，已被 git 忽略、不入库），并由它们指向根目录 `.personal/`：个人规则、`.personal/scratch/`、`.personal/harness/` 本地安装件都放那里，整个目录同样被忽略、不入库。不要用其他本地规则文件；这些内容只在本机生效，需要团队照做的改正式文档。
+Personal, machine-local rules may only be defined in `AGENTS.local.md` or `CLAUDE.local.md` at the repository root (either or both; both are git-ignored and never committed), and those point at `.personal/` at the root: personal rules, `.personal/scratch/` and locally installed `.personal/harness/` all live there, and the whole directory is ignored and never committed. Do not use other local rule files; they only affect your machine, so anything the team must follow belongs in the official documents.
 
-## 文档
+## Docs
 
-- 产品约束 [docs/constraints.md](docs/constraints.md)、架构 [docs/architecture.md](docs/architecture.md)、已知坑 [docs/pitfalls.md](docs/pitfalls.md)
-- 视觉真值 [docs/design/DESIGN.md](docs/design/DESIGN.md) 与 [docs/design/令牌.md](docs/design/令牌.md)；契约 [spec/](spec/)
+- Product constraints [docs/constraints.md](docs/constraints.md), architecture [docs/architecture.md](docs/architecture.md), known pitfalls [docs/pitfalls.md](docs/pitfalls.md)
+- Visual truth [docs/design/DESIGN.md](docs/design/DESIGN.md) and [docs/design/令牌.md](docs/design/令牌.md); contracts [spec/](spec/)
 
-安全问题不要开公开 Issue，请按 [SECURITY.md](SECURITY.md) 私密报告。
+Do not open a public issue for a security problem; report it privately per [SECURITY.md](SECURITY.md).
