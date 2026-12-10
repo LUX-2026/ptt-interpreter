@@ -95,14 +95,20 @@
 
 <style>
   .card {
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     gap: 8px;
+    min-width: 0;
+    max-width: 100%;
     padding: 12px 14px;
     border: 1px solid var(--accent);
     border-radius: var(--radius);
     background: var(--accent-soft);
     outline: none;
+  }
+  .card p {
+    overflow-wrap: anywhere;
   }
   .card:focus-visible {
     box-shadow: 0 0 0 2px var(--accent);
