@@ -194,15 +194,17 @@ def sensitive_entries(source: str) -> set[str] | None:
 def approval_gate_hole(source: str, root: Path) -> str | None:
     """Why the head copy no longer blocks an unlabelled sensitive change, or None when it does.
 
-    Builds a throwaway repository from HEAD, drops in the head copy of check-docs-manifest.py,
-    changes APPROVAL_PROBE_PATH, and runs it twice: without the label it must fail, with the
-    label it must pass. A copy that passes both is one that no longer enforces the label; one
-    that fails both is broken for an unrelated reason and cannot vouch for anything.
+    Builds throwaway repositories from HEAD, drops in the head copy of check-docs-manifest.py, and
+    runs it twice per shape: once where the change is an ordinary sensitive path, and once where
+    the change is the checker itself (a guard can exempt only its own file). Each must fail
+    without `docs-approved` and pass with it. A copy that passes both is one that no longer
+    enforces the label; one that fails both is broken for an unrelated reason and cannot vouch
+    for anything.
 
     This is the one place the head is executed, and deliberately so: a guard disabled behind
-    `if False` or a label read from a different name looks correct in the text. It happens in a
-    throwaway repository with the job's read-only token, the same code path the docs-manifest job
-    already runs.
+    `if False`, a label read from a different name, or an exemption for its own file all look
+    correct in the text. It happens in a throwaway repository with the job's read-only token, the
+    same code path the docs-manifest job already runs.
     """
     import io
     import tarfile
@@ -213,57 +215,61 @@ def approval_gate_hole(source: str, root: Path) -> str | None:
         ).stdout
     except (OSError, subprocess.CalledProcessError) as exc:
         return f"无法取出当前树来试跑 head 副本：{exc}"
-    with tempfile.TemporaryDirectory() as tmp:
-        fixture = Path(tmp)
+
+    def probe_shape(target: str) -> str | None:
         try:
-            tarfile.open(fileobj=io.BytesIO(archive)).extractall(fixture)
-            (fixture / APPROVAL_FILE).write_text(source)
-        except (OSError, tarfile.TarError) as exc:
-            return f"无法在临时仓库里铺开 head 副本：{exc}"
+            with tempfile.TemporaryDirectory() as tmp:
+                fixture = Path(tmp)
+                tarfile.open(fileobj=io.BytesIO(archive)).extractall(fixture)
+                (fixture / APPROVAL_FILE).write_text(source)
 
-        def git(*args: str) -> str:
-            result = subprocess.run(
-                ["git", "-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
-                 "-c", "commit.gpgsign=false", *args],
-                cwd=fixture, capture_output=True, text=True, check=False,
-            )
-            if result.returncode != 0:
-                raise RuntimeError(result.stderr.strip() or "git " + " ".join(args) + " failed")
-            return result.stdout
+                def git(*args: str) -> str:
+                    result = subprocess.run(
+                        ["git", "-c", "user.name=probe",
+                         "-c", "user.email=probe@example.invalid",
+                         "-c", "commit.gpgsign=false", *args],
+                        cwd=fixture, capture_output=True, text=True, check=False,
+                    )
+                    if result.returncode != 0:
+                        raise RuntimeError(
+                            result.stderr.strip() or "git " + " ".join(args) + " failed")
+                    return result.stdout
 
-        try:
-            git("init", "-q")
-            git("add", "-A")
-            git("commit", "-q", "--no-verify", "-m", "base")
-            probe = fixture / APPROVAL_PROBE_PATH
-            probe.write_text(probe.read_text() + "\n# approval probe\n")
-            git("commit", "-q", "--no-verify", "-am", "probe")
-        except (OSError, RuntimeError) as exc:
-            return f"无法搭建试跑仓库：{exc}"
+                git("init", "-q")
+                git("add", "-A")
+                git("commit", "-q", "--no-verify", "-m", "base")
+                changed = fixture / target
+                changed.write_text(changed.read_text() + "\n# approval probe\n")
+                git("commit", "-q", "--no-verify", "-am", "probe")
 
-        def run(labels: str) -> subprocess.CompletedProcess:
-            return subprocess.run(
-                ["python3", "-I", APPROVAL_FILE, "--base", "HEAD~1", "--labels", labels],
-                cwd=fixture, capture_output=True, text=True, check=False,
-                timeout=APPROVAL_PROBE_TIMEOUT,
-            )
+                def run(labels: str) -> subprocess.CompletedProcess:
+                    return subprocess.run(
+                        ["python3", "-I", APPROVAL_FILE, "--base", "HEAD~1", "--labels", labels],
+                        cwd=fixture, capture_output=True, text=True, check=False,
+                        timeout=APPROVAL_PROBE_TIMEOUT,
+                    )
 
-        try:
-            unlabelled = run("")
-            labelled = run("docs-approved")
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return f"head 副本试跑失败：{exc}"
+                unlabelled = run("")
+                labelled = run("docs-approved")
+        except (OSError, RuntimeError, tarfile.TarError, subprocess.TimeoutExpired) as exc:
+            return f"无法在临时仓库里试跑 head 副本（{target}）：{exc}"
         if unlabelled.returncode == 0:
             return (
-                f"head 副本在无 `docs-approved` 时放行了敏感改动（{APPROVAL_PROBE_PATH}）："
+                f"head 副本在无 `docs-approved` 时放行了敏感改动（{target}）："
                 "`SENSITIVE_PATHS` 或读取标签的判定被改宽或失效，等于自己放行自己"
             )
         if labelled.returncode != 0:
             tail = (labelled.stdout + labelled.stderr).strip().splitlines()[-3:]
             return (
-                "head 副本在试跑仓库里带上标签也失败，无法判定它是否仍拦无标签改动："
-                + "；".join(tail)
+                f"head 副本在试跑仓库里带上标签也失败（{target}），"
+                "无法判定它是否仍拦无标签改动：" + "；".join(tail)
             )
+        return None
+
+    for target in (APPROVAL_PROBE_PATH, APPROVAL_FILE):
+        hole = probe_shape(target)
+        if hole:
+            return hole
     return None
 
 
