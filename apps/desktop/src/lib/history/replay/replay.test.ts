@@ -1,0 +1,545 @@
+// 重跑面板（#135，界面内容契约 v4.7）：七个状态、动作串、逐字异常句与关闭—重开口径。
+// 组件只通过 ReplayApi 读命令返回；测试注入假后端，不读产物文件。
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import type { AppErrorDto, ReplayLineDto, ReplayProbeDto, ReplayStatusDto } from '$lib/bindings';
+import HistoryPage from '$lib/history/HistoryPage.svelte';
+import type { HistoryApi } from '$lib/settings/history/services';
+import type { SessionSummary } from '$lib/settings/history/types';
+import ReplayPanel from './ReplayPanel.svelte';
+import { ReplayController } from './controller.svelte';
+import type { ReplayApi } from './services';
+
+const { copyText, saveAsFile } = vi.hoisted(() => ({
+  copyText: vi.fn(async () => true),
+  saveAsFile: vi.fn(() => true),
+}));
+vi.mock('$lib/export/download', () => ({ copyText, saveAsFile }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}), emit: vi.fn() }));
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.clearAllMocks();
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+const ok = <T,>(data: T) => Promise.resolve({ status: 'ok' as const, data });
+const fail = (detail: string): Promise<{ status: 'error'; error: AppErrorDto }> =>
+  Promise.resolve({
+    status: 'error' as const,
+    error: { code: 'E_INTERNAL', user_message: '后端原文不应出现', buttons: [], retryable: false, detail },
+  });
+
+const PATH = '/tmp/talk.wav';
+const OUT = `${PATH}.replay-r1.jsonl`;
+
+const probe = (over: Partial<ReplayProbeDto> = {}): ReplayProbeDto => ({
+  enabled: true,
+  reason: null,
+  duration_ms: 18_650,
+  sample_rate: 16_000,
+  channels: 1,
+  latest_jsonl: null,
+  latest_jsonl_ms: null,
+  ...over,
+});
+
+const line = (index: number, speaker: string | null = null): ReplayLineDto => ({
+  index,
+  start_ms: index * 1000,
+  end_ms: index * 1000 + 900,
+  raw: `raw ${index}`,
+  translated: `译 ${index}`,
+  speaker,
+});
+
+const status = (state: string, over: Partial<ReplayStatusDto> = {}): ReplayStatusDto => ({
+  run_id: 'r1',
+  state,
+  done: 0,
+  next_index: 0,
+  output_jsonl: null,
+  output_meta: null,
+  failure: null,
+  diarization: 'off',
+  lines: [],
+  ...over,
+});
+
+function fakeApi(over: Partial<ReplayApi> = {}): ReplayApi {
+  return {
+    current: vi.fn(() => ok({ run_id: null, state: null, done: 0 })),
+    pickWav: vi.fn(() => ok<string | null>(PATH)),
+    probe: vi.fn(() => ok(probe())),
+    start: vi.fn(() => ok({ run_id: 'r1', output_jsonl: OUT, output_meta: `${PATH}.meta.json` })),
+    status: vi.fn(() => ok(status('running'))),
+    cancel: vi.fn(() => ok(null)),
+    resume: vi.fn(() => ok({ run_id: 'r1', output_jsonl: OUT, output_meta: `${PATH}.meta.json` })),
+    abandon: vi.fn(() => ok(null)),
+    discard: vi.fn(() => ok(null)),
+    ...over,
+  } as ReplayApi;
+}
+
+function mount(c: ReplayController) {
+  return render(ReplayPanel, { props: { controller: c } });
+}
+
+async function selected(api: ReplayApi): Promise<ReplayController> {
+  const c = new ReplayController(api);
+  await c.openEntry();
+  return c;
+}
+
+async function interrupted(
+  api: ReplayApi,
+  rows: ReplayLineDto[] = [line(0), line(1)],
+): Promise<{ c: ReplayController; api: ReplayApi }> {
+  api.status = vi.fn(() =>
+    ok(status('interrupted', { done: rows.length, lines: rows, output_jsonl: OUT, next_index: rows.length })),
+  ) as ReplayApi['status'];
+  const c = await selected(api);
+  await c.start();
+  await vi.advanceTimersByTimeAsync(500);
+  return { c, api };
+}
+
+describe('已选态（RUI-2 / RUI-5 / RUI-20）', () => {
+  it('显示文件名、时长、采样率/声道、三档与「结果写到录音旁边」；只重翻无产物时禁用并点名另一档', async () => {
+    const api = fakeApi();
+    const c = await selected(api);
+    mount(c);
+
+    expect(screen.getByRole('heading', { name: '重跑录音' })).toBeTruthy();
+    expect(screen.getByTestId('replay-file-name')).toHaveTextContent('talk.wav');
+    expect(screen.getByTestId('replay-file-facts')).toHaveTextContent('00:18');
+    expect(screen.getByTestId('replay-file-facts')).toHaveTextContent('16000 Hz');
+    expect(screen.getByTestId('replay-file-facts')).toHaveTextContent('1 声道');
+    expect(screen.getByText('结果写到录音旁边，原 WAV 和历史记录都不会变')).toBeTruthy();
+    expect(screen.getByTestId('replay-mode-input-recognize_translate')).toBeEnabled();
+    expect(screen.getByTestId('replay-mode-everything')).toHaveTextContent('全部重跑（加发言人标注）');
+    expect(screen.getByTestId('replay-mode-input-translate_only')).toBeDisabled();
+    expect(screen.getByText('先用「重新识别并翻译」跑一次，才能只重跑翻译')).toBeTruthy();
+    // RUI-20：已选态有中性出口，不必先开始一次重跑。
+    await fireEvent.click(screen.getByTestId('replay-close'));
+    expect(c.phase).toBe('closed');
+    expect(c.entry.key).toBe('replay.entry.idle');
+  });
+
+  it('有旧产物时可选「只重新翻译」，开始把上次 .jsonl 传给后端（不重新识别）', async () => {
+    const api = fakeApi({
+      probe: vi.fn(() => ok(probe({ latest_jsonl: '/tmp/talk.wav.replay-old.jsonl' }))) as unknown as ReplayApi['probe'],
+    });
+    const c = await selected(api);
+    mount(c);
+    await fireEvent.click(screen.getByTestId('replay-mode-input-translate_only'));
+    await vi.advanceTimersByTimeAsync(0);
+    await fireEvent.click(screen.getByTestId('replay-start'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.start).toHaveBeenCalledWith(PATH, 'translate_only', '/tmp/talk.wav.replay-old.jsonl');
+  });
+
+  it('开始前文件被移走（RUI-14）：留在已选态，就地显示 missing 那句', async () => {
+    const api = fakeApi({
+      start: vi.fn(() => fail('invalid:missing')) as unknown as ReplayApi['start'],
+    });
+    const c = await selected(api);
+    mount(c);
+    await fireEvent.click(screen.getByTestId('replay-start'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText('找不到这个文件了，可能被移动或删除。换一个文件。')).toBeTruthy();
+    expect(screen.getByTestId('replay-start')).toBeEnabled();
+    expect(c.phase).toBe('selected');
+  });
+
+  it('文件不可回放（RUI-3 / RUI-12）：只给原因、禁用开始与换文件，不放档位开关', async () => {
+    const api = fakeApi({
+      probe: vi.fn(() =>
+        ok(
+          probe({
+            enabled: false,
+            reason: 'unsupported_format',
+            duration_ms: 0,
+            sample_rate: 0,
+            channels: 0,
+          }),
+        ),
+      ) as unknown as ReplayApi['probe'],
+    });
+    const c = await selected(api);
+    mount(c);
+    const reason = screen.getByTestId('replay-reason');
+    expect(reason).toHaveTextContent('WAV');
+    expect(reason).toHaveTextContent('16 kHz、单声道、16-bit PCM 或 32-bit float');
+    expect(reason).not.toHaveTextContent('已转换');
+    expect(screen.getByTestId('replay-start')).toBeDisabled();
+    expect(screen.queryByTestId('replay-mode-input-recognize_translate')).toBeNull();
+    expect(screen.getByTestId('replay-change')).toBeTruthy();
+    // 界面不显示后端 message / detail 原文（夹具里的 user_message 是「后端原文不应出现」）。
+    expect(screen.queryByText('后端原文不应出现')).toBeNull();
+  });
+
+  it('开始被拒两句逐字、不混用（RUI-18）', async () => {
+    const api = fakeApi({
+      start: vi.fn(() => fail('invalid:replay_running')) as unknown as ReplayApi['start'],
+    });
+    const c = await selected(api);
+    mount(c);
+    await fireEvent.click(screen.getByTestId('replay-start'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      screen.getByText('现在有一段录音正在重跑，一次只能跑一段。等它跑完，再点开始；这段的选择还留着。'),
+    ).toBeTruthy();
+    expect(screen.getByTestId('replay-mode-input-recognize_translate')).toBeEnabled();
+    expect(c.phase).toBe('selected');
+
+    api.start = vi.fn(() => fail('invalid:replay_unfinished')) as unknown as ReplayApi['start'];
+    await fireEvent.click(screen.getByTestId('replay-start'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      screen.getByText('还有一段中断的重跑没结束，一次只能跑一段。先去继续或换文件处理那一段，再开始这一段。'),
+    ).toBeTruthy();
+  });
+});
+
+describe('运行中（RUI-6 / RUI-9 / RUI-19）', () => {
+  it('显示已出句数与两句常驻说明；随 done 增长；不出现百分比或总句数', async () => {
+    let done = 2;
+    const api = fakeApi({
+      status: vi.fn(() =>
+        ok(
+          status('running', {
+            done: done,
+            lines: [line(0, 'spk5'), line(1, 'spk9'), line(2, 'spk5'), line(3, '我')],
+          }),
+        ),
+      ) as unknown as ReplayApi['status'],
+    });
+    const c = await selected(api);
+    mount(c);
+    await fireEvent.click(screen.getByTestId('replay-start'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(screen.getByTestId('replay-progress')).toHaveTextContent('已出 2 句');
+    expect(screen.getByText('句子会一句一句出现；长录音要几分钟，随时可以停。')).toBeTruthy();
+    expect(screen.getByText('面板只显示最近 200 句，完整结果在文件里')).toBeTruthy();
+    expect(screen.queryByText(/%|共 \d+ 句/)).toBeNull();
+    // RUI-19：spk5=1、spk9=2，同一个标签全程同号；「我」不显示也不占号。
+    const speakers = screen.getAllByTestId('replay-line-speaker').map((n) => n.textContent?.trim());
+    expect(speakers).toEqual(['发言人 1', '发言人 2', '发言人 1']);
+
+    done = 3;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(screen.getByTestId('replay-progress')).toHaveTextContent('已出 3 句');
+  });
+
+  it('停止走 replay_cancel，下一句边界变中断并保留已出句数', async () => {
+    const api = fakeApi();
+    const c = await selected(api);
+    mount(c);
+    await fireEvent.click(screen.getByTestId('replay-start'));
+    await vi.advanceTimersByTimeAsync(500);
+    api.status = vi.fn(() =>
+      ok(status('interrupted', { done: 2, lines: [line(0), line(1)], output_jsonl: OUT })),
+    ) as ReplayApi['status'];
+    await fireEvent.click(screen.getByTestId('replay-stop'));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(api.cancel).toHaveBeenCalledWith('r1');
+    expect(screen.getByTestId('replay-progress')).toHaveTextContent('已出 2 句');
+    expect(screen.getByTestId('replay-phase')).toHaveTextContent('中断');
+  });
+
+  it('停止 → 中断：路径文本、复制路径与「已复制」短提示；继续遇文件缺失留在中断态（RUI-7 / RUI-21）', async () => {
+    const { c, api } = await interrupted(fakeApi());
+    mount(c);
+    expect(screen.getByTestId('replay-progress')).toHaveTextContent('已出 2 句');
+    expect(screen.getByTestId('replay-output')).toHaveTextContent(OUT);
+    expect(screen.queryByText('在访达中显示')).toBeNull();
+
+    await fireEvent.click(screen.getByTestId('replay-copy'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(copyText).toHaveBeenCalledWith(OUT);
+    expect(screen.getByTestId('replay-copied')).toHaveTextContent('已复制');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(screen.queryByTestId('replay-copied')).toBeNull();
+
+    api.resume = vi.fn(() => fail('invalid:missing')) as unknown as ReplayApi['resume'];
+    await fireEvent.click(screen.getByTestId('replay-continue'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText('找不到这个文件了，可能被移动或删除。换一个文件。')).toBeTruthy();
+    expect(screen.getByTestId('replay-phase')).toHaveTextContent('中断');
+    expect(screen.getByTestId('replay-continue')).toBeEnabled();
+  });
+
+  it('续跑发现内容变了 → 失败态，不给「继续」（#180 / RUI-10）', async () => {
+    const api = fakeApi();
+    api.status = vi.fn(() =>
+      ok(status('interrupted', { done: 2, lines: [line(0), line(1)], output_jsonl: OUT })),
+    ) as ReplayApi['status'];
+    const c = await selected(api);
+    await c.start();
+    await vi.advanceTimersByTimeAsync(500);
+    mount(c);
+    api.resume = vi.fn(() => fail('invalid:source_changed')) as unknown as ReplayApi['resume'];
+    api.status = vi.fn(() =>
+      ok(status('failed', { done: 2, failure: 'replay_source_changed', output_jsonl: OUT })),
+    ) as ReplayApi['status'];
+    await fireEvent.click(screen.getByTestId('replay-continue'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      screen.getByText(
+        '原录音（或上次的识别结果）在中断后变过了，已出的句子没法接着往下写。重新选这个文件（或换一个），从头跑一次；已出的句子仍在文件里。',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByTestId('replay-continue')).toBeNull();
+    expect(screen.getByTestId('replay-reselect')).toBeTruthy();
+  });
+});
+
+describe('中断态出口（RUI-16 / RUI-17 / 丢弃）', () => {
+  it('换文件先选后确认：确认句带已出句数；确认后结束旧断点、新文件进已选态', async () => {
+    const { c, api } = await interrupted(fakeApi());
+    mount(c);
+    api.pickWav = vi.fn(() => ok<string | null>('/tmp/new.wav')) as unknown as ReplayApi['pickWav'];
+    api.probe = vi.fn((p: string) =>
+      ok(probe({ latest_jsonl: p === PATH ? null : '/tmp/new.wav.replay-old.jsonl' })),
+    ) as unknown as ReplayApi['probe'];
+    await fireEvent.click(screen.getByTestId('replay-change'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      screen.getByText('换文件会结束这段断点；已出的 2 句保留在文件里，但不能再继续。'),
+    ).toBeTruthy();
+    expect(api.abandon).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByTestId('replay-change-confirm'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.abandon).toHaveBeenCalledWith('r1');
+    expect(screen.getByTestId('replay-file-name')).toHaveTextContent('new.wav');
+    expect(c_phase()).toBe('selected');
+  });
+
+  it('取消文件框不结束断点（RUI-17）', async () => {
+    const { c, api } = await interrupted(fakeApi());
+    mount(c);
+    api.pickWav = vi.fn(() => ok<string | null>(null)) as unknown as ReplayApi['pickWav'];
+    await fireEvent.click(screen.getByTestId('replay-change'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.queryByTestId('replay-change-confirm')).toBeNull();
+    expect(api.abandon).not.toHaveBeenCalled();
+    expect(screen.getByTestId('replay-phase')).toHaveTextContent('中断');
+  });
+
+  it('丢弃需二次确认；失败停在中断态并写「丢弃没完成，再试一次。」', async () => {
+    const { c, api } = await interrupted(fakeApi());
+    mount(c);
+    await fireEvent.click(screen.getByTestId('replay-discard'));
+    expect(
+      screen.getByText('丢弃这次重跑的结果？已出的句子会被删除；WAV 和历史记录不受影响。'),
+    ).toBeTruthy();
+    expect(api.discard).not.toHaveBeenCalled();
+    api.discard = vi.fn(() => fail('replay_io')) as unknown as ReplayApi['discard'];
+    await fireEvent.click(screen.getByTestId('replay-discard-confirm'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.discard).toHaveBeenCalledWith('r1');
+    expect(screen.getByText('丢弃没完成，再试一次。')).toBeTruthy();
+    expect(screen.getByTestId('replay-phase')).toHaveTextContent('中断');
+  });
+});
+
+describe('完成与失败（RUI-8 / RUI-10）', () => {
+  it('完成态显示句子数、模式、路径、200 句说明与无标注器那句；不显示时间与语言对', async () => {
+    const api = fakeApi();
+    api.status = vi.fn(() =>
+      ok(
+        status('complete', {
+          done: 5,
+          output_jsonl: OUT,
+          diarization: 'unavailable',
+          lines: [line(0), line(1), line(2), line(3), line(4)],
+        }),
+      ),
+    ) as ReplayApi['status'];
+    const c = await selected(api);
+    await c.start();
+    await vi.advanceTimersByTimeAsync(500);
+    mount(c);
+    expect(screen.getByTestId('replay-progress')).toHaveTextContent('已出 5 句');
+    expect(screen.getByTestId('replay-mode-used')).toHaveTextContent('重新识别并翻译');
+    expect(screen.getByTestId('replay-output')).toHaveTextContent(OUT);
+    expect(screen.getByText('面板只显示最近 200 句，完整结果在文件里')).toBeTruthy();
+    expect(screen.getByText('这次没有可用标注器，没有发言人信息。')).toBeTruthy();
+    expect(screen.queryByText(/完成于|语言对/)).toBeNull();
+    expect(screen.queryByText('在访达中显示')).toBeNull();
+  });
+
+  it('失败态没有「继续」，路径为 null 时不渲染路径与复制；按码给逐字一句', async () => {
+    const api = fakeApi({
+      start: vi.fn(() =>
+        ok({ run_id: 'r1', output_jsonl: OUT, output_meta: `${PATH}.meta.json` }),
+      ) as unknown as ReplayApi['start'],
+      status: vi.fn(() =>
+        ok(status('failed', { done: 0, failure: 'replay_translate_failed', output_jsonl: null })),
+      ) as unknown as ReplayApi['status'],
+    });
+    const c = await selected(api);
+    await c.start();
+    await vi.advanceTimersByTimeAsync(500);
+    mount(c);
+    expect(
+      screen.getByText('翻译出错了：多半是翻译服务连不上。检查网络和翻译设置后再试。'),
+    ).toBeTruthy();
+    expect(screen.queryByTestId('replay-continue')).toBeNull();
+    expect(screen.queryByTestId('replay-output')).toBeNull();
+    expect(screen.queryByTestId('replay-copy')).toBeNull();
+    expect(screen.getByTestId('replay-reselect')).toBeTruthy();
+  });
+});
+
+describe('入口与关闭—重开（RUI-1 / RUI-16）', () => {
+  it('入口按 replay_current 换字；关闭中断态后入口是「继续未完成的重跑」', async () => {
+    const api = fakeApi({
+      current: vi.fn(() => ok({ run_id: 'r1', state: 'interrupted', done: 3 })),
+      status: vi.fn(() =>
+        ok(status('interrupted', { done: 3, lines: [line(0), line(1), line(2)], output_jsonl: OUT })),
+      ),
+    });
+    const c = new ReplayController(api);
+    await c.init();
+    expect(c.entry).toEqual({ key: 'replay.entry.interrupted', done: 3 });
+    await c.openEntry();
+    expect(c.phase).toBe('interrupted');
+    c.close();
+    expect(c.entry.key).toBe('replay.entry.interrupted');
+    expect(c.phase).toBe('closed');
+    expect(api.abandon).not.toHaveBeenCalled();
+  });
+
+  it('replay_current 不可用（RUI-12）：点入口不弹文件框，只显示就绪提示与关闭', async () => {
+    const api = fakeApi({
+      current: vi.fn(() => fail('unavailable:replay')),
+    });
+    const c = new ReplayController(api);
+    await c.init();
+    expect(c.entry.key).toBe('replay.entry.idle');
+    await c.openEntry();
+    mount(c);
+    expect(
+      screen.getByText(
+        '重跑功能没有就绪：退出同传箱后重新打开；还不行就双击安装包重新安装（设置与历史会保留）。',
+      ),
+    ).toBeTruthy();
+    expect(api.pickWav).not.toHaveBeenCalled();
+    expect(screen.getByTestId('replay-close')).toBeTruthy();
+  });
+});
+
+function c_phase(): string {
+  // 换文件确认后控制器是新的已选态；这里从 DOM 反推，避免测试读控制器私有状态。
+  return screen.queryByTestId('replay-start') ? 'selected' : 'other';
+}
+
+// ───────────── HistoryPage 内的唯一入口（RUI-1） ─────────────
+
+const SESSION: SessionSummary = {
+  id: 1,
+  started_at: new Date(2026, 11, 10, 10, 0).getTime(),
+  ended_at: new Date(2026, 11, 10, 10, 30).getTime(),
+  title: null,
+  utt_count: 3,
+  source: 'record',
+  status: 'ended',
+  has_summary: false,
+};
+
+function historyApi(): HistoryApi {
+  return {
+    listSessions: vi.fn(() => ok([SESSION])),
+    getSession: vi.fn(() =>
+      ok({ session: SESSION, lines: [], speakers: [], summary: null }),
+    ),
+    searchHistory: vi.fn(() => ok([])),
+    renameSession: vi.fn(() => ok(SESSION)),
+    deleteSession: vi.fn(() => ok(null)),
+    clearHistory: vi.fn(() => ok(null)),
+    historyDiskUsage: vi.fn(() => ok(0)),
+    scrubHistory: vi.fn(() => ok(null)),
+  } as unknown as HistoryApi;
+}
+
+describe('历史页入口（RUI-1 / RUI-12）', () => {
+  it('唯一入口随 replay_current 换字；点开直接回运行视图，不弹文件框', async () => {
+    const replayApi = fakeApi({
+      current: vi.fn(() => ok({ run_id: 'r1', state: 'running', done: 4 })),
+      status: vi.fn(() =>
+        ok(status('running', { done: 4, lines: [line(0), line(1), line(2), line(3)] })),
+      ),
+    });
+    render(HistoryPage, {
+      props: {
+        recording: false,
+        onToggleRecord: vi.fn(),
+        notify: vi.fn(),
+        api: historyApi(),
+        now: () => new Date(2026, 11, 10, 15, 0).getTime(),
+        replayApi,
+      } as never,
+    });
+    const entry = await screen.findByTestId('hp-replay');
+    await waitFor(() => expect(entry).toHaveTextContent('重跑中 · 4 句'));
+    await fireEvent.click(entry);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(replayApi.pickWav).not.toHaveBeenCalled();
+    expect(screen.getByTestId('replay-panel')).toBeTruthy();
+  });
+
+  it('空库也保留入口：没有历史记录仍能选 WAV，面板照常打开', async () => {
+    const emptyHistory = {
+      ...historyApi(),
+      listSessions: vi.fn(() => ok([])),
+    } as unknown as HistoryApi;
+    render(HistoryPage, {
+      props: {
+        recording: false,
+        onToggleRecord: vi.fn(),
+        notify: vi.fn(),
+        api: emptyHistory,
+        now: () => new Date(2026, 11, 10, 15, 0).getTime(),
+        replayApi: fakeApi(),
+      } as never,
+    });
+    expect(await screen.findByTestId('hp-empty')).toBeTruthy();
+    const entry = screen.getByTestId('hp-replay');
+    expect(entry).toHaveTextContent('从 WAV 文件重跑…');
+    expect(screen.queryByTestId('hp-query')).toBeNull();
+    await fireEvent.click(entry);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByTestId('replay-panel')).toBeTruthy();
+  });
+
+  it('服务未就绪时入口不禁用；点开不弹文件框，只显示那句与关闭', async () => {
+    const replayApi = fakeApi({ current: vi.fn(() => fail('unavailable:replay')) });
+    render(HistoryPage, {
+      props: {
+        recording: false,
+        onToggleRecord: vi.fn(),
+        notify: vi.fn(),
+        api: historyApi(),
+        now: () => new Date(2026, 11, 10, 15, 0).getTime(),
+        replayApi,
+      } as never,
+    });
+    const entry = await screen.findByTestId('hp-replay');
+    expect(entry).toBeEnabled();
+    expect(entry).toHaveTextContent('从 WAV 文件重跑…');
+    await fireEvent.click(entry);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(replayApi.pickWav).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(
+        '重跑功能没有就绪：退出同传箱后重新打开；还不行就双击安装包重新安装（设置与历史会保留）。',
+      ),
+    ).toBeTruthy();
+  });
+});
