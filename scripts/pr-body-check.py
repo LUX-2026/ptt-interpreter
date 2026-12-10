@@ -11,7 +11,8 @@ What it enforces:
   * a spec/ change is named in the contract section;
   * no gate was loosened (allows in any spelling, workspace lints, clippy.toml,
     CI selectors, #[ignore]/#[cfg_attr(…, ignore)], focused/skipped/todo tests,
-    deleted tests) without a stated reason;
+    deleted tests, or a path dropped from `SENSITIVE_PATHS`) without a stated reason —
+    a dropped entry blocks even with a reason, since it would approve itself;
   * the evidence section carries a command, not just a verdict.
 
 It also warns, without blocking, when a changed documentation path is missing from the
@@ -89,6 +90,23 @@ GATE_PATTERNS = (
 
 def is_gate_file(path: str) -> bool:
     return any(re.match(pattern, path) for pattern in GATE_PATTERNS)
+
+
+# The file that decides which paths need the maintainer's docs-approved label. Its own job checks
+# out the PR head, so the copy that evaluates the label rule is the PR's; this checker runs from
+# the base instead and compares the two versions of the list.
+APPROVAL_FILE = "scripts/check-docs-manifest.py"
+SENSITIVE_BLOCK = re.compile(r"SENSITIVE_PATHS\s*=\s*\{(.*?)\n\}", re.S)
+QUOTED_STRING = re.compile(r'"([^"]+)"')
+APPROVAL_GUARD = '"docs-approved" not in labels'
+
+
+def sensitive_entries(text: str) -> set[str] | None:
+    """Literal path entries of `SENSITIVE_PATHS`, or None when the block cannot be read."""
+    match = SENSITIVE_BLOCK.search(text)
+    if not match:
+        return None
+    return {entry for entry in QUOTED_STRING.findall(match.group(1)) if "/" in entry}
 
 VISUAL_SUFFIXES = (".svelte", ".css")
 
@@ -464,7 +482,8 @@ def collect_changes(base: str, head: str) -> Changes:
     before: dict[str, str] = {}
     after: dict[str, str] = {}
     for path, code in status.items():
-        if not path.endswith(".rs"):
+        # The approval list is text this checker compares, so it keeps both versions like a .rs file.
+        if not path.endswith(".rs") and path != APPROVAL_FILE:
             continue
         try:
             after[path] = git("show", f"{head}:{path}")
@@ -863,6 +882,35 @@ def gate_findings(changes: Changes, body: str) -> tuple[list[str], list[str]]:
     for line in changes.added.get("clippy.toml", []):
         if re.match(r"^\s*allow-[a-z-]+\s*=\s*true\s*$", line):
             loosen(f"clippy.toml: 新增放行 `{line.strip()}`")
+
+    # The label rule runs inside the PR's own copy of check-docs-manifest.py, so a diff that drops
+    # a path from SENSITIVE_PATHS, or removes the guard that reads the label, approves itself.
+    # This blocks: a stated reason does not make it a reviewed change, and GitHub's own label rule
+    # is not something a merged commit can audit afterwards.
+    after_src = changes.after.get(APPROVAL_FILE)
+    if after_src is not None:
+        after_entries = sensitive_entries(after_src)
+        if after_entries is None:
+            errors.append(
+                f"{APPROVAL_FILE}: `SENSITIVE_PATHS` 读不出来；它必须仍是一组带引号的路径，"
+                "否则这道审批规则无法核对"
+            )
+        else:
+            moved = set(changes.origin.values())
+            for entry in sorted(sensitive_entries(changes.before.get(APPROVAL_FILE, "")) or set()):
+                if entry in after_entries or entry in moved:
+                    continue
+                if changes.status.get(entry) == "D":
+                    continue
+                errors.append(
+                    f"{APPROVAL_FILE}: `SENSITIVE_PATHS` 删掉了 `{entry}`，而该路径仍在仓库里；"
+                    "这是在不带 docs-approved 的情况下缩小审批范围，等于自己放行自己"
+                )
+        if APPROVAL_GUARD not in after_src:
+            errors.append(
+                f"{APPROVAL_FILE}: 读取 `docs-approved` 的判定被改了；审批规则要在它自己的 PR 里单独改，"
+                "不能在同一份 diff 里自解"
+            )
 
     needs_reason = sorted(path for path in changes.status if is_gate_file(path))
     renamed_gates = sorted(
@@ -1371,6 +1419,60 @@ def selftest() -> int:
 
     deleted = Changes(status={"crates/core/tests/old.rs": "D"})
     case("deleted test", GOOD_BODY, deleted, 1)
+
+    # check-docs-manifest.py runs from the head, so its approval list may not be widened silently.
+    approval_guard = 'if touched and "docs-approved" not in labels:\n    pass\n'
+    approval_base = (
+        'SENSITIVE_PATHS = {\n    "scripts/check-docs-manifest.py",\n'
+        '    "scripts/pr-body-check.py",\n}\n' + approval_guard
+    )
+    approval_file = "scripts/check-docs-manifest.py"
+    case(
+        "sensitive path added",
+        explained,
+        Changes(
+            status={approval_file: "M"},
+            before={approval_file: approval_base},
+            after={approval_file: approval_base.replace(
+                '    "scripts/pr-body-check.py",\n',
+                '    "scripts/pr-body-check.py",\n    "scripts/new-gate.py",\n')},
+        ),
+        0,
+        expect_warnings=0,
+    )
+    case(
+        "sensitive path removed",
+        explained,
+        Changes(
+            status={approval_file: "M"},
+            before={approval_file: approval_base},
+            after={approval_file: approval_base.replace('    "scripts/pr-body-check.py",\n', "")},
+        ),
+        1,
+        expect_warnings=0,
+    )
+    case(
+        "approval guard removed",
+        explained,
+        Changes(
+            status={approval_file: "M"},
+            before={approval_file: approval_base},
+            after={approval_file: approval_base.replace(approval_guard, "")},
+        ),
+        1,
+        expect_warnings=0,
+    )
+    case(
+        "sensitive entry dropped with the file itself",
+        explained,
+        Changes(
+            status={approval_file: "M", "scripts/pr-body-check.py": "D"},
+            before={approval_file: approval_base},
+            after={approval_file: approval_base.replace('    "scripts/pr-body-check.py",\n', "")},
+        ),
+        0,
+        expect_warnings=0,
+    )
 
     loosened = Changes(
         status={"Cargo.toml": "M"},
