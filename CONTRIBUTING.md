@@ -121,7 +121,7 @@ bash scripts/setup-worktree.sh          # 从主检出软链上述资源；--dry
 - 不要在 worktree 里重跑 `pnpm install`（会替换 node_modules 软链）；直接用其中的工具。
 - 每个 worktree 用自己的 `target/`；共享编译缓存用 sccache，不要共享 `CARGO_TARGET_DIR`（会等锁）。
 - 长命令用 `scripts/wt-run.sh` 限时并落日志；输出太大时接 `scripts/filter-cargo-output.sh`。
-- 磁盘紧张时先 `bash scripts/clean-build.sh --worktrees --dry-run` 看清单，确认后去掉 `--dry-run`：清各 worktree 与 Orca 工作区（`~/orca/workspaces/<repo>/`）的 `target/`，不碰 `.cache/`、`.secrets/` 与源码；有 cargo 在跑时拒绝执行。
+- 磁盘紧张时先 `bash scripts/clean-build.sh --worktrees --dry-run` 看清单，确认后去掉 `--dry-run`：清本仓库所有 git worktree 的 `target/`，不碰 `.cache/`、`.secrets/` 与源码；有 cargo 在跑时拒绝执行。
 
 可选安装 git 钩子（只警告，不拦提交）：
 

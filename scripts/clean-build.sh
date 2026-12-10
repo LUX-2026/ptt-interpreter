@@ -3,7 +3,7 @@
 # 用法: bash scripts/clean-build.sh [--dry-run] [--deep] [--worktrees] [--help]
 #   默认        只清 target/debug/incremental（dev 已关增量，残留的只会占空间）与 target/flycheck*。
 #   --deep      再清 target/debug 整个目录（下次编译靠 sccache 命中，较慢一次）；release 与 sherpa 预编译库保留。
-#   --worktrees 同时清 .claude/worktrees/*/target 与 Orca 工作区 ~/orca/workspaces/<repo>/*/target（已合并 worktree 的编译目录）。
+#   --worktrees 同时清本仓库所有 git worktree 的 target（并行 checkout 与临时检出都算）。
 #   --scratch D 清 D 下的 *-target 与 target（agent 留在 scratchpad 的独立编译目录；D 必须已存在）。
 #   --dry-run   只列出将删除的目录与大小，不删除。
 # 只清编译产物；绝不碰 .cache/（模型）、.secrets/（签名）、assets/、源码。
@@ -35,17 +35,17 @@ add() { [ -e "$1" ] && TARGETS+=("$1") || true; }
 add target/debug/incremental
 for d in target/flycheck*; do add "$d"; done
 [ "$DEEP" = 1 ] && add target/debug
-ORCA_TARGETS=()
-ORCA_ROOT="${ORCA_WORKSPACES_DIR:-$HOME/orca/workspaces}/$(basename "$PTT_ROOT")"
+# 本仓库所有 git worktree（并行 checkout、临时检出）的 target，按 worktree 根校验后再删。
+WT_TARGETS=(); WT_ROOTS=()
 if [ "$WT" = 1 ]; then
-  for d in .claude/worktrees/*/target; do add "$d"; done
-  if [ -d "$ORCA_ROOT" ]; then
-    for d in "$ORCA_ROOT"/*/target; do
-      [ -d "$d" ] || continue
-      [ "$d" = "$PTT_ROOT/target" ] && continue
-      ORCA_TARGETS+=("$d")
-    done
-  fi
+  while IFS= read -r wt; do
+    [ -n "$wt" ] || continue
+    [ "$wt" = "$PTT_ROOT" ] && continue
+    [ -d "$wt/target" ] || continue
+    WT_TARGETS+=("$wt/target"); WT_ROOTS+=("$wt")
+  done <<EOF
+$(git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
+EOF
 fi
 
 SCRATCH_TARGETS=()
@@ -55,18 +55,20 @@ if [ -n "$SCRATCH" ]; then
   for d in "$SCRATCH"/*-target "$SCRATCH"/target; do [ -d "$d" ] && SCRATCH_TARGETS+=("$d") || true; done
 fi
 
-if [ "${#TARGETS[@]}" -eq 0 ] && [ "${#ORCA_TARGETS[@]}" -eq 0 ] && [ "${#SCRATCH_TARGETS[@]}" -eq 0 ]; then say "没有可清理的编译产物。"; exit 0; fi
+if [ "${#TARGETS[@]}" -eq 0 ] && [ "${#WT_TARGETS[@]}" -eq 0 ] && [ "${#SCRATCH_TARGETS[@]}" -eq 0 ]; then say "没有可清理的编译产物。"; exit 0; fi
 for t in ${TARGETS[@]+"${TARGETS[@]}"}; do
   sz="$(du -sh "$t" 2>/dev/null | cut -f1)"
   if [ "$DRY" = 1 ]; then say "[dry-run] 将删除 ${t}（${sz}）"; continue; fi
   safe_rm_rf "$PTT_ROOT/$t" "$PTT_ROOT"
   say "已删除 ${t}（${sz}）"
 done
-if [ "${#ORCA_TARGETS[@]}" -gt 0 ]; then
-  for t in "${ORCA_TARGETS[@]}"; do
+if [ "${#WT_TARGETS[@]}" -gt 0 ]; then
+  i=0
+  while [ "$i" -lt "${#WT_TARGETS[@]}" ]; do
+    t="${WT_TARGETS[$i]}"; root="${WT_ROOTS[$i]}"; i=$((i + 1))
     sz="$(du -sh "$t" 2>/dev/null | cut -f1)"
     if [ "$DRY" = 1 ]; then say "[dry-run] 将删除 ${t}（${sz}）"; continue; fi
-    safe_rm_rf "$t" "$ORCA_ROOT"
+    safe_rm_rf "$t" "$root"
     say "已删除 ${t}（${sz}）"
   done
 fi
