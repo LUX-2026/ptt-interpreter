@@ -1092,6 +1092,6 @@ async fn e2e_wiring_offline_replay_uses_composed_services_and_config() {
         "ctx_turns=0 时第二句不带上一句译文: {second}"
     );
 
-    let _ = ptt_app::ipc_replay::replay_discard(app.state(), run.run_id);
+    ptt_app::ipc_replay::replay_discard(app.state(), run.run_id).expect("discard");
     r.shutdown();
 }
