@@ -400,6 +400,8 @@ describe('中断态出口（RUI-16 / RUI-17 / 丢弃）', () => {
     expect(screen.getByTestId('replay-phase')).toHaveTextContent('中断');
     expect(screen.getByTestId('replay-continue')).toBeTruthy();
     expect(api.abandon).not.toHaveBeenCalled();
+    // 取消后焦点回到触发它的动作行按钮，不落到文档体。
+    expect(document.activeElement).toBe(screen.getByTestId('replay-change'));
   });
 
   it('确认框展开接管焦点并带 alertdialog 语义（门 3 焦点/播报）', async () => {
@@ -591,6 +593,34 @@ describe('历史页入口（RUI-1 / RUI-12）', () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(replayApi.pickWav).not.toHaveBeenCalled();
     expect(screen.getByTestId('replay-panel')).toBeTruthy();
+  });
+
+  it('关闭面板与 Esc 关面板后焦点回到入口按钮（门 3 焦点返回）', async () => {
+    render(HistoryPage, {
+      props: {
+        recording: false,
+        onToggleRecord: vi.fn(),
+        notify: vi.fn(),
+        api: historyApi(),
+        now: () => new Date(2026, 11, 10, 15, 0).getTime(),
+        replayApi: fakeApi(),
+      } as never,
+    });
+    const entry = await screen.findByTestId('hp-replay');
+    await fireEvent.click(entry);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByTestId('replay-panel')).toBeTruthy();
+    await fireEvent.click(screen.getByTestId('replay-close'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.queryByTestId('replay-panel')).toBeNull();
+    expect(document.activeElement).toBe(entry);
+    await fireEvent.click(entry);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByTestId('replay-panel')).toBeTruthy();
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.queryByTestId('replay-panel')).toBeNull();
+    expect(document.activeElement).toBe(entry);
   });
 
   it('空库也保留入口：没有历史记录仍能选 WAV，面板照常打开', async () => {

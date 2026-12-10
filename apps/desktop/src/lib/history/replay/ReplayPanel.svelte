@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import Button from '$lib/components/Button.svelte';
   import { t, tf, type MessageKey } from '$lib/i18n';
   import type { ReplayController } from './controller.svelte';
@@ -64,14 +65,31 @@
     if (e.key !== 'Escape' || e.defaultPrevented || !controller.showPanel) return;
     e.preventDefault();
     if (controller.pendingChange) {
-      controller.cancelChange();
+      cancelChangeConfirm();
       return;
     }
     if (controller.discardOpen) {
-      controller.cancelDiscard();
+      cancelDiscardConfirm();
       return;
     }
+    closePanel();
+  }
+
+  // 焦点回收（门 3）：关面板回入口；取消确认回触发它的动作行按钮，不落到文档体。
+  function focusEntry(): void {
+    document.querySelector<HTMLElement>('[data-testid="hp-replay"]')?.focus();
+  }
+  function closePanel(): void {
     controller.close();
+    focusEntry();
+  }
+  function cancelChangeConfirm(): void {
+    controller.cancelChange();
+    void tick().then(() => document.querySelector<HTMLElement>('[data-testid="replay-change"]')?.focus());
+  }
+  function cancelDiscardConfirm(): void {
+    controller.cancelDiscard();
+    void tick().then(() => document.querySelector<HTMLElement>('[data-testid="replay-discard"]')?.focus());
   }
 </script>
 
@@ -92,7 +110,7 @@
     {#if controller.phase === 'not_ready'}
       <p class="m-0 mb-3 text-body text-[var(--ink)]" data-testid="replay-not-ready">{t('replay.not_ready')}</p>
       <div class="flex flex-wrap gap-2">
-        <Button size="sm" data-testid="replay-close" onclick={() => controller.close()}>{t('replay.action.close')}</Button>
+        <Button size="sm" data-testid="replay-close" onclick={closePanel}>{t('replay.action.close')}</Button>
       </div>
     {:else if controller.phase === 'selected'}
       <div class="mb-2" data-testid="replay-file">
@@ -160,7 +178,7 @@
         <Button size="sm" disabled={controller.busy} data-testid="replay-change" onclick={() => void controller.changeFile()}>
           {t('replay.action.change_file')}
         </Button>
-        <Button size="sm" data-testid="replay-close" onclick={() => controller.close()}>{t('replay.action.close')}</Button>
+        <Button size="sm" data-testid="replay-close" onclick={closePanel}>{t('replay.action.close')}</Button>
       </div>
     {:else if controller.phase === 'running'}
       <p class="m-0 mb-1 text-body text-[var(--ink)]" data-testid="replay-progress">{tf('replay.progress', { n: String(controller.done) })}</p>
@@ -236,7 +254,7 @@
             <Button size="sm" variant="primary" disabled={controller.busy} data-testid="replay-change-confirm" onclick={() => void controller.confirmChange()}>
               {t('replay.action.change_file')}
             </Button>
-            <Button size="sm" disabled={controller.busy} data-testid="replay-change-cancel" onclick={() => controller.cancelChange()}>
+            <Button size="sm" disabled={controller.busy} data-testid="replay-change-cancel" onclick={cancelChangeConfirm}>
               {t('replay.action.cancel')}
             </Button>
           </div>
@@ -255,7 +273,7 @@
             <Button size="sm" variant="danger" disabled={controller.busy} data-testid="replay-discard-confirm" onclick={() => void controller.confirmDiscard()}>
               {t('replay.action.discard')}
             </Button>
-            <Button size="sm" disabled={controller.busy} data-testid="replay-discard-cancel" onclick={() => controller.cancelDiscard()}>
+            <Button size="sm" disabled={controller.busy} data-testid="replay-discard-cancel" onclick={cancelDiscardConfirm}>
               {t('replay.action.cancel')}
             </Button>
           </div>
@@ -272,7 +290,7 @@
         <Button size="sm" variant="danger" data-testid="replay-discard" onclick={() => controller.discard()}>
           {t('replay.action.discard')}
         </Button>
-        <Button size="sm" data-testid="replay-close" onclick={() => controller.close()}>{t('replay.action.close')}</Button>
+        <Button size="sm" data-testid="replay-close" onclick={closePanel}>{t('replay.action.close')}</Button>
       </div>
       {/if}
     {:else if controller.phase === 'complete'}
@@ -295,7 +313,7 @@
         </div>
       {/if}
       <div class="flex flex-wrap gap-2">
-        <Button size="sm" data-testid="replay-close" onclick={() => controller.close()}>{t('replay.action.close')}</Button>
+        <Button size="sm" data-testid="replay-close" onclick={closePanel}>{t('replay.action.close')}</Button>
       </div>
     {:else if controller.phase === 'failed'}
       <p role="alert" class="m-0 mb-2 text-body text-[var(--danger-ink)]" data-testid="replay-failure">
@@ -314,7 +332,7 @@
         <Button size="sm" disabled={controller.busy} data-testid="replay-reselect" onclick={() => void controller.reselect()}>
           {t('replay.action.reselect')}
         </Button>
-        <Button size="sm" data-testid="replay-close" onclick={() => controller.close()}>{t('replay.action.close')}</Button>
+        <Button size="sm" data-testid="replay-close" onclick={closePanel}>{t('replay.action.close')}</Button>
       </div>
     {/if}
   </section>
