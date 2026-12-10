@@ -543,8 +543,8 @@
     flex: 0 0 100%;
   }
 
-  .voice-slots:not(.home) .status {
-    flex: 1 1 0;
+  .voice-slots:not(.home) .slot > .status {
+    flex: 1 1 120px;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
