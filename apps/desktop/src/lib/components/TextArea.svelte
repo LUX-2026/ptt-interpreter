@@ -61,6 +61,6 @@
     )}
   />
   {#if rest.maxlength}
-    <span class="self-end text-small text-[var(--ink-3)]" data-testid="text-area-count">{value.length}/{rest.maxlength}</span>
+    <span class="self-end text-small text-[var(--ink-2)]" data-testid="text-area-count">{value.length}/{rest.maxlength}</span>
   {/if}
 </Field>

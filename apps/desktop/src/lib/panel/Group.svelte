@@ -49,12 +49,13 @@
     pointer-events: none;
   }
 
+  /* 分组小标题：ink-2、11px、.06em（DESIGN.md「控件与文字层级」）。 */
   .title {
     margin: 0;
     color: var(--ink-2);
-    font-size: var(--fs-small);
+    font-size: 11px;
     font-weight: 600;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.06em;
     line-height: 1.25;
   }
 </style>

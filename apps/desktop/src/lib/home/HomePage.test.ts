@@ -833,7 +833,7 @@ describe('听源（ADR-0023 / 票 A4）：显示配置真值、写同一份 link
     s.detach();
   });
 
-  it('room / both：说组整组不可用（置灰 + inert），只读事实与出路逐字来自契约', async () => {
+  it('room / both：说组逐项禁用（不再整组压暗）+ inert，只读事实与出路逐字来自契约', async () => {
     const cfg = structuredClone(BASE_CONFIG);
     cfg.link = { listen: { source: 'both', room_mic: 'u-i1' } };
     const s = await setup({ config: cfg });
@@ -841,7 +841,7 @@ describe('听源（ADR-0023 / 票 A4）：显示配置真值、写同一份 link
     expect(note).toHaveTextContent('同室收音中');
     expect(note).toHaveTextContent('要说话先把听源切回系统声音');
     const controls = screen.getByTestId('group-speak').querySelector('.speak-controls') as HTMLElement;
-    expect(controls.classList.contains('muted')).toBe(true);
+    expect(controls.classList.contains('muted')).toBe(false);
     expect(controls.inert).toBe(true);
     for (const id of ['segmented-off', 'segmented-hold', 'segmented-auto']) {
       expect(screen.getByTestId(id)).toBeDisabled();

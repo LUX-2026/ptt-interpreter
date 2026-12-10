@@ -135,7 +135,7 @@
 </script>
 
 <Group id="speak" title={t('panel.speak.title')}>
-  <div class="controls" class:muted={blocked} inert={blocked}>
+  <div class="controls" inert={blocked}>
     <div
       class="modes"
       data-testid="panel-speak-mode"
@@ -233,9 +233,13 @@
 </Group>
 
 <style>
-  .controls.muted {
-    opacity: 0.38;
-    pointer-events: none;
+  /* 同室收音 / 麦克风被拒时逐项禁用：只压暗未选中项，已选中项保留完整填充与文字色，
+     否则整组 opacity 会让三档一起变灰、看不出当前方式（DESIGN.md「控件与文字层级」）。 */
+  .mode:disabled {
+    cursor: not-allowed;
+  }
+  .mode:disabled:not(.on) {
+    opacity: 0.4;
   }
   .room-note {
     margin: 6px 0 0;
@@ -274,7 +278,7 @@
       color var(--dur) var(--ease),
       box-shadow var(--dur) var(--ease);
   }
-  .mode:hover {
+  .mode:hover:not(:disabled) {
     color: var(--ink);
   }
   .mode:active {

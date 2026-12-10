@@ -555,7 +555,7 @@
       <div class="row">
         <h2 id="group-speak-title" class="title">{t('home.group.speak')}</h2>
       </div>
-      <div class="speak-controls" class:muted={roomBlocked} inert={roomBlocked}>
+      <div class="speak-controls" inert={roomBlocked}>
         <div class="row" data-testid="speak-mode-row" aria-disabled={!runOn || roomBlocked}>
           <span class="label">{t('home.speak.mode')}</span>
           <Segmented
@@ -810,11 +810,8 @@
     font-size: var(--fs-small, 12px);
     color: var(--ink-2);
   }
-  /* 同室收音：说组整组不可用；只读事实与出路留在组内、不参与置灰。 */
-  .speak-controls.muted {
-    opacity: 0.38;
-    pointer-events: none;
-  }
+  /* 同室收音：说组逐项禁用（三态选项各自 disabled）；不再整组压暗，
+     选中项保留完整填充与文字色。只读事实与出路留在组内、不参与置灰。 */
   .room-outlet {
     margin-left: 8px;
     /* DESIGN.md:151：正文/说明文字用 ink-2，ink-3 只留给图标与非文字装饰。 */

@@ -151,6 +151,12 @@ components:
 - **动效**：状态变化与浮层出现统一 160ms `ease-out`（`--dur` / `--ease`），不做装饰动画；`prefers-reduced-motion: reduce` 下全部清零。
 - **弱色分工**：`ink-3` 只用于图标与非文本装饰，正文、标签与重要后果说明不用它压暗。
 
+# 控件与文字层级
+
+- 分段选择统一一套皮肤：轨道 `canvas` + 1px `line`；选中 `surface-2` + `ink` + `shadow-card`；未选中 `ink-2`。禁用时仅未选中项 `opacity .4`，选中项保留完整填充。
+- `ink-3` 只用于图标、分隔与禁用态非文字；启用状态的正文 / 说明 / 数值一律 `ink-2` 起。
+- 说明行、后果行、成本行用 `ink-2`；每页至多一个 `accent-primary` 实心主按钮，次级动作用 button-quiet，正文内链接用 `accent` 文字链。
+
 # Do's and Don'ts
 
 - 不画会议软件、浏览器、桌面或真人；背景纯色，不出现网页外壳（导航、页脚、卡片墙）。

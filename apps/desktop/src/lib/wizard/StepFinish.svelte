@@ -424,7 +424,7 @@
     color: var(--ink);
   }
   .fact-quiet {
-    color: var(--ink-3);
+    color: var(--ink-2);
   }
 
   .try {

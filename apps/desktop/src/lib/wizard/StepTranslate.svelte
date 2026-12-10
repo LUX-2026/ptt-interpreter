@@ -330,7 +330,7 @@
           />
           {#if keyHost}
             <Button size="sm" variant="ghost" class="wizard-quiet" onclick={onOpenSite} data-testid="wizard-key-site">{t('wizard.tr.get_key_open')}</Button>
-            <span class="text-small text-[var(--ink-3)]">{keyHost}</span>
+            <span class="text-small text-[var(--ink-2)]">{keyHost}</span>
           {/if}
         </div>
         <Input
