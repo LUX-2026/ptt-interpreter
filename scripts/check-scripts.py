@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""脚本套件健康检查：语法、孤儿门禁、离线自检。
+"""Health check for the script layer: syntax, orphan gates and offline selftests.
 
-- scripts/ 下每个 `.sh` 过 `bash -n`，每个 `.py` 过一次语法解析（不产生 `__pycache__`）。
-- 每个 `check-*.sh` / `check-*.py` / `scripts/py/check_*.py` 必须至少被另一个文件引用
-  （调用或文档点名），否则是写了没人用的孤儿门禁。
-- CI workflow、`check.sh`、`check-contracts.sh` 里带校验参数（`--check*` / `--selftest`）调用的脚本，
-  必须被 `pr-body-check.py` 的 `GATE_PATTERNS` 命中——改它就可能放宽某处判定。按调用点判，不按
-  「脚本自己实现了 `--check`」判：实现了但没人调用的脚本不是门禁。
-- 运行一组不联网、不需要 cargo/pnpm 的自检，保证门禁脚本自身可红可绿。
+- Every `.sh` under `scripts/` goes through `bash -n`; every `.py` is parsed (no `__pycache__`).
+- Every `check-*.sh` / `check-*.py` / `scripts/py/check_*.py` must be referenced by another file
+  (called, or named in a doc), otherwise it is an orphan gate nobody runs.
+- A script called with a check flag (`--check*` / `--selftest`) from the CI workflows, `check.sh`
+  or `check-contracts.sh` must match a `GATE_PATTERNS` entry in `pr-body-check.py`, because
+  changing it can loosen a decision. Judged by call site, not by what the script implements: a
+  `--check` nobody calls is not a gate.
+- `--selftest` runs the offline selftests of those gate scripts, which need no network and no
+  cargo/pnpm, so a gate that cannot go red is caught. The static group (`check.sh` and CI) passes
+  it, so the selftests are themselves a gate; about 5 s for the whole set.
 
-用法：python3 -I scripts/check-scripts.py [--selftest]
-退出码：0 通过；1 有失败；2 用法错误。
+Usage: python3 -I scripts/check-scripts.py [--selftest]
+Exit code: 0 pass; 1 failures; 2 usage error.
 """
 import ast
 import importlib.util
@@ -375,7 +378,10 @@ def selftest_failures(root: Path) -> list[str]:
     for name, argv, timeout in SELFTESTS:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            failures.append(f"selftest {name}: 跳过，已用满 {TOTAL_BUDGET}s 总预算")
+            failures.append(
+                f"selftest {name}: skipped, the {TOTAL_BUDGET}s total budget is spent; "
+                f"rerun it alone with: {' '.join(argv)}"
+            )
             continue
         try:
             result = subprocess.run(
@@ -387,11 +393,17 @@ def selftest_failures(root: Path) -> list[str]:
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            failures.append(f"selftest {name}: {exc}")
+            failures.append(f"selftest {name}: {exc}; rerun it alone with: {' '.join(argv)}")
             continue
         if result.returncode != 0:
-            tail = (result.stdout + result.stderr).strip().splitlines()[-3:]
-            failures.append(f"selftest {name} (exit {result.returncode}): {' / '.join(tail)}")
+            # The failing assertion is usually a few lines above the end of the output and the
+            # exit code alone says nothing, so print more of it plus the command that reproduces.
+            output = (result.stdout + result.stderr).strip().splitlines() or ["(no output)"]
+            detail = "\n".join(f"    {line}" for line in output[-20:])
+            failures.append(
+                f"selftest {name} failed (exit {result.returncode}); "
+                f"rerun it alone with: {' '.join(argv)}\n{detail}"
+            )
     return failures
 
 
@@ -402,7 +414,8 @@ def run(root: Path, with_selftests: bool) -> list[str]:
     return failures
 
 
-def selftest() -> int:
+def meta_selftest_failures() -> list[str]:
+    """Prove the checks themselves can go red, on throwaway fixture trees."""
     failures: list[str] = gen_bindings_selftest()
 
     def write_fixture(root: Path) -> None:
@@ -505,28 +518,30 @@ def selftest() -> int:
         root = Path(tmp) / ".cache" / "ptt-interpreter"
         write_fixture(root)
         verify_fixture(root, "checkout 位于 .cache 下")
-    if failures:
-        for failure in failures:
-            print(f"FAIL: {failure}", file=sys.stderr)
-        return 1
-    print("check-scripts selftest: OK（语法错误与孤儿都能判红，被引用的不误报）")
-    return 0
+    return failures
 
 
 def main(argv: list[str]) -> int:
-    if argv and argv[0] == "--selftest":
-        return selftest()
-    if argv:
-        print("用法：python3 -I scripts/check-scripts.py [--selftest]", file=sys.stderr)
+    with_meta = argv == ["--selftest"]
+    if argv and not with_meta:
+        print("Usage: python3 -I scripts/check-scripts.py [--selftest]", file=sys.stderr)
         return 2
     root = Path(__file__).resolve().parent.parent
     failures = run(root, with_selftests=True)
+    if with_meta:
+        # --selftest adds the meta check; it must not replace the checks above, or the static
+        # group would lose syntax, orphan and gate-callsite detection the moment it is wired in.
+        failures += meta_selftest_failures()
     if failures:
         for failure in failures:
             print(f"FAIL: {failure}")
         return 1
     scripts = len(list(root.glob("scripts/**/*.sh"))) + len(list(root.glob("scripts/**/*.py")))
-    print(f"脚本套件：{scripts} 个脚本语法通过；检查脚本均有引用；{len(SELFTESTS)} 个自检通过")
+    print(
+        f"Script suite: {scripts} scripts parse, every check script is referenced, "
+        f"{len(SELFTESTS)} selftests pass"
+        + (", and the checker's own selftest passes" if with_meta else "")
+    )
     return 0
 
 

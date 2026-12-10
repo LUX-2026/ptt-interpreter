@@ -111,6 +111,8 @@ bash scripts/check.sh --full
 
 `scripts/check.sh` runs the Rust group (fmt, clippy, IPC binding drift, licenses), the static group (platform isolation, config truth, model plan, rejection codes, command coverage, UI copy, script suite, discarded results, shell variable encoding, design tokens, docs manifest) and the frontend group (check/test/build) in parallel. By default it selects groups from the changed paths; the rules and PR skip conditions are in `spec/engineering.md` §7 and §9. `--all` forces all three groups; `--full` adds the contract checks on top of `--all` and requires frontend dependencies to be present, failing when they are missing (use `--require-frontend` if you only want that failure). Single checks can still be run alone with `bash scripts/check-contracts.sh`, `bash scripts/check-platform-isolation.sh`, `bash scripts/check-config-truth.sh`, `bash scripts/check-contract-drift.sh`.
 
+The static group runs `scripts/check-scripts.py --selftest`, so every gate script's offline selftest runs locally and in CI (about 5 s). A selftest failure prints which self-test failed, its output, and the command that reruns that one alone; a gate whose selftest rots turns the static group red instead of waiting for someone to run it by hand.
+
 ### Multiple worktrees (parallel development)
 
 Every worktree is a clean checkout, so `.cache`, `apps/desktop/node_modules` and the synthetic audio are not in it; run `bash scripts/setup-worktree.sh` after creating one. Setup, relinking after a worktree is deleted, disk cleanup and the local environment are covered in [docs/worktrees.md](docs/worktrees.md).

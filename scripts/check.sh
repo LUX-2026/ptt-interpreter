@@ -91,7 +91,7 @@ if [[ $NEED_FRONT == 0 ]]; then echo "==> 前端：本次改动不涉及，跳�
   echo "==> 拒绝码字面量（spec/ipc 的 rejected:<id> ↔ 代码双向一致）"; python3 scripts/check-rejected-codes.py
   echo "==> 命令覆盖（注册表 ↔ e2e 遍历表）"; python3 scripts/check-command-coverage.py
   echo "==> 硬编码中文（界面文案须走 i18n）"; python3 -I scripts/py/check_hardcoded_cn.py .
-  echo "==> 脚本套件（语法 / 孤儿门禁 / 离线自检）"; python3 -I scripts/check-scripts.py
+  echo "==> 脚本套件（语法 / 孤儿门禁 / 离线自检）"; python3 -I scripts/check-scripts.py --selftest
   echo "==> 丢弃可失败返回值（let _ = 须写理由）"; bash scripts/check-discarded-results.sh
   echo "==> shell 变量编码"; bash scripts/check-shell-var-encoding.sh
   echo "==> 设计一致性闸（v3 令牌存在 / 旧 v2 归零 / 组件裸 hex 归零 / HUD 皮肤拆分 / 字号基线）"; python3 scripts/check-tokens.py

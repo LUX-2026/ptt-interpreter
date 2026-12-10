@@ -202,9 +202,11 @@ jobs:
       - name: Hardcoded UI text
         run: python3 -I scripts/py/check_hardcoded_cn.py .
       # Syntax of every script, no orphan check-* gate, and the offline selftests of the gate
-      # scripts themselves (the runner is covered by scripts/check.sh too).
+      # scripts themselves (the runner is covered by scripts/check.sh too). --selftest is part of
+      # the step: a gate whose selftest rots has to turn this group red, not wait for someone to
+      # remember to run it.
       - name: Script suite
-        run: python3 -I scripts/check-scripts.py
+        run: python3 -I scripts/check-scripts.py --selftest
       # The full --check needs cargo-about and a cross-target fetch; it runs in scripts/check.sh
       # locally and stays out of this 15-minute job.
       - name: License and attribution docs match model manifest
