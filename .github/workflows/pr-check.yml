@@ -1,7 +1,7 @@
 name: PR self-check
 
 # Validates the parts of a pull request that CI cannot see: the body contract, the front-end
-# screenshot, and an unloosened gate.
+# screenshot, the commit identity, and an unloosened gate.
 #
 # On a merge group there is no pull request to read: the queue only admits pull requests whose
 # required checks already passed, so this job reports success with a notice instead.
@@ -10,7 +10,7 @@ name: PR self-check
 # `pull_request_target` run (every event is a startup_failure with zero jobs; the same workflow in a
 # private repository runs, so it is the event, not this file). A gate that silently never runs is
 # worse than one a PR could edit, so the gate is the required check `PR self-check` (a check that
-# never appears blocks the merge) plus `docs-approved` on any edit of this file or the checker.
+# never appears blocks the merge) plus `docs-approved` on any edit of this file or either checker.
 #
 # Everything executed is taken from the base commit; the PR head is fetched as diff data only and is
 # never checked out or run. Keep it that way: no head checkout, no script from the head, no secrets.
@@ -56,11 +56,28 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
         id: bootstrap
+      # Fetch once, for whichever gate has a script on the base. Tying this to the body checker's
+      # bootstrap would make the identity gate fail open whenever pr-body-check.py left the base.
       - name: Fetch PR head as diff data only
-        if: github.event_name != 'merge_group' && steps.bootstrap.outputs.skip != 'true'
+        if: github.event_name != 'merge_group'
         env:
           PR: ${{ github.event.pull_request.number }}
         run: git fetch --no-tags origin "+refs/pull/${PR}/head:refs/remotes/pr/head"
+      # Same bootstrap rule for the commit-identity gate: when the branch that adds it is the PR
+      # under test, the base has no script yet, so skip with a notice.
+      - name: Commit identity bootstrap guard
+        if: github.event_name != 'merge_group'
+        run: |
+          if [ ! -f scripts/check-commit-identity.py ]; then
+            echo "::notice::scripts/check-commit-identity.py is not on the base branch yet; skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+        id: identity-bootstrap
+      - name: Check commit identity
+        if: github.event_name != 'merge_group' && steps.identity-bootstrap.outputs.skip != 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 -I scripts/check-commit-identity.py --base "$BASE_SHA" --head refs/remotes/pr/head
       - name: Check body and diff
         if: github.event_name != 'merge_group' && steps.bootstrap.outputs.skip != 'true'
         env:
