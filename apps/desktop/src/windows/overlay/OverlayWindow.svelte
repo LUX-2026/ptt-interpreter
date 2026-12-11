@@ -894,6 +894,7 @@
   class="shell relative flex h-full flex-col gap-2 rounded-xl px-4 py-3"
   class:collapsed
   class:bar={barMode}
+  class:compact={compactBottom}
   style="{look.panelStyle} {look.textStyle} {look.safeStyle} --sub-fs: {effFontSize}px; --sub-fs-raw: {effFontSizeRaw}px;"
   onmouseenter={() => {
     store.pointer(true);
@@ -1422,6 +1423,14 @@
   .shell {
     color: var(--hud-ink);
     overflow: hidden;
+  }
+  .shell.compact {
+    padding-top: 6px;
+    padding-bottom: 6px;
+    gap: 4px;
+  }
+  .shell.compact .subs {
+    min-height: 1.5em;
   }
   .shell.collapsed,
   .shell.bar {
