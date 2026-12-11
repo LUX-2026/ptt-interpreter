@@ -363,7 +363,9 @@
       {/if}
     </div>
   {:else}
-  <div class="home-groups" data-testid="home-groups">
+  <details class="home-groups-details" data-testid="home-groups-details" open={!selftest}>
+    <summary class="home-groups-summary">{t('settings.v3.group.more')}</summary>
+    <div class="home-groups" data-testid="home-groups">
     <!-- 1 运行 -->
     <section class="group" data-testid="group-run" data-group="run" aria-labelledby="group-run-title">
       <div class="row">
@@ -687,11 +689,22 @@
         </button>
       </div>
     </section>
-  </div>
+    </div>
+  </details>
   {/if}
 </div>
 
 <style>
+  .home-groups-summary {
+    cursor: pointer;
+    font-size: var(--fs-small);
+    color: var(--ink-2);
+    padding: 4px 0;
+    user-select: none;
+  }
+  .home-groups-details[open] .home-groups-summary {
+    margin-bottom: 8px;
+  }
   /* 票 13：配置读不到时的唯一内容——一行事实 + 重试，不铺默认值。 */
   .config-unknown {
     display: flex;
