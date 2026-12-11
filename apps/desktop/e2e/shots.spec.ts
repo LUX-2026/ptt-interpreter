@@ -98,14 +98,14 @@ const SHOTS: Record<string, Shot[]> = {
 
 // 各窗口默认内容区尺寸（真源：apps/desktop/src-tauri/src/window_layout.rs 与 src/lib/layout.ts）。
 const DEFAULT_SIZES: Record<string, [number, number][]> = {
-  main: [[1280, 800]],
+  main: [[880, 600]],
   panel: [[360, 640]],
   wizard: [[560, 640]],
   overlay: [[720, 240]],
 };
 const ALL_SIZES: Record<string, [number, number][]> = {
   main: [
-    [1280, 800],
+    [880, 600],
     [760, 520],
   ],
   panel: [[360, 640]],
@@ -126,6 +126,9 @@ const windows = (process.env.PTT_SHOT_WINDOWS || 'main,panel,wizard,overlay')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
+for (const name of windows) {
+  if (!SHOTS[name]) throw new Error(`未知窗口：${name}（可选：${Object.keys(SHOTS).join(', ')}）`);
+}
 const only = (process.env.PTT_SHOT_NAMES || '')
   .split(',')
   .map((s) => s.trim())

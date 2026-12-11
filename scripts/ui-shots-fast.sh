@@ -10,12 +10,13 @@
 set -euo pipefail
 . "$(dirname "$0")/lib/common.sh"
 OUT=""; WINDOWS=""; ONLY=""; ALL=0
+need_val() { [ $# -ge 2 ] || usage_err "$1 需要值"; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --help|-h) usage; exit 0 ;;
-    --out) shift; OUT="${1:-}" ;;
-    --windows) shift; WINDOWS="${1:-}" ;;
-    --only) shift; ONLY="${1:-}" ;;
+    --out) need_val "$@"; shift; OUT="$1" ;;
+    --windows) need_val "$@"; shift; WINDOWS="$1" ;;
+    --only) need_val "$@"; shift; ONLY="$1" ;;
     --all-sizes) ALL=1 ;;
     *) usage_err "未知参数：$1" ;;
   esac

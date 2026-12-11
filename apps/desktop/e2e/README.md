@@ -66,4 +66,4 @@ PTT_E2E=1 PTT_E2E_PERM_OVERRIDE=granted .cache/e2e-app/同传箱E2E.app/Contents
 
 **快环（秒级，不编 Rust）**：`bash scripts/ui-shots-fast.sh` 用 vite dev + 页面内 mock（`?mock=1` 与覆盖开关）逐窗口出图；每个窗口只跑它真实会渲染的场景（清单见 `e2e/shots.spec.ts`：主窗含设置/历史、引导、声音/发言/翻译等开关，字幕窗 20 个 `?st=` 场景）。`--windows` 选窗口，`--only` 按场景名过滤，`--all-sizes` 补最小尺寸。产物在 `.cache/ui-shots/<时间戳>/`。
 
-**慢环（真实窗口）**：`bash scripts/ui-shots-slow.sh` 先跑 `e2e-setup.sh --debug`（源码没变会跳过），启动测试 app 后用 `window-shot.sh --pid` 逐窗口截真实图；`--skip-build` 复用现有包，`--keep-open` 截完不关，`--env PTT_E2E_PERM_OVERRIDE=denied` 透传覆盖开关。产物在 `.cache/ui-shots/slow-<时间戳>/`。快环用于迭代，慢环用于交真实窗口证据；两者都在 `.cache/` 下，不进 git。
+**慢环（真实窗口）**：`bash scripts/ui-shots-slow.sh` 先跑 `e2e-setup.sh --debug`（源码没变会跳过），启动测试 app 后用 `window-shot.sh --pid` 逐窗口截真实图；`--skip-build` 复用现有包，`--keep-open` 截完不关，`--env PTT_E2E_PERM_OVERRIDE=denied` 透传覆盖开关（脚本自动带 `PTT_E2E=1`）。产物在 `.cache/ui-shots/slow-<时间戳>/`。快环用于迭代，慢环用于交真实窗口证据；两者都在 `.cache/` 下，不进 git。
