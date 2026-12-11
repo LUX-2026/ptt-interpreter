@@ -287,7 +287,7 @@
         >‹ {t('settings.sub.terms.back_to_list')}</Button
       >
       <h3 class="m-0 text-title-sm" style="color: var(--ink)" data-testid="terms-table-title">{current.name}</h3>
-      <span class="text-small" style="color: var(--ink-3)" data-testid="terms-table-count"
+      <span class="text-small" style="color: var(--ink-2)" data-testid="terms-table-count"
         >{countText(current)}</span
       >
     </div>
@@ -342,7 +342,7 @@
                     onchange={(e) => void commitWordFields(w, { target: e.currentTarget.value })}
                   />
                   {#if w.target.trim() === ''}
-                    <span class="text-small" style="color: var(--ink-3)" data-testid="terms-word-target-hint"
+                    <span class="text-small" style="color: var(--ink-2)" data-testid="terms-word-target-hint"
                       >{t('settings.sub.terms.target_missing')}</span
                     >
                   {/if}
@@ -436,7 +436,7 @@
         <section class="flex flex-col gap-2" aria-labelledby="terms-col-{side}" data-testid="terms-column-{side}">
           <h3 id="terms-col-{side}" class="m-0 text-title-sm" style="color: var(--ink)">{t(`settings.hotwords.tab.${key}`)}</h3>
           {#if tablesFor(tables, side).length === 0}
-            <p class="m-0 text-small" style="color: var(--ink-3)" data-testid="terms-empty-{side}">
+            <p class="m-0 text-small" style="color: var(--ink-2)" data-testid="terms-empty-{side}">
               {t('settings.sub.terms.empty')}
             </p>
           {:else}
@@ -466,7 +466,7 @@
                       data-testid="terms-open-{table.id}"
                       onclick={() => (view = table.id)}>{table.name}</button
                     >
-                    <span class="text-small tabular-nums" style="color: var(--ink-3)" data-testid="terms-count-{table.id}"
+                    <span class="text-small tabular-nums" style="color: var(--ink-2)" data-testid="terms-count-{table.id}"
                       >{countText(table)}</span
                     >
                     <span class="text-small" style="color: var(--ink-2)" data-testid="terms-state-{table.id}"
@@ -555,7 +555,7 @@
   {/if}
 
   {#if saveState === 'saving'}
-    <p class="m-0 text-small" style="color: var(--ink-3)" role="status" data-testid="terms-saving">{t('common.saving')}</p>
+    <p class="m-0 text-small" style="color: var(--ink-2)" role="status" data-testid="terms-saving">{t('common.saving')}</p>
   {:else if saveState === 'saved'}
     <p class="m-0 text-small" style="color: var(--ink-2)" role="status" data-testid="terms-saved">{t('common.saved')}</p>
   {:else if saveState === 'error'}

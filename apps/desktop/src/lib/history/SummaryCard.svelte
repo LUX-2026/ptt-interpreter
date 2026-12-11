@@ -160,5 +160,5 @@
     </div>
   {/if}
 
-  <p class="m-0 text-small text-[var(--ink-3)]" data-testid="hp-summary-privacy">{t('history.summary.privacy')}</p>
+  <p class="m-0 text-small text-[var(--ink-2)]" data-testid="hp-summary-privacy">{t('history.summary.privacy')}</p>
 </div>

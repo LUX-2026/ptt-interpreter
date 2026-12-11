@@ -964,7 +964,7 @@
       <div class="flex items-center gap-2">
         <span class="whitespace-nowrap text-small text-[var(--ink-2)]" data-testid="hp-usage">{usageNote}</span>
         <Button data-testid="hp-clear-all" disabled={clearDisabled} onclick={() => (clearOpen = !clearOpen)}>{t('history.clear.button')}</Button>
-        {#if clearDisabled}<span class="text-small text-[var(--ink-3)]" data-testid="hp-clear-all-live">{t('history.clear.disabled')}</span>{/if}
+        {#if clearDisabled}<span class="text-small text-[var(--ink-2)]" data-testid="hp-clear-all-live">{t('history.clear.disabled')}</span>{/if}
       </div>
     </div>
     {#if reclaimFailed}<p role="status" class="m-0 mb-3 text-small text-[var(--ink-2)]" data-testid="hp-usage-notice">{t('history.usage.reclaim_failed')}</p>{/if}

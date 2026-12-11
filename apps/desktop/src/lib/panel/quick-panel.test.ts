@@ -1123,13 +1123,13 @@ describe('听源（ADR-0023 / 票 A4）：面板与首页同一控件、同一�
     expect(screen.getByTestId('listen-source-only-system')).toHaveTextContent('只听电脑声音');
   });
 
-  it('room / both：说组置灰 + inert，只读事实与出路逐字来自契约，三态按钮禁用', () => {
+  it('room / both：说组逐项禁用 + inert，不再整组压暗，只读事实与出路逐字来自契约', () => {
     render(PanelBody, props({ listenSource: { source: 'both', roomMic: 'm1' }, onSetListenSource: vi.fn(), onSetRoomMic: vi.fn() }));
     const note = screen.getByTestId('panel-speak-room-blocked');
     expect(note).toHaveTextContent('同室收音中');
     expect(note).toHaveTextContent('要说话先把听源切回系统声音');
     const controls = screen.getByTestId('panel-speak-mode').closest('.controls') as HTMLElement;
-    expect(controls.classList.contains('muted')).toBe(true);
+    expect(controls.classList.contains('muted')).toBe(false);
     expect(controls.inert).toBe(true);
     for (const mode of ['off', 'hold', 'auto']) {
       expect(screen.getByTestId(`panel-speak-${mode}`)).toBeDisabled();
@@ -1137,12 +1137,12 @@ describe('听源（ADR-0023 / 票 A4）：面板与首页同一控件、同一�
   });
 
   // PERM-3：麦克风被拒后说组降级，旁听不受影响。
-  it('麦克风权限被拒：说组置灰 + inert，写明「发言需要麦克风权限，旁听和字幕照常」', async () => {
+  it('麦克风权限被拒：说组逐项禁用 + inert，不再整组压暗，写明「发言需要麦克风权限，旁听和字幕照常」', async () => {
     const onSetMode = vi.fn();
     render(PanelBody, props({ micDenied: true, onSetSpeakMode: onSetMode }));
     expect(screen.getByTestId('panel-speak-mic-denied')).toHaveTextContent('发言需要麦克风权限，旁听和字幕照常');
     const controls = screen.getByTestId('panel-speak-mode').closest('.controls') as HTMLElement;
-    expect(controls.classList.contains('muted')).toBe(true);
+    expect(controls.classList.contains('muted')).toBe(false);
     expect(controls.inert).toBe(true);
     for (const mode of ['off', 'hold', 'auto']) {
       expect(screen.getByTestId(`panel-speak-${mode}`)).toBeDisabled();

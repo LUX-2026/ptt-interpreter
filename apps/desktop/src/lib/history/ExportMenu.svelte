@@ -103,11 +103,11 @@
         </button>
         <button type="button" class="rounded-[var(--radius-sm)] border-0 bg-transparent px-2 py-1.5 text-left text-body text-[var(--ink)] hover:bg-[var(--surface-2)]" disabled={busy !== null} data-testid="export-srt" onclick={() => void run('srt')}>
           {t('history.export.this_srt')}
-          <span class="block text-small text-[var(--ink-3)]" data-testid="export-srt-note">{t('history.export.srt_note')}</span>
+          <span class="block text-small text-[var(--ink-2)]" data-testid="export-srt-note">{t('history.export.srt_note')}</span>
         </button>
         <button type="button" class="rounded-[var(--radius-sm)] border-0 bg-transparent px-2 py-1.5 text-left text-body text-[var(--ink)] hover:bg-[var(--surface-2)]" disabled={busy !== null} data-testid="export-json" onclick={() => void run('json')}>
           {t('history.export.this_json')}
-          <span class="block text-small text-[var(--ink-3)]" data-testid="export-json-note">{t('history.export.json_note')}</span>
+          <span class="block text-small text-[var(--ink-2)]" data-testid="export-json-note">{t('history.export.json_note')}</span>
         </button>
         <button type="button" class="rounded-[var(--radius-sm)] border-0 bg-transparent px-2 py-1.5 text-left text-body text-[var(--ink)] hover:bg-[var(--surface-2)]" disabled={busy !== null} data-testid="export-day" onclick={() => void run('day')}>
           {t('history.export.day_all')}
