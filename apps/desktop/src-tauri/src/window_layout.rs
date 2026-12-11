@@ -47,10 +47,10 @@ pub const WIZARD: WindowLayout = WindowLayout {
     min: Some(Size { w: 480.0, h: 480.0 }),
 };
 
-/// 快捷面板 L3（票 08）：宽固定 320、默认高 640；高度随内容增长，上限屏幕可用高度的 70%
-/// （`docs/design/DESIGN.md`）。
+/// 快捷面板 L3：宽固定 360、默认高 640；高度随内容增长，上限 = 屏幕可用高 − 48
+/// （`docs/design/DESIGN.md`「窗口尺寸」）。
 pub const PANEL: WindowLayout = WindowLayout {
-    size: Size { w: 320.0, h: 640.0 },
+    size: Size { w: 360.0, h: 640.0 },
     min: None,
 };
 

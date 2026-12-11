@@ -65,11 +65,18 @@ describe('控件行与说明文字（§0 / §4）', () => {
     expect(block(css, '.cost')).toMatch(/color:\s*var\(--ink-2\)/);
   });
 
-  it('分组小标题 ink-2、11px、letter-spacing .06em', () => {
+  it('分组小标题 ink-2、--fs-label = 11px、letter-spacing .06em', () => {
     const title = block(src('src/lib/panel/Group.svelte'), '.title');
     expect(title).toMatch(/color:\s*var\(--ink-2\)/);
-    expect(title).toMatch(/font-size:\s*11px/);
+    // 裸 11px 收进令牌：组件只引用 --fs-label，字号值由 tokens.css 单点定义。
+    expect(title).toMatch(/font-size:\s*var\(--fs-label\)/);
+    expect(src('src/styles/tokens.css')).toMatch(/--fs-label:\s*11px/);
     expect(title).toMatch(/letter-spacing:\s*0\.06em/);
+  });
+
+  it('说组声音行最小高 28（最小点击区硬线，票 47 说组）', () => {
+    const item = block(src('src/lib/panel/VoiceSlots.svelte'), '.item');
+    expect(item).toMatch(/min-height:\s*28px/);
   });
 
   it('占位符属启用态文字，用 ink-2', () => {

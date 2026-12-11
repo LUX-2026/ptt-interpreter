@@ -410,7 +410,7 @@
     }
   }
 
-  /** 内容高度 → 窗口高度（票 47 / 票 56）：宽度固定 320，高度随内容但 ≤ 屏幕可用高度的 70%。 */
+  /** 内容高度 → 窗口高度：宽度固定 360，高度随内容，上限 = 屏幕可用高 − 48。 */
   async function onHeight(h: number): Promise<void> {
     const target = clampPanelHeight(h, available);
     if (target === lastHeight) return;

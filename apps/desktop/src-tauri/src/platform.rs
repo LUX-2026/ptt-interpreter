@@ -665,9 +665,9 @@ struct WorkArea {
     h: f64,
 }
 
-/// 面板高度上限：屏可用高的 70%（快捷面板 §8）。
+/// 面板与屏幕可用区上下边各留的净空（逻辑像素）：上限 = 可用高 − 48。
 #[cfg(target_os = "macos")]
-const PANEL_MAX_H_RATIO: f64 = 0.7;
+const PANEL_SCREEN_MARGIN: f64 = 48.0;
 /// 面板与菜单栏图标之间的竖直留缝（逻辑像素）。
 #[cfg(target_os = "macos")]
 const PANEL_TRAY_GAP: f64 = 6.0;
@@ -675,10 +675,13 @@ const PANEL_TRAY_GAP: f64 = 6.0;
 #[cfg(target_os = "macos")]
 const PANEL_TOP_GAP: f64 = 8.0;
 
-/// 某块屏上的面板尺寸：宽取规格，高取默认与「该屏可用高 × 0.7」的较小者。
+/// 某块屏上的面板尺寸：宽取规格，高取默认与「该屏可用高 − 48」的较小者。
 #[cfg(target_os = "macos")]
 fn panel_size_on(spec: (f64, f64), screen_h: f64) -> (f64, f64) {
-    (spec.0, spec.1.min(screen_h * PANEL_MAX_H_RATIO))
+    (
+        spec.0,
+        spec.1.min((screen_h - PANEL_SCREEN_MARGIN).max(1.0)),
+    )
 }
 
 /// 沿用前端按内容设的高度，但不得超**这块屏**的上限：面板换到矮屏后不能保持旧屏的高。
@@ -829,7 +832,7 @@ fn work_area_logical(monitor: &tauri::Monitor, scale: f64) -> WorkArea {
     }
 }
 
-/// 面板尺寸：宽取真源 320；高取默认 640 与**所在屏**可用高 70% 的较小者（快捷面板 §8）。
+/// 面板尺寸：宽取真源 360；高取默认 640 与**所在屏**可用高 − 48 的较小者。
 /// 一块屏都拿不到（macOS 实际跑不到，总有主屏）时按规格原样返回，不拿规格高当屏高算限高。
 #[cfg(target_os = "macos")]
 fn panel_size_for(monitor: Option<&tauri::Monitor>, scale: f64) -> (f64, f64) {
@@ -1394,7 +1397,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn panel_position_stays_on_the_screen_its_icon_is_on() {
-        let size = (320.0, 640.0);
+        let size = (360.0, 640.0);
         // 主屏（1920×1080，菜单栏占 25）：图标在右上角 → 水平居中于图标、离菜单栏 6px。
         let primary = WorkArea {
             x: 0.0,
@@ -1403,10 +1406,10 @@ mod tests {
             h: 1055.0,
         };
         let p = panel_position_on(Some((1600.0, 0.0, 24.0, 24.0)), primary, size);
-        assert_eq!(p, (1452.0, 30.0));
+        assert_eq!(p, (1432.0, 30.0));
         // 贴右边缘夹进本屏。
         let p = panel_position_on(Some((1900.0, 0.0, 24.0, 24.0)), primary, size);
-        assert_eq!(p, (1600.0, 30.0), "右边缘不能出屏");
+        assert_eq!(p, (1560.0, 30.0), "右边缘不能出屏");
         // 右侧外接屏（2×，逻辑可用区 x=960 起）：夹取用这块屏的原点与宽度，不回主屏。
         let right = WorkArea {
             x: 960.0,
@@ -1416,21 +1419,21 @@ mod tests {
         };
         let short = panel_size_on(size, right.h);
         assert!(
-            (short.1 - 490.0).abs() < 1e-6,
-            "矮屏按可用高 × 0.7 限高：{short:?}"
+            (short.1 - 640.0).abs() < 1e-6,
+            "矮屏按可用高 − 48 限高：{short:?}"
         );
         let p = panel_position_on(Some((1955.0, 0.0, 24.0, 24.0)), right, short);
         assert!(
-            (p.0 - 1807.0).abs() < 1e-6 && (p.1 - 30.0).abs() < 1e-6,
+            (p.0 - 1787.0).abs() < 1e-6 && (p.1 - 30.0).abs() < 1e-6,
             "{p:?}"
         );
         assert!(
             p.0 >= right.x && p.0 + short.0 <= right.x + right.w,
             "不跨屏"
         );
-        // 贴这块屏的右边缘：夹到本屏右边界（960+1280-320），不是主屏的 1920-320。
+        // 贴这块屏的右边缘：夹到本屏右边界（960+1280-360），不是主屏的 1920-360。
         let p = panel_position_on(Some((2210.0, 0.0, 24.0, 24.0)), right, short);
-        assert_eq!(p.0, 1920.0);
+        assert_eq!(p.0, 1880.0);
         // 主屏左侧的外接屏（负坐标原点）：x 可以为负，不能被夹到 0。
         let left = WorkArea {
             x: -1920.0,
@@ -1443,29 +1446,30 @@ mod tests {
         assert!(p.0 < 0.0, "左侧屏的落点是负坐标");
         // MPP-5：取不到图标矩形 → 该屏可用区顶部居中。
         let p = panel_position_on(None, primary, size);
-        assert_eq!(p, (800.0, 33.0));
+        assert_eq!(p, (780.0, 33.0));
     }
 
     /// #169 MPP-4：限高只看所在屏的可用高，且不短于内容所需之外（默认 640 是上限）。
     #[cfg(target_os = "macos")]
     #[test]
     fn panel_height_uses_the_target_screen() {
-        assert_eq!(panel_size_on((320.0, 640.0), 1080.0), (320.0, 640.0));
+        assert_eq!(panel_size_on((360.0, 640.0), 1080.0), (360.0, 640.0));
         // 一块屏都拿不到：按规格原样返回，不拿规格高当屏高算限高（否则会缩成 448）。
-        assert_eq!(panel_size_for(None, 1.0), (320.0, 640.0));
-        assert_eq!(panel_size_on((320.0, 640.0), 800.0), (320.0, 560.0));
-        // 极矮屏：高度夹到可用高以内，落点也不会把面板顶出屏幕底。
+        assert_eq!(panel_size_for(None, 1.0), (360.0, 640.0));
+        // 800 − 48 = 752 > 默认 640：默认高不被夹。
+        assert_eq!(panel_size_on((360.0, 640.0), 800.0), (360.0, 640.0));
+        // 极矮屏：高度夹到可用高 − 48，落点也不会把面板顶出屏幕底。
         let tiny = WorkArea {
             x: 0.0,
             y: 25.0,
             w: 1920.0,
             h: 300.0,
         };
-        let size = panel_size_on((320.0, 640.0), tiny.h);
-        assert!((size.1 - 210.0).abs() < 1e-6, "{size:?}");
-        // 图标在很高处：落点被夹到可用区底部（25+300-210），不会把面板顶出屏幕。
+        let size = panel_size_on((360.0, 640.0), tiny.h);
+        assert!((size.1 - 252.0).abs() < 1e-6, "{size:?}");
+        // 图标在很高处：落点被夹到可用区底部（25+300-252），不会把面板顶出屏幕。
         let p = panel_position_on(Some((1600.0, 200.0, 24.0, 24.0)), tiny, size);
-        assert!((p.1 - 115.0).abs() < 1e-6, "{p:?}");
+        assert!((p.1 - 73.0).abs() < 1e-6, "{p:?}");
         // 沿用前端高度时不越过这块屏的上限：600 高的面板换到可用高 400 的屏，要夹到 400。
         assert_eq!(panel_height_on(Some(600.0), 400.0), 400.0);
         assert_eq!(panel_height_on(Some(300.0), 400.0), 300.0);

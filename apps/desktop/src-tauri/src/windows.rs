@@ -158,7 +158,7 @@ impl WindowKind {
                 title: "快捷面板",
                 size,
                 min_size,
-                // 宽固定 320、高随内容（由面板宿主按内容/屏高 70% 调），不让用户拖边框改宽。
+                // 宽固定 360、高随内容（由面板宿主按内容与屏幕可用高 − 48 调），不让用户拖边框改宽。
                 resizable: false,
                 decorations: false,
                 transparent: true,
@@ -672,14 +672,14 @@ mod tests {
         );
     }
 
-    /// 票 08：快捷面板宿主规格。非激活面板、宽固定 320、层级低于字幕窗、创建即隐藏。
+    /// 票 08：快捷面板宿主规格。非激活面板、宽固定 360、层级低于字幕窗、创建即隐藏。
     #[test]
     fn panel_window_is_nonactivating_and_hidden_on_create() {
         let k = WindowKind::Panel;
         let s = k.spec();
         assert_eq!(s.label, "panel");
         assert_eq!(s.url, "src/windows/panel/index.html");
-        assert_eq!(s.size.0, 320.0, "面板宽固定 320");
+        assert_eq!(s.size.0, 360.0, "面板宽固定 360");
         assert!(s.size.1 > 0.0 && s.size.1 <= 640.0);
         assert!(!s.resizable, "宽固定、高由宿主按内容调");
         assert!(s.transparent && s.always_on_top);
