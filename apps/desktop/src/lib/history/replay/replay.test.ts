@@ -1,4 +1,4 @@
-// 重跑面板（#135，界面内容契约 v4.7）：七个状态、动作串、逐字异常句与关闭—重开口径。
+// 重跑面板（#135，界面内容契约 v4.9）：七个状态、动作串、逐字异常句与关闭—重开口径。
 // 组件只通过 ReplayApi 读命令返回；测试注入假后端，不读产物文件。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
@@ -101,9 +101,17 @@ async function selected(api: ReplayApi): Promise<ReplayController> {
 async function interrupted(
   api: ReplayApi,
   rows: ReplayLineDto[] = [line(0), line(1)],
+  outputJsonl: string | null = OUT,
 ): Promise<{ c: ReplayController; api: ReplayApi }> {
   api.status = vi.fn(() =>
-    ok(status('interrupted', { done: rows.length, lines: rows, output_jsonl: OUT, next_index: rows.length })),
+    ok(
+      status('interrupted', {
+        done: rows.length,
+        lines: rows,
+        output_jsonl: outputJsonl,
+        next_index: rows.length,
+      }),
+    ),
   ) as ReplayApi['status'];
   const c = await selected(api);
   await c.start();
@@ -119,6 +127,61 @@ async function completed(api: ReplayApi, outputJsonl: string | null = OUT): Prom
   await c.start();
   await vi.advanceTimersByTimeAsync(500);
   return c;
+}
+
+async function failed(api: ReplayApi, outputJsonl: string | null = OUT): Promise<ReplayController> {
+  api.status = vi.fn(() =>
+    ok(status('failed', { done: 0, failure: 'replay_io', output_jsonl: outputJsonl })),
+  ) as ReplayApi['status'];
+  const c = await selected(api);
+  await c.start();
+  await vi.advanceTimersByTimeAsync(500);
+  return c;
+}
+
+const TAIL = '2026-12-11-1134-0000.wav.replay-r1.jsonl';
+// RUI-23：实心 = 主操作（primary / speak / danger-solid）；其余都是描边或 ghost。
+const SOLID_VARIANTS = new Set(['primary', 'speak', 'danger-solid']);
+function solidButtons(): HTMLElement[] {
+  return screen
+    .queryAllByRole('button')
+    .filter((b) => SOLID_VARIANTS.has(b.getAttribute('data-variant') ?? ''));
+}
+
+/**
+ * RUI-22 的正面断言：标签 + 单行省略路径 + 右端 ghost [复制路径] 在同一行容器；
+ * 长路径中间省略且保留文件名尾部；title / 聚焦浮层 / 复制都用完整值。
+ * 只断结构与值，不断 class 字符串（换皮肤不应让断言变红）。
+ */
+function expectUnifiedPathRow(path: string): void {
+  const row = screen.getByTestId('replay-output-row');
+  const output = screen.getByTestId('replay-output');
+  const copy = screen.getByTestId('replay-copy');
+
+  // 同一行容器：标签、路径、复制都在里面；复制是路径行的直接子元素。
+  expect(row.contains(output)).toBe(true);
+  expect(row.contains(copy)).toBe(true);
+  expect(copy.parentElement).toBe(row);
+
+  // 阅读顺序：标签 → 路径 → [复制路径]。
+  const text = row.textContent ?? '';
+  expect(text).toContain('结果文件：');
+  expect(text.indexOf('结果文件：')).toBeLessThan(text.indexOf((output.textContent ?? '').trim()));
+  expect(text.indexOf((output.textContent ?? '').trim())).toBeLessThan(text.indexOf('复制路径'));
+
+  // 长路径：中间是 …，文件名尾部还在，渲染值不是完整路径。
+  const shown = output.textContent ?? '';
+  expect(shown).toContain('…');
+  expect(shown).not.toBe(path);
+  expect(shown.endsWith(TAIL)).toBe(true);
+
+  // 完整路径两种取法：title（悬停）与同源浮层（键盘聚焦）。
+  expect(output).toHaveAttribute('title', path);
+  expect(output).toHaveAttribute('tabindex', '0');
+  expect(screen.getByTestId('replay-output-full')).toHaveTextContent(path);
+
+  // RUI-23：[复制路径] 任何状态都是 ghost，不占实心名额。
+  expect(copy).toHaveAttribute('data-variant', 'ghost');
 }
 
 describe('已选态（RUI-2 / RUI-5 / RUI-20）', () => {
@@ -137,6 +200,10 @@ describe('已选态（RUI-2 / RUI-5 / RUI-20）', () => {
     expect(screen.getByTestId('replay-mode-everything')).toHaveTextContent('全部重跑（加发言人标注）');
     expect(screen.getByTestId('replay-mode-input-translate_only')).toBeDisabled();
     expect(screen.getByText('先用「重新识别并翻译」跑一次，才能只重跑翻译')).toBeTruthy();
+    // RUI-23：已选态唯一实心按钮是 [开始]；[换文件][关闭] 次级。
+    expect(solidButtons().map((b) => b.textContent?.trim())).toEqual(['开始']);
+    expect(screen.getByTestId('replay-start')).toHaveAttribute('data-variant', 'primary');
+    expect(screen.getByTestId('replay-close')).toHaveAttribute('data-variant', 'secondary');
     // RUI-20：已选态有中性出口，不必先开始一次重跑。
     await fireEvent.click(screen.getByTestId('replay-close'));
     expect(c.phase).toBe('closed');
@@ -585,9 +652,11 @@ describe('完成态版式（#135 返工：路径行 + 动作行）', () => {
     expect(row.contains(copy)).toBe(true);
     expect(copy.parentElement).toBe(row);
     expect(row.textContent).toContain('结果文件：');
-    // [复制路径] 是无边框 ghost 小按钮，从属于路径行。
-    expect(copy.className).toContain('text-[var(--ink-2)]');
-    expect(copy.className).not.toContain('border-[var(--line-strong)]');
+    // RUI-23：[复制路径] 是无边框 ghost 小按钮，从属于路径行；完成态唯一的实心按钮是 [换文件]。
+    expect(copy).toHaveAttribute('data-variant', 'ghost');
+    expect(screen.getByTestId('replay-change')).toHaveAttribute('data-variant', 'primary');
+    expect(screen.getByTestId('replay-close')).toHaveAttribute('data-variant', 'secondary');
+    expect(solidButtons().map((b) => b.textContent?.trim())).toEqual(['换文件']);
 
     // 长路径：中间是 …，文件名尾部（含 .replay-r1.jsonl）还在。
     const shown = output.textContent ?? '';
@@ -632,6 +701,60 @@ describe('完成态版式（#135 返工：路径行 + 动作行）', () => {
     expect(screen.queryByTestId('replay-copy')).toBeNull();
     expect(screen.getByTestId('replay-change')).toBeTruthy();
     expect(screen.getByTestId('replay-close')).toBeTruthy();
+  });
+});
+
+describe('三态路径行统一（RUI-22 / RUI-23）', () => {
+  it('失败态：有产物时与完成态同一结构；长路径省略、title 与复制用完整值', async () => {
+    const api = fakeApi();
+    const c = await failed(api, LONG_OUT);
+    mount(c);
+
+    expect(screen.getByTestId('replay-phase')).toHaveTextContent('失败');
+    expectUnifiedPathRow(LONG_OUT);
+
+    // RUI-23：失败态没有实心按钮（[重新选择文件][关闭] 都是次级）。
+    expect(solidButtons()).toEqual([]);
+    expect(screen.getByTestId('replay-reselect')).toHaveAttribute('data-variant', 'secondary');
+    expect(screen.getByTestId('replay-close')).toHaveAttribute('data-variant', 'secondary');
+
+    await fireEvent.click(screen.getByTestId('replay-copy'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(copyText).toHaveBeenCalledWith(LONG_OUT);
+    const copied = screen.getByTestId('replay-copied');
+    expect(copied).toHaveTextContent('已复制');
+    expect(screen.getByTestId('replay-output-row').contains(copied)).toBe(true);
+  });
+
+  it('中断态：与完成态同一结构；长路径省略、title 与复制用完整值', async () => {
+    const api = fakeApi();
+    const { c } = await interrupted(api, [line(0), line(1)], LONG_OUT);
+    mount(c);
+
+    expectUnifiedPathRow(LONG_OUT);
+
+    // RUI-23：中断态唯一实心按钮是 [继续]；[换文件][关闭] 次级，[丢弃] 描边危险色。
+    expect(solidButtons().map((b) => b.textContent?.trim())).toEqual(['继续']);
+    expect(screen.getByTestId('replay-change')).toHaveAttribute('data-variant', 'secondary');
+    expect(screen.getByTestId('replay-close')).toHaveAttribute('data-variant', 'secondary');
+
+    await fireEvent.click(screen.getByTestId('replay-copy'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(copyText).toHaveBeenCalledWith(LONG_OUT);
+    const copied = screen.getByTestId('replay-copied');
+    expect(copied).toHaveTextContent('已复制');
+    expect(screen.getByTestId('replay-output-row').contains(copied)).toBe(true);
+  });
+
+  it('中断态没有产物：整行不出现，也不给 [复制路径]', async () => {
+    const api = fakeApi();
+    const { c } = await interrupted(api, [line(0)], null);
+    mount(c);
+
+    expect(screen.queryByTestId('replay-output-row')).toBeNull();
+    expect(screen.queryByTestId('replay-output')).toBeNull();
+    expect(screen.queryByTestId('replay-copy')).toBeNull();
+    expect(screen.getByTestId('replay-continue')).toBeTruthy();
   });
 });
 

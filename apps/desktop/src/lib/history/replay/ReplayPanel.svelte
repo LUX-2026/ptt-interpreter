@@ -3,7 +3,8 @@
   import Button from '$lib/components/Button.svelte';
   import { t, tf, type MessageKey } from '$lib/i18n';
   import type { ReplayController } from './controller.svelte';
-  import { failureKey, formatTimecode, modeLabelKey, abbreviatePath } from './logic';
+  import { failureKey, formatTimecode, modeLabelKey } from './logic';
+  import OutputPathRow from './OutputPathRow.svelte';
   import type { ReplayModeId } from './services';
 
   let { controller }: { controller: ReplayController } = $props();
@@ -21,9 +22,6 @@
   const translateOnlyAvailable = $derived(
     controller.probe?.enabled === true && controller.probe.latest_jsonl !== null,
   );
-  // 完成态路径行：渲染用省略串，title/提示与复制都用原值。
-  const outputPath = $derived(controller.outputJsonl);
-  const outputDisplay = $derived(outputPath ? abbreviatePath(outputPath) : '');
   const startDisabled = $derived(
     controller.busy ||
       controller.probe?.enabled !== true ||
@@ -217,14 +215,7 @@
       </div>
     {:else if controller.phase === 'interrupted'}
       <p class="m-0 mb-2 text-body text-[var(--ink)]" data-testid="replay-progress">{tf('replay.progress', { n: String(controller.done) })}</p>
-      {#if controller.outputJsonl}
-        <div class="mb-2 flex flex-wrap items-center gap-2">
-          <span class="text-small text-[var(--ink-2)]">{t('replay.output.label')}：</span>
-          <code class="break-all text-small text-[var(--ink)]" data-testid="replay-output">{controller.outputJsonl}</code>
-          <Button size="sm" data-testid="replay-copy" onclick={() => void controller.copyPath()}>{t('replay.action.copy_path')}</Button>
-          {#if controller.copied}<span role="status" class="text-small text-[var(--ink-2)]" data-testid="replay-copied">{t('replay.action.copied')}</span>{/if}
-        </div>
-      {/if}
+      <OutputPathRow path={controller.outputJsonl} copied={controller.copied} oncopy={() => void controller.copyPath()} />
       {#if controller.lines.length > 0}
         <ol class="mb-2 max-h-[36vh] list-none overflow-auto p-0" data-testid="replay-lines">
           {#each controller.lines as line (line.index)}
@@ -312,27 +303,7 @@
       {#if controller.diarization === 'unavailable'}
         <p class="m-0 mb-2 text-small text-[var(--ink-2)]" data-testid="replay-diarization">{t('replay.diarization.unavailable')}</p>
       {/if}
-      {#if outputPath}
-        <!-- 路径行：标签 + 单行省略路径 + 右端 ghost 复制；完整路径另由 title 与聚焦提示给出。 -->
-        <div class="mb-2 flex items-center gap-2" data-testid="replay-output-row">
-          <span class="shrink-0 text-small text-[var(--ink-2)]">{t('replay.output.label')}：</span>
-          <span class="group relative min-w-0 flex-1">
-            <!-- 路径是只读文本，但要能被键盘聚焦才看得到完整路径（门 3）；不承担点击职责。 -->
-            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-            <code
-              class="block overflow-hidden rounded-[var(--radius-sm)] text-small whitespace-nowrap text-[var(--ink)]"
-              title={outputPath}
-              tabindex="0"
-              data-testid="replay-output"
-            >{outputDisplay}</code>
-            <span
-              class="pointer-events-none absolute top-full left-0 z-10 mt-1 hidden w-max max-w-[32rem] break-all rounded-[var(--radius-sm)] border border-[var(--line-strong)] bg-[var(--surface-2)] px-2 py-1 text-small text-[var(--ink)] shadow-[var(--shadow-float)] group-hover:block group-focus-within:block"
-              data-testid="replay-output-full">{outputPath}</span>
-          </span>
-          <Button size="sm" variant="ghost" class="shrink-0" data-testid="replay-copy" onclick={() => void controller.copyPath()}>{t('replay.action.copy_path')}</Button>
-          {#if controller.copied}<span role="status" class="shrink-0 text-small text-[var(--ink-2)]" data-testid="replay-copied">{t('replay.action.copied')}</span>{/if}
-        </div>
-      {/if}
+      <OutputPathRow path={controller.outputJsonl} copied={controller.copied} oncopy={() => void controller.copyPath()} />
       <div class="flex flex-wrap gap-2" data-testid="replay-actions">
         <Button size="sm" variant="primary" disabled={controller.busy} data-testid="replay-change" onclick={() => void controller.changeFile()}>
           {t('replay.action.change_file')}
@@ -344,14 +315,7 @@
         {t(failureKey(controller.failure))}
       </p>
       <p class="m-0 mb-2 text-small text-[var(--ink-2)]" data-testid="replay-progress">{tf('replay.progress', { n: String(controller.done) })}</p>
-      {#if controller.outputJsonl}
-        <div class="mb-2 flex flex-wrap items-center gap-2">
-          <span class="text-small text-[var(--ink-2)]">{t('replay.output.label')}：</span>
-          <code class="break-all text-small text-[var(--ink)]" data-testid="replay-output">{controller.outputJsonl}</code>
-          <Button size="sm" data-testid="replay-copy" onclick={() => void controller.copyPath()}>{t('replay.action.copy_path')}</Button>
-          {#if controller.copied}<span role="status" class="text-small text-[var(--ink-2)]" data-testid="replay-copied">{t('replay.action.copied')}</span>{/if}
-        </div>
-      {/if}
+      <OutputPathRow path={controller.outputJsonl} copied={controller.copied} oncopy={() => void controller.copyPath()} />
       <div class="flex flex-wrap gap-2">
         <Button size="sm" disabled={controller.busy} data-testid="replay-reselect" onclick={() => void controller.reselect()}>
           {t('replay.action.reselect')}
