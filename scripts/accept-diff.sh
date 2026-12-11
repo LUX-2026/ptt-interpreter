@@ -21,7 +21,8 @@
 set -euo pipefail
 
 usage() {
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+  # 头部注释块以空行结束：打印到第一行非注释为止，不写死行号，改动头部就不会被截断。
+  awk 'NR > 1 { if (/^#/) { sub(/^# ?/, ""); print; next } exit }' "$0"
 }
 
 die() { echo "accept-diff: $*" >&2; exit 2; }
