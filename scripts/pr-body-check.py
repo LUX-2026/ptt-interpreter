@@ -12,6 +12,9 @@ What it enforces:
   * no gate was loosened (allows in any spelling, workspace lints, clippy.toml,
     CI selectors, #[ignore]/#[cfg_attr(…, ignore)], focused/skipped/todo tests,
     deleted tests) without a stated reason;
+  * the docs-approved rule in check-docs-manifest.py still fires: its head copy is read
+    for the path list and run in a throwaway repository, and narrowing either the list
+    or the guard blocks even with a stated reason, since it would approve itself;
   * the evidence section carries a command, not just a verdict.
 
 It also warns, without blocking, when a changed documentation path is missing from the
@@ -26,6 +29,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -89,6 +93,293 @@ GATE_PATTERNS = (
 
 def is_gate_file(path: str) -> bool:
     return any(re.match(pattern, path) for pattern in GATE_PATTERNS)
+
+
+# The file that decides which paths need the maintainer's docs-approved label. Its own job checks
+# out the PR head, so the copy that evaluates the label rule is the PR's; this checker runs from
+# the base and puts the head copy to work instead of reading it. `SENSITIVE_PATHS.clear()` after
+# the literal, a second assignment, a guard moved into a comment or a different label all read
+# like the real thing and all let an unlabelled change through, so text cannot answer this.
+APPROVAL_FILE = "scripts/check-docs-manifest.py"
+APPROVAL_PROBE_TIMEOUT = 120
+# Empty outside `--selftest`, which pushes a subset while it runs the approval cases: each probe
+# is a full run of the checker, and the self-test needs behaviour, not coverage. The production
+# rule lives in `approval_probe_targets`, which the self-test asserts returns every entry.
+_SELFTEST_PROBE_TARGETS: list[set[str]] = []
+
+
+def sensitive_entries(source: str) -> set[str] | None:
+    """Effective `SENSITIVE_PATHS` of module source, or None when it cannot be trusted.
+
+    Reads the module-level set assignment and resolves the names it may use (`MANIFEST_PATH` and
+    friends, bound to string constants above it). Anything that needs the file to run to know the
+    final set — a second assignment, an augmented assignment, a call such as `.clear()` — returns
+    None, so the caller reports it instead of trusting a stale literal.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    constants: dict[str, str] = {}
+    values: list[ast.expr] = []
+    trusted = True
+
+    def scan(nodes) -> None:
+        nonlocal trusted
+        for node in nodes:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue  # only module-level code runs when the module is loaded
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id == "SENSITIVE_PATHS":
+                        values.append(node.value)
+                    elif (
+                        isinstance(target, ast.Name)
+                        and isinstance(node.value, ast.Constant)
+                        and isinstance(node.value.value, str)
+                    ):
+                        constants[target.id] = node.value.value
+                    elif isinstance(target, (ast.Attribute, ast.Subscript)):
+                        if isinstance(target.value, ast.Name) and target.value.id == "SENSITIVE_PATHS":
+                            trusted = False
+            elif isinstance(node, ast.AnnAssign):
+                if isinstance(node.target, ast.Name) and node.target.id == "SENSITIVE_PATHS":
+                    if node.value is None:
+                        trusted = False
+                    else:
+                        values.append(node.value)
+            elif isinstance(node, ast.AugAssign):
+                if isinstance(node.target, ast.Name) and node.target.id == "SENSITIVE_PATHS":
+                    trusted = False
+            elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+                func = node.value.func
+                if (
+                    isinstance(func, ast.Attribute)
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id == "SENSITIVE_PATHS"
+                ):
+                    trusted = False
+            elif isinstance(node, ast.Delete):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id == "SENSITIVE_PATHS":
+                        trusted = False
+            for field_name in ("body", "orelse"):
+                child = getattr(node, field_name, None)
+                if isinstance(child, list):
+                    scan(child)
+
+    scan(tree.body)
+    if not trusted or len(values) != 1:
+        return None
+    value = values[0]
+    if not isinstance(value, (ast.Set, ast.List, ast.Tuple, ast.Call)):
+        return None
+    if isinstance(value, ast.Call):
+        # `set((...))` and similar are fine only when the argument is a literal container.
+        if not isinstance(value.func, ast.Name) or value.func.id != "set" or len(value.args) != 1:
+            return None
+        value = value.args[0]
+        if not isinstance(value, (ast.Set, ast.List, ast.Tuple)):
+            return None
+    entries: set[str] = set()
+    for element in value.elts:
+        if isinstance(element, ast.Constant) and isinstance(element.value, str):
+            entries.add(element.value)
+        elif isinstance(element, ast.Name) and element.id in constants:
+            entries.add(constants[element.id])
+        else:
+            return None
+    return entries
+
+
+def approval_probe_targets(source: str) -> list[str]:
+    """Every path the probe must cover: the head copy's whole `SENSITIVE_PATHS`."""
+    entries = sensitive_entries(source)
+    if not entries:
+        return []
+    narrow = _SELFTEST_PROBE_TARGETS[-1] if _SELFTEST_PROBE_TARGETS else None
+    if narrow is not None:
+        entries = entries & narrow
+    return sorted(entries)
+
+
+def approval_gate_hole(source: str, root: Path) -> str | None:
+    """Why the head copy no longer blocks an unlabelled sensitive change, or None when it does.
+
+    Builds a throwaway repository from HEAD, drops in the head copy of check-docs-manifest.py, and
+    probes every path in the head copy's own `SENSITIVE_PATHS`: each is changed once and the copy
+    must fail without `docs-approved`. Probing every entry, not a sample, is what catches a
+    one-line exemption for any single path (`p != "scripts/pr-body-check.py"`), including the
+    checker's own file. One labelled run on the first entry proves the copy still works at all; a
+    copy that passes an unlabelled run no longer enforces the label, and one that fails even with
+    the label is broken for an unrelated reason and cannot vouch for anything.
+
+    A conditional exemption that fires only for a multi-file change set stays outside even a
+    per-entry probe; the PR body says so rather than claiming the probe covers everything.
+
+    This is the one place the head is executed, and deliberately so: a guard disabled behind
+    `if False`, a label read from a different name, or an exemption for its own file all look
+    correct in the text. It happens in a throwaway repository with the job's read-only token, the
+    same code path the docs-manifest job already runs.
+    """
+    import io
+    import tarfile
+
+    entries = sensitive_entries(source)
+    if entries is None:
+        # approval_gate_findings reports the unreadable set separately.
+        return None
+    targets = approval_probe_targets(source)
+    if not targets:
+        return (
+            "`SENSITIVE_PATHS` 为空：没有任何路径需要 docs-approved，"
+            "审批规则等于停用，等于自己放行自己"
+        )
+    try:
+        archive = subprocess.run(
+            ["git", "archive", "HEAD"], capture_output=True, check=True
+        ).stdout
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return f"无法取出当前树来试跑 head 副本：{exc}"
+
+    def probe_shape(fixture: Path, target: str, *, labelled_sanity: bool) -> str | None:
+        def git(*args: str) -> str:
+            result = subprocess.run(
+                ["git", "-c", "user.name=probe",
+                 "-c", "user.email=probe@example.invalid",
+                 "-c", "commit.gpgsign=false", *args],
+                cwd=fixture, capture_output=True, text=True, check=False,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(
+                    result.stderr.strip() or "git " + " ".join(args) + " failed")
+            return result.stdout
+
+        changed = fixture / target
+        # A comment is invisible to the label rule and safe in every text format except JSON,
+        # which the manifest is parsed as; there a bare newline is the change.
+        probe = "\n" if target.endswith(".json") else "# approval probe\n"
+        if changed.is_file():
+            changed.write_text(changed.read_text() + probe)
+        else:
+            changed.parent.mkdir(parents=True, exist_ok=True)
+            changed.write_text(probe)
+        # Probes stack: the next one is compared against this commit, so only its own file is
+        # in the change set and the tree needs no reset between them.
+        git("add", "--", target)
+        git("commit", "-q", "--no-verify", "-m", "probe")
+
+        def run(labels: str) -> subprocess.CompletedProcess:
+            return subprocess.run(
+                ["python3", "-I", APPROVAL_FILE, "--base", "HEAD~1", "--labels", labels],
+                cwd=fixture, capture_output=True, text=True, check=False,
+                timeout=APPROVAL_PROBE_TIMEOUT,
+            )
+
+        unlabelled = run("")
+        if unlabelled.returncode == 0:
+            return (
+                f"head 副本在无 `docs-approved` 时放行了敏感改动（{target}）："
+                "`SENSITIVE_PATHS` 或读取标签的判定被改宽或失效，等于自己放行自己"
+            )
+        if labelled_sanity:
+            # The label rule is path-generic, so one labelled run proves the copy is not broken
+            # outright; a copy that blocks even with the label cannot vouch for anything.
+            labelled = run("docs-approved")
+            if labelled.returncode != 0:
+                tail = (labelled.stdout + labelled.stderr).strip().splitlines()[-3:]
+                return (
+                    f"head 副本在试跑仓库里带上标签也失败（{target}），"
+                    "无法判定它是否仍拦无标签改动：" + "；".join(tail)
+                )
+        return None
+
+    try:
+        import shutil
+        import threading
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "base"
+            fixture.mkdir()
+            tarfile.open(fileobj=io.BytesIO(archive)).extractall(fixture)
+            (fixture / APPROVAL_FILE).write_text(source)
+
+            def git(args: tuple[str, ...]) -> None:
+                subprocess.run(
+                    ["git", "-c", "user.name=probe",
+                     "-c", "user.email=probe@example.invalid",
+                     "-c", "commit.gpgsign=false", *args],
+                    cwd=fixture, check=True, capture_output=True,
+                )
+
+            git(("init", "-q"))
+            git(("add", "-A"))
+            git(("commit", "-q", "--no-verify", "-m", "base"))
+
+            # The labelled sanity run reuses the base fixture; every later entry needs only the
+            # unlabelled run, which is the rule under test.
+            hole = probe_shape(fixture, targets[0], labelled_sanity=True)
+            if hole:
+                return hole
+            rest = targets[1:]
+
+            # Each probe commits in its own copy, so the entries run side by side. A run of the
+            # head copy costs about a second, and the rest in series would push the checker's
+            # own budget.
+            local = threading.local()
+
+            def probe(target: str) -> str | None:
+                copy = getattr(local, "dir", None)
+                if copy is None:
+                    copy = Path(tempfile.mkdtemp(dir=tmp))
+                    shutil.copytree(fixture, copy, dirs_exist_ok=True)
+                    local.dir = copy
+                return probe_shape(copy, target, labelled_sanity=False)
+
+            hole = None
+            if rest:
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    for future in as_completed(
+                            [pool.submit(probe, target) for target in rest]):
+                        got = future.result()
+                        if got:
+                            hole = got
+                            break
+            if hole:
+                return hole
+    except (OSError, RuntimeError, tarfile.TarError, subprocess.TimeoutExpired,
+            subprocess.CalledProcessError) as exc:
+        return f"无法在临时仓库里试跑 head 副本：{exc}"
+    return None
+
+
+def approval_gate_findings(changes: "Changes", after_src: str, root: Path) -> list[str]:
+    """Blockers for a PR that edits the file holding the docs-approved path list."""
+    findings: list[str] = []
+    head_entries = sensitive_entries(after_src)
+    if head_entries is None:
+        findings.append(
+            "`SENSITIVE_PATHS` 的最终集合读不出来（重复赋值、模块级增删，或不是一组字符串）；"
+            "审批范围无法核对，保持它是一个直接的集合字面量"
+        )
+    else:
+        before_src = changes.before.get(APPROVAL_FILE)
+        base_entries = sensitive_entries(before_src) if before_src else None
+        if before_src and base_entries is None:
+            findings.append("base 版 `SENSITIVE_PATHS` 读不出来，审批范围无法比较")
+        moved = set(changes.origin.values())
+        for entry in sorted((base_entries or set()) - head_entries):
+            if entry in moved or changes.status.get(entry) == "D":
+                continue
+            findings.append(
+                f"`SENSITIVE_PATHS` 少了 `{entry}`，而该路径仍在仓库里；"
+                "不带 docs-approved 就缩小审批范围，等于自己放行自己"
+            )
+    hole = approval_gate_hole(after_src, root)
+    if hole:
+        findings.append(hole)
+    return findings
 
 VISUAL_SUFFIXES = (".svelte", ".css")
 
@@ -464,7 +755,8 @@ def collect_changes(base: str, head: str) -> Changes:
     before: dict[str, str] = {}
     after: dict[str, str] = {}
     for path, code in status.items():
-        if not path.endswith(".rs"):
+        # The approval list is text this checker compares, so it keeps both versions like a .rs file.
+        if not path.endswith(".rs") and path != APPROVAL_FILE:
             continue
         try:
             after[path] = git("show", f"{head}:{path}")
@@ -863,6 +1155,14 @@ def gate_findings(changes: Changes, body: str) -> tuple[list[str], list[str]]:
     for line in changes.added.get("clippy.toml", []):
         if re.match(r"^\s*allow-[a-z-]+\s*=\s*true\s*$", line):
             loosen(f"clippy.toml: 新增放行 `{line.strip()}`")
+
+    # The label rule runs inside the PR's own copy of check-docs-manifest.py, so a diff that
+    # widens it approves itself. The copy is run, not read: a stated reason does not make that a
+    # reviewed change, and nothing after the merge can audit a rule that no longer fires.
+    after_src = changes.after.get(APPROVAL_FILE)
+    if after_src is not None:
+        for finding in approval_gate_findings(changes, after_src, Path.cwd()):
+            errors.append(f"{APPROVAL_FILE}: {finding}")
 
     needs_reason = sorted(path for path in changes.status if is_gate_file(path))
     renamed_gates = sorted(
@@ -1371,6 +1671,81 @@ def selftest() -> int:
 
     deleted = Changes(status={"crates/core/tests/old.rs": "D"})
     case("deleted test", GOOD_BODY, deleted, 1)
+
+    # check-docs-manifest.py is run from the head, so its approval rule is probed with the real
+    # file text: a change that still fires must pass, a widened one must block.
+    approval_file = "scripts/check-docs-manifest.py"
+    real_checker = Path(approval_file).read_text()
+    # The production probe covers every entry; here each probe is a whole run of the checker, so
+    # the cases below narrow it to the entries they exercise. This assertion keeps the production
+    # rule honest.
+    probe_targets = approval_probe_targets(real_checker)
+    if set(probe_targets) != sensitive_entries(real_checker) or len(probe_targets) < 2:
+        raise SystemExit("selftest: approval probe must cover every SENSITIVE_PATHS entry")
+    _SELFTEST_PROBE_TARGETS.append({
+        ".github/ci-paths.yml",
+        "scripts/pr-body-check.py",
+        approval_file,
+    })
+    try:
+        case(
+            "approval gate untouched",
+            explained,
+            Changes(status={approval_file: "M"}, after={approval_file: real_checker}),
+            0,
+            expect_warnings=0,
+        )
+        case(
+            # An empty set leaves nothing to probe, so it is reported as the disabled rule it is.
+            "approval gate widened by replacing the set",
+            explained,
+            Changes(
+                status={approval_file: "M"},
+                after={approval_file: real_checker.replace(
+                    "SENSITIVE_PATHS = {", "SENSITIVE_PATHS = set()\n_UNUSED = {", 1)},
+            ),
+            1,
+            expect_warnings=0,
+        )
+        case(
+            # The probe covers every entry, not a sample: exempting one path is caught.
+            "approval gate exempts one sensitive path",
+            explained,
+            Changes(
+                status={approval_file: "M"},
+                after={approval_file: real_checker.replace(
+                    "        touched = sorted(SENSITIVE_PATHS & changed)",
+                    "        touched = sorted(SENSITIVE_PATHS & changed)\n"
+                    '        touched = [p for p in touched if p != "scripts/pr-body-check.py"]',
+                    1)},
+            ),
+            1,
+            expect_warnings=0,
+        )
+        case(
+            "approval list loses an existing path",
+            explained,
+            Changes(
+                status={approval_file: "M"},
+                before={approval_file: real_checker},
+                after={approval_file: real_checker.replace("    MANIFEST_PATH,\n", "", 1)},
+            ),
+            1,
+            expect_warnings=0,
+        )
+        case(
+            "approval guard disabled",
+            explained,
+            Changes(
+                status={approval_file: "M"},
+                after={approval_file: real_checker.replace(
+                    '"docs-approved" not in labels', "False and labels", 1)},
+            ),
+            1,
+            expect_warnings=0,
+        )
+    finally:
+        _SELFTEST_PROBE_TARGETS.pop()
 
     loosened = Changes(
         status={"Cargo.toml": "M"},
