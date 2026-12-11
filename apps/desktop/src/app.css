@@ -82,7 +82,7 @@ body {
   }
   input::placeholder,
   textarea::placeholder {
-    color: var(--ink-3);
+    color: var(--ink-2);
   }
   input:where(:not([data-slot])):not([type='checkbox']):not([type='radio']):focus-visible,
   select:where(:not([data-slot])):focus-visible,

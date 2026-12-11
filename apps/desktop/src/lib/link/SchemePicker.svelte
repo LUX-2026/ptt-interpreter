@@ -330,11 +330,20 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px 12px;
-    min-height: 30px;
+    /* 控件行最小命中高 28（spacing.hit-min）；不再按 compact 压到 26。 */
+    min-height: 28px;
   }
   .label {
+    /* 宽行：标签可收缩换行，控件保持自身宽度；放不下时控件整体落到下一行，永不溢出内边距。 */
+    flex: 0 1 auto;
+    min-width: 0;
     font-size: var(--fs-body, 13px);
     color: var(--ink-2);
+  }
+  .row > :global(.ptt-seg),
+  .row > :global([data-slot='native-select-wrapper']) {
+    flex: 0 0 auto;
+    max-width: 100%;
   }
   .note {
     margin: 0;
@@ -342,7 +351,7 @@
     font-size: var(--fs-small, 12px);
   }
   .cost {
-    color: var(--ink-3);
+    color: var(--ink-2);
   }
   /* 切换后的后果是重要信息，不是占位元信息：用 ink-2 保住可读性（票 13）。 */
   .consequence {
@@ -370,9 +379,6 @@
   .link:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
-  }
-  .compact .row {
-    min-height: 26px;
   }
   /* 面板组内已由 8 段间距分隔；方案在组首，不再叠一层上边距（票 06 密度）。
      票 21：紧凑态再压一档行距，首屏留给动作。 */

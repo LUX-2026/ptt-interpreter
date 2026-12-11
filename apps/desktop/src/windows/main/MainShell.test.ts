@@ -295,11 +295,11 @@ describe('首页结论条（票 09）', () => {
     await waitFor(() => expect(st.api.start).toHaveBeenCalledWith('manual'));
   });
 
-  it('「全部重测」只属于设备状态页：切到历史记录后结论条仍在，但没有这个页面级动作', async () => {
+  it('「全部重测」只属于设备状态页：切到历史记录后不渲染结论条', async () => {
     await mount();
     await fireEvent.click(nav('历史记录'));
     await waitFor(() => expect(page()).toBe('hist'));
-    expect(screen.getByTestId('global-status-bar')).toBeTruthy();
+    expect(screen.queryByTestId('global-status-bar')).toBeNull();
     expect(screen.queryByTestId('status-bar-retest-all')).toBeNull();
   });
 

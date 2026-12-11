@@ -349,15 +349,17 @@
     border: 1px solid var(--line);
     border-radius: var(--radius-lg);
     background: var(--surface);
-    padding: 12px 16px;
+    /* 首页整屏：四边各收 2px，让状态条 + 引导 + 检查项 + 详情在 880×600 内容高内放下。 */
+    padding: 10px 16px;
   }
   .head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    min-height: 26px;
-    padding-bottom: 8px;
+    /* 首页整屏：标题行收到 22px，与状态条同密度。 */
+    min-height: 22px;
+    padding-bottom: 4px;
     border-bottom: 1px solid var(--line);
   }
   .title {
@@ -399,7 +401,8 @@
     color: var(--ink);
   }
   .check-row {
-    padding: 10px 0;
+    /* 首页整屏：行间纵向留白 10 → 4，行高仍保 26px 可点区。 */
+    padding: 4px 0;
     border-top: 1px solid var(--line);
     outline: none;
   }
@@ -419,7 +422,8 @@
     align-items: center;
     column-gap: 16px;
     row-gap: 4px;
-    min-height: 30px;
+    /* 首页整屏：检查行基准高 30 → 26，六行合计省 24px；文字与动作仍按 13/12 号显示。 */
+    min-height: 26px;
   }
   .name-cell {
     min-width: 0;
@@ -497,7 +501,7 @@
     color: var(--ink-2);
   }
   .note {
-    margin: 4px 0 0;
+    margin: 2px 0 0;
     font-size: var(--fs-small, 12px);
     color: var(--ink-2);
   }
@@ -529,9 +533,10 @@
     }
   }
   .detail {
-    margin-top: 10px;
+    /* 首页整屏：详情行接近检查行节奏，收起后只占一行。 */
+    margin-top: 6px;
     border-top: 1px solid var(--line);
-    padding-top: 8px;
+    padding-top: 4px;
   }
   .detail-summary {
     display: inline-flex;

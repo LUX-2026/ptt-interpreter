@@ -82,6 +82,6 @@
     {#if loop}
       <p class="m-0 mt-2 text-small text-[var(--ink-2)]" data-testid="preflight-loopback-result" aria-live="polite">{loopbackText(loop)}</p>
     {/if}
-    <p class="m-0 mt-2 text-small text-[var(--ink-3)]">{t('preflight.limits')}</p>
+    <p class="m-0 mt-2 text-small text-[var(--ink-2)]">{t('preflight.limits')}</p>
   {/if}
 </Card>

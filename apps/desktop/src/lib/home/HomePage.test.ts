@@ -167,6 +167,40 @@ describe('首页只留六组（配置 + 设备状态）', () => {
   });
 });
 
+// 首页整屏（本批必修）：非检查项六组默认折叠，且这是正常模式的行为——不随 selftest / 截图开关分叉。
+// 断言读 `<details>.open` 这个真实状态位，不看 class 名。
+describe('首页整屏：非检查项分组默认折叠', () => {
+  const groupsDetails = () => screen.getByTestId('home-groups-details') as HTMLDetailsElement;
+
+  it('普通数据（不带 selftest）：六组初始折叠，内容挂在同一个折叠块里', async () => {
+    const s = await setup();
+    const d = groupsDetails();
+    expect(d.open).toBe(false);
+    // 六个配置组确实在这一个折叠块内，而不是靠样式假装收起。
+    expect(within(d).getByTestId('group-run')).toBeInTheDocument();
+    expect(within(d).getByTestId('group-language')).toBeInTheDocument();
+    s.detach();
+  });
+
+  it('能展开：点摘要后同一状态位变为展开，组内控件可见', async () => {
+    const s = await setup();
+    const d = groupsDetails();
+    const summary = d.querySelector('summary');
+    expect(summary).not.toBeNull();
+    await fireEvent.click(summary as HTMLElement);
+    expect(d.open).toBe(true);
+    expect(within(d).getByTestId('run-switch')).toBeVisible();
+    s.detach();
+  });
+
+  it('有 selftest 时与普通数据同一折叠状态：不按 selftest 分叉', async () => {
+    const s = await setup({ selfTestItems: [checkItem('env.mic_path', { state: 'pass', reason: 'frames_ok' })] });
+    await waitFor(() => expect(s.selftest?.loaded).toBe(true));
+    expect(groupsDetails().open).toBe(false);
+    s.detach();
+  });
+});
+
 describe('同源同值（GF-4）：面板改配置后首页同键同值', () => {
   it('面板打开字幕 → config://changed → 首页字幕开关同值', async () => {
     const s = await setup();
@@ -833,7 +867,7 @@ describe('听源（ADR-0023 / 票 A4）：显示配置真值、写同一份 link
     s.detach();
   });
 
-  it('room / both：说组整组不可用（置灰 + inert），只读事实与出路逐字来自契约', async () => {
+  it('room / both：说组逐项禁用（不再整组压暗）+ inert，只读事实与出路逐字来自契约', async () => {
     const cfg = structuredClone(BASE_CONFIG);
     cfg.link = { listen: { source: 'both', room_mic: 'u-i1' } };
     const s = await setup({ config: cfg });
@@ -841,7 +875,7 @@ describe('听源（ADR-0023 / 票 A4）：显示配置真值、写同一份 link
     expect(note).toHaveTextContent('同室收音中');
     expect(note).toHaveTextContent('要说话先把听源切回系统声音');
     const controls = screen.getByTestId('group-speak').querySelector('.speak-controls') as HTMLElement;
-    expect(controls.classList.contains('muted')).toBe(true);
+    expect(controls.classList.contains('muted')).toBe(false);
     expect(controls.inert).toBe(true);
     for (const id of ['segmented-off', 'segmented-hold', 'segmented-auto']) {
       expect(screen.getByTestId(id)).toBeDisabled();

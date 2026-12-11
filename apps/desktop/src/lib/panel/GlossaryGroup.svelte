@@ -35,15 +35,20 @@
 </script>
 
 <Group id="glossary" title={t('panel.glossary.title')}>
-  <button
-    type="button"
-    class="summary"
-    data-testid="panel-glossary-toggle"
-    aria-expanded={expanded}
-    onclick={() => void toggle()}
-  >
-    <span>{summary}</span>
-  </button>
+  <div class="summary-row">
+    <button
+      type="button"
+      class="summary"
+      data-testid="panel-glossary-toggle"
+      aria-expanded={expanded}
+      onclick={() => void toggle()}
+    >
+      <span>{summary}</span>
+    </button>
+    <button type="button" class="link panel-link" data-testid="panel-glossary-manage" onclick={onOpenSettings}>
+      {t('panel.glossary.manage')}
+    </button>
+  </div>
 
   {#if expanded}
     <div class="expanded" bind:this={contentEl}>
@@ -80,8 +85,17 @@
 </Group>
 
 <style>
+  .summary-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 28px;
+  }
+
   .summary {
-    align-self: flex-start;
+    flex: 0 1 auto;
+    min-width: 0;
     min-height: 28px;
     padding: 0;
     border: 0;
@@ -155,7 +169,7 @@
 
   .count {
     flex: none;
-    color: var(--ink-3);
+    color: var(--ink-2);
   }
 
 </style>

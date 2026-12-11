@@ -44,6 +44,17 @@ body:
       required: true
 
   - type: textarea
+    id: evidence
+    attributes:
+      label: Acceptance and evidence
+      description: |
+        - One line per Acceptance item: the evidence type and the commit SHA it was produced from.
+        - Screenshots and logs: say whether the data is real or a stub; for a stub, name the type in `bindings.ts` that it conforms to.
+        - Gate commands: the exact command you ran and where its raw output is kept.
+    validations:
+      required: false
+
+  - type: textarea
     id: context
     attributes:
       label: Additional context (optional)

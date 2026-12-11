@@ -91,7 +91,7 @@
   }
   .scope {
     font-size: var(--fs-small, 12px);
-    color: var(--ink-3);
+    color: var(--ink-2);
   }
   .tiles {
     display: grid;
@@ -121,12 +121,12 @@
     font-variant-numeric: tabular-nums;
   }
   .value.empty {
-    color: var(--ink-3);
+    color: var(--ink-2);
     font-weight: 400;
   }
   .sub {
     font-size: var(--fs-small, 12px);
-    color: var(--ink-3);
+    color: var(--ink-2);
     font-variant-numeric: tabular-nums;
   }
   .counters {
@@ -134,7 +134,7 @@
     gap: 16px;
     margin-top: 8px;
     font-size: var(--fs-small, 12px);
-    color: var(--ink-3);
+    color: var(--ink-2);
   }
   .counter {
     display: inline-flex;

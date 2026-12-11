@@ -62,10 +62,11 @@
     font-size: var(--fs-small);
     white-space: nowrap;
   }
-  /* 任务窗 */
+  /* 任务窗 · 全产品唯一一套分段皮肤（DESIGN.md「控件与文字层级」）：
+     轨道 canvas + 1px line；选中浮到 surface-2 + ink + shadow-card；未选中 ink-2。 */
   :global(.ptt-seg-light) {
-    background: var(--surface-2);
-    border: 1px solid var(--line-strong);
+    background: var(--canvas);
+    border: 1px solid var(--line);
   }
   :global(.ptt-seg-light .ptt-seg-item) {
     min-height: 28px;
@@ -75,9 +76,8 @@
     background: var(--surface);
   }
   :global(.ptt-seg-light .ptt-seg-item[data-state='on']) {
-    background: var(--surface);
-    color: var(--accent);
-    font-weight: 600;
+    background: var(--surface-2);
+    color: var(--ink);
     box-shadow: var(--shadow-card);
   }
   /* 票 31 P1-1：锁定态下未选中项压暗提示不可点；已选中项保留完整选中填充与文字色，

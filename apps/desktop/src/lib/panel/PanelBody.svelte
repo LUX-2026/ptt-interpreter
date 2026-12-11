@@ -1,7 +1,7 @@
 <script lang="ts">
   // 快捷面板 8 段主体（票 47 / 快捷面板 §3）：运行 → 设备 → 听 → 说 → 记 → 语言 → 术语表 → 出口。
-  // 票 56（§8 / U-25）：运行 + 设备固定在上、出口固定在底部，中间 5 段在面板内部纵向滚动；
-  // 面板高度上限 = 屏幕可用高度的 70%（maxHeight 由宿主算好传入，Infinity = 不限）。
+  // 面板宽固定 360，高度随内容；上限 = 屏幕可用高 − 48。内容不超过上限时不出现滚动条，
+  // 超过时只有中部滚动区滚动，运行 / 设备固定在顶、出口固定在底（maxHeight 由宿主算好传入，Infinity = 不限）。
   // 只负责按固定顺序装配与把内容高度报给窗口；数据与动作全部由宿主注入（测试可直接挂本组件）。
   import { onMount, tick } from 'svelte';
   import { t } from '$lib/i18n';
@@ -145,7 +145,7 @@
     /** 链路卡住 ≥5 秒的只读事实（票 76）。 */
     phaseLine?: string | null;
     toast?: string;
-    /** 面板最大高度（屏幕可用高度的 70%，逻辑像素）；Infinity = 不限（浏览器演示 / 测试）。 */
+    /** 面板最大高度（屏幕可用高 − 48，逻辑像素）；Infinity = 不限（浏览器演示 / 测试）。 */
     maxHeight?: number;
     onToggleRun: (enabled: boolean) => void;
     onGoFix?: () => void;
@@ -471,10 +471,10 @@
     min-height: 1px;
     /* 滚动条沟宽（票 15）：固定区与滚动区共用同一右内边距，行尾控件右缘对齐。 */
     --panel-scrollbar-w: 8px;
-    /* 上限 = min(70% 可用高, 100vh)（style:max-height）：即使窗口 setSize 被拒 / 失败停在
-       默认高度，也不会把出口切在窗口外；超出时内部滚动，不撑高窗口。 */
+    /* 上限 = min(屏幕可用高 − 48, 100vh)（style:max-height）：即使窗口 setSize 被拒 / 失败停在
+       默认高度，也不会把出口切在窗口外；内容不超过上限时不出现滚动条，超过时内部滚动，不撑高窗口。 */
     overflow: hidden;
-    padding: 10px 12px;
+    padding: 12px;
     background: var(--surface);
     color: var(--ink);
     border: 1px solid var(--line);
@@ -528,7 +528,7 @@
     border-top: 1px solid var(--line);
   }
 
-  /* 滚动区（§8 / U-25）：只纵向、按需出滚条；320 宽下不横向滚动。 */
+  /* 滚动区（§8 / U-25）：只纵向、按需出滚条；360 宽下不横向滚动。 */
   .scroll-wrap {
     position: relative;
     display: flex;
@@ -583,32 +583,5 @@
     margin: 8px 0 0;
     color: var(--ink-2);
     font-size: var(--fs-small);
-  }
-
-  /* Switch to whole-panel scrolling when viewport height <= 560px so the middle 5 groups
-     retain at least ~96px even when the fixed top/bottom sections show VoiceSlots warnings. */
-  @media (max-height: 560px) {
-    .panel {
-      overflow-y: auto;
-    }
-
-    .scroll-wrap {
-      flex: 0 0 auto;
-    }
-
-    .scroller {
-      flex: 0 0 auto;
-      overflow: visible;
-    }
-
-    /* 整块面板滚动时没有「滚动区底部」，不显示淡出层。 */
-    .scroll-fade {
-      display: none;
-    }
-
-    /* 整块面板滚动时由面板自己留滚动条，固定区不再额外让位。 */
-    .pin {
-      margin-right: 0;
-    }
   }
 </style>

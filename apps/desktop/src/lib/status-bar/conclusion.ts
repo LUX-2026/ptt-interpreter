@@ -49,6 +49,9 @@ export interface StatusBarInput {
   sharing?: boolean;
   /** 与设备状态页同源的翻译服务实时配置状态；`null`/缺省 = 配置尚未加载，不覆盖旧自测结论。 */
   translateKind?: TranslateInlineState['kind'] | null;
+  /** 运行关（`run.enabled = false`）：结论仍是「可以开会了」，但要带上「已停止」，否则首屏说了不实的话。
+   *  可选，缺省 `false` = 维持原文本；只影响 `ready` 这一档，其它结论逐字不变。 */
+  runOff?: boolean;
 }
 
 export interface StatusBarState {
@@ -197,7 +200,9 @@ export function deriveStatusBar(input: StatusBarInput): StatusBarState {
 
   const problems = collectProblems(input);
   if (problems.length === 0) {
-    return { level: 'ready', text: conclusionText('ready'), action: null, extraCount: 0, firstProblemId: null, sharingText };
+    // 运行关时「可以开会了」是实话的一半：说清楚它现在不说话（M5）。
+    const readyText = input.runOff ? t('conclusion.ready_run_off') : conclusionText('ready');
+    return { level: 'ready', text: readyText, action: null, extraCount: 0, firstProblemId: null, sharingText };
   }
 
   // 稳定排序：同级别时保留检查项展示顺序（第一处问题行）。

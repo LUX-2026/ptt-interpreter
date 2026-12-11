@@ -597,6 +597,60 @@ describe('票 07 宽度决定每行字数（验收 P1-4）', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('窗高 <200px 时底栏切为 compact 图标态，>=200px 恢复文字标签', async () => {
+    let cb: ResizeObserverCallback = () => {};
+    class RO {
+      constructor(c: ResizeObserverCallback) {
+        cb = c;
+      }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', RO);
+    try {
+      const store = mk();
+      const { unmount } = render(OverlayWindow, { store });
+      await tick();
+
+      // height=0 (initial unmeasured): not compact
+      const bar = screen.getByTestId('bottom-bar');
+      expect(bar.hasAttribute('data-compact')).toBe(false);
+
+      // height=160 (< 200, array borderBoxSize like production): compact icon mode with aria-label and svg icon
+      cb([{ borderBoxSize: [{ inlineSize: 360, blockSize: 160 }] } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+      await tick();
+      expect(bar.getAttribute('data-compact')).toBe('true');
+      for (const id of ['speak-mode-off', 'speak-mode-hold', 'speak-mode-auto']) {
+        const btn = screen.getByTestId(id);
+        expect(btn.getAttribute('aria-label')).toBeTruthy();
+        expect(btn.querySelector('svg')).not.toBeNull();
+      }
+
+      // height=200 (boundary >= 200): not compact, restores text labels
+      cb([{ borderBoxSize: [{ inlineSize: 360, blockSize: 200 }] } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+      await tick();
+      expect(bar.hasAttribute('data-compact')).toBe(false);
+      for (const id of ['speak-mode-off', 'speak-mode-hold', 'speak-mode-auto']) {
+        const btn = screen.getByTestId(id);
+        expect(btn.querySelector('svg')).toBeNull();
+        expect((btn.textContent ?? '').trim().length).toBeGreaterThan(0);
+      }
+
+      // height=240 (>= 200): not compact, renders text labels
+      cb([{ borderBoxSize: { inlineSize: 360, blockSize: 240 } } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+      await tick();
+      expect(bar.hasAttribute('data-compact')).toBe(false);
+      for (const id of ['speak-mode-off', 'speak-mode-hold', 'speak-mode-auto']) {
+        const btn = screen.getByTestId(id);
+        expect(btn.querySelector('svg')).toBeNull();
+        expect((btn.textContent ?? '').trim().length).toBeGreaterThan(0);
+      }
+      unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('票 07 顶部渐隐跟随字号（验收 P2-1）', () => {

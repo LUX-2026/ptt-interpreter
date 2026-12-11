@@ -118,7 +118,7 @@
     white-space: nowrap;
   }
   td[data-cap-state='no'] .state {
-    color: var(--ink-3);
+    color: var(--ink-2);
   }
   .note {
     display: block;

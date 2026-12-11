@@ -1555,7 +1555,7 @@
         {#each [1, 2, 3, 4] as n (n)}
           <i class="progress-seg {n <= maxReached ? 'on' : ''}" aria-hidden="true" data-testid="wizard-dot-{n}"></i>
         {/each}
-        <span class="ml-2 text-small text-[var(--ink-3)]" aria-hidden="true" data-testid="wizard-progress">{progress}</span>
+        <span class="ml-2 text-small text-[var(--ink-2)]" aria-hidden="true" data-testid="wizard-progress">{progress}</span>
         <span class="sr-only">{progress}</span>
       </nav>
       <!-- 第 1 步的标题在正文 hero 里，页头不再重复产品名（票 22）；第 2–4 步与完成页保持左上标题。 -->
@@ -1605,7 +1605,7 @@
                 {t('wizard.welcome.title')}
               </h2>
               <p class="m-0 max-w-[42ch] text-body text-[var(--ink-2)]">{t('wizard.welcome.tip')}</p>
-              <p class="m-0 text-small text-[var(--ink-3)]">{t('wizard.welcome.time')}</p>
+              <p class="m-0 text-small text-[var(--ink-2)]">{t('wizard.welcome.time')}</p>
             </section>
           {:else if step === 2}
             <StepAuthorize
@@ -1688,7 +1688,7 @@
     {/if}
 
     <!-- 页脚吸底常驻：min-h 而非固定高，放大字号时随内容增高，不裁字；允许换行不出现横向溢出。 -->
-    <footer class="flex min-h-16 shrink-0 flex-wrap items-center gap-2 border-t border-[var(--line)] px-6 py-2" data-testid="wizard-footer">
+    <footer class="flex min-h-16 shrink-0 flex-wrap items-center gap-3 border-t border-[var(--line)] px-6 py-3" data-testid="wizard-footer">
       {#if onCompletion}
         {#if view.ready}
           <Button class="ml-auto" variant="primary" onclick={() => void finish()} data-testid="wizard-finish">{t('common.finish')}</Button>

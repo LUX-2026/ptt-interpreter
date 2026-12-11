@@ -95,6 +95,8 @@ struct RunSpec {
     run_id: String,
     output_jsonl: PathBuf,
     output_meta: PathBuf,
+    /// 对齐输入的 SHA-256（#180）：只活在本进程，续跑前重算比对。
+    alignment_digest: [u8; 32],
 }
 
 #[derive(Debug, Default)]
@@ -311,6 +313,10 @@ impl ReplayHub {
                 ReplayDisabled::Missing => ReplayError::Missing,
             });
         }
+        // 开跑时记下对齐输入的内容摘要（#180）：续跑前用它判断文件是不是被换过。
+        // 读不到就是一次读失败（与其它读失败同码），不留半条运行记录。
+        let alignment_digest =
+            super::alignment_digest(&wav, transcript.as_deref(), mode).ok_or(ReplayError::Io)?;
         // 同一时间只允许一次未完成的回放：已有 running 拒（同一场或别的录音都一样），
         // 只有中断记录也拒——换文件先 `abandon` 再 start。检查与登记在同一把锁里，避免并发 start 各自通过。
         let mut runs = self.runs();
@@ -340,6 +346,7 @@ impl ReplayHub {
             run_id: run_id.clone(),
             output_jsonl,
             output_meta,
+            alignment_digest,
         };
         let entry = Arc::new(RunEntry::new(spec));
         {
@@ -384,10 +391,25 @@ impl ReplayHub {
         {
             return Err(ReplayError::Missing);
         }
+        // 读得到 ≠ 内容没变：重算摘要，和开跑时记下的比（#180 RSG-1/2）。
+        // 读失败按“暂时不在/读不到”处理（保持中断）；内容不同才是终止态。
+        let Some(digest) = super::alignment_digest(
+            &entry.spec.wav,
+            entry.spec.transcript.as_deref(),
+            entry.spec.mode,
+        ) else {
+            return Err(ReplayError::Missing);
+        };
         let next = {
             let mut st = entry.lock_state();
             if st.state != Some(ReplayState::Interrupted) {
                 return Err(ReplayError::BadState);
+            }
+            if digest != entry.spec.alignment_digest {
+                // 内容变了：断点对不上，运行成为 failed（产物一个字节都不动）。
+                st.state = Some(ReplayState::Failed);
+                st.failure = Some("replay_source_changed".to_string());
+                return Err(ReplayError::SourceChanged);
             }
             st.state = Some(ReplayState::Running);
             st.failure = None;
@@ -687,6 +709,7 @@ mod tests {
             run_id: "r1".to_string(),
             output_jsonl: PathBuf::from("/x/s.wav.replay-r1.jsonl"),
             output_meta: PathBuf::from("/x/s.wav.replay-r1.meta.json"),
+            alignment_digest: [0; 32],
         });
         let line = |index: u64| ReplayLine {
             index,
