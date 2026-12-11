@@ -583,7 +583,8 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    min-height: 26px;
+    /* 最小点击区硬线 28（令牌 §四），不再压到 26。 */
+    min-height: 28px;
     padding: 2px 6px;
     border-radius: var(--radius-sm);
   }
