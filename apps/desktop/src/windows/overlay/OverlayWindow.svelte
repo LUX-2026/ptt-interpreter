@@ -43,6 +43,10 @@
   import { outputStopped } from '$lib/stores/tray-facts';
   import HudToastHost from '$lib/quick/HudToastHost.svelte';
   import OverlayChrome from './OverlayChrome.svelte';
+  import Mic from '@lucide/svelte/icons/mic';
+  import MicOff from '@lucide/svelte/icons/mic-off';
+  import Radio from '@lucide/svelte/icons/radio';
+  import Send from '@lucide/svelte/icons/send';
   import SubtitleTopBar from './SubtitleTopBar.svelte';
   import SummaryBand from './SummaryBand.svelte';
   import { realOverlayMinutes, type OverlayMinutesApi } from './minutes';
@@ -319,6 +323,9 @@
   /** 空态引导：只在「没有历史 + 翻译字幕关闭」时出现两行（见 idleHint.ts）；字幕打开或有历史后不再显示。 */
   const idle = $derived(view.rows.length === 0 && !translateOn ? idleHint(hotkeys.hold, hotkeys.confirm_send) : null);
   let width = $state(0);
+  let height = $state(0);
+  // Switch bottom bar to compact icon-only controls (32px hit target) when window height < 200px.
+  const compactBottom = $derived(height > 0 && height < 200);
   // 顶栏闲置自动隐藏（字幕窗 §5.8，票 07）：鼠标停 1.5s 后四个开关整条淡出，移动即恢复；
   // 发言链路进行中/待确认、或空态（窗口已开但尚无任何字幕行）时强制可见（票 21：空态正是用户找开关的时候）。
   const TOPBAR_AUTO_HIDE_MS = 1500;
@@ -846,6 +853,8 @@
       typeof ResizeObserver !== 'undefined' && shellEl
         ? new ResizeObserver((es) => {
             width = measuredWidth(es[0]);
+            const box = Array.isArray(es[0]?.borderBoxSize) ? es[0].borderBoxSize[0] : es[0]?.borderBoxSize;
+            height = typeof box?.blockSize === 'number' ? box.blockSize : (es[0]?.contentRect?.height ?? 0);
           })
         : null;
     if (ro && shellEl) ro.observe(shellEl);
@@ -1270,7 +1279,7 @@
     {/each}
     <!-- §4：底栏常驻只有发言三态（按住说话 / 一直说 / 关闭）；不需要时（收起/小条）整条不出现、不占位。
          一直说短按不开启（验收 36），长按 0.5 秒生效；开着时单击关闭。总结模式保留原位（验收 32）。 -->
-    <div class="bottom-bar" data-testid="bottom-bar" role="toolbar">
+    <div class="bottom-bar" class:compact={compactBottom} data-compact={compactBottom ? 'true' : undefined} data-testid="bottom-bar" role="toolbar">
       <div
         class="speak-mode"
         data-testid="speak-mode"
@@ -1285,40 +1294,62 @@
           class:on={speakMode === 'off'}
           role="radio"
           aria-checked={speakMode === 'off'}
+          aria-label={t('overlay.speakmode.off')}
+          title={t('overlay.speakmode.off')}
           tabindex={speakMode === 'off' ? 0 : -1}
           data-testid="speak-mode-off"
-          onclick={() => run('cmd.speak_mode.off')}>{t('overlay.speakmode.off')}</button
+          onclick={() => run('cmd.speak_mode.off')}
         >
+          {#if compactBottom}<MicOff size={15} aria-hidden="true" />{:else}{t('overlay.speakmode.off')}{/if}
+        </button>
         <button
           type="button"
           class="mode-btn"
           class:on={speakMode === 'hold'}
           role="radio"
           aria-checked={speakMode === 'hold'}
+          aria-label={t('overlay.speakmode.hold')}
+          title={t('overlay.speakmode.hold')}
           tabindex={speakMode === 'hold' ? 0 : -1}
           data-testid="speak-mode-hold"
-          onclick={() => run('cmd.speak_mode.hold')}>{t('overlay.speakmode.hold')}</button
+          onclick={() => run('cmd.speak_mode.hold')}
         >
+          {#if compactBottom}<Mic size={15} aria-hidden="true" />{:else}{t('overlay.speakmode.hold')}{/if}
+        </button>
         <button
           type="button"
           class="mode-btn"
           class:on={speakMode === 'auto'}
           role="radio"
           aria-checked={speakMode === 'auto'}
+          aria-label={t('overlay.speakmode.auto')}
+          title={t('overlay.speakmode.auto')}
           tabindex={speakMode === 'auto' ? 0 : -1}
           data-testid="speak-mode-auto"
-          onclick={() => run('cmd.speak_mode.auto')}>{t('overlay.speakmode.auto')}</button
+          onclick={() => run('cmd.speak_mode.auto')}
         >
+          {#if compactBottom}<Radio size={15} aria-hidden="true" />{:else}{t('overlay.speakmode.auto')}{/if}
+        </button>
       </div>
       {#if speakMode === 'hold'}
         <!-- 仅在按住模式出现：预先勾好「自动发送」= 写 send confirm 的反面（speak.confirm=false）。 -->
-        <label class="auto-send" class:on={autoSend} data-testid="auto-send">
+        <label
+          class="auto-send"
+          class:on={autoSend}
+          title={autoSend ? t('overlay.bottom.auto_send_on') : t('overlay.bottom.auto_send')}
+          data-testid="auto-send"
+        >
           <input
             type="checkbox"
             checked={autoSend}
             onchange={(e) => void quick?.settings.setAutoSend(e.currentTarget.checked)}
           />
-          <span>{autoSend ? t('overlay.bottom.auto_send_on') : t('overlay.bottom.auto_send')}</span>
+          {#if compactBottom}
+            <Send size={14} aria-hidden="true" />
+            <span class="sr-only">{autoSend ? t('overlay.bottom.auto_send_on') : t('overlay.bottom.auto_send')}</span>
+          {:else}
+            <span>{autoSend ? t('overlay.bottom.auto_send_on') : t('overlay.bottom.auto_send')}</span>
+          {/if}
         </label>
       {/if}
     </div>
@@ -1390,6 +1421,7 @@
 <style>
   .shell {
     color: var(--hud-ink);
+    overflow: hidden;
   }
   .shell.collapsed,
   .shell.bar {
@@ -1585,11 +1617,25 @@
   /* §4 底栏：两个紧凑常驻入口；状态色只做底，文字仍用 ink（状态色不当正文） */
   .bottom-bar {
     display: flex;
+    flex-shrink: 0;
     align-items: center;
     gap: var(--space-1);
     padding-top: 2px;
     /* 固定区与正文之间的一条细线；用阴影画，不额外占高度。 */
     box-shadow: 0 -1px 0 var(--hud-line);
+  }
+  .bottom-bar.compact .mode-btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .bottom-bar.compact .auto-send {
+    min-width: 32px;
+    min-height: 32px;
+    justify-content: center;
   }
   /* 发言方式三态分段控件（唯一真值 speak.mode；off/hold/auto 互斥） */
   .speak-mode {
