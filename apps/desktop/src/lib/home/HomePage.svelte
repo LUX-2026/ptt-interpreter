@@ -100,6 +100,9 @@
   // N-1165：运行开、待命、从没用过字幕 → 一次性带路（只讲发现性，不启动采集/翻译）。
   // 票 134 6.1：点过「不用了」也在本窗口内立即收起。
   let nudgeDismissed = $state(false);
+  /** 非检查项六组默认折叠（本批必修）：首页一屏放下状态条 + 引导 + 检查项 + 详情。
+   *  这是正常模式的状态位，不随 selftest / 截图开关分叉；运行态与截图共用同一个布尔。 */
+  let groupsOpen = $state(false);
   const showSubtitleNudge = $derived(runOn && standby && !nudgeDismissed && !home.hintSeen('subtitle_discovery'));
   const mine = $derived(cfgStr(config, 'lang.mine') ?? 'zh');
   const peerBase = $derived(cfgStr(config, 'lang.peer') ?? 'en');
@@ -350,8 +353,6 @@
   {#if selftest && selfTestActions}
     <DeviceChecks {selftest} actions={selfTestActions} {home} {navigate} />
   {/if}
-  <MicRoutingFacts facts={home.micRoutes} />
-  <LatencyCard />
   {#if !configReady}
     <!-- 票 13：读不到配置 = unknown，不显示默认语言 / 方案 / 开关；恢复后显示真值。 -->
     <div class="config-unknown" role="status" data-testid="home-config-unknown">
@@ -363,9 +364,15 @@
       {/if}
     </div>
   {:else}
-  <details class="home-groups-details" data-testid="home-groups-details" open={!selftest}>
+  <!-- 2026-12-11 首页整屏：六组默认折叠，只展开检查项；折叠是正常模式行为，不再用 `open={!selftest}`。 -->
+  <details class="home-groups-details" data-testid="home-groups-details" bind:open={groupsOpen}>
     <summary class="home-groups-summary">{t('settings.v3.group.more')}</summary>
-    <div class="home-groups" data-testid="home-groups">
+    <!-- 详情（默认折叠）：应用麦克风事实、本场延迟与六组配置。首屏只留状态条 + 引导 + 检查项，
+         收起后 880×600 内容高内不出现整页滚动；展开才读这些次要信息。 -->
+    <div class="home-more" data-testid="home-more">
+      <MicRoutingFacts facts={home.micRoutes} />
+      <LatencyCard />
+      <div class="home-groups" data-testid="home-groups">
     <!-- 1 运行 -->
     <section class="group" data-testid="group-run" data-group="run" aria-labelledby="group-run-title">
       <div class="row">
@@ -689,6 +696,7 @@
         </button>
       </div>
     </section>
+      </div>
     </div>
   </details>
   {/if}
@@ -699,11 +707,18 @@
     cursor: pointer;
     font-size: var(--fs-small);
     color: var(--ink-2);
-    padding: 4px 0;
+    /* 首页整屏：折叠摘要收到 2px 纵向留白，收起时只占一行。 */
+    padding: 2px 0;
     user-select: none;
   }
   .home-groups-details[open] .home-groups-summary {
     margin-bottom: 8px;
+  }
+  /* 详情内容：麦克风事实、本场延迟与六组共用一列间距，展开后仍按卡片节奏排。 */
+  .home-more {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
   }
   /* 票 13：配置读不到时的唯一内容——一行事实 + 重试，不铺默认值。 */
   .config-unknown {
