@@ -363,7 +363,7 @@
       {/if}
     </div>
   {:else}
-  <div class="flex flex-col gap-3" data-testid="home-groups">
+  <div class="home-groups" data-testid="home-groups">
     <!-- 1 运行 -->
     <section class="group" data-testid="group-run" data-group="run" aria-labelledby="group-run-title">
       <div class="row">
@@ -730,6 +730,21 @@
   .onboarding-action:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
+  }
+  .home-groups {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  @media (min-width: 760px) {
+    .home-groups {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      align-items: start;
+    }
+    .home-groups .row {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
   }
   .group {
     border: 1px solid var(--line);

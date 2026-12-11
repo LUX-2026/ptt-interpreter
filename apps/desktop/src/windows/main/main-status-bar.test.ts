@@ -43,20 +43,23 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-describe('三页常驻全局状态条', () => {
-  it('切三页状态条都在，且结论逐字相同', async () => {
+describe('首页与设置页全局状态条', () => {
+  it('切首页与设置页状态条都在且结论相同，切历史页不渲染', async () => {
     await mount();
     const seen: string[] = [];
-    for (const name of ['设备状态', '历史记录', '设置']) {
+    for (const name of ['设备状态', '设置']) {
       await fireEvent.click(nav(name));
       await tick();
-      expect(screen.getByTestId('global-status-bar')).toBeTruthy();
+      expect(screen.getByTestId('global-status-bar')).toHaveAttribute('data-compact', 'true');
       seen.push(screen.getByTestId('status-bar-text').textContent ?? '');
     }
-    expect(seen).toEqual(['可以开会了', '可以开会了', '可以开会了']);
+    expect(seen).toEqual(['可以开会了', '可以开会了']);
+    await fireEvent.click(nav('历史记录'));
+    await tick();
+    expect(screen.queryByTestId('global-status-bar')).toBeNull();
   });
 
-  it('多问题：三页都只显示最严重一条 +「还有 N 项」', async () => {
+  it('多问题：首页与设置页展开并只显示最严重一条 +「还有 N 项」，历史页不渲染', async () => {
     await mount({
       last: result({
         verdict: 'fail',
@@ -67,24 +70,31 @@ describe('三页常驻全局状态条', () => {
         ],
       }),
     });
-    for (const name of ['设备状态', '历史记录', '设置']) {
+    for (const name of ['设备状态', '设置']) {
       await fireEvent.click(nav(name));
       await tick();
+      expect(screen.getByTestId('global-status-bar')).toHaveAttribute('data-compact', 'false');
       expect(screen.getByTestId('status-bar-text')).toHaveTextContent('受限');
       expect(screen.getByTestId('status-bar-extra')).toHaveTextContent('还有 2 项');
       expect(screen.getAllByTestId('global-status-bar')).toHaveLength(1);
     }
+    await fireEvent.click(nav('历史记录'));
+    await tick();
+    expect(screen.queryByTestId('global-status-bar')).toBeNull();
   });
 
-  it('共享屏幕：结论下方追加次级事实，结论不变、动作不变；三页都有', async () => {
+  it('共享屏幕：首页与设置页在结论下方追加次级事实，历史页不渲染', async () => {
     await mount({ tray: { ...baseTray, health: 'sharing_hidden' } as TrayState });
-    for (const name of ['设备状态', '历史记录', '设置']) {
+    for (const name of ['设备状态', '设置']) {
       await fireEvent.click(nav(name));
       await tick();
       expect(screen.getByTestId('status-bar-text')).toHaveTextContent('可以开会了');
       expect(screen.getByTestId('status-bar-sharing')).toHaveTextContent('共享中 · 字幕先不显示，听和译照常');
       expect(screen.queryByTestId('status-bar-fix')).toBeNull();
     }
+    await fireEvent.click(nav('历史记录'));
+    await tick();
+    expect(screen.queryByTestId('global-status-bar')).toBeNull();
   });
 
   it('检查未跑完：只显示「正在检查」，不提前显示「可以开会了」', async () => {
