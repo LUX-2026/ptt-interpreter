@@ -12,10 +12,10 @@
     oncopy,
   }: { path: string | null; copied: boolean; oncopy: () => void } = $props();
 
-  const display = $derived(path === null ? '' : abbreviatePath(path));
+  const display = $derived(path ? abbreviatePath(path) : '');
 </script>
 
-{#if path !== null}
+{#if path}
   <div class="mb-2 flex items-center gap-2" data-testid="replay-output-row">
     <span class="shrink-0 text-small text-[var(--ink-2)]">{t('replay.output.label')}：</span>
     <span class="group relative min-w-0 flex-1">

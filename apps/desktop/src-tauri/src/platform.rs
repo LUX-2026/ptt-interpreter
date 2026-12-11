@@ -1420,7 +1420,7 @@ mod tests {
         let short = panel_size_on(size, right.h);
         assert!(
             (short.1 - 640.0).abs() < 1e-6,
-            "矮屏按可用高 − 48 限高：{short:?}"
+            "700 − 48 = 652 高于默认 640，默认高不被夹：{short:?}"
         );
         let p = panel_position_on(Some((1955.0, 0.0, 24.0, 24.0)), right, short);
         assert!(
