@@ -53,6 +53,7 @@
   } from '$lib/quick/navigation';
   import HomePage from '$lib/home/HomePage.svelte';
   import { createHomeStore, type HomeStore } from '$lib/home/home.svelte';
+  import { cfgBool } from '$lib/home/logic';
   import {
     focusInputDeviceRow,
     focusListenSourceRow,
@@ -143,6 +144,8 @@
       issues: selftest.result?.issues ?? null,
       sharing: controller.state.tray?.health === 'sharing_hidden',
       translateKind: translateRealtime?.kind ?? null,
+      // 运行关时首屏要带上「已停止」：与运行组读同一个配置真值（M5）。
+      runOff: !cfgBool(home.config, 'run.enabled', true),
     }),
   );
 

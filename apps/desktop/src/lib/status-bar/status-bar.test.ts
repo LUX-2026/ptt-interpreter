@@ -318,3 +318,30 @@ describe('StatusBar 组件', () => {
     expect(screen.queryAllByRole('button')).toHaveLength(0);
   });
 });
+
+// M5（产品设计判出的真缺陷）：运行组折进「更多」后，首屏摘要行不再含运行态，关过运行重启仍说「可以开会了」。
+describe('运行关时首屏摘要行说实话（M5）', () => {
+  it('运行开：摘要行保持现状文案', () => {
+    expect(deriveStatusBar({ checking: false, items: [ok()], runOff: false }).text).toBe('可以开会了');
+  });
+
+  it('运行关：摘要行带「已停止」，级别仍是 ready', () => {
+    const s = deriveStatusBar({ checking: false, items: [ok()], runOff: true });
+    expect(s.level).toBe('ready');
+    expect(s.text).toContain('已停止');
+  });
+
+  it('只作用于 ready：受限 / 正在检查 / 翻译断了在 runOff 下逐字不变', () => {
+    expect(deriveStatusBar({ checking: false, items: [restricted()], runOff: true }).text).toBe('受限');
+    expect(deriveStatusBar({ checking: true, items: null, runOff: true }).text).toBe('正在检查');
+    expect(deriveStatusBar({ checking: false, items: [translate()], runOff: true }).text).toBe('翻译断了');
+  });
+
+  it('摘要行在首屏：不在任何 <details> 折叠块内', () => {
+    const s = deriveStatusBar({ checking: false, items: [ok()], runOff: true });
+    render(StatusBar, { state: s });
+    const text = screen.getByTestId('status-bar-text');
+    expect(text.closest('details')).toBeNull();
+    expect(text).toHaveTextContent('已停止');
+  });
+});
