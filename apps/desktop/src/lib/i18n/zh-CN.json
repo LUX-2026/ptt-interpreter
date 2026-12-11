@@ -3373,6 +3373,7 @@
   "conclusion.vmic_only": "还差一步 · 只差会前装麦克风",
   "conclusion.checking": "正在检查",
   "conclusion.ready": "可以开会了",
+  "conclusion.ready_run_off": "可以开会了 · 已停止",
   "conclusion.fix": "去修",
   "conclusion.recheck": "再检查",
   "conclusion.extra_count": "还有 {n} 项",
