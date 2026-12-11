@@ -116,7 +116,15 @@ elif [[ -d apps/desktop/node_modules ]]; then
   (
     set -e
     echo "==> 前端 check（svelte-check + eslint）";  pnpm -C apps/desktop check
-    echo "==> 前端 test（vitest）";                  pnpm -C apps/desktop test
+    # At the default concurrency this machine's load turns vitest's 60–120 s timeouts into red
+    # (i18n orphan-key scan, pr-body-check selftest) that pass on a re-run, so a full run cost a
+    # second round every time. CI's concurrency does not depend on this machine: it keeps the
+    # default.
+    if [ -n "${CI:-}" ]; then
+      echo "==> 前端 test（vitest）";                pnpm -C apps/desktop test
+    else
+      echo "==> 前端 test（vitest，--maxWorkers=2）"; pnpm -C apps/desktop test --maxWorkers=2
+    fi
     echo "==> 前端 build";                           pnpm -C apps/desktop build
   ) > "$TMP/front.log" 2>&1 &
   FRONT_PID=$!
