@@ -27,7 +27,7 @@ required-features = ["gen-bindings"]
 [build-dependencies]
 tauri-build = { version = "=2.7.4", features = [] }
 # Build timestamp (UTC seconds). C16: BurntSushi/jiff, MIT OR Unlicense, actively maintained; same locked version as the runtime dependency.
-jiff = { version = "0.2", default-features = false, features = ["std"] }
+jiff = { version = "1.1", default-features = false, features = ["std"] }
 
 # `sherpa`：真实本地语音后端（Silero VAD + SenseVoice 定稿 + CAM++ 嵌入 + Kokoro 固定音色）。默认开启（静态库由 .cargo/config.toml 指向 .cache/sherpa-libs 离线供给；缺库时用 --no-default-features 构建）。
 # 构建：SHERPA_ONNX_ARCHIVE_DIR=$PWD/.cache/sherpa-libs cargo build -p ptt-app --features sherpa（见 docs/pitfalls.md）。
@@ -84,7 +84,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # 卸载页统计各数据目录占用大小。C16：BurntSushi/walkdir，MIT/Unlicense，成熟稳定；已在 Cargo.lock（传递依赖）。
 walkdir = "2"
 # Local time zone (usage accounting by local day/month; diagnostics timestamps). C16: BurntSushi/jiff, MIT OR Unlicense, actively maintained; replaces chrono (RUSTSEC-2026-0543, unmaintained).
-jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 # 环路分析写临时 wav（hound，Apache-2.0，事实标准 wav 读写）。C16 已登记 THIRD_PARTY_LICENSES.md。
 hound = "3.5"
 # 续跑前核对对齐输入是否被换过（#180）：只算内存内摘要，不落盘。C16：RustCrypto/hashes，MIT OR Apache-2.0，
