@@ -84,19 +84,21 @@ export function replaySourcePath(outputJsonl: string | null, runId: string | nul
 }
 
 /**
- * 完成态路径的省略显示（#135）：超预算时省中间，保留开头与文件名尾部
- * （`.replay-<runId>.jsonl` 必须看得到）；完整值仍由 title/复制使用。
+ * 产物路径的显示分段（RUI-22 / #205）：`head` 交给容器按可用宽度省略，
+ * `.replay-<runId>.jsonl` 尾段独立成段、永远可见；完整值仍由 title/浮层/复制使用。
+ * 分段只认路径结构，与字符预算无关。
  */
-export function abbreviatePath(path: string, max = 64): string {
-  if (path.length <= max) return path;
-  const slash = path.lastIndexOf('/');
-  const name = slash >= 0 ? path.slice(slash + 1) : path;
-  // 文件名本身放不下时也只能截文件名，但保留它的尾部（扩展名与 run id）。
-  if (name.length >= max - 1) return `…${name.slice(-(max - 1))}`;
-  const head = path.slice(0, max - name.length - 2);
-  const cut = head.lastIndexOf('/');
-  const dir = cut > 0 ? head.slice(0, cut + 1) : head;
-  return `${dir}…/${name}`;
+export interface ReplayPathSegments {
+  head: string;
+  tail: string;
+}
+
+/** 以 `.replay-<runId>.jsonl` 结尾的产物路径拆成「头段 + 恒可见尾段」；认不出时整条算头段。 */
+export function splitReplayPath(path: string): ReplayPathSegments {
+  const match = /(\.replay-[^/]+\.jsonl)$/.exec(path);
+  const tail = match?.[1] ?? '';
+  if (!tail) return { head: path, tail: '' };
+  return { head: path.slice(0, path.length - tail.length), tail };
 }
 
 /** 一句回放的显示行：`speaker` 已经换成连续编号。 */
