@@ -3,11 +3,11 @@
 # main checkout, so a fresh worktree does not download or rebuild them.
 # Usage: bash scripts/setup-worktree.sh [--dry-run] [--no-index] [--unlink] [--selftest] [--help]
 #   Only read-only shared resources are linked: .cache/models, .cache/sherpa-libs, .cache/sccache,
-#   .cache/*-venv, .cache/e2e-baseline, .cache/eval-data, and apps/desktop/node_modules. Synthetic
-#   audio is linked file by file (tests/fixtures/synthetic tracks only expected.json; *.wav is ignored).
+#   .cache/*-venv, .cache/eval-data, and apps/desktop/node_modules. Synthetic audio is linked file by
+#   file (tests/fixtures/synthetic tracks only expected.json; *.wav is ignored).
 #   Writable outputs stay per worktree and are never linked, so parallel worktrees cannot overwrite
-#   each other: .cache/e2e, .cache/e2e-app, .cache/e2e-target, .cache/target-gen-bindings,
-#   .cache/bundle-staging, .cache/eval-work and .cache/evidence-*.
+#   each other: .cache/e2e, .cache/e2e-app, .cache/e2e-target, .cache/e2e-baseline,
+#   .cache/target-gen-bindings, .cache/bundle-staging, .cache/eval-work and .cache/evidence-*.
 #   默认初始化本地 codegraph 索引（worktree 没有索引时会回落到主仓索引，可能读到与分支不一致的代码）；
 #   --no-index 跳过。codegraph init 失败只警告，不阻断 setup。
 #   检测到 sccache 时只提示，不改全局 cargo 配置。
@@ -36,7 +36,7 @@ done
 # Read-only or concurrency-safe subdirectories of the main checkout's .cache. Anything a run writes
 # (e2e outputs, eval work, bundle staging, generated targets) is deliberately absent: those must
 # stay per worktree.
-SHARED_CACHE="models sherpa-libs sccache e2e-venv eval-venv l1-venv e2e-baseline eval-data"
+SHARED_CACHE="models sherpa-libs sccache e2e-venv eval-venv l1-venv eval-data"
 
 selftest() {
   local tmp repo wt wt2 fail=0 st=0
@@ -67,7 +67,7 @@ selftest() {
   assert_link "$wt/.cache/models" "$repo/.cache/models"
   assert_link "$wt/.cache/sherpa-libs" "$repo/.cache/sherpa-libs"
   assert_link "$wt/.cache/sccache" "$repo/.cache/sccache"
-  assert_link "$wt/.cache/e2e-baseline" "$repo/.cache/e2e-baseline"
+  assert_absent "$wt/.cache/e2e-baseline"
   assert_link "$wt/apps/desktop/node_modules" "$repo/apps/desktop/node_modules"
   assert_link "$wt/tests/fixtures/synthetic/a.wav" "$repo/tests/fixtures/synthetic/a.wav"
   assert_absent "$wt/.cache/e2e"
@@ -139,7 +139,11 @@ link_one() {
   src="${main}/${rel}"
   dst="${PTT_ROOT}/${rel}"
   [ -e "${src}" ] || { say "主仓库没有 ${rel}，跳过。"; return 0; }
-  if [ -L "${dst}" ]; then say "已链接：${rel}"; return 0; fi
+  if [ -L "${dst}" ]; then
+    if [ -e "${dst}" ]; then say "已链接：${rel}"; return 0; fi
+    warn "${rel} 是悬空软链（目标 $(readlink "${dst}") 不存在）。先在主仓库恢复它，再删掉这条软链重跑本脚本。"
+    return 0
+  fi
   if [ -e "${dst}" ]; then warn "${rel} 已存在且不是链接，不覆盖。"; return 0; fi
   if [ "$DRY" = 1 ]; then say "[dry-run] 将链接 ${rel} → ${src}"; return 0; fi
   mkdir -p "$(dirname "${dst}")"
@@ -174,18 +178,6 @@ else
 fi
 link_one apps/desktop/node_modules
 link_fixture_files
-
-# 悬空软链：目标被删或移动时给出恢复步骤
-for rel in $SHARED_CACHE; do
-  p="${PTT_ROOT}/.cache/${rel}"
-  if [ -L "$p" ] && [ ! -e "$p" ]; then
-    warn ".cache/${rel} 是悬空软链（目标 $(readlink "$p") 不存在）。先在主仓库恢复它，再删掉这条软链重跑本脚本。"
-  fi
-done
-p="${PTT_ROOT}/apps/desktop/node_modules"
-if [ -L "$p" ] && [ ! -e "$p" ]; then
-  warn "apps/desktop/node_modules 是悬空软链（目标 $(readlink "$p") 不存在）。先在主仓库恢复它，再删掉这条软链重跑本脚本。"
-fi
 
 if command -v sccache >/dev/null 2>&1; then
   say "检测到 sccache：各 worktree 共用编译缓存可显著减少依赖重编；是否启用由本机配置决定。"

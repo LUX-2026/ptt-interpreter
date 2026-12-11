@@ -4,13 +4,13 @@
 
 ## 准备
 
-每个 worktree 都是干净检出，`.cache` 下的只读资源（模型、sherpa 预编译库、各 `*-venv`、sccache、e2e 历史基线等）、`apps/desktop/node_modules` 与合成音频不在其中。建好后跑一次：
+每个 worktree 都是干净检出，`.cache` 下的只读资源（模型、sherpa 预编译库、各 `*-venv`、sccache、评测语料等）、`apps/desktop/node_modules` 与合成音频不在其中。建好后跑一次：
 
 ```bash
 bash scripts/setup-worktree.sh          # 从主检出软链上述只读资源；--dry-run 预览，--unlink 解链
 ```
 
-脚本只软链只读子目录。`.cache/e2e`、`.cache/e2e-app`、`.cache/e2e-target`、`.cache/target-gen-bindings`、`.cache/bundle-staging`、`.cache/eval-work`、`.cache/evidence-*` 这类可写输出留在各 worktree 自己的目录里，并行 worktree 不会互相覆盖。
+脚本只软链只读子目录。`.cache/e2e`、`.cache/e2e-app`、`.cache/e2e-target`、`.cache/e2e-baseline`、`.cache/target-gen-bindings`、`.cache/bundle-staging`、`.cache/eval-work`、`.cache/evidence-*` 这类可写输出留在各 worktree 自己的目录里，并行 worktree 不会互相覆盖。
 
 软链是本地资源：收尾用 `--unlink` 清掉，不要提交。
 
