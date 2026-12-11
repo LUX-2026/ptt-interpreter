@@ -1,0 +1,414 @@
+{
+  "audio": {
+    "cooldown_ms": {
+      "maximum": 2000,
+      "minimum": 0
+    },
+    "crossfade_ms": {
+      "maximum": 50,
+      "minimum": 0
+    },
+    "gate_floor_dbfs": {
+      "maximum": -60,
+      "minimum": -120
+    },
+    "jitter_buffer_ms": {
+      "maximum": 500,
+      "minimum": 40
+    },
+    "lead_in_ms": {
+      "maximum": 1000,
+      "minimum": 0
+    },
+    "mic_segment_max_s": {
+      "maximum": 30,
+      "minimum": 10
+    },
+    "pause_ms": {
+      "comma": {
+        "maximum": 1000,
+        "minimum": 0
+      },
+      "para": {
+        "maximum": 3000,
+        "minimum": 0
+      },
+      "period": {
+        "maximum": 2000,
+        "minimum": 0
+      }
+    },
+    "replay_cache_n": {
+      "maximum": 20,
+      "minimum": 0
+    },
+    "target_dbfs": {
+      "maximum": -12,
+      "minimum": -30
+    }
+  },
+  "background": {
+    "auto_max_chars": {
+      "maximum": 800,
+      "minimum": 0
+    },
+    "fixed_max_chars": {
+      "maximum": 200,
+      "minimum": 0
+    },
+    "versions_keep": {
+      "maximum": 10,
+      "minimum": 1
+    }
+  },
+  "duplex": {
+    "yield_after_ms": {
+      "maximum": 5000,
+      "minimum": 300
+    }
+  },
+  "lan_captions": {
+    "port": {
+      "maximum": 65535,
+      "minimum": 0
+    }
+  },
+  "link": {
+    "cloud": {
+      "keepalive_ms": {
+        "maximum": 120000,
+        "minimum": 1000
+      }
+    }
+  },
+  "listen": {
+    "context_turns": {
+      "maximum": 20,
+      "minimum": 0
+    },
+    "merge_gap_ms": {
+      "maximum": 2000,
+      "minimum": 0
+    },
+    "stable_prefix": {
+      "agree_n": {
+        "maximum": 4,
+        "minimum": 2
+      },
+      "min_chars": {
+        "maximum": 60,
+        "minimum": 8
+      }
+    },
+    "vad": {
+      "end_grace_ms": {
+        "maximum": 1000,
+        "minimum": 0
+      },
+      "max_speech_s": {
+        "maximum": 30,
+        "minimum": 5
+      },
+      "min_silence_s": {
+        "maximum": 1.0,
+        "minimum": 0.2
+      },
+      "speech_pad_s": {
+        "maximum": 0.5,
+        "minimum": 0
+      },
+      "threshold": {
+        "maximum": 0.9,
+        "minimum": 0.2
+      }
+    }
+  },
+  "llm": {
+    "budget": {
+      "warn_ratio": {
+        "maximum": 1,
+        "minimum": 0.5
+      }
+    },
+    "tasks": {
+      "background": {
+        "max_chars": {
+          "maximum": 1000,
+          "minimum": 80
+        },
+        "timeout_s": {
+          "maximum": 180,
+          "minimum": 5
+        }
+      },
+      "minutes": {
+        "interval_min": {
+          "maximum": 15,
+          "minimum": 3
+        },
+        "timeout_s": {
+          "maximum": 180,
+          "minimum": 5
+        }
+      },
+      "translate": {
+        "ctx_max_chars": {
+          "maximum": 4000,
+          "minimum": 100
+        },
+        "ctx_turns": {
+          "maximum": 20,
+          "minimum": 0
+        },
+        "timeout_s": {
+          "maximum": 60,
+          "minimum": 3
+        }
+      }
+    }
+  },
+  "minutes": {
+    "early_min_chars": {
+      "maximum": 1000,
+      "minimum": 30
+    },
+    "early_silence_s": {
+      "maximum": 120,
+      "minimum": 5
+    },
+    "freeze_after": {
+      "maximum": 10,
+      "minimum": 1
+    },
+    "lang_mismatch_n": {
+      "maximum": 10,
+      "minimum": 2
+    },
+    "min_new_chars": {
+      "maximum": 2000,
+      "minimum": 50
+    },
+    "session_token_cap": {
+      "maximum": 2000000,
+      "minimum": 20000
+    },
+    "sim_threshold": {
+      "maximum": 0.95,
+      "minimum": 0.3
+    }
+  },
+  "onboarding": {
+    "step": {
+      "maximum": 6,
+      "minimum": 1
+    }
+  },
+  "perf": {
+    "idle_unload_min": {
+      "maximum": 120,
+      "minimum": 0
+    }
+  },
+  "pipeline": {
+    "asr_queue_max": {
+      "maximum": 10,
+      "minimum": 1
+    },
+    "translate_concurrency": {
+      "maximum": 4,
+      "minimum": 1
+    },
+    "translate_queue_max": {
+      "maximum": 20,
+      "minimum": 2
+    },
+    "tts_queue_max": {
+      "maximum": 10,
+      "minimum": 1
+    }
+  },
+  "privacy": {
+    "audio_cache_mb": {
+      "maximum": 5000,
+      "minimum": 100
+    },
+    "audio_retention_hours": {
+      "maximum": 168,
+      "minimum": 1
+    },
+    "log_keep_days": {
+      "maximum": 60,
+      "minimum": 1
+    },
+    "log_max_mb": {
+      "maximum": 500,
+      "minimum": 5
+    }
+  },
+  "speak": {
+    "auto_confirm_s": {
+      "maximum": 5,
+      "minimum": 0
+    },
+    "confirm_timeout_s": {
+      "maximum": 60,
+      "minimum": 3
+    },
+    "context_turns": {
+      "maximum": 20,
+      "minimum": 0
+    },
+    "max_rate": {
+      "maximum": 1.5,
+      "minimum": 1.0
+    },
+    "max_record_s": {
+      "maximum": 120,
+      "minimum": 10
+    }
+  },
+  "subtitle": {
+    "auto_jump_s": {
+      "maximum": 120,
+      "minimum": 5
+    },
+    "clear_after_s": {
+      "maximum": 120,
+      "minimum": 5
+    },
+    "fade_after_s": {
+      "maximum": 60,
+      "minimum": 2
+    },
+    "finalize_anim_ms": {
+      "maximum": 500,
+      "minimum": 0
+    },
+    "font_size": {
+      "maximum": 48,
+      "minimum": 12
+    },
+    "font_size_raw": {
+      "maximum": 40,
+      "minimum": 10
+    },
+    "lag_hint_s": {
+      "maximum": 30,
+      "minimum": 2
+    },
+    "max_cpl": {
+      "maximum": 60,
+      "minimum": 10
+    },
+    "max_hold_s": {
+      "maximum": 20,
+      "minimum": 2
+    },
+    "max_lines": {
+      "maximum": 4,
+      "minimum": 2
+    },
+    "min_hold_s": {
+      "maximum": 5,
+      "minimum": 0.5
+    },
+    "opacity": {
+      "maximum": 1,
+      "minimum": 0.7
+    },
+    "page_lines": {
+      "maximum": 4,
+      "minimum": 1
+    },
+    "read_cps_en": {
+      "maximum": 30,
+      "minimum": 8
+    },
+    "read_cps_zh": {
+      "maximum": 20,
+      "minimum": 4
+    },
+    "review_buffer": {
+      "maximum": 500,
+      "minimum": 10
+    },
+    "review_exit_s": {
+      "maximum": 60,
+      "minimum": 3
+    },
+    "show_raw_lines": {
+      "maximum": 2,
+      "minimum": 0
+    },
+    "size": {
+      "h": {
+        "maximum": 4000,
+        "minimum": 80
+      },
+      "w": {
+        "maximum": 4000,
+        "minimum": 360
+      }
+    }
+  },
+  "tier_defaults": {
+    "A": {
+      "idle_unload_min": {
+        "maximum": 120,
+        "minimum": 0
+      }
+    },
+    "B": {
+      "idle_unload_min": {
+        "maximum": 120,
+        "minimum": 0
+      }
+    },
+    "C": {
+      "idle_unload_min": {
+        "maximum": 120,
+        "minimum": 0
+      }
+    }
+  },
+  "translate": {
+    "backlog": {
+      "lag_hint_s": {
+        "maximum": 30,
+        "minimum": 2
+      }
+    },
+    "max_retries": {
+      "maximum": 5,
+      "minimum": 0
+    },
+    "timeout_s": {
+      "maximum": 60,
+      "minimum": 3
+    }
+  },
+  "voice": {
+    "catchup": {
+      "max_rate": {
+        "maximum": 1.5,
+        "minimum": 1.0
+      },
+      "pause_after_s": {
+        "maximum": 300,
+        "minimum": 10
+      },
+      "tts_expire_s": {
+        "maximum": 60,
+        "minimum": 3
+      }
+    },
+    "speed": {
+      "maximum": 1.5,
+      "minimum": 0.7
+    },
+    "vctk_sid": {
+      "maximum": 999,
+      "minimum": 0
+    }
+  }
+}

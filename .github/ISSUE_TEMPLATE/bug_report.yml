@@ -1,0 +1,115 @@
+name: Bug report
+description: Report a reproducible problem (install, launch, audio, subtitles, translation, packaging)
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Search existing issues first, and read `CONTRIBUTING.md` before submitting.
+
+        **Do not paste API keys, recognized or translated text, meeting content, or other personal information.** Export logs and diagnostics through the whitelist and remove sensitive content first.
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and this is not a duplicate
+          required: true
+        - label: I read the testing, diagnostics, and known-pitfalls sections of CONTRIBUTING.md
+          required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: The version on the in-app "About" page or in the DMG file name
+      placeholder: "e.g. 1.0.0"
+    validations:
+      required: true
+
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "e.g. 15.2 (24C101)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: chip
+    attributes:
+      label: Chip
+      options:
+        - Apple silicon (M series)
+        - Intel
+        - Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: How it was installed
+      options:
+        - DMG (minimal pack)
+        - DMG (recommended pack)
+        - Built and run from source
+        - Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: audio_path
+    attributes:
+      label: Audio path involved
+      options:
+        - Listening (system audio → subtitles)
+        - Speaking (microphone → translated voice into the meeting)
+        - Both paths
+        - Not audio-related
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Give the smallest reliable path if you can
+      placeholder: |
+        1. Open…
+        2. Select…
+        3. Observe…
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log or diagnostic excerpt
+      description: Paste only the relevant lines; remove keys, recognized or translated text, meeting content, device names, and personal information first
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots (optional)
+      description: Make sure they show no meeting content, personal information, or keys
+    validations:
+      required: false

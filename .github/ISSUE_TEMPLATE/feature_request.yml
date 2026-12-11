@@ -1,0 +1,63 @@
+name: Feature request
+description: Suggest a new feature, a usability improvement, or compatibility work
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the suggestion. Search existing issues first, and read `CONTRIBUTING.md` and `PRODUCT.md` to confirm the idea fits the product's scope.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem to solve
+      description: Describe the difficulty or missing capability, not the implementation
+      placeholder: "In … situations I need …, and today I can only …"
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: How you would like the product to behave
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Existing features, other tools, or temporary workarounds
+    validations:
+      required: false
+
+  - type: dropdown
+    id: pr
+    attributes:
+      label: Willing to open a pull request
+      options:
+        - Yes, I can implement it
+        - Yes, with guidance
+        - Not for now
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Acceptance and evidence
+      description: |
+        - One line per Acceptance item: the evidence type and the commit SHA it was produced from.
+        - Screenshots and logs: say whether the data is real or a stub; for a stub, name the type in `bindings.ts` that it conforms to.
+        - Gate commands: the exact command you ran and where its raw output is kept.
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context (optional)
+      description: Use case, meeting software, language pair, devices, etc.; no meeting content or personal information
+    validations:
+      required: false

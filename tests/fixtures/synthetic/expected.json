@@ -1,0 +1,86 @@
+[
+ {
+  "file": "zh_0_A.wav",
+  "lang": "zh",
+  "speaker": "A",
+  "text": "请在明天会议开始之前把报告发给我",
+  "sr": 24000
+ },
+ {
+  "file": "zh_1_B.wav",
+  "lang": "zh",
+  "speaker": "B",
+  "text": "我们需要把预算增加百分之十",
+  "sr": 24000
+ },
+ {
+  "file": "zh_2_C.wav",
+  "lang": "zh",
+  "speaker": "C",
+  "text": "这个方案的风险主要在交付时间",
+  "sr": 24000
+ },
+ {
+  "file": "zh_3_A.wav",
+  "lang": "zh",
+  "speaker": "A",
+  "text": "下周三下午我们再确认一次进度",
+  "sr": 24000
+ },
+ {
+  "file": "zh_4_B.wav",
+  "lang": "zh",
+  "speaker": "B",
+  "text": "客户希望下个月就能看到演示版本",
+  "sr": 24000
+ },
+ {
+  "file": "zh_5_C.wav",
+  "lang": "zh",
+  "speaker": "C",
+  "text": "技术团队已经完成了接口联调",
+  "sr": 24000
+ },
+ {
+  "file": "en_0_A.wav",
+  "lang": "en",
+  "speaker": "A",
+  "text": "Please send the report before the meeting starts tomorrow",
+  "sr": 24000
+ },
+ {
+  "file": "en_1_B.wav",
+  "lang": "en",
+  "speaker": "B",
+  "text": "We need to increase the budget by ten percent",
+  "sr": 24000
+ },
+ {
+  "file": "en_2_C.wav",
+  "lang": "en",
+  "speaker": "C",
+  "text": "The main risk of this plan is the deadline",
+  "sr": 24000
+ },
+ {
+  "file": "en_3_A.wav",
+  "lang": "en",
+  "speaker": "A",
+  "text": "We should confirm the progress again next Wednesday afternoon",
+  "sr": 24000
+ },
+ {
+  "file": "en_4_B.wav",
+  "lang": "en",
+  "speaker": "B",
+  "text": "The customer wants to see a demo next month",
+  "sr": 24000
+ },
+ {
+  "file": "en_5_C.wav",
+  "lang": "en",
+  "speaker": "C",
+  "text": "The engineering team has finished the integration",
+  "sr": 24000
+ }
+]

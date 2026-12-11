@@ -1,0 +1,287 @@
+name: release
+
+# Tag v* (e.g. v1.0.0, v1.1.0-rc.1) -> verify -> build installers -> draft GitHub release.
+# Manual run (workflow_dispatch) and the weekly schedule are dry runs: everything is built and gated,
+# nothing is published. The `attest` job still produces SHA256SUMS, the SBOM and provenance.
+# Only tag pushes publish (`publish` is gated to github.event_name == 'push').
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without the leading v (leave empty to use apps/desktop/src-tauri/tauri.conf.json)"
+        required: false
+      full:
+        description: "Also build the recommended package (bundles models; slow, large)"
+        type: boolean
+        default: false
+  schedule:
+    # Weekly dry run: Sunday 18:23 UTC (Monday 02:23 in Beijing). Builds minimal + recommended and
+    # never publishes. It used to sit at Monday 05:23 UTC, in the middle of the working day here,
+    # where its macOS jobs competed with PR runs against the same small runner quota and pushed
+    # queued PR jobs into the ~15 minute cancellation.
+    - cron: "23 18 * * 0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Resolve version and check notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+      packs: ${{ steps.v.outputs.packs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Resolve version
+        id: v
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_FULL: ${{ github.event.inputs.full }}
+        run: |
+          version_source="input"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$INPUT_VERSION"
+            # Scheduled or keyless manual run: use the version the repo builds.
+            if [[ -z "$version" ]]; then
+              version="$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)"
+              version_source="tauri.conf.json"
+            fi
+          fi
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then echo "not a semantic version: $version" >&2; exit 1; fi
+          echo "version $version (source: $version_source)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$version" == *-* ]]; then echo "prerelease=true" >> "$GITHUB_OUTPUT"; else echo "prerelease=false" >> "$GITHUB_OUTPUT"; fi
+          # minimal always; recommended for stable tags, scheduled/keyless dry runs, or when asked in a manual run
+          if [[ "$GITHUB_EVENT_NAME" == push && "$version" != *-* ]] \
+            || [[ "$INPUT_FULL" == true ]] \
+            || [[ "$GITHUB_EVENT_NAME" == schedule ]] \
+            || [[ "$version_source" == "tauri.conf.json" ]]; then
+            echo 'packs=["minimal","recommended"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'packs=["minimal"]' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Version matches Cargo, Tauri, package.json and CHANGELOG
+        run: bash scripts/check-release-version.sh "${{ steps.v.outputs.version }}"
+
+  verify:
+    name: Full CI on the release commit
+    needs: prepare
+    # A reusable workflow may only use scopes its caller grants. `ci-ok` reads this run's jobs to
+    # tell a capacity cancellation apart from a test failure, and `changes` reads the issue timeline
+    # to see who applied a SKIP_* label, so the caller grants `actions: read` and `issues: read`
+    # next to the repository-wide `contents: read`.
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build ${{ matrix.pack }} DMG (universal, ad-hoc signed)
+    needs: [prepare, verify]
+    strategy:
+      fail-fast: false
+      # A tag release builds both packs at once; a dry run (schedule/dispatch) serializes them so its
+      # two DMG builds do not occupy two macOS runners that in-flight PR runs are waiting for.
+      max-parallel: ${{ github.event_name == 'push' && 2 || 1 }}
+      matrix:
+        pack: ${{ fromJSON(needs.prepare.outputs.packs) }}
+    # The system-mt Swift helper needs the macOS 26 SDK.
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      PTT_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: brew install jq
+      # 证据门禁要重算 L1/L2（`ptt_e2e.gate --ci` 读 TOML 需要 tomllib → Python 3.11+），
+      # 而 macOS runner 自带的 python3 是 3.9。Homebrew 把不带版本号的 `python3` 链在 libexec/bin，
+      # 只加 bin/ 拿到的是 `python3.13`，所以这里放 libexec/bin 并排在 PATH 最前。
+      - name: Python for the evidence gate
+        if: matrix.pack == 'recommended'
+        run: |
+          brew install python@3.13
+          echo "$(brew --prefix python@3.13)/libexec/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix python@3.13)/bin" >> "$GITHUB_PATH"
+      # 推荐包的证据来自本次 run 的 CI（`verify` 作业）：三份原始 artifact 在这里重算，不读构建机上的旧报告。
+      # 缺 artifact 时不在这里拦住——build-dmg.sh 的消息会点名 E2E evidence gate 和要重跑什么。
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.pack == 'recommended'
+        continue-on-error: true
+        with:
+          name: e2e-l1-report
+          path: evidence/l1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.pack == 'recommended'
+        continue-on-error: true
+        with:
+          name: e2e-l2-ci-junit
+          path: evidence/ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.pack == 'recommended'
+        continue-on-error: true
+        with:
+          name: e2e-l2-realtime-junit
+          path: evidence/realtime
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.15.1
+          run_install: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - run: pnpm -C apps/desktop install --frozen-lockfile
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          target: aarch64-apple-darwin,x86_64-apple-darwin
+          cache: true
+      - name: Reset cached sherpa-onnx-sys build
+        run: |
+          rm -rf target/sherpa-onnx-prebuilt
+          [ -d target ] && find target -type d \( -path '*/build/sherpa-onnx-sys-*' -o -path '*/.fingerprint/sherpa-onnx-sys-*' \) -prune -exec rm -rf {} + || true
+      - run: bash scripts/fetch-sherpa-libs.sh
+      - name: Fetch bundled models
+        if: matrix.pack == 'recommended'
+        run: bash scripts/fetch-models.sh
+      - name: Build DMG
+        run: |
+          flags=(--pack "${{ matrix.pack }}" --adhoc --arch universal)
+          if [ "${{ matrix.pack }}" = recommended ]; then
+            # 证据只认同一提交的 CI 产物；真机层（L3）在 runner 上不存在，必须显式声明，产物不声称已验证。
+            flags+=(--e2e-ci-evidence evidence --allow-real-device-missing --allow-yellow)
+          fi
+          bash scripts/build-dmg.sh "${flags[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dmg-${{ matrix.pack }}
+          path: |
+            dist/${{ matrix.pack }}/TongChuanXiang-*.dmg
+            dist/${{ matrix.pack }}/TongChuanXiang-*.dmg.sha256
+          if-no-files-found: error
+
+  probe:
+    name: Probe ${{ matrix.pack }} DMG
+    needs: [prepare, build]
+    strategy:
+      fail-fast: false
+      # Probes are short; serializing them on a dry run keeps the rehearsal at one macOS runner at a
+      # time after the builds have finished. Tag releases still probe both packs in parallel.
+      max-parallel: ${{ github.event_name == 'push' && 2 || 1 }}
+      matrix:
+        pack: ${{ fromJSON(needs.prepare.outputs.packs) }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: brew install jq
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dmg-${{ matrix.pack }}
+          path: dist
+      - name: Verify checksum file
+        working-directory: dist
+        run: shasum -a 256 -c TongChuanXiang-*.dmg.sha256
+      - name: Probe selftest (fixture DMG)
+        run: bash scripts/verify-dmg.sh --selftest
+      - name: Mount and verify DMG contents
+        run: |
+          bash scripts/verify-dmg.sh \
+            --dmg dist/TongChuanXiang-*.dmg \
+            --pack "${{ matrix.pack }}" \
+            --version "${{ needs.prepare.outputs.version }}"
+
+  attest:
+    name: Attest release artifacts
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dmg-*
+          merge-multiple: true
+          path: dist
+      - name: Checksums
+        working-directory: dist
+        run: shasum -a 256 TongChuanXiang-*.dmg | tee SHA256SUMS
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: dist/TongChuanXiang-*.dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-artifacts
+          path: |
+            dist/SHA256SUMS
+            dist/sbom.spdx.json
+          if-no-files-found: error
+
+  publish:
+    name: Draft GitHub release
+    needs: [prepare, build, attest, probe]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dmg-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-artifacts
+          path: dist
+      - name: Release notes
+        run: |
+          bash scripts/release-notes.sh "${{ needs.prepare.outputs.version }}" --summary > changes.md
+          awk -v ver="${{ needs.prepare.outputs.version }}" -v changes="changes.md" '
+            /^\{\{CHANGES\}\}$/ { while ((getline line < changes) > 0) print line; close(changes); next }
+            { gsub(/<version>/, ver); print }
+          ' .github/release-footer.md > notes.md
+          if grep -qF '{{CHANGES}}' notes.md || grep -qF '<version>' notes.md; then
+            echo "release notes template was not fully rendered" >&2
+            exit 1
+          fi
+          if ! grep -q '[^[:space:]]' changes.md; then
+            echo "release notes have no change summary" >&2
+            exit 1
+          fi
+          cat notes.md
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          flags=(--draft --verify-tag --title "同传箱 $TAG" --notes-file notes.md)
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          gh release create "$TAG" dist/TongChuanXiang-*.dmg dist/TongChuanXiang-*.dmg.sha256 \
+            dist/SHA256SUMS dist/sbom.spdx.json --repo "$GITHUB_REPOSITORY" "${flags[@]}"

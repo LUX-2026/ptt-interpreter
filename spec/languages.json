@@ -1,0 +1,11 @@
+{
+  "_doc": "语言注册表：新增语言只改本文件 + 提示词/回归集 + 模型清单，不改核心代码。enabled=false 或 verified=false 的语言在设置页语言下拉里禁选，并写明「{语言}还没验证过，暂不可选」。asr/tts 为该语言可用的后端 id（见 models-manifest.json 与 core-api.md）；未核实项开工前先评测。tts 为空数组表示该语言没有本地 TTS 后端（Kokoro 只覆盖中英文），合成降级到系统中文声兜底，绝不静音；新增语言时若 tts 留空必须确认系统声可用。",
+  "schema_version": 1,
+  "languages": [
+    { "code": "zh", "name_native": "中文", "enabled": true,  "asr": ["sensevoice"], "tts": ["kokoro"], "number_style": "cjk", "verified": true },
+    { "code": "en", "name_native": "English", "enabled": true, "asr": ["sensevoice"], "tts": ["kokoro"], "number_style": "western", "verified": true },
+    { "code": "ja", "name_native": "日本語", "enabled": false, "asr": ["sensevoice"], "tts": [], "number_style": "cjk", "verified": false },
+    { "code": "ko", "name_native": "한국어", "enabled": false, "asr": ["sensevoice"], "tts": [], "number_style": "cjk", "verified": false },
+    { "code": "yue", "name_native": "粤语", "enabled": false, "asr": ["sensevoice"], "tts": [], "number_style": "cjk", "verified": false }
+  ]
+}

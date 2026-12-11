@@ -1,0 +1,165 @@
+/* HUD（字幕窗）固定深色令牌：v3 唯一语义（docs/design/令牌.md §2），不随系统主题，叠在任何会议画面上都可读。
+   对比度由 contrast.test.ts 守护（按“叠在纯白画面”的最坏情形、α=0.70/0.82 计算）。本文件不含 shadcn 别名，HUD 组件不走 ui/*。
+   旧名 → v3 语义：
+     --hud-tr   → accent-listen（译文青绿；旧紫已删）
+     --hud-orig → ink-2 中性（v3 无“原声绿”）
+     --hud-speak→ accent-speak（说话琥珀）
+     --hud-bad  → accent-danger（图形/填充）；--hud-bad-ink / --hud-err → danger-ink 在 HUD 半透明底上的提亮档
+     --hud-peer → ink-2 中性（旧青通道色已删，禁止第五种强调色） */
+:root {
+  --hud-bg: rgba(12, 18, 20, 0.82); /* canvas #0C1214；alpha 由 subtitle.opacity（0.7–1）覆盖 */
+  --hud-chip-base: rgb(12, 18, 20); /* 胶囊/标签/积压条/按钮底下垫的实色底 */
+  --hud-ink: #e8f0ee; /* = ink */
+  --hud-ink-2: #c5d2ce; /* HUD 文字档：v3 ink-2 在半透明底上的可读提亮档 */
+  --hud-ink-sub: rgba(232, 240, 238, 0.82); /* 原文小字（0.70 面板上 ≥4.5） */
+  --hud-ink-3: #9db0ab; /* HUD 非文本提亮档（v3 ink-3 在半透明底上不足 3:1）；仅限非文本（分隔、闲置图标），禁作文字 */
+  --hud-line: rgba(255, 255, 255, 0.08); /* = hairline */
+  --hud-line-strong: rgba(255, 255, 255, 0.35); /* 按钮描边（中性，≥3:1） */
+  --hud-hover: rgba(255, 255, 255, 0.12);
+  --hud-active: rgba(255, 255, 255, 0.2);
+  --hud-orig: #a3b5b0; /* 原声不再用绿：中性 ink-2 档 */
+  --hud-orig-ink: #e8f0ee; /* 原声标签文字：中性 ink */
+  --hud-tr: #3ecfb2; /* = accent-listen（译文青绿） */
+  --hud-tr-ink: #3ecfb2; /* 译音标签文字（青绿同档） */
+  --hud-bad: #ff8f88; /* HUD 提亮档：v3 accent-danger 在半透明底上不足 3:1；只用于错误图形/边框 */
+  --hud-bad-ink: #ffb0aa; /* danger-ink 的 HUD 提亮档（文字） */
+  --hud-warn: #e6b450; /* = state-warn */
+  --hud-warn-soft: rgba(230, 180, 80, 0.18); /* 提示行告警底 */
+  --hud-speak: #e8a33d; /* = accent-speak；仅“我”说话人 */
+  --hud-accent-primary: #ededed; /* 主操作实心底（= accent-primary） */
+  --hud-on-accent-primary: #0c1214; /* 主操作实心底上的文字（= canvas） */
+  /* 底色/面板（叠在字幕上的实色程度由弱到强）与填充 */
+  --hud-bg-solid: rgba(12, 18, 20, 0.95);
+  --hud-bg-opaque: rgba(12, 18, 20, 0.98);
+  --hud-scrim: rgba(0, 0, 0, 0.4); /* 输入框/键帽等压暗底 */
+  --hud-fill: rgba(255, 255, 255, 0.1);
+  --hud-fill-faint: rgba(255, 255, 255, 0.06); /* 行悬停/选中的极淡底 */
+  --hud-hover-strong: rgba(255, 255, 255, 0.16);
+  --hud-line-focus: rgba(255, 255, 255, 0.45); /* 焦点/强调描边 */
+  /* 通道与语义色（深色 HUD 上的版本，文本对比度见 contrast.test.ts） */
+  --hud-peer: #a3b5b0; /* “对方”通道：中性 ink-2（v3 无第二强调色） */
+  --hud-tr-soft: rgba(62, 207, 178, 0.22); /* 译音标签底 */
+  --hud-bad-soft: rgba(229, 72, 77, 0.24);
+  --hud-speak-soft: rgba(232, 163, 61, 0.2);
+  --hud-err: #ffc0bb; /* 行内错误文字：0.82 下 7.20:1、0.7 下 4.60:1（danger-ink 的 HUD 提亮档；N-255） */
+  --hud-on-speak: #0c1214; /* 琥珀（发言）底上的深色字 = canvas */
+  --hud-on-speak-soft: rgba(12, 18, 20, 0.12);
+  --hud-on-speak-mid: rgba(12, 18, 20, 0.25);
+  --hud-ink-raw: #dce2e0; /* 原文行文字：中性提亮档 */
+  --hud-pop-bg: rgba(12, 18, 20, 0.96); /* 弹层/提示底（比 --hud-bg 更实，叠在字幕上要读得清） */
+  --hud-shadow-thumb: 0 1px 3px rgb(0 0 0 / 0.4);
+  --hud-idle-opacity: 0.7; /* 闲置图标不透明度：0.6 时 --hud-ink-2 叠纯白画面（面板 α=0.7）只有 2.71:1；0.7 时 3.12:1（N-255） */
+  /* 安全区底板（N-255）：手柄条/提示栈在低透明度下额外叠一层，使有效底 = max(用户透明度, 0.82)。
+     附加 alpha 由 appearance.ts 算好写在 --hud-safe-a（默认档为 0，渲染不变）；这里只给 RGB，避免在组件里写裸色。 */
+  --hud-safe-rgb: 12 18 20;
+  /* 字幕文字描边/阴影（透明背景模式加强；原先是 appearance.ts 里的内联 #000，N-185 抽令牌） */
+  --hud-text-stroke: rgba(0, 0, 0, 0.85);
+  --hud-text-shadow-strong: 0 0 3px #000, 0 1px 4px #000;
+  --hud-text-shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.7);
+  /* 字幕区顶部渐隐遮罩的不透明端（只喂 mask-image，不直接上屏；下方 1.4em 起全不透明） */
+  --hud-mask-opaque: #000;
+  /* 画廊预览（`_gallery` 用，非产品界面）：模拟“纯白会议画面”这一最坏情形，固定不随主题 */
+  --hud-preview-scene: #ffffff;
+  --hud-preview-note: #333333;
+  /* HUD 字号阶梯（N-826：字幕窗/球/弹层不再写裸 px，也不借主窗的 --fs-*） */
+  --hud-fs-3xs: 9px; /* 角标数字 */
+  --hud-fs-2xs: 10px;
+  --hud-fs: 12px; /* 默认控件/提示字号 */
+  --hud-fs-body: 13px; /* 正文/主操作档（令牌阶梯 13/15 的 13） */
+  --hud-fs-title-sm: 15px; /* 小节标题档（令牌阶梯 13/15 的 15） */
+  --hud-fs-md: 14px;
+  --hud-fs-lg: 18px;
+  /* 热键 / 数字 / 时长的等宽栈（令牌 §三；键帽等不再各处手写字体栈） */
+  --hud-font-mono: ui-monospace, 'SF Mono', Menlo, monospace;
+  /* HUD 圆角阶梯（与主窗 --radius-* 解耦：改主窗皮肤不影响 HUD，N-834） */
+  --hud-r-2xs: 2px;
+  --hud-r-xs: 3px;
+  --hud-r-sm: 6px;
+  --hud-r: 8px;
+  --hud-r-lg: 12px;
+  --hud-r-xl: 14px;
+  --hud-r-pill: 999px;
+  --hud-radius: var(--hud-r-lg);
+  --hud-blur: blur(18px);
+  --shadow-hud: 0 8px 24px rgb(0 0 0 / 0.5), 0 0 0 1px rgb(255 255 255 / 0.08);
+  /* 最小点击高度：HUD（任务窗的 --hit-min 在 tokens.css） */
+  --hit-hud: 28px;
+  /* 窗内层叠：面板 < 弹层 < 提示（页面/吸附层在 tokens.css） */
+  --z-hud-pop: 20;
+  --z-hud-toast: 30;
+  /* 字幕字号：--sub-fs / --sub-fs-raw 由字幕窗按 subtitle.font_size（12–48）/ subtitle.font_size_raw（10–40）内联覆盖 */
+  --sub-fs: 20px;
+  --sub-fs-raw: 13px;
+  --sub-fs-orig-min: 13px; /* 同语言说明行字号 = max(此下限, --sub-fs×0.65)：须在使用处计算，因为 --sub-fs 由窗口内联覆盖 */
+}
+
+/* 系统要求降低透明度时：去掉模糊并把面板抬到近不透明 */
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --hud-blur: none;
+    --hud-bg: rgba(12, 18, 20, 0.95);
+  }
+}
+
+/* 系统要求更高对比度时：HUD 底提到近不透明（装饰线 --line 在 tokens.css） */
+@media (prefers-contrast: more) {
+  :root {
+    --hud-bg: rgba(12, 18, 20, 0.95);
+  }
+}
+
+/* HUD 窗口（字幕窗的 index.html 带 data-skin="hud"）的键盘焦点环：v3 焦点环 = accent-listen，
+   与主窗同一语义（N-826：没有自带 :focus-visible 规则的按钮/链接也不串用主窗皮肤）。弹层 portal 到 body 下，所以挂在 html 上。 */
+:root[data-skin='hud'] :focus-visible {
+  outline: 2px solid var(--hud-tr);
+  outline-offset: 1px;
+}
+
+/* HUD 文本按钮（票 15 收口）：toast / 健康提示 / 输出暂停 / 降级行 / 授权询问共用同一套皮肤。
+   默认是带描边的次要动作；`data-variant="quiet"` 是无边框行内动作（OverlayWindow 的降级行等）。
+   视觉高度保持 24（HUD 密度），用 ::after 上下各外扩 2px，使有效命中高度 ≥ --hit-hud（28）；
+   不新建第二套控件，只把各组件里的同名副本收成这一个类。 */
+.hud-btn {
+  position: relative;
+  min-height: 0;
+  min-width: var(--hit-hud);
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--hud-line-strong);
+  border-radius: var(--hud-r-sm);
+  background: transparent;
+  color: var(--hud-ink);
+  font: inherit;
+  font-size: var(--hud-fs);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+.hud-btn::after {
+  content: '';
+  position: absolute;
+  inset: -2px 0;
+}
+.hud-btn:hover:not(:disabled) {
+  background: var(--hud-hover);
+}
+.hud-btn:active:not(:disabled) {
+  background: var(--hud-active);
+}
+.hud-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.hud-btn:focus-visible {
+  outline: 2px solid var(--hud-ink);
+  outline-offset: 1px;
+}
+.hud-btn[data-variant='quiet'] {
+  border-color: transparent;
+  color: var(--hud-ink-2);
+}
+.hud-btn[data-variant='quiet']:hover:not(:disabled) {
+  color: var(--hud-ink);
+}

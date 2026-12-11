@@ -1,0 +1,44 @@
+# 同传箱端到端（e2e）测试包的依赖清单（uv 管理）。venv 固定装在 <仓库>/.cache/e2e-venv（不入库）。
+# 一键准备：bash scripts/e2e-setup.sh；锁文件 uv.lock 入库，`uv sync --frozen` 可复现。改依赖后：
+#   UV_PROJECT_ENVIRONMENT=.cache/e2e-venv uv lock --project tests/e2e   （需联网）
+# 许可登记在 THIRD_PARTY_LICENSES.md。
+[project]
+name = "ptt-e2e"
+version = "0.1.0"
+description = "同传箱端到端测试：度量库、虚拟设备音频 IO、app 驱动、报告（仅本机，不随包）"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "numpy>=2.0,<3",          # BSD-3，音频数组
+  "soundfile>=0.13,<0.14",  # BSD-3，wav 读写（libsndfile，macOS wheel 自带）
+  "rapidfuzz>=3.9,<4",      # MIT，归一化编辑距离（CER/WER 相似度）
+  "pytest>=9.0.3,<10",      # MIT, test framework (9.0.3 fixes GHSA-6w46-j5rx-g56g tmpdir)
+  "tomli-w>=1.0,<2",        # MIT，写 toml（阈值标定回写）
+]
+
+[project.optional-dependencies]
+# L3 真实设备：sounddevice 需要系统 PortAudio（wheel 自带）；pyobjc-Quartz 只在 --real-input（CGEvent）时用。
+device = [
+  "sounddevice>=0.5,<0.6",                 # MIT，向指定设备播放/录制
+  "pyobjc-framework-Quartz>=10,<13; sys_platform == 'darwin'",  # MIT，CGEvent / 窗口/空闲时间查询
+  "pyobjc-framework-AVFoundation>=10,<13; sys_platform == 'darwin'",  # MIT，读麦克风授权状态（doctor 只读）
+]
+# 本地离线转写（与 scripts/py/transcribe_ref.py 同模型）；L1 不需要。
+asr = [
+  "sherpa-onnx>=1.13,<2",                  # Apache-2.0，项目已采纳（语音模型运行时）
+  "sherpa-onnx-core>=1.13,<2",             # Apache-2.0，提供 libonnxruntime（wheel 不自带，缺它 import 会失败）
+]
+
+[tool.uv]
+package = false
+
+# 默认使用 PyPI 官方源；需要镜像时在本机设置 UV_DEFAULT_INDEX，不要写进仓库。
+[tool.pytest.ini_options]
+testpaths = ["l1", "l3", "l4"]
+addopts = "-ra -p no:cacheprovider"
+markers = [
+  "l1: 纯 Python 度量库单测，无设备、无授权，随时可跑",
+  "l3: 真实 app + CoreAudio 端到端；缺授权/设备时 SKIP 并输出缺项清单",
+  "l4: e2e L4 真实外联层（默认关闭；需 PTT_E2E_CLOUD=1 + 用户授权；agent 不执行）",
+  "real_input: 需要 CGEvent 真实键鼠（辅助功能授权，--real-input 才跑）",
+  "case_timeout(seconds): 单用例超时覆盖（默认 180s，PTT_E2E_CASE_TIMEOUT_S 可覆盖；仅 l3）",
+]

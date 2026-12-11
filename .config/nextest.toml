@@ -1,0 +1,56 @@
+# nextest 配置。default profile 不设过滤，行为与未建此文件时一致（全量）。
+# 测试分类约定见 CONTRIBUTING.md「测试与检查」：
+#   fast = 单元测试（kind(lib)：src/ 内联与 src/**/tests.rs，纯逻辑/无大文件）
+#   slow = 集成测试（kind(test)：crates/*/tests/*.rs，本地 HTTP、下载、解压、并发等）
+# 用法：
+#   日常：cargo nextest run -p ptt-models --profile fast      （等价 -E 'kind(lib)'）
+#   全量：cargo nextest run -p ptt-models                      （default，含 slow）
+#   仅慢：cargo nextest run -p ptt-models --profile slow
+
+[profile.fast]
+default-filter = "kind(lib)"
+
+[profile.slow]
+default-filter = "kind(test)"
+
+# CI 的 `rust` 作业两步共用这两个 profile：过滤器、重试与并行度都写在这里，workflow 只传 --profile。
+# ci = 并行全量，去掉对调度抖动敏感的时序/速率用例；realtime = 单线程、带重试地跑这些用例。
+# 两处过滤互补且不重叠，合起来就是 `cargo nextest run --workspace` 的全部用例。
+# 时序断言测的是 sink 相对每块推送时间的延迟，生产者抖动会抵消（issue #35）；共享 VM 仍可能把
+# sink 线程调度出去 >150 ms，重试过滤这种瞬时噪声，真实停顿每次都失败。速率覆盖用例统计跨句
+# 写入样本数，对负载敏感，全量并行会把比值推过 0.8 上限（issue #66），断言本身未改。
+# network_poller_emits_only_on_change 用 20 ms 轮询 + 80/120 ms 墙钟睡眠断言「只在变化时发事件」，
+# 并行负载下会漏事件或晚到；它本来就没有确定性时钟，放这里靠单线程与重试稳住。
+# worker_is_idle_after_a_timed_out_call 断言 30 ms 预算在模型调用 120 ms 时按原文放行；并行 ci 下
+# 线程被调度出去超过预算，结果已排队，recv_timeout 直接拿到标点文本（PR #78 曾两次
+# left: "hello, world." / right: "hello world"）。同样是调度噪声，断言不变，挪到这里单线程跑。
+# listen/tests/chain.rs 的 9 条顺序/积压用例（T-ORD-1）自己构造竞态：测试钩子把靠前句的识别闸在入口、
+# 让靠后句先起跑，用每块 sleep 2s 的假草稿把有界队列灌满，把靠前句的翻译一直挂住、让靠后句先译完，
+# 用识别失败 + 重试构造「旧句补录遇到新句待合并」，或让前句译文超过 1.5s 才返回、验证逃生口与 patch 补回。断言是顺序与计数而非延迟，钩子让结果可复现；
+# 但它们刻意制造「靠后句先起跑 / 先译完」和队列溢出，属于对调度最敏感的用例类别，放进单线程 + 重试组，
+# 避免并行组的线程数把它们推到等待超时边界。它们是「定稿顺序不依赖调度」这条不变量的证据，
+# 不能被过滤掉，所以同时进 required_in_realtime。
+[profile.ci]
+retries = 0
+fail-fast = false
+default-filter = "not (test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/drop_grace_runs_on_a_multi_thread_runtime/) | test(/e2e_wiring_confirm_send_rate_override_changes_that_sentence_only/) | test(/power::tests::network_poller_emits_only_on_change/) | test(/listen::ports::punct_tests::worker_is_idle_after_a_timed_out_call/) | test(/listen::tests::chain::(asr_admission_delay_does_not_reorder_finals|slow_asr_spills_then_backfills_every_sentence_with_one_warning|cancel_epoch_empties_the_gate_and_later_speech_still_finalizes|draft_frame_drops_are_counted_without_asr_drops|translate_completion_order_does_not_reorder_finals|late_backfill_does_not_merge_into_a_newer_pending_sentence|slow_first_translation_escapes_after_order_wait|late_translation_after_escape_patches_without_second_final|escape_then_translation_fails_ends_with_failed_patch)/) | binary(e2e_closed_loop) | binary(e2e_wiring_link))"
+
+# CI 的聚合门禁（`ptt_e2e.gate --ci`）读这两个 profile 的 junit 作为 L2 证据：两步各上传一份，
+# 缺一份就无法证明整个工作区都跑过。路径相对 target 目录，落在 target/nextest/<profile>/junit.xml。
+[profile.ci.junit]
+path = "junit.xml"
+
+[profile.realtime]
+retries = 3
+test-threads = 1
+fail-fast = false
+default-filter = "test(/drop_grace_runs_on_a_multi_thread_runtime/) | binary(e2e_closed_loop) | binary(e2e_wiring_link) | test(/system_mt::tests::timeout_kills_and_restarts_helper/) | test(/e2e_wiring_confirm_send_rate_override_changes_that_sentence_only/) | test(/power::tests::network_poller_emits_only_on_change/) | test(/listen::ports::punct_tests::worker_is_idle_after_a_timed_out_call/) | test(/listen::tests::chain::(asr_admission_delay_does_not_reorder_finals|slow_asr_spills_then_backfills_every_sentence_with_one_warning|cancel_epoch_empties_the_gate_and_later_speech_still_finalizes|draft_frame_drops_are_counted_without_asr_drops|translate_completion_order_does_not_reorder_finals|late_backfill_does_not_merge_into_a_newer_pending_sentence|slow_first_translation_escapes_after_order_wait|late_translation_after_escape_patches_without_second_final|escape_then_translation_fails_ends_with_failed_patch)/)"
+
+[profile.realtime.junit]
+path = "junit.xml"
+
+# scripts/e2e.sh 的 L2 跑 `cargo nextest run -p ptt-app`（default profile：不过滤，ptt-app 全部测试目标），
+# 需要 junit 汇总进 e2e 报告。default profile 自己输出 junit 即可，不再维护一个与它完全相同的 e2e profile
+# （两处定义会漂移，见 issue #82）。L2 的用例选择因此只有这一处：default = 全量。
+[profile.default.junit]
+path = "junit.xml"

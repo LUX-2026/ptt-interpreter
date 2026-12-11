@@ -1,0 +1,5 @@
+[
+  { "op_id": 21, "kind": "scene_save", "label": "已存为「线上大会」", "expires_ms": 10000 },
+  { "op_id": 22, "kind": "scene_delete", "label": "已删除场景「面对面访谈」", "expires_ms": 9000 },
+  { "op_id": 23, "kind": "toggle", "label": "朗读译文：开", "expires_ms": 4300 }
+]

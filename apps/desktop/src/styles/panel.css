@@ -1,0 +1,50 @@
+/* 快捷面板 / 首页共用的行内文字动作（票 18）：视觉仍是文字链接，命中区 ≥ 令牌.md §四 28×28。
+   组件以 `import '../../styles/panel.css'` 引入，并在动作元素上同时挂 `.panel-link`；
+   本地 `.link` 只保留各自的布局差异（对齐 / 外边距 / flex），不再复制命中区与皮肤。 */
+.panel-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.panel-link:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* 行尾次级动作（票 21）：「更换」「退出」恢复描边按钮，与主按钮同一套形态语言但权重更低。
+   中性描边 + ink-2 文字；悬停提亮，不引入强调色。 */
+.panel-secondary {
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+  transition:
+    color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease);
+}
+
+.panel-secondary:hover {
+  background: var(--mute-soft);
+  color: var(--ink);
+}
+
+.panel-secondary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}

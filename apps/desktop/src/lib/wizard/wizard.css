@@ -1,0 +1,12 @@
+/* 引导的次级文字动作（票 18）：三步共用这一份，不再各自复制 :global(.wizard-quiet)。
+   类传给 Button 子组件，因此必须是全局样式；视觉仍是文字，只在悬停时加下划线。 */
+.wizard-quiet {
+  min-height: 24px;
+  padding-inline: 2px;
+  font-weight: 500;
+}
+
+.wizard-quiet:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

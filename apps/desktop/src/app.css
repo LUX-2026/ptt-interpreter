@@ -1,0 +1,179 @@
+@import 'tailwindcss';
+/* shadcn-svelte 组件的 data-[state] 进出场动画（animate-in/fade-in/zoom-in…）；reduced-motion 下由文末全局规则清零 */
+@import 'tw-animate-css';
+/* 令牌：界面浅/深 + shadcn 别名（styles/tokens.css）；HUD 固定深色（styles/hud.css）。顺序不可换：hud 在 tokens 后。 */
+@import './styles/tokens.css';
+@import './styles/hud.css';
+/* shadcn × bits-ui 2.20.2 的 data 变体垫片（styles/shadcn-compat.css） */
+@import './styles/shadcn-compat.css';
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  overflow: clip;
+}
+
+/* Fill the window height and disallow root scrollports so inner panes own scrolling. */
+#app {
+  height: 100%;
+  overflow: hidden;
+  overflow: clip;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', sans-serif;
+  font-size: var(--fs-body);
+  line-height: 1.5;
+  font-feature-settings: 'kern';
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 键盘可达：焦点 2px 描边（UI设计 §12） */
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* 全局控件基线（仅对“裸”原生控件）：未迁到 Button/Field/SelectField 的旧面板也自动获得一致的外观。
+   ui/* 生成物都带 data-slot，由 :where(:not([data-slot])) 排除——它们的尺寸/边框/焦点环全靠自己的类（N-833）。
+   裸控件迁完后整段可删（N-854）。
+   组件与 Tailwind 工具类（utilities 层）优先级更高，可局部覆盖。 */
+@layer base {
+  button:where(:not([data-slot])) {
+    font: inherit;
+    color: inherit;
+    min-height: 32px;
+    cursor: pointer;
+    background: var(--surface);
+    border-radius: var(--radius);
+    transition:
+      background-color var(--dur-fast),
+      border-color var(--dur-fast),
+      box-shadow var(--dur-fast);
+  }
+  button:where(:not([data-slot])):hover:not(:disabled) {
+    background: var(--surface-2);
+  }
+  button:where(:not([data-slot])):active:not(:disabled) {
+    transform: translateY(0.5px);
+  }
+  button:where(:not([data-slot])):disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  input:where(:not([data-slot])):not([type='checkbox']):not([type='radio']):not([type='range']),
+  select:where(:not([data-slot])),
+  textarea:where(:not([data-slot])) {
+    font: inherit;
+    color: var(--ink);
+    min-height: 32px;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    padding: 4px 10px;
+    transition:
+      border-color var(--dur-fast),
+      box-shadow var(--dur-fast);
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--ink-2);
+  }
+  input:where(:not([data-slot])):not([type='checkbox']):not([type='radio']):focus-visible,
+  select:where(:not([data-slot])):focus-visible,
+  textarea:where(:not([data-slot])):focus-visible {
+    outline: none;
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus-ring) 25%, transparent);
+  }
+  input:where(:not([data-slot])):disabled,
+  select:where(:not([data-slot])):disabled,
+  textarea:where(:not([data-slot])):disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  input:where(:not([data-slot]))[type='checkbox'],
+  input:where(:not([data-slot]))[type='radio'] {
+    accent-color: var(--accent);
+    width: 15px;
+    height: 15px;
+  }
+
+  summary {
+    cursor: pointer;
+    user-select: none;
+  }
+  h1,
+  h2,
+  h3 {
+    margin: 0;
+    letter-spacing: -0.01em;
+  }
+  table {
+    border-collapse: collapse;
+  }
+  th {
+    text-align: left;
+    font-weight: 600;
+    color: var(--ink-2);
+    font-size: var(--fs-small);
+  }
+  th,
+  td {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--line);
+  }
+}
+
+/* 二级页统一外观（T-0052b P3-10）：内容放进一张 Card；页内 h2 只留给读屏（可见标题由面包屑/PageHeader 承担，不重复） */
+.subpage {
+  padding: var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+}
+
+/* 标签：12px 大写加字距 */
+.label-caps {
+  font-size: var(--fs-small);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+@keyframes ptt-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes ptt-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+.ptt-spin {
+  animation: ptt-spin 0.9s linear infinite;
+}
+.ptt-breathe {
+  animation: ptt-breathe 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

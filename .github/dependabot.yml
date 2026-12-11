@@ -1,0 +1,33 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      actions: { patterns: ["*"] }
+  - package-ecosystem: cargo
+    directory: /
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 5
+    ignore:
+      # Locked by project policy: upgrade deliberately, never automatically.
+      - dependency-name: "tauri*"
+      - dependency-name: "sherpa-onnx*"
+      - dependency-name: "rtrb"
+      - dependency-name: "tauri-nspanel"
+    groups:
+      cargo-minor-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: npm
+    directory: /apps/desktop
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "svelte"
+      - dependency-name: "@tauri-apps/*"
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: pip
+    directory: /tests/e2e
+    schedule: { interval: monthly }

@@ -1,0 +1,40 @@
+# CI 证据门禁（`python3 -m ptt_e2e.gate --ci`）的期望清单。
+# 只声明下限与必须 PASS 的用例：任何一项不满足都判失败，防止“跑过了但什么都没验证”。
+# `min_pass` 是 PASS 条数的下限（不含 SKIP / RECORDED / FAIL）；required_* 里的用例同样只认 PASS，
+# SKIP 说明没执行，不能拿来证明这一组跑到了它。
+# 用例匹配用正则，对 junit 的 `classname::name` 组合做 search。
+
+[l1]
+# 当前收集 133 条（`pytest tests/e2e/l1 --collect-only`）；留出增删用例的余量。
+min_pass = 130
+
+[l2]
+# rust（--profile ci）与 rust（--profile realtime）两个步骤合并后的 PASS 下限。
+min_pass = 50
+
+# 必须以 PASS 出现在 ci 组（`--profile ci` 步骤）里的用例：证明并行组真的跑到了装配测试。
+required_in_ci = [
+  "e2e_metrics_parity",
+]
+
+# 必须以 PASS 出现在 realtime 组里的用例：这 16 项是 .config/nextest.toml 从 ci 组排除、
+# 由单线程 job 补跑的时序/速率/竞态用例；少了任何一项都说明筛选规则漂移了。
+required_in_realtime = [
+  "system_mt::tests::timeout_kills_and_restarts_helper",
+  "drop_grace_runs_on_a_multi_thread_runtime",
+  "e2e_wiring_confirm_send_rate_override_changes_that_sentence_only",
+  "power::tests::network_poller_emits_only_on_change",
+  "listen::ports::punct_tests::worker_is_idle_after_a_timed_out_call",
+  "e2e_closed_loop",
+  "e2e_wiring_link",
+  # T-ORD-1：构造「靠后句先起跑」「靠后句先译完」与队列溢出的顺序/积压用例，证明定稿顺序不依赖调度。
+  "listen::tests::chain::asr_admission_delay_does_not_reorder_finals",
+  "listen::tests::chain::translate_completion_order_does_not_reorder_finals",
+  "listen::tests::chain::slow_asr_spills_then_backfills_every_sentence_with_one_warning",
+  "listen::tests::chain::cancel_epoch_empties_the_gate_and_later_speech_still_finalizes",
+  "listen::tests::chain::draft_frame_drops_are_counted_without_asr_drops",
+  "listen::tests::chain::late_backfill_does_not_merge_into_a_newer_pending_sentence",
+  "listen::tests::chain::slow_first_translation_escapes_after_order_wait",
+  "listen::tests::chain::late_translation_after_escape_patches_without_second_final",
+  "listen::tests::chain::escape_then_translation_fails_ends_with_failed_patch",
+]

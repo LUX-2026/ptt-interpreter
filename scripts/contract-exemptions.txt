@@ -1,0 +1,81 @@
+# 契约漂移豁免清单（scripts/check-contract-drift.sh 读取；被 scripts/check-contracts.sh 调用）。
+# 格式：<类别> <名字> # <理由，须含审计编号/批号/ADR>      一行一条；# 开头为注释；无理由的行算失败。
+# 类别：cmd-nospec 代码命令 spec 未提及 | spec-cmd-nocode spec 命令表有、代码未注册 | ev-nospec 代码事件 spec 未提及
+#       spec-ev-nocode spec 事件表有、代码无 | ev-nolistener 后端发了前端无人监听 | err-nospec 代码错误码 spec 无
+#       spec-err-nocode spec 错误码代码从未出现 | cfg-nospec 代码引用的配置键不在 schema
+#       cfg-fe-noreader 设置页写入但无 Rust 非测试读者 | cfg-noreader schema 叶子键全仓无读者
+# 维护规则（见 CONTRIBUTING.md「契约先行」）：只许“登记已知欠账”，不许用来掩盖新漂移；
+#   欠账被修复（接线/实现/改名）后，同一次提交必须删掉对应行——条目不再违规时检查会报“已过期”而失败。
+
+# ---- spec-cmd-nocode：spec 命令表有、代码未注册（当前 0 条；spec 已只登记代码实有的命令）
+
+# ---- spec-ev-nocode：spec 事件表有、代码无（当前 0 条；spec 已只登记代码实有的事件）
+ev-nolistener bench_step # V2-8b 已发（真实基准逐步进度）；读者 = V2-11 向导末步 / V2-10b 设置·高级重新检测，前端落地后移除本行
+
+# ---- ev-nolistener：后端发了、前端无人监听（按本段条目行计数，头数不再维护；原登记 12，审计 review-wiring-audit-2026-10-30 01 总览“发了没人听的 12 个”）
+ev-nolistener phrase_cache # 审计 01 发了没人听 12 个之一；目前由 tray_state/quick_banner（后端探测）兜底，hotkey_busy 的用户感知缺口待真机
+
+# ---- cfg-nospec / cfg-fe-noreader：启发式误报
+# 设备输出键分两类（P3-v2-09-3）：名称键 devices.tts_out 与 uid 键 devices.tts_out_uid 现均由 Rust 读取
+# （composition/platform_events.rs `preferred_tts_out` → 耳机写入端选设备，2026-11-06），故无需豁免。
+# N-1298（2026-12-01）：托盘横幅的 i18n 文案键恰好以 config 顶层键 translate 开头，被启发式误认成配置键；
+# 实际只经 t() 查 zh-CN.json，不读写配置。
+cfg-nospec translate.inline.cloud_listen # N-1298 托盘横幅文案键（t() i18n），非配置读写
+cfg-nospec translate.inline.cloud_speak # N-1298 托盘横幅文案键（t() i18n），非配置读写
+
+# ---- cfg-noreader：schema 叶子键全仓无读者（按本段条目行计数，头数不再维护；原登记 33，审计 02-checks-b-summary 约 29 个 + 2026-11-11 契约先行 6 个；含容器节点）
+cfg-fe-noreader cost.show_usage # W-08：读者在前端（会议页 MeetingUsageLine 与设置→用量页），Rust 不读；U6 已接线
+cfg-fe-noreader subtitle.screen_follow # V2-10b–e（2026-11-05）：Rust 侧类型化配置读取（字符串启发式漏检，已核对 overlay.rs）
+cfg-noreader audio.crossfade_ms # 预留键，归属 N-060 发言输出增强（停顿/淡入淡出/声道/提示音/自听/分块发送）；接线后移除本行（R1 逐条登记，原审计 02-checks-b-summary）
+cfg-noreader audio.out_channels # 预留键，归属 N-060 发言输出增强（停顿/淡入淡出/声道/提示音/自听/分块发送）；接线后移除本行（R1 逐条登记，原审计 02-checks-b-summary）
+cfg-noreader audio.out_sample_rate # 预留键，归属 N-060 发言输出增强（停顿/淡入淡出/声道/提示音/自听/分块发送）；接线后移除本行（R1 逐条登记，原审计 02-checks-b-summary）
+cfg-noreader audio.pause_ms # 预留键，归属 N-060 发言输出增强（停顿/淡入淡出/声道/提示音/自听/分块发送）；接线后移除本行（R1 逐条登记，原审计 02-checks-b-summary）
+cfg-noreader audio.pause_ms.comma # 预留键，归属 N-060 发言输出增强（停顿/淡入淡出/声道/提示音/自听/分块发送）；接线后移除本行（R1 逐条登记，原审计 02-checks-b-summary）
+cfg-noreader audio.pause_ms.para # 预留键，归属 N-060 发言输出增强（停顿/淡入淡出/声道/提示音/自听/分块发送）；接线后移除本行（R1 逐条登记，原审计 02-checks-b-summary）
+cfg-noreader background.versions_keep # 预留键，归属 N-063 翻译上下文/背景/成本/隐私日志/镜像/同设备冷却/录音时长；接线后移除本行（R1 逐条登记，原审计 02-checks-b-summary）
+cfg-noreader cost.pricing_file # 预留键，归属 N-063 翻译上下文/背景/成本/隐私日志/镜像/同设备冷却/录音时长；接线后移除本行（R1 逐条登记，原审计 02-checks-b-summary）
+cfg-noreader devices.allow_same_device_with_cooldown # 预留键，归属 N-063 翻译上下文/背景/成本/隐私日志/镜像/同设备冷却/录音时长；接线后移除本行（R1 逐条登记，原审计 02-checks-b-summary）
+cfg-noreader downloads.mirrors # 预留键，归属 N-063 翻译上下文/背景/成本/隐私日志/镜像/同设备冷却/录音时长；接线后移除本行（R1 逐条登记，原审计 02-checks-b-summary）
+cfg-noreader perf.subtitle_refresh # 预留键，归属 N-061 字幕样式（U5/U6 字幕与场景样式）；接线后移除本行（R1 逐条登记，原审计 02-checks-b-summary）
+cfg-noreader subtitle.anchor # 预留键，归属 N-061 字幕样式（U5/U6 字幕与场景样式）；接线后移除本行（R1 逐条登记，原审计 02-checks-b-summary）
+cfg-noreader subtitle.bar.show_raw # 预留键，归属 N-061 字幕样式（U5/U6 字幕与场景样式）；接线后移除本行（R1 逐条登记，原审计 02-checks-b-summary）
+
+# ---- V2-1A（落地计划 v2 批 1A）：契约先行新增，读者在后续批接线；接线后移除本行
+cfg-noreader downloads.custom_mirrors # V2-1A G04 新键；读者=V2-13a 设置·高级·下载镜像（仅 https）；接线后移除本行
+ev-nolistener selftest_fix # V2-8c 自动修复事件后端已落地；前端监听在 V2-9b（自测卡）/V2-11（向导末步）；接线后移除本行
+ev-nolistener sys_stats # N-1050：e2e 专用（PTT_E2E=1 才发），消费者是 H1 落盘与 tests/e2e/ptt_e2e/perf.py；普通前端不监听（UI设计 11 册的诊断折线未实现）
+cfg-noreader audio.mic_segment_max_s # 2026-11-05 脚本包 N-500：新启发式（只认完整路径/类型化字段）发现的真零读者：仅 crates/audio/src/chunking.rs 注释提及，分段上限为常量；接线或删键后移除本行
+cfg-noreader audio.pause_ms.period # 2026-11-05 脚本包 N-500：同 audio.pause_ms.*（归属 N-060 发言输出增强，句号停顿）；接线后移除本行
+cfg-noreader perf.accelerator # 2026-11-05 脚本包 N-500：新启发式发现的真零读者，无 Rust 读者（加速器选择未接线）；接线后移除本行
+cfg-noreader meeting_detect.mode # 2026-11-30 fix-findings/08：mode 只有 notify（schema enum 唯一值、spec/ipc/12），代码不按值分支；仅 tests/e2e_wiring_preflight.rs 断言默认值（tests/ 不算读者）。加自动/静音模式时接线并移除本行
+ev-nolistener confirm_backtranslation # 票 17（2026-11-15）：原监听在确认窗，确认窗退役后暂无前端承载；回译核对后续接到 L1 或删事件时移除本行
+cfg-noreader speak.confirm_timeout_s # 票 06（2026-11-26）：待确认改为固定 5 秒到点丢弃（强制确认与被前置门拦下的确认不倒计时），`StepCfg.confirm_timeout_s` 已删除、代码不读；键保留仅为旧配置文件兼容（schema 默认 null 仍会写入），删键需迁移时一并移除本行
+cfg-noreader ?speak.max_record_s # 票 48 / LA-2（2026-11-11）：录音无时长上限，本键不再触发自动结束（schema 描述同此），代码不读；保留仅为旧配置文件兼容。此前只有 R5 同文件共现（speak/mod.rs 注释）把它算成读者，本批把测试钩子放进该文件后共现消失才暴露；接线或删键时移除本行
+
+# ---- N-1126（2026-11-20）：可替换出声来源，契约/设计先行；读者由 N-1153 接线，接线后移除本组
+
+# ---- 系统翻译兜底（2026-11-22）：已实现并接线（2026-11-24），豁免全部移除
+
+# ---- V2 双同传 B0：契约先行，无代码。
+# 生产者=卡 02（本地端口适配）/卡 04（云端腿）；消费者=卡 05/06/07/08/13/17。接线后同一次提交删除对应行。
+# 注：link.cloud.gemini.{mode,model,api_key} 与 link.cloud.doubao.{voice,mode} 未被本检查判为无读者（启发式已有匹配），故不登记。
+# 卡 05（2026-11-27）：link_state 已由字幕窗顶栏方案标识消费，对应 ev-nolistener 与 link.cloud.consent /
+# link.cloud.doubao 凭据类 no-reader 豁免随同一次提交移除。
+# 票 06（2026-11-27）：degraded 已由字幕窗底栏降级提示 + 菜单栏消费，其 ev-nolistener 同时移除。
+# 卡 08（2026-11-27）：设置页高级折叠暴露三个链路参数，但运行时读者仍归卡 15 / 04（契约先行）。
+# 批 D（2026-11-28）：keepalive_ms 已接上 CloudRuntime 心跳（cloud.rs::keepalive_ms），豁免移除；
+# idle_ms / max_reconnects 已从 schema 撤回，条目一并删除。
+# 卡 08：豆包三种凭据并列可选。静态检查看不到整路径读者，但 ipc_settings.rs::doubao_status 用
+# `format!("link.cloud.doubao.{k}")` 循环读取三者——属 P-79 的「动态键已知假阳性」，用前缀 `?` 标记。
+# 批 D：三行在前端都已有写入入口（API Key / App Key / Access Key），读者仍在上面的动态循环里。
+cfg-fe-noreader ?link.cloud.doubao.api_key # 静态无整路径读者；实为 doubao_status 动态循环读取
+cfg-fe-noreader ?link.cloud.doubao.app_key # 同上；前端由设置页「豆包 App Key」写入
+cfg-fe-noreader ?link.cloud.doubao.access_key # 同上；前端由设置页「豆包 Access Key」写入（批 D）
+# 卡 04b 只读验收（2026-11-27）：下面两键当前确无读者（读者=卡 15 / 卡 05/08），但 R5「同文件共现」启发式会把
+# speak crate 的 scheme 字段、cloud 装配里的 provider 字段误判成读者 → 名字前缀 ? 标为已知假阳：欠账仍登记可见，
+# 检查不会因“豁免已过期”把它们逼成删除。接线（15/05/08）后连注释与两行一并删除。
+cfg-noreader ?link.speak.scheme # ADR-0020 卡 04b 验收：读者=卡 15（发言方向云端）；R5 同文件共现误判为有读者
+cfg-noreader ?link.cloud.provider # ADR-0020 卡 04b 验收：读者=卡 05（provider 模式选择）/卡 08；R5 同文件共现误判为有读者
+# 票 06（2026-12-06）：config v6 同批注册；guided/pack_notice/virtual_mic_ack 均已接线，本块不再有豁免。
+ev-nolistener confirm_queue # speak-inline 票 08：说话条退役后前端不再展示队列计数；字幕窗固定区只承载当前句确认（spec/字幕窗 无「还有 N 句待确认」），队列仍由核心状态机维护
+ev-nolistener playback # speak-inline 票 08：原 ON AIR 指示在说话条；退役后发言播放已由 tray_state.on_air（speak Phase::Outputting）表达。本事件只含发言链的打断/重播/试听，与听译文播报无关（听译文无 ON AIR，按 菜单栏图标.md §2.1 归「工作中」）。暂无前端消费者，未来做行内播放指示时再接线

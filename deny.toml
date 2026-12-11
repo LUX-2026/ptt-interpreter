@@ -1,0 +1,36 @@
+# The app ships for macOS only. Platform-specific crates for other OSes (for example the Linux zbus/zvariant
+# stack pulled in by Tauri) are never compiled, so they are not part of what we audit.
+#
+# Advisory scope (#39): `cargo deny check advisories` audits the shipped macOS graph only. glib/GTK is the
+# Linux Tauri stack and is never compiled or shipped here, so advisories in that subtree cannot affect users.
+# Dependabot alert #1 (glib `VariantStrIter` unsoundness, GHSA-wrw7-89jp-8q8g) is dismissed under this
+# rationale: https://github.com/LUX-2026/ptt-interpreter/issues/39
+# If a Linux/GTK build is ever shipped, extend `targets` above and revisit this decision.
+[graph]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+
+[advisories]
+version = 2
+ignore = [
+    # paste is a compile-time proc-macro (no runtime code) pulled in by specta, which tauri-specta pins.
+    # Locked dependency (AGENTS: do not upgrade the Tauri stack ad hoc). Re-check on the next Tauri/specta bump.
+    { id = "RUSTSEC-2024-0436", reason = "unmaintained proc-macro only; reachable solely through the locked specta/tauri-specta stack" },
+]
+
+[licenses]
+version = 2
+# Workspace crates are never published; their own license is not subject to the dependency allow-list.
+private = { ignore = true }
+allow = ["MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0", "Unicode-3.0", "Zlib", "CC0-1.0", "bzip2-1.0.6", "CDLA-Permissive-2.0"]
+# bzip2-1.0.6：libbz2-rs-sys（Rust 实现，随备份/解压链引入）；CDLA-Permissive-2.0：webpki-root-certs（根证书数据）。
+# MIT-0：borrow-or-share（jsonschema → fluent-uri 链）。三者均为宽松许可、无传染性（MIT-0 比 MIT 更宽松），2026-11-06/07 裁定放行。
+
+[bans]
+multiple-versions = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# 已登记的 git 依赖（tauri-nspanel、cpal fork）按 commit 哈希在此添加
+allow-git = []

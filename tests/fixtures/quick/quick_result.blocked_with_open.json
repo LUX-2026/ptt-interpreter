@@ -1,0 +1,5 @@
+{
+  "ok": false,
+  "toast": { "text": "翻译接口还没设置，先去设置一下" },
+  "open": { "window": "main", "route": "settings" }
+}

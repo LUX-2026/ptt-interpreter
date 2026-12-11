@@ -1,0 +1,83 @@
+name: Rust build environment (macOS)
+description: Frontend build, Rust toolchain with cache, sherpa-onnx libs and test tools shared by the Rust CI jobs.
+inputs:
+  cache-key:
+    description: Shared key for the Rust build cache. Jobs that build the same artifacts share one key.
+    required: true
+  tools:
+    description: Tools for taiki-e/install-action.
+    default: cargo-nextest,cargo-deny
+runs:
+  using: composite
+  steps:
+    - name: Install jq and a sqlite3 CLI with FTS5
+      # The runner's built-in sqlite3 lacks FTS5, which spec/db.sql needs (keg-only, so put it first on PATH).
+      shell: bash
+      run: |
+        brew install jq sqlite
+        echo "$(brew --prefix sqlite)/bin" >> "$GITHUB_PATH"
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      with:
+        version: 11.15.1
+        run_install: false
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version-file: .nvmrc
+        cache: pnpm
+        cache-dependency-path: apps/desktop/pnpm-lock.yaml
+    - name: Restore the built frontend
+      # The Tauri crate embeds `apps/desktop/dist`; building it here repeats the ubuntu
+      # `frontend` job's work. The key is the hash of everything `vite build` reads, so a run
+      # whose sources are unchanged reuses the bundle instead of rebuilding it.
+      # Scope: an entry saved on `main` is readable from every branch and pull request; one
+      # saved on a PR branch or a queue ref only serves later runs of that same ref. The
+      # `frontend` job in ci.yml writes the shared `main` entry, this one the per-PR copy.
+      # The key expression must stay identical to the one in ci.yml.
+      id: dist
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: apps/desktop/dist
+        key: desktop-dist-${{ hashFiles('apps/desktop/src/**', 'apps/desktop/*.json', 'apps/desktop/*.ts', 'apps/desktop/*.js', 'apps/desktop/*.yaml', 'apps/desktop/*.cjs', 'spec/audio-pipeline/kokoro-voices.json', 'spec/config.schema.json', '.nvmrc') }}
+    - name: Build frontend (the Tauri crate embeds it)
+      if: steps.dist.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        pnpm -C apps/desktop install --frozen-lockfile
+        pnpm -C apps/desktop build
+    - name: Check the restored bundle
+      # A restored entry that is empty or truncated would be embedded as a broken UI without
+      # failing anything: the pages are static files, so only a missing one shows. The main
+      # window's page is the cheapest proof the bundle is whole.
+      if: steps.dist.outputs.cache-hit == 'true'
+      shell: bash
+      run: test -f apps/desktop/dist/src/windows/main/index.html
+    - name: Save the built frontend
+      if: steps.dist.outputs.cache-hit != 'true'
+      # An optimization must not red the job: a full cache or a transient storage error is
+      # not a defect in this PR.
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: apps/desktop/dist
+        key: ${{ steps.dist.outputs.cache-primary-key }}
+    - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      with:
+        cache: true
+        cache-shared-key: ${{ inputs.cache-key }}
+        # Only main writes the cache. PR runs read main's cache but never store their own copy, so the
+        # 10 GB repository quota is not eaten by per-PR duplicates that no other PR can read anyway.
+        cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+        # Save even when a test fails, so one flaky red run on main does not leave every later PR with a cold cache.
+        cache-on-failure: true
+    - name: Reset cached sherpa-onnx-sys build
+      # rust-cache restores the sys crate's build script as fresh and target/sherpa-onnx-prebuilt with an empty lib/
+      # (its .a files are pruned), so nothing re-extracts the archive and linking fails. Drop both to force a rebuild.
+      shell: bash
+      run: |
+        rm -rf target/sherpa-onnx-prebuilt
+        [ -d target ] && find target -type d \( -path '*/build/sherpa-onnx-sys-*' -o -path '*/.fingerprint/sherpa-onnx-sys-*' \) -prune -exec rm -rf {} + || true
+    - shell: bash
+      run: bash scripts/fetch-sherpa-libs.sh
+    - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+      with:
+        tool: ${{ inputs.tools }}

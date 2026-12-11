@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "五个窗口（main/overlay/wizard/panel/close-hint）共用的最小权限：仅核心 API 与事件监听",
+  "windows": [
+    "main",
+    "overlay",
+    "wizard",
+    "panel",
+    "close-hint"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-set-focus"
+  ]
+}

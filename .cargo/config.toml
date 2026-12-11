@@ -1,0 +1,8 @@
+# sherpa-onnx 静态库的本地缓存目录。
+# 路径相对本文件所在仓库根目录；scripts/fetch-sherpa-libs.sh 会下载并校验到 .cache/sherpa-libs，
+# 构建时从这里读取，避免每次联网。
+#
+# 国内网络如需镜像，可自行在本机 ~/.cargo/config.toml 配置 crates.io 替换源；
+# 本仓库不写死任何第三方镜像。
+[env]
+SHERPA_ONNX_ARCHIVE_DIR = { value = ".cache/sherpa-libs", relative = true }
