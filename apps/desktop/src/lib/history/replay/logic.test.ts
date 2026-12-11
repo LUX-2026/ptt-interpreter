@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ReplayCurrentDto, ReplayLineDto } from '$lib/bindings';
 import {
+  abbreviatePath,
   entryState,
   failureKey,
   formatTimecode,
@@ -88,6 +89,21 @@ describe('时间码与路径', () => {
     expect(replaySourcePath('/x/a.wav.replay-r2.jsonl', 'r1')).toBe(null);
     expect(replaySourcePath(null, 'r1')).toBe(null);
     expect(replaySourcePath('/x/a.jsonl', 'r1')).toBe(null);
+  });
+
+  it('完成态路径超预算时省中间、保留文件名尾部；短路径原样', () => {
+    expect(abbreviatePath('/tmp/talk.wav.replay-r1.jsonl')).toBe('/tmp/talk.wav.replay-r1.jsonl');
+    const long =
+      '/Users/luxxiao/Library/Application Support/ptt/recordings/2026-12-11/meetings/2026-12-11-1134-0000.wav.replay-r1.jsonl';
+    const shown = abbreviatePath(long);
+    expect(shown.length).toBeLessThanOrEqual(64);
+    expect(shown).toContain('…');
+    expect(shown.startsWith('/Users/')).toBe(true);
+    expect(shown.endsWith('2026-12-11-1134-0000.wav.replay-r1.jsonl')).toBe(true);
+    // 文件名本身超预算：也要留住扩展名与 run id。
+    const longName = `/x/${'a'.repeat(80)}.replay-r1.jsonl`;
+    expect(abbreviatePath(longName).endsWith('.replay-r1.jsonl')).toBe(true);
+    expect(abbreviatePath(longName).startsWith('…')).toBe(true);
   });
 });
 

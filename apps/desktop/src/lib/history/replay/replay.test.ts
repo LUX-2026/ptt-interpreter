@@ -1,7 +1,7 @@
 // 重跑面板（#135，界面内容契约 v4.7）：七个状态、动作串、逐字异常句与关闭—重开口径。
 // 组件只通过 ReplayApi 读命令返回；测试注入假后端，不读产物文件。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import type { AppErrorDto, ReplayLineDto, ReplayProbeDto, ReplayStatusDto } from '$lib/bindings';
 import HistoryPage from '$lib/history/HistoryPage.svelte';
 import type { HistoryApi } from '$lib/settings/history/services';
@@ -36,6 +36,9 @@ const fail = (detail: string): Promise<{ status: 'error'; error: AppErrorDto }> 
 
 const PATH = '/tmp/talk.wav';
 const OUT = `${PATH}.replay-r1.jsonl`;
+// 完成态版式的长路径用例：目录足够长，才能看出中间省略、文件名尾部保留。
+const LONG_OUT =
+  '/Users/luxxiao/Library/Application Support/ptt/recordings/2026-12-11/meetings/2026-12-11-1134-0000.wav.replay-r1.jsonl';
 
 const probe = (over: Partial<ReplayProbeDto> = {}): ReplayProbeDto => ({
   enabled: true,
@@ -106,6 +109,16 @@ async function interrupted(
   await c.start();
   await vi.advanceTimersByTimeAsync(500);
   return { c, api };
+}
+
+async function completed(api: ReplayApi, outputJsonl: string | null = OUT): Promise<ReplayController> {
+  api.status = vi.fn(() =>
+    ok(status('complete', { done: 5, output_jsonl: outputJsonl, lines: [line(0), line(1)] })),
+  ) as ReplayApi['status'];
+  const c = await selected(api);
+  await c.start();
+  await vi.advanceTimersByTimeAsync(500);
+  return c;
 }
 
 describe('已选态（RUI-2 / RUI-5 / RUI-20）', () => {
@@ -555,6 +568,70 @@ describe('完成与失败（RUI-8 / RUI-10）', () => {
     expect(screen.queryByTestId('replay-output')).toBeNull();
     expect(screen.queryByTestId('replay-copy')).toBeNull();
     expect(screen.getByTestId('replay-reselect')).toBeTruthy();
+  });
+});
+
+describe('完成态版式（#135 返工：路径行 + 动作行）', () => {
+  it('路径与 [复制路径] 在同一容器同一行；长路径中间省略、尾部保留，完整路径可悬停/聚焦取得，复制仍用原值', async () => {
+    const api = fakeApi();
+    const c = await completed(api, LONG_OUT);
+    mount(c);
+
+    const row = screen.getByTestId('replay-output-row');
+    const output = screen.getByTestId('replay-output');
+    const copy = screen.getByTestId('replay-copy');
+    // 同一容器同一行：标签、路径、复制按钮在一行，不是两个相邻块。
+    expect(row.contains(output)).toBe(true);
+    expect(row.contains(copy)).toBe(true);
+    expect(copy.parentElement).toBe(row);
+    expect(row.textContent).toContain('结果文件：');
+    // [复制路径] 是无边框 ghost 小按钮，从属于路径行。
+    expect(copy.className).toContain('text-[var(--ink-2)]');
+    expect(copy.className).not.toContain('border-[var(--line-strong)]');
+
+    // 长路径：中间是 …，文件名尾部（含 .replay-r1.jsonl）还在。
+    const shown = output.textContent ?? '';
+    expect(shown).toContain('…');
+    expect(shown).not.toBe(LONG_OUT);
+    expect(shown.startsWith('/Users/')).toBe(true);
+    expect(shown.endsWith('2026-12-11-1134-0000.wav.replay-r1.jsonl')).toBe(true);
+    // 完整路径两种取法：title（悬停）与同源提示（键盘聚焦），且路径可聚焦。
+    expect(output).toHaveAttribute('title', LONG_OUT);
+    expect(output).toHaveAttribute('tabindex', '0');
+    expect(screen.getByTestId('replay-output-full')).toHaveTextContent(LONG_OUT);
+
+    // 复制来源是完整路径，不是渲染出来的省略串。
+    await fireEvent.click(copy);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(copyText).toHaveBeenCalledWith(LONG_OUT);
+  });
+
+  it('短路径整条显示不省略；底部动作行只有 [换文件][关闭]，顺序与归属不变', async () => {
+    const api = fakeApi();
+    const c = await completed(api, OUT);
+    mount(c);
+
+    expect(screen.getByTestId('replay-output').textContent).toBe(OUT);
+    expect(screen.getByTestId('replay-output-row').contains(screen.getByTestId('replay-copy'))).toBe(true);
+
+    const actions = screen.getByTestId('replay-actions');
+    expect(within(actions).getAllByRole('button').map((b) => b.textContent?.trim())).toEqual([
+      '换文件',
+      '关闭',
+    ]);
+    expect(within(actions).queryByTestId('replay-copy')).toBeNull();
+  });
+
+  it('完成态没有产物路径（RUI-8）：整行不渲染，也不给 [复制路径]', async () => {
+    const api = fakeApi();
+    const c = await completed(api, null);
+    mount(c);
+
+    expect(screen.queryByTestId('replay-output-row')).toBeNull();
+    expect(screen.queryByTestId('replay-output')).toBeNull();
+    expect(screen.queryByTestId('replay-copy')).toBeNull();
+    expect(screen.getByTestId('replay-change')).toBeTruthy();
+    expect(screen.getByTestId('replay-close')).toBeTruthy();
   });
 });
 

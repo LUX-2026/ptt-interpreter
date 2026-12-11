@@ -83,6 +83,22 @@ export function replaySourcePath(outputJsonl: string | null, runId: string | nul
   return outputJsonl.endsWith(suffix) ? outputJsonl.slice(0, -suffix.length) : null;
 }
 
+/**
+ * 完成态路径的省略显示（#135）：超预算时省中间，保留开头与文件名尾部
+ * （`.replay-<runId>.jsonl` 必须看得到）；完整值仍由 title/复制使用。
+ */
+export function abbreviatePath(path: string, max = 64): string {
+  if (path.length <= max) return path;
+  const slash = path.lastIndexOf('/');
+  const name = slash >= 0 ? path.slice(slash + 1) : path;
+  // 文件名本身放不下时也只能截文件名，但保留它的尾部（扩展名与 run id）。
+  if (name.length >= max - 1) return `…${name.slice(-(max - 1))}`;
+  const head = path.slice(0, max - name.length - 2);
+  const cut = head.lastIndexOf('/');
+  const dir = cut > 0 ? head.slice(0, cut + 1) : head;
+  return `${dir}…/${name}`;
+}
+
 /** 一句回放的显示行：`speaker` 已经换成连续编号。 */
 export interface ReplayDisplayLine {
   index: number;
