@@ -49,11 +49,11 @@
     pointer-events: none;
   }
 
-  /* 分组小标题：ink-2、--fs-label（11px）、.06em（令牌 §三 label / DESIGN.md「控件与文字层级」）。 */
+  /* 分组小标题：ink-2、--fs-caption（11px）、.06em（令牌 §三 label / DESIGN.md「控件与文字层级」）。 */
   .title {
     margin: 0;
     color: var(--ink-2);
-    font-size: var(--fs-label);
+    font-size: var(--fs-caption);
     font-weight: 600;
     letter-spacing: 0.06em;
     line-height: 1.25;

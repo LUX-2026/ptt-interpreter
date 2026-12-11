@@ -65,12 +65,12 @@ describe('控件行与说明文字（§0 / §4）', () => {
     expect(block(css, '.cost')).toMatch(/color:\s*var\(--ink-2\)/);
   });
 
-  it('分组小标题 ink-2、--fs-label = 11px、letter-spacing .06em', () => {
+  it('分组小标题 ink-2、--fs-caption = 11px、letter-spacing .06em', () => {
     const title = block(src('src/lib/panel/Group.svelte'), '.title');
     expect(title).toMatch(/color:\s*var\(--ink-2\)/);
-    // 裸 11px 收进令牌：组件只引用 --fs-label，字号值由 tokens.css 单点定义。
-    expect(title).toMatch(/font-size:\s*var\(--fs-label\)/);
-    expect(src('src/styles/tokens.css')).toMatch(/--fs-label:\s*11px/);
+    // 裸 11px 收进令牌：组件只引用 --fs-caption，字号值由 tokens.css 单点定义。
+    expect(title).toMatch(/font-size:\s*var\(--fs-caption\)/);
+    expect(src('src/styles/tokens.css')).toMatch(/--fs-caption:\s*11px/);
     expect(title).toMatch(/letter-spacing:\s*0\.06em/);
   });
 
