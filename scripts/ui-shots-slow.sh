@@ -73,6 +73,7 @@ done
 bash "$PTT_ROOT/scripts/window-shot.sh" --pid "$PID" --list | while IFS=$'\t' read -r id _pid _owner name; do
   [ -n "$id" ] || continue
   safe="$(printf '%s' "${name:-window-$id}" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-60)"
+  case "$safe" in *[A-Za-z0-9]*) ;; *) safe="window-$id" ;; esac
   bash "$PTT_ROOT/scripts/window-shot.sh" --id "$id" --out "$OUT/${safe}-${id}.png"
 done
 say "慢环截图完成：$(find "$OUT" -name '*.png' | wc -l | tr -d ' ') 张 → ${OUT}"
