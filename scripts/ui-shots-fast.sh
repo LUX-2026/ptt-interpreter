@@ -27,6 +27,8 @@ need_cmd pnpm "安装 pnpm 后重试（见 CONTRIBUTING.md「环境要求」）"
 [ -d apps/desktop/node_modules ] || die "缺 apps/desktop/node_modules。下一步：pnpm -C apps/desktop install"
 [ -n "$OUT" ] || OUT="$PTT_ROOT/.cache/ui-shots/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$OUT"
+# Playwright 在 apps/desktop 下运行；相对 --out 必须先落成绝对路径，否则产物与统计目录不一致。
+OUT="$(cd "$OUT" && pwd)"
 export PTT_SHOT=1 PTT_SHOT_DIR="$OUT"
 [ -n "$WINDOWS" ] && export PTT_SHOT_WINDOWS="$WINDOWS"
 [ -n "$ONLY" ] && export PTT_SHOT_NAMES="$ONLY"

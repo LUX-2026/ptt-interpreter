@@ -298,10 +298,8 @@ export function installMock(): void {
       click(`[data-testid="voice-slot-${lang}-change"]`, 600);
       if (v?.endsWith('_all')) click(`[data-testid="voice-expand-${lang}"]`, 1000);
     }
-    if (q.get('live') === '1' || q.get('on') === '1') {
-      click('[data-testid="panel-speak-live"] [role="switch"]', 650);
-      click('[data-testid="panel-speak-live"] [role="switch"]', 950);
-    }
+    // 发言方式已是 off/hold/auto 三态单选；旧的 live 开关不存在，改为点 auto 单选。
+    if (q.get('live') === '1') click('[data-testid="panel-speak-auto"]', 650);
     if (q.get('sub') === '1') click('[data-testid="panel-subtitle-row"] [role="switch"]', 700);
     if (q.get('on') === '1') {
       click('[data-testid="panel-subtitle-row"] [role="switch"]', 700);

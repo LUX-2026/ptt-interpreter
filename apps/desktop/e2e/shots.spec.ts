@@ -80,7 +80,7 @@ const SHOTS: Record<string, Shot[]> = {
     { name: 'glossary', query: '&gloss=1' },
     { name: 'voices-zh', query: '&voices=zh' },
     { name: 'voices-en-all', query: '&voices=en_all' },
-    { name: 'live', query: '&live=1' },
+    { name: 'live', query: '&live=1', scroll: '[data-testid="panel-speak-auto"]', check: '[data-testid="panel-speak-auto"][aria-checked="true"]' },
     { name: 'touch', query: '&touch=1' },
     { name: 'runoff', query: '&st=runoff' },
     { name: 'muted', query: '&st=muted' },
