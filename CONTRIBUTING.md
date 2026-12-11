@@ -13,6 +13,8 @@ This guide covers the development environment, commands, contract rules, the com
 | Check before committing | `bash scripts/check.sh --full` |
 | Save one CI group on a PR (only when it cannot run on your machine) | Add `SKIP_CI_MAC_TEST` / `SKIP_CI_FRONTEND_TEST` / `SKIP_CI_E2E_TEST` and say in the body why that group cannot run and who ran it elsewhere; see "CI switches" below |
 | Self-check the PR body / screenshots / gate loosening | `python3 scripts/pr-body-check.py --body-file <file> --base origin/main --head HEAD` |
+| Check a branch or merge by hand (diff contents, identity, tree) | `bash scripts/accept-diff.sh <base> <head> [--allow <path>]… [--tree <rev>]` |
+| Index an evidence folder (digest, scene, data source) | `bash scripts/evidence-index.sh <dir>` |
 | Check contracts / platform isolation / config truth | `bash scripts/check-contracts.sh`, `bash scripts/check-platform-isolation.sh`, `bash scripts/check-config-truth.sh` |
 | Fetch / verify models | `bash scripts/fetch-models.sh`, `bash scripts/verify-models.sh` |
 | Build DMGs | `bash scripts/build-dmg.sh --pack minimal\|recommended` (both by default) |
@@ -206,6 +208,8 @@ The required checks are defined by the repository ruleset (not in git); there ar
 | `Conventional PR title` | The title is `type(scope?): summary`; the type list is in [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml) | Compare against the `types` in that workflow by hand |
 
 The gate accepts both `Fixes #N` and `Refs #N`, but this team always writes `Refs #N`: the issue is the only tracker, and the project manager closes it after checking the acceptance criteria.
+
+Two by-hand helpers back that flow and never replace it. `bash scripts/accept-diff.sh <base> <head>` prints one √/× per item for a commit range — both SHAs, the head tree, the diff and its changed files, an optional allow list, commit identity, worktree state, and whether the head is still on a remote branch. `bash scripts/evidence-index.sh <dir>` writes `索引.md` for a flat evidence folder and flags an image whose provenance is missing or wrong. Run either with `--help` for the exact options and the rules it applies.
 
 ### Merging
 
