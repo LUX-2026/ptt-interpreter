@@ -469,7 +469,7 @@
     id={`model-${row.id}`}
     class="model-row flex flex-col gap-1 rounded border p-3"
     class:highlighted={highlighted === `model-${row.id}`}
-    style="border-color: var(--line-strong)"
+    style="border-color: var(--line)"
     data-testid="md-row-{row.id}"
     tabindex="-1"
   >
@@ -627,7 +627,7 @@
   <p class="sr-only" role="status" aria-live="polite" data-testid="md-live">{live.assertive ? '' : live.text}</p>
   <p class="sr-only" role="alert" aria-live="assertive" data-testid="md-live-assertive">{live.assertive ? live.text : ''}</p>
 
-  <div class="status-line flex flex-wrap items-center gap-3 rounded border p-3" style="border-color: var(--line-strong)" data-testid="md-status-line">
+  <div class="status-line flex flex-wrap items-center gap-3 rounded border p-3" style="border-color: var(--line)" data-testid="md-status-line">
     {#if pack}
       <span class="badge badge-strong" data-testid="md-plan-badge">{planLabel}</span>
     {/if}
@@ -728,7 +728,7 @@
         <div id="md-leftovers-list" hidden={!leftoversOpen}>
           <ul class="m-0 flex list-none flex-col gap-2 p-0">
             {#each leftovers.items as item (item.id)}
-              <li class="flex flex-wrap items-center gap-2 rounded border p-3" style="border-color: var(--line-strong)" data-testid="md-leftover-{item.id}">
+              <li class="flex flex-wrap items-center gap-2 rounded border p-3" style="border-color: var(--line)" data-testid="md-leftover-{item.id}">
                 <span class="font-medium">{item.name}</span>
                 <span class="ml-auto text-sm" style="color: var(--ink-2)">{formatBytes(item.bytes)}</span>
                 <button
@@ -808,13 +808,16 @@
 
 <style>
   .badge {
-    border: 1px solid var(--line-strong);
+    border: 0;
     border-radius: var(--radius);
+    background: var(--surface-2);
+    color: var(--ink-2);
     padding: 0 0.5rem;
     font-size: var(--fs-small);
     line-height: 1.5;
   }
   .badge-strong {
+    color: var(--ink);
     font-weight: 500;
   }
   .btn {

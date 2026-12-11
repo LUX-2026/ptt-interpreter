@@ -4,7 +4,7 @@
   import { friendlyMessage } from '$lib/privacy/logic';
   import PackPlanFacts from '$lib/privacy/PackPlanFacts.svelte';
   import type { PackPlanDto } from '$lib/bindings';
-  import { Button } from '$lib/components/ui/button';
+  import Button from '$lib/components/Button.svelte';
   import { realSubpageServices, type BuildInfoView, type SubpageServices } from './services';
 
   // 设置二级页·关于（票 32，主窗口 §4.6.5）：产品名、版本号、两句隐私声明、安装包与模型计划（验收 41）与第三方许可入口。
@@ -69,8 +69,8 @@
 
   <PackPlanFacts plan={packPlan} testid="about-pack-plan" />
 
-  <div class="flex flex-col gap-2" data-testid="about-licenses-row">
-    <Button variant="outline" size="sm" onclick={() => void openLicenses()} data-testid="about-licenses">
+  <div class="flex flex-col items-start gap-2" data-testid="about-licenses-row">
+    <Button variant="secondary" size="sm" onclick={() => void openLicenses()} data-testid="about-licenses">
       {t('settings.sub.about.licenses')}
     </Button>
     {#if licensesFailure}

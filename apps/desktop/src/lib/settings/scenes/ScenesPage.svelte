@@ -203,10 +203,14 @@
     </div>
   {/if}
 
-  <Card title={t('settings.scenes.mine')}>
-    {#if (list?.user.length ?? 0) === 0}
-      <EmptyState compact icon={Layers} title={t('settings.scenes.empty_title')} description={t('settings.scenes.empty_desc')} data-testid="scenes-empty" />
-    {:else}
+  {#if (list?.user.length ?? 0) === 0}
+    <EmptyState compact icon={Layers} title={t('settings.scenes.empty_title')} description={t('settings.scenes.empty_desc')} data-testid="scenes-empty">
+      <Button size="sm" variant="secondary" data-testid="scenes-empty-action" onclick={() => document.getElementById('scene-save-name')?.focus()}>
+        {t('settings.scenes.save_btn')}
+      </Button>
+    </EmptyState>
+  {:else}
+    <Card title={t('settings.scenes.mine')}>
       <ul class="m-0 flex list-none flex-col gap-2 p-0">
         {#each list?.user ?? [] as s (s.id)}
           <li class="flex flex-col gap-2 rounded-[var(--radius)] border border-[var(--line)] px-3 py-2.5" data-testid={`scene-row-${s.id}`}>
@@ -258,8 +262,8 @@
           </li>
         {/each}
       </ul>
-    {/if}
-  </Card>
+    </Card>
+  {/if}
 
   <Card title={t('settings.scenes.save_title')}>
     <form

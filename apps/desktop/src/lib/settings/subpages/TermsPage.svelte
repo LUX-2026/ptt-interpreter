@@ -547,7 +547,7 @@
       </form>
     {:else}
       <div>
-        <Button size="sm" variant="ghost" data-testid="terms-new" onclick={() => (creating = true)}
+        <Button size="sm" variant="secondary" data-testid="terms-new" onclick={() => (creating = true)}
           >{t('settings.sub.terms.new')}</Button
         >
       </div>
