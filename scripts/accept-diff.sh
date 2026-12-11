@@ -118,7 +118,10 @@ else
     hit=0
     for rule in "${ALLOW[@]}"; do
       case "$rule" in
-        *'*'*) case "$path" in $rule) hit=1 ;; esac ;;
+        *'*'*)
+          # 这里的 $rule 是一个通配模式，必须按 glob 展开，引号会把它变成字面量。
+          # shellcheck disable=SC2254
+          case "$path" in $rule) hit=1 ;; esac ;;
         */)    case "$path" in "$rule"*) hit=1 ;; esac ;;
         *)     [ "$path" = "$rule" ] && hit=1 ;;
       esac
