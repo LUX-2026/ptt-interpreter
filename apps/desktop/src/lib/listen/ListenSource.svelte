@@ -1,7 +1,8 @@
 <script lang="ts">
-  // 听源控件（ADR-0023 / 票 A4；主窗口 §2.5、快捷面板 §4.2）：首页听组与面板听组共用这一份，
-  // 读写同一份 `link.listen.source` + `link.listen.room_mic`（红线 12：一种控件、一份真值）。
-  // 组件不持有本地值：值全部来自宿主传入的配置快照，写操作也由宿主注入。
+  // Listen-source control (ADR-0023 / ticket A4; main window §2.5, quick panel §4.2): one copy
+  // shared by the home listen group and the panel group, reading and writing the same
+  // `link.listen.source` + `link.listen.room_mic` (red line 12: one control, one source of truth).
+  // No local value: the host passes the config snapshot in and owns every write.
   import { t } from '$lib/i18n';
   import SelectField from '$lib/components/SelectField.svelte';
   import {
@@ -41,7 +42,7 @@
   <div class="row">
     <span class="label">{t('listen.source.label')}</span>
     <SelectField
-      class="max-w-56"
+      class="min-w-0 flex-1 max-w-64"
       aria-label={t('listen.source.label')}
       data-testid="listen-source-select"
       {disabled}
@@ -58,7 +59,7 @@
     <div class="row" data-testid="listen-room-mic-row">
       <span class="label">{t('listen.source.room_mic')}</span>
       <SelectField
-        class="max-w-56"
+        class="min-w-0 flex-1 max-w-64"
         aria-label={t('listen.source.room_mic_aria')}
         data-testid="listen-room-mic-select"
         {disabled}
@@ -100,6 +101,9 @@
     min-height: 28px;
   }
   .label {
+    /* The panel can be as narrow as 280px: pin the label on one line and let the select take the rest (same as DeviceGroup). */
+    flex: none;
+    white-space: nowrap;
     font-size: var(--fs-body);
     color: var(--ink-2);
   }

@@ -11,6 +11,7 @@ import { DEFAULT_LINK_CONFIG } from '$lib/link/scheme';
 import zh from '$lib/i18n/zh-CN.json';
 import type { VmicStatus } from '$lib/vmic/logic';
 import PanelBody from './PanelBody.svelte';
+import listenSourceSource from '../listen/ListenSource.svelte?raw';
 
 import {
   PANEL_GROUP_ORDER,
@@ -618,11 +619,22 @@ describe('语言与术语表', () => {
     expect(onSetLang).toHaveBeenCalledWith('mine', 'en');
   });
 
-  it('折叠摘要只写在用词条总数；一张都没勾时只写「术语表」', () => {
-    expect(glossarySummary(tables)).toBe('术语表 · 6 个词在用');
-    expect(glossarySummary(tables.map((t) => ({ ...t, on: false })))).toBe('术语表');
+  it('折叠摘要只写在用词条总数；一张都没勾时只写状态，不重复组标题', () => {
+    // 产品设计定稿：#170 起摘要不再带「术语表 ·」前缀（标题已经写了「术语表」）。
+    expect(glossarySummary(tables)).toBe('6 个词在用');
+    expect(glossarySummary(tables.map((t) => ({ ...t, on: false })))).toBe('没有在用的词');
+    // PNL-1 / PNL-2：摘要与组标题不能同名、也不能包含标题。
+    expect(zh['panel.glossary.summary_none']).not.toBe(zh['panel.glossary.title']);
+    expect(zh['panel.glossary.summary']).not.toContain(zh['panel.glossary.title']);
+    // 整组可见文字里「术语表」只出现一次（组标题），摘要行只报状态。
+    const countTitle = (el: HTMLElement): number => (el.textContent?.match(/术语表/g) ?? []).length;
+    render(PanelBody, props({ tables: tables.map((t) => ({ ...t, on: false })) }));
+    expect(countTitle(screen.getByTestId('panel-glossary-group'))).toBe(1);
+    expect(screen.getByTestId('panel-glossary-toggle')).toHaveTextContent('没有在用的词');
+    cleanup();
     render(PanelBody, props());
-    expect(screen.getByTestId('panel-glossary-toggle')).toHaveTextContent('术语表 · 6 个词在用');
+    expect(countTitle(screen.getByTestId('panel-glossary-group'))).toBe(1);
+    expect(screen.getByTestId('panel-glossary-toggle')).toHaveTextContent('6 个词在用');
   });
 
   it('展开后按我说 / 对方说两栏列已有表，勾整表即回调', async () => {
@@ -1056,6 +1068,26 @@ describe('会话进行中的方案控件（票 22）', () => {
 });
 
 describe('听源（ADR-0023 / 票 A4）：面板与首页同一控件、同一份 `link.listen.*`', () => {
+  /// #170 PNL-3: at 280px the listen-source label stays on one line and keeps the select readable.
+  it('标签固定不换行，下拉框收缩以放下最长选项', () => {
+    render(PanelBody, props({ listenSource: { source: 'both', roomMic: 'm1' }, onSetListenSource: vi.fn(), onSetRoomMic: vi.fn() }));
+    const label = screen.getByTestId('listen-source').querySelector('.label') as HTMLElement;
+    expect(label).toHaveTextContent('听源');
+    // The select must shrink (min-w-0) and take the rest (flex-1), capped so the home page row
+    // does not stretch across the whole window, instead of overflowing at the longest option.
+    const select = screen.getByTestId('listen-source-select');
+    // SelectField puts `class` on the flex box around the native select, not on the select itself.
+    const box = select.parentElement as HTMLElement;
+    expect(box).toHaveClass('min-w-0', 'flex-1', 'max-w-64');
+    expect(box).not.toHaveClass('max-w-56');
+    expect(select).toHaveTextContent('系统声音＋房间麦克风');
+    // jsdom does not compute Svelte scoped CSS, so assert the declaration: fixed label, no wrapping.
+    const css = listenSourceSource;
+    const labelRule = /\.label\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(labelRule).toMatch(/white-space:\s*nowrap/);
+    expect(labelRule).toMatch(/flex:\s*none/);
+  });
+
   it('独立测试壳（不传 listenSource）不渲染听源；传入后听组顶部出现同一控件', () => {
     const { unmount } = render(PanelBody, props());
     expect(screen.queryByTestId('listen-source')).toBeNull();

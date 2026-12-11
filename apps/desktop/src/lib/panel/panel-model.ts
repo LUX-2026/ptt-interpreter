@@ -149,7 +149,7 @@ export function glossaryInUseWords(tables: readonly GlossaryLike[]): number {
     .reduce((n, x) => n + x.words.filter((w) => w.on !== false).length, 0);
 }
 
-/** 折叠摘要：有勾选表 →「术语表 · N 个词在用」；一张都没勾 → 只写「术语表」。 */
+/** Collapsed summary: "N 个词在用" when anything is ticked, "没有在用的词" when nothing is. */
 export function glossarySummary(tables: readonly GlossaryLike[]): string {
   const n = glossaryInUseWords(tables);
   return n > 0 ? tf('panel.glossary.summary', { n: String(n) }) : t('panel.glossary.summary_none');

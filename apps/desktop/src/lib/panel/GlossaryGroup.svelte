@@ -1,7 +1,8 @@
 <script lang="ts">
-  // 快捷面板 · 术语表组（票 47 / 快捷面板 §4.6 / 票 33 `glossary_*`）：
-  // 折叠时只写「术语表 · N 个词在用」；展开后按我说 / 对方说两栏列已有表，每张表一个整表勾选。
-  // 不编辑词条、不新建、不导入导出（管理动作留在设置）。
+  // Quick panel · glossary group (ticket 47 / quick panel §4.6 / ticket 33 `glossary_*`):
+  // collapsed, the summary line reads "N 个词在用" only (the group title is already 术语表);
+  // expanded, it lists tables in mine/peer columns with one toggle per table.
+  // No editing, creating or import/export here (management stays in settings).
   import '../../styles/panel.css';
   import { tick } from 'svelte';
   import { t, tf } from '$lib/i18n';
