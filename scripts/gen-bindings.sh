@@ -26,7 +26,7 @@ enter_root
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 need_cmd cargo "先运行 bash scripts/bootstrap.sh，或 source ~/.cargo/env"
 # worktree 里没有 .cache（sherpa 静态库）时 cargo 的 build.rs 会 panic：先给出下一步
-[ -e .cache/sherpa-libs ] || die "缺 .cache/sherpa-libs（sherpa-onnx 静态库）。下一步：主检出里 bash scripts/fetch-sherpa-libs.sh；在 worktree 里则 bash scripts/setup-worktree.sh 软链 .cache（收尾 bash scripts/setup-worktree.sh --unlink 解链）"
+[ -e .cache/sherpa-libs ] || die "缺 .cache/sherpa-libs（sherpa-onnx 静态库）。下一步：主检出里 bash scripts/fetch-sherpa-libs.sh；在 worktree 里则 bash scripts/setup-worktree.sh 软链 .cache/sherpa-libs（收尾 bash scripts/setup-worktree.sh --unlink 解链）"
 OUT=apps/desktop/src/lib/bindings.ts
 make_tmp_file TMP
 rc=0

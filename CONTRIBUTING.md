@@ -117,7 +117,7 @@ The static group runs `scripts/check-scripts.py --selftest`, so the offline self
 
 ### Multiple worktrees (parallel development)
 
-Every worktree is a clean checkout, so `.cache`, `apps/desktop/node_modules` and the synthetic audio are not in it; run `bash scripts/setup-worktree.sh` after creating one. Setup, relinking after a worktree is deleted, disk cleanup and the local environment are covered in [docs/worktrees.md](docs/worktrees.md).
+Every worktree is a clean checkout, so the read-only parts of `.cache`, `apps/desktop/node_modules` and the synthetic audio are not in it; run `bash scripts/setup-worktree.sh` after creating one. The script links only read-only cache subdirectories, so each worktree keeps its own e2e outputs and generated targets. Setup, relinking after a worktree is deleted, disk cleanup and the local environment are covered in [docs/worktrees.md](docs/worktrees.md).
 
 - Symlinks are local resources; remove them with `--unlink` when you are done and never commit them.
 - Stage by path only (`git add <file>`); in a shared worktree never run `git stash`, `reset`, `checkout --` or `clean`, which would mix in parallel changes.

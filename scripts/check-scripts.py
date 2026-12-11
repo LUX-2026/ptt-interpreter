@@ -41,6 +41,7 @@ SELFTESTS = [
     ("discarded results", ["bash", "scripts/check-discarded-results.sh", "--self-test"], 120),
     ("docs manifest", ["python3", "scripts/check-docs-manifest.py", "--self-test"], 120),
     ("commit identity", ["python3", "-I", "scripts/check-commit-identity.py", "--selftest"], 120),
+    ("worktree setup", ["bash", "scripts/setup-worktree.sh", "--selftest"], 120),
 ]
 # 单项超时之和大于 static 作业预算；整体再设上限，慢自检不能把作业拖超时。
 TOTAL_BUDGET = 480
