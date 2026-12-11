@@ -71,6 +71,12 @@ describe('控件行与说明文字（§0 / §4）', () => {
     expect(title).toMatch(/font-size:\s*11px/);
     expect(title).toMatch(/letter-spacing:\s*0\.06em/);
   });
+
+  it('占位符属启用态文字，用 ink-2', () => {
+    expect(src('src/app.css')).toMatch(
+      /input::placeholder,\s*textarea::placeholder\s*\{\s*color:\s*var\(--ink-2\)/,
+    );
+  });
 });
 
 describe('启用态文字不再下沉到 ink-3（§0 启用文字 bug）', () => {
@@ -100,5 +106,18 @@ describe('启用态文字不再下沉到 ink-3（§0 启用文字 bug）', () =>
 
   it('ListenGroup 的说明行用 ink-2（disabled 文案仍可留在 ink-3）', () => {
     expect(block(src('src/lib/panel/ListenGroup.svelte'), '.hint')).toMatch(/color:\s*var\(--ink-2\)/);
+  });
+
+  it('RunGroup 的管道阶段用 ink-2（启用态文字不下沉到 ink-3）', () => {
+    expect(block(src('src/lib/panel/RunGroup.svelte'), '.phase')).toMatch(/color:\s*var\(--ink-2\)/);
+  });
+
+  it('历史页「先停止记录」说明行用 ink-2（启用态说明不下沉到 ink-3）', () => {
+    const line =
+      src('src/lib/history/HistoryPage.svelte')
+        .split('\n')
+        .find((l) => l.includes('hp-clear-all-live')) ?? '';
+    expect(line).toContain('text-[var(--ink-2)]');
+    expect(line).not.toContain('ink-3');
   });
 });
