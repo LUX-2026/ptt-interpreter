@@ -428,7 +428,7 @@ fn close_hint_plan<R: Runtime>(
         .primary_monitor()
         .ok()
         .flatten()
-        .map(|m| f64::from(m.work_area().size.width) / scale)
+        .map(|m| work_area_of(&m).w)
         .unwrap_or(size.0);
     let tray = app
         .tray_by_id("main")
