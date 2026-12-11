@@ -5,14 +5,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    # A `SKIP_*` label decides what this pull request's next run skips, so applying or removing one
-    # must re-run it; without `labeled`/`unlabeled` a label would only take effect on the next push.
-    # The other four are GitHub's own defaults for this event.
-    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
-  # Kept although the merge queue is no longer enabled: if it is turned back on, a queued group
-  # still needs to run this file to produce its verdict, and scripts/ci_policy.py already forces a
-  # full build for that event.
-  merge_group:
+    # Keep GitHub's four default types only; omit `labeled`/`unlabeled` so applying a review or
+    # approval label does not cancel an in-flight macOS CI run. `SKIP_*` labels take effect on the
+    # next push, reopen, ready_for_review, or manual rerun.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
   workflow_call:
 
@@ -27,18 +23,15 @@ concurrency:
   # shared group would let the next merge drop the previous pending run and leave that tree
   # unverified. Each merged tree keeps its own run instead, and the macOS jobs queue behind each
   # other (docs/pitfalls.md #28).
-  # The merge-queue branch keeps its old shape in case the queue comes back: every queue entry has
-  # a different `gh-readonly-queue/...` ref, so such a run groups by its base branch and by its own
-  # event, and a main push and a queue build never cancel each other while waiting.
-  group: ci-${{ github.workflow }}-${{ github.event.merge_group.base_ref || github.ref }}-${{ github.event_name == 'merge_group' && 'queue' || 'branch' }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
-    # One job decides what runs; every other job only reads its outputs, so the SKIP_* labels and
-    # the merge-queue rule are applied in exactly one place.
+    # One job decides what runs; every other job only reads its outputs, so the path selector and
+    # SKIP_* label rules are applied in exactly one place.
     timeout-minutes: 5
     permissions:
       contents: read
@@ -58,12 +51,12 @@ jobs:
       - id: diff
         env:
           EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          # The macOS Rust jobs and the frontend job are expensive: always run them outside PRs. On PRs,
-          # skip the whole Rust group only when nothing changed that is compiled (docs, spec Markdown,
-          # scripts, CI config — the ubuntu `contracts` job still runs those), and skip the frontend only
-          # when no changed file can affect it, per .github/ci-paths.yml; any doubt runs them (see
+          # The macOS Rust job and the frontend job are expensive: skip the Rust job when nothing
+          # changed that is compiled (docs, spec Markdown, scripts, CI config — the ubuntu `contracts`
+          # and `static` jobs still run unconditionally), and skip the frontend job when no changed
+          # file can affect it, per .github/ci-paths.yml; any doubt runs them (see
           # scripts/ci-changed-groups.sh).
           #
           # A pull_request run executes the PR's own workflow and checkout, so classifying the diff with the PR's
@@ -71,26 +64,28 @@ jobs:
           # commit instead: a rule change takes effect from the next PR after it merges. The diff stays relative to
           # the merge base, so only the PR's own commits are classified.
           #
-          # A merge_group run (the queue is no longer enabled, but the branch stays) is classified the same
-          # way, against `merge_group.base_sha..HEAD`. The base commit also supplies the config and the
-          # script, so a queued PR cannot classify away its own checks.
-          # A push to `main` runs everything: the squash commit is the tree that ships, and `main`
-          # has no merge queue to have gated it (spec/engineering.md §9), so this run is the only one
-          # that has seen that combination. `SKIP_*` labels narrow pull request runs only — a push
-          # has no pull request to carry one. `concurrency` cancels a superseded push run, so two
-          # merges in a row still hold one macOS slot, not two (docs/pitfalls.md #28).
-          # It matches `refs/heads/main` exactly; the `on.push.branches` list keeps other branches
-          # out. Tag pushes (release's `workflow_call`) and dispatch run everything too.
-          if [ "$EVENT" != "pull_request" ] && [ "$EVENT" != "merge_group" ]; then
+          # A push to `main` classifies `github.event.before..HEAD` the same way, reading the selector
+          # config and script from `before` (falling back to a full run if `before` is all-zeros or
+          # missing). `SKIP_*` labels still apply to pull requests only. Tag pushes (release's
+          # `workflow_call`) and `workflow_dispatch` always run everything.
+          if [ "$EVENT" != "pull_request" ] && [ "$EVENT" != "push" ]; then
             {
               echo "rust=true"
               echo "frontend=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # `merge_group.base_sha` is the commit the group builds on, so the diff against it is exactly the
-          # queued PRs' changes; a pull request is classified from its merge base instead, so that commits
-          # already on the base branch are not attributed to the PR.
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "selector: base '${BASE_SHA:-}' is not a valid commit; running all jobs" >&2
+            {
+              echo "rust=true"
+              echo "frontend=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A push classifies against `github.event.before..HEAD` directly; a pull request is
+          # classified from its merge base instead, so commits already on the base branch are not
+          # attributed to the PR.
           mb="$BASE_SHA"
           if [ "$EVENT" = "pull_request" ]; then
             mb="$(git merge-base "$BASE_SHA" HEAD)"
@@ -164,7 +159,7 @@ jobs:
           LABEL_ACTORS: ${{ steps.actors.outputs.actors }}
           LABEL_CHANGED: ${{ github.event.label.name }}
           SENDER: ${{ github.event.sender.login }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           RUST_CHANGED: ${{ steps.diff.outputs.rust }}
           FRONTEND_CHANGED: ${{ steps.diff.outputs.frontend }}
         run: |
@@ -355,11 +350,10 @@ jobs:
   # and a PR asks for one macOS runner instead of two. That number is what decides whether a PR is
   # validated at all: the account's macOS concurrency is as low as 2, and a job queued more than
   # ~15 minutes is cancelled without ever getting a runner.
-  # A push to `main` runs the whole job: the squash commit is what ships, no merge queue gated that
-  # tree, and a merge is never re-tested against an earlier one, so this is the only run that has
-  # seen the combination. This is also why a `SKIP_CI_MAC_TEST` pull request still gets its macOS
-  # round: the label narrows the pull request run, and the push that lands it runs everything. Tag
-  # pushes (the release workflow calls this file) and `workflow_dispatch` run both profiles.
+  # A push to `main` ignores `SKIP_*` labels and runs both profiles whenever any compiled or
+  # runtime-embedded path changed (docs-only merges skip this job, while `static` and `contracts`
+  # still run). Tag pushes (the release workflow calls this file) and `workflow_dispatch` always
+  # run both profiles.
   rust:
     name: Rust checks and tests (macOS)
     needs: changes

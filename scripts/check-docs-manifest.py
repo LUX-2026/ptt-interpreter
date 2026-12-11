@@ -36,9 +36,6 @@ SENSITIVE_PATHS = {
     MANIFEST_PATH,
     "scripts/check-docs-manifest.py",
     ".github/workflows/docs-manifest.yml",
-    # The qa push gate runs the same two checks before a batch pull request exists, so an edit
-    # here can silence them for every line that merges into the integration branch.
-    ".github/workflows/qa-gates.yml",
     # The change selector decides which CI jobs run, so editing it can silence checks.
     ".github/ci-paths.yml",
     ".github/workflows/ci.yml",

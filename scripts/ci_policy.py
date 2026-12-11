@@ -4,12 +4,11 @@
 单一判定点：`.github/workflows/ci.yml` 的 `changes` 作业调用本模块，其余作业只读它的输出，
 所以「谁能跳过什么」只在这里写一次。
 
-- `pull_request`：mac / frontend / e2e 与改动分类一致，照常运行；`SKIP_CI_MAC_TEST`、
-  `SKIP_CI_FRONTEND_TEST`、`SKIP_CI_E2E_TEST` 各自跳过一组。
-- push：全量（标签只作用于 pull request 事件）。`main` 没有合并队列先验过 squash 提交，
-  那一轮是唯一见过这棵树的 CI；其它分支与 tag 的 push 同样是全量。
-- `merge_group`：全量。规则集里的合并队列已移除，这段判定留着只为将来重启队列时仍成立
-  （标签改不了它，`_assert_full` 显式断言）。
+- `pull_request`: `mac` and `frontend` follow the path selector, and `SKIP_CI_MAC_TEST`,
+  `SKIP_CI_FRONTEND_TEST`, and `SKIP_CI_E2E_TEST` each skip one group when applied by an allowlisted actor.
+- `push`: `SKIP_*` labels are ignored, while `mac` and `frontend` follow `rust_changed` /
+  `frontend_changed` so docs-only merges do not queue macOS or frontend runners.
+- `workflow_call` / `workflow_dispatch`: always full (`_assert_full`).
 
 标签只对允许名单（`ALLOWED_ACTORS`）内的人贴的才算数：标签的「谁贴的」取自 issue timeline
 的 `labeled` 事件（`--label-actors`，由 workflow 查好传入），名单外的人贴的标签忽略并按默认
@@ -106,21 +105,17 @@ def decide(
     reasons: list[str] = []
     actors = label_actors or {}
 
-    if event == "merge_group":
-        # 组构建永远全量：这是规则，不是优化项。组提交上没有 PR 标签，也没有任何开关能减少它。
-        return _assert_full(Decision(True, True, True, ["merge queue: always full"]), "merge_group")
-
-    if not event or event == "push":
-        # A push is the tree that ships. `main` has no merge queue to have gated it, so this run is
-        # the only one that sees the squash commit: it runs everything. `SKIP_*` labels narrow pull
-        # request runs only — a push carries no pull request, and a label on the merged PR must not
-        # let the shipped tree go untested.
-        return _assert_full(
-            Decision(True, True, True, ["push: full build, labels do not apply"]), "push"
-        )
+    if event == "push":
+        # Labels only apply to pull requests; a push follows the path selector so docs-only
+        # merges do not queue macOS or frontend runners.
+        push_reasons = ["push: labels ignored"]
+        push_reasons.append("macOS Rust job: runs" if rust_changed else "macOS Rust job: no matching change")
+        push_reasons.append("frontend: runs" if frontend_changed else "frontend: no matching change")
+        push_reasons.append("E2E layer: runs")
+        return Decision(rust_changed, frontend_changed, True, push_reasons)
 
     if event != "pull_request":
-        # 发布演练（workflow_call）与手动触发没有 PR 上下文：全量。
+        # Release dry runs (workflow_call) and manual dispatches have no diff context: full build.
         return _assert_full(
             Decision(True, True, True, [f"{event or 'manual'}: full build"]), event or "manual"
         )
@@ -220,11 +215,7 @@ def _selftest() -> int:
         True,
     )
 
-    # 4. merge_group：无论 payload 里有什么标签都全量。
-    for labels in ([LABEL_SKIP_MAC_TEST, LABEL_SKIP_FRONTEND_TEST, LABEL_SKIP_E2E_TEST], [], ["SKIP_UNKNOWN"]):
-        check(f"merge_group {labels or '无标签'}", decide("merge_group", labels, {}, "", owner), True, True, True)
-
-    # 其余单项与组合。
+    # Remaining single-label and combined cases.
     check(
         "PR + SKIP_CI_FRONTEND_TEST",
         decide("pull_request", [LABEL_SKIP_FRONTEND_TEST], {LABEL_SKIP_FRONTEND_TEST: owner}, "", owner),
@@ -260,18 +251,28 @@ def _selftest() -> int:
     # 未知标签不影响判定。
     check("未知标签", decide("pull_request", ["docs-approved", "SKIP_EVERYTHING"], {}, "", owner), True, True, True)
 
-    # push 跑全量：合入的树就是要发布的树，标签与改动分类都不能把它缩小（标签只对 PR 生效）。
-    check("main push", decide("push", [], {}, "", "", rust_changed=False), True, True, True)
+    # push: SKIP_* labels are ignored, while rust_changed / frontend_changed still decide mac / frontend.
+    check("main push (all changed)", decide("push", [], {}, "", "", rust_changed=True, frontend_changed=True), True, True, True)
+    check("main push (docs only)", decide("push", [], {}, "", "", rust_changed=False, frontend_changed=False), False, False, True)
+    check("main push (rust only)", decide("push", [], {}, "", "", rust_changed=True, frontend_changed=False), True, False, True)
+    check("main push (frontend only)", decide("push", [], {}, "", "", rust_changed=False, frontend_changed=True), False, True, True)
     check(
-        "main push + 合入的 PR 带过 SKIP_CI_MAC_TEST",
-        decide("push", [LABEL_SKIP_MAC_TEST], {LABEL_SKIP_MAC_TEST: owner}, "", "", rust_changed=False),
+        "main push ignores SKIP_CI_MAC_TEST",
+        decide("push", [LABEL_SKIP_MAC_TEST], {LABEL_SKIP_MAC_TEST: owner}, "", "", rust_changed=True, frontend_changed=True),
         True,
         True,
         True,
     )
     check(
-        "main push + 只跳了 frontend",
-        decide("push", [LABEL_SKIP_FRONTEND_TEST], {}, "", "", rust_changed=False),
+        "main push ignores SKIP_CI_FRONTEND_TEST",
+        decide("push", [LABEL_SKIP_FRONTEND_TEST], {LABEL_SKIP_FRONTEND_TEST: owner}, "", "", rust_changed=True, frontend_changed=True),
+        True,
+        True,
+        True,
+    )
+    check(
+        "main push ignores SKIP_CI_E2E_TEST",
+        decide("push", [LABEL_SKIP_E2E_TEST], {LABEL_SKIP_E2E_TEST: owner}, "", "", rust_changed=True, frontend_changed=True),
         True,
         True,
         True,
