@@ -1,5 +1,5 @@
 <script lang="ts">
-  // 主窗口全局状态条（票 24，主窗口 §1.5）：三页常驻、同一份结论；唯一动作只“带路”，不复制修复按钮。
+  // Global status bar mounted on top-level home/settings pages only; collapses to a 32px single-line row when normal.
   // 共享屏幕是次级事实，显示在结论下方，不改变结论、不加动作（主窗口与面板同义）。
   import { t } from '$lib/i18n';
   import Button from '$lib/components/Button.svelte';
@@ -33,7 +33,7 @@
 <section
   class={expanded
     ? 'rounded-[var(--radius)] border border-[var(--line)] bg-[var(--surface)] px-4 py-3'
-    : 'flex min-h-8 items-center rounded-[var(--radius)] border border-[var(--line)] bg-[var(--surface)] px-3 py-1'}
+    : 'flex min-h-8 items-center rounded-[var(--radius)] border border-[var(--line)] bg-[var(--surface)] px-3 py-0'}
   aria-label={t('statusbar.aria')}
   data-testid="global-status-bar"
   data-level={state.level}
