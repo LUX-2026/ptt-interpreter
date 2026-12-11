@@ -139,7 +139,8 @@ async function failed(api: ReplayApi, outputJsonl: string | null = OUT): Promise
   return c;
 }
 
-const TAIL = '2026-12-11-1134-0000.wav.replay-r1.jsonl';
+// RUI-22：路径行省略时恒可见的尾段（`.replay-<runId>.jsonl`）。
+const TAIL = '.replay-r1.jsonl';
 // RUI-23：实心 = 主操作（primary / speak / danger-solid）；其余都是描边或 ghost。
 const SOLID_VARIANTS = new Set(['primary', 'speak', 'danger-solid']);
 function solidButtons(): HTMLElement[] {
@@ -169,11 +170,14 @@ function expectUnifiedPathRow(path: string): void {
   expect(text.indexOf('结果文件：')).toBeLessThan(text.indexOf((output.textContent ?? '').trim()));
   expect(text.indexOf((output.textContent ?? '').trim())).toBeLessThan(text.indexOf('复制路径'));
 
-  // 长路径：中间是 …，文件名尾部还在，渲染值不是完整路径。
-  const shown = output.textContent ?? '';
-  expect(shown).toContain('…');
-  expect(shown).not.toBe(path);
-  expect(shown.endsWith(TAIL)).toBe(true);
+  // 长路径：`.replay-<runId>.jsonl` 尾段独立成段且恒可见，完整前缀留在头段交给容器按宽度省略。
+  const head = screen.getByTestId('replay-output-head');
+  const tail = screen.getByTestId('replay-output-tail');
+  expect(head.parentElement).toBe(output);
+  expect(tail.parentElement).toBe(output);
+  expect(tail.textContent).toBe(TAIL);
+  expect((output.textContent ?? '').endsWith(TAIL)).toBe(true);
+  expect(head.textContent).toBe(path.slice(0, -TAIL.length));
 
   // 完整路径两种取法：title（悬停）与同源浮层（键盘聚焦）。
   expect(output).toHaveAttribute('title', path);
@@ -658,12 +662,14 @@ describe('完成态版式（#135 返工：路径行 + 动作行）', () => {
     expect(screen.getByTestId('replay-close')).toHaveAttribute('data-variant', 'secondary');
     expect(solidButtons().map((b) => b.textContent?.trim())).toEqual(['换文件']);
 
-    // 长路径：中间是 …，文件名尾部（含 .replay-r1.jsonl）还在。
-    const shown = output.textContent ?? '';
-    expect(shown).toContain('…');
-    expect(shown).not.toBe(LONG_OUT);
-    expect(shown.startsWith('/Users/')).toBe(true);
-    expect(shown.endsWith('2026-12-11-1134-0000.wav.replay-r1.jsonl')).toBe(true);
+    // 长路径：`.replay-r1.jsonl` 尾段独立成段、恒可见；完整前缀留在头段，按容器宽度省略。
+    const head = screen.getByTestId('replay-output-head');
+    const tail = screen.getByTestId('replay-output-tail');
+    expect(tail.parentElement).toBe(output);
+    expect(tail.textContent).toBe('.replay-r1.jsonl');
+    expect((output.textContent ?? '').endsWith('.replay-r1.jsonl')).toBe(true);
+    expect(head.textContent).toBe(LONG_OUT.slice(0, -'.replay-r1.jsonl'.length));
+    expect((head.textContent ?? '').startsWith('/Users/')).toBe(true);
     // 完整路径两种取法：title（悬停）与同源提示（键盘聚焦），且路径可聚焦。
     expect(output).toHaveAttribute('title', LONG_OUT);
     expect(output).toHaveAttribute('tabindex', '0');
@@ -673,6 +679,30 @@ describe('完成态版式（#135 返工：路径行 + 动作行）', () => {
     await fireEvent.click(copy);
     await vi.advanceTimersByTimeAsync(0);
     expect(copyText).toHaveBeenCalledWith(LONG_OUT);
+  });
+
+  it('窄容器下尾部独立成段、不被头部裁掉：头段整段交给 CSS 省略，不按字符预算硬截（#205）', async () => {
+    const api = fakeApi();
+    const c = await completed(api, LONG_OUT);
+    mount(c);
+
+    const output = screen.getByTestId('replay-output');
+    const head = screen.getByTestId('replay-output-head');
+    const tail = screen.getByTestId('replay-output-tail');
+
+    // 两段都是路径节点的直接子元素：尾段不在负责 overflow-hidden 的头部里，容器再窄也裁不到它。
+    expect(head.parentElement).toBe(output);
+    expect(tail.parentElement).toBe(output);
+    expect(head.contains(tail)).toBe(false);
+    expect(tail.closest('[data-testid="replay-output-head"]')).toBeNull();
+
+    // 尾段就是 RUI-22 要求永远可见的 `.replay-<runId>.jsonl`，且是路径的结尾。
+    expect(tail.textContent).toBe('.replay-r1.jsonl');
+    expect((output.textContent ?? '').endsWith('.replay-r1.jsonl')).toBe(true);
+
+    // 头段保留完整前缀（宽度无关），不是先按 64 字符预算截断再渲染。
+    expect(head.textContent).toBe(LONG_OUT.slice(0, -'.replay-r1.jsonl'.length));
+    expect((head.textContent ?? '').length).toBeGreaterThan(64);
   });
 
   it('短路径整条显示不省略；底部动作行只有 [换文件][关闭]，顺序与归属不变', async () => {
