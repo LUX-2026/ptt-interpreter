@@ -97,7 +97,7 @@
   /* 例外（N-185）：9px 只给图标角标数字（Badge），与 HUD 的 --hud-fs-3xs 同档；不用于正常可读文字 */
   --fs-badge: 9px;
   /* 例外（令牌 §三 label）：11px 只给加 0.06em 字距的段标签（面板分组标题），不用于正文 */
-  --fs-label: 11px;
+  --fs-caption: 11px;
   --fs-small: 12px;
   --fs-body: 13px;
   --fs-title-sm: 15px;
