@@ -1688,7 +1688,7 @@
     {/if}
 
     <!-- 页脚吸底常驻：min-h 而非固定高，放大字号时随内容增高，不裁字；允许换行不出现横向溢出。 -->
-    <footer class="flex min-h-16 shrink-0 flex-wrap items-center gap-2 border-t border-[var(--line)] px-6 py-2" data-testid="wizard-footer">
+    <footer class="flex min-h-16 shrink-0 flex-wrap items-center gap-3 border-t border-[var(--line)] px-6 py-3" data-testid="wizard-footer">
       {#if onCompletion}
         {#if view.ready}
           <Button class="ml-auto" variant="primary" onclick={() => void finish()} data-testid="wizard-finish">{t('common.finish')}</Button>
