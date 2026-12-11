@@ -51,8 +51,14 @@ jobs:
       - id: diff
         env:
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
+          run_all() {
+            [ -n "${1:-}" ] && echo "$1" >&2
+            printf 'rust=true\nfrontend=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          }
           # The macOS Rust job and the frontend job are expensive: skip the Rust job when nothing
           # changed that is compiled (docs, spec Markdown, scripts, CI config — the ubuntu `contracts`
           # and `static` jobs still run unconditionally), and skip the frontend job when no changed
@@ -64,24 +70,15 @@ jobs:
           # commit instead: a rule change takes effect from the next PR after it merges. The diff stays relative to
           # the merge base, so only the PR's own commits are classified.
           #
-          # A push to `main` classifies `github.event.before..HEAD` the same way, reading the selector
-          # config and script from `before` (falling back to a full run if `before` is all-zeros or
-          # missing). `SKIP_*` labels still apply to pull requests only. Tag pushes (release's
-          # `workflow_call`) and `workflow_dispatch` always run everything.
-          if [ "$EVENT" != "pull_request" ] && [ "$EVENT" != "push" ]; then
-            {
-              echo "rust=true"
-              echo "frontend=true"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
+          # Only `push` to `refs/heads/main` classifies `github.event.before..HEAD` (reading the
+          # selector config and script from `before`, falling back to full if `before` is missing or
+          # all-zeros). Tag pushes (e.g. `release.yml` calling this workflow via `workflow_call`,
+          # where `github.event_name` is still `push`) and `workflow_dispatch` always run everything.
+          if [ "$EVENT" != "pull_request" ] && { [ "$EVENT" != "push" ] || [ "$REF" != "refs/heads/main" ]; }; then
+            run_all
           fi
           if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            echo "selector: base '${BASE_SHA:-}' is not a valid commit; running all jobs" >&2
-            {
-              echo "rust=true"
-              echo "frontend=true"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
+            run_all "selector: base '${BASE_SHA:-}' is not a valid commit; running all jobs"
           fi
           # A push classifies against `github.event.before..HEAD` directly; a pull request is
           # classified from its merge base instead, so commits already on the base branch are not
@@ -114,15 +111,10 @@ jobs:
             if [ -n "$selection" ]; then
               printf '%s\n' "$selection" >> "$GITHUB_OUTPUT"
             else
-              echo "selector: incomplete output; running all jobs" >&2
-              printf 'rust=true\nfrontend=true\n' >> "$GITHUB_OUTPUT"
+              run_all "selector: incomplete output; running all jobs"
             fi
           else
-            echo "selector: base $BASE_SHA has no config/script; running all jobs" >&2
-            {
-              echo "rust=true"
-              echo "frontend=true"
-            } >> "$GITHUB_OUTPUT"
+            run_all "selector: base $BASE_SHA has no config/script; running all jobs"
           fi
 
       - name: Who applied the skip labels

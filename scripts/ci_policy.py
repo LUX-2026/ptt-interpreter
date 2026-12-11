@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI 选组策略：默认照常全跑，贴标签才跳过；组构建永远全量。
+"""CI group selection policy: follow path selection by default, skip on allowlisted PR labels; tag pushes and manual dispatches run full.
 
 单一判定点：`.github/workflows/ci.yml` 的 `changes` 作业调用本模块，其余作业只读它的输出，
 所以「谁能跳过什么」只在这里写一次。

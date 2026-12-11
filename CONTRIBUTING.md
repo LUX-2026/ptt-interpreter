@@ -213,7 +213,7 @@ Two by-hand helpers back that flow and never replace it. `bash scripts/accept-di
 
 ### Merging
 
-Once the required checks are green, merge with squash (the ruleset allows squash only): there is no merge queue and no extra group run, so the PR's own run is the only gate, and the branch does not have to be updated to `main` because the ruleset does not require it to be current. A later merge does not rerun the earlier PR's checks, but the push to `main` after every merge runs the full suite (including the macOS Rust job and the E2E evidence gate), so the macOS behaviour of two PRs combined is covered by the last merge's push. `SKIP_*` labels only shrink the PR run; they never shrink that post-merge run.
+Once the required checks are green, merge with squash (the ruleset allows squash only): there is no merge queue and no extra group run, so the PR's own run is the only gate, and the branch does not have to be updated to `main` because the ruleset does not require it to be current. A later merge does not rerun the earlier PR's checks, but the push to `main` after every merge ignores `SKIP_*` labels and runs every group selected by `.github/ci-paths.yml` (skipping `rust` and `frontend` on docs-only merges while still running `static`, `contracts`, and `e2e-l1`), so any PR group skipped by a label is still covered post-merge.
 
 The `rust` job runs the `ci` and `realtime` profiles back to back on one runner, about 24 minutes per PR. If a run is cancelled for capacity (`runner_name` empty, `cancelled`) you may rerun it once; if the same root cause turns red twice in a row, stop, open an issue with the details, and do not keep retrying.
 
@@ -233,11 +233,11 @@ The `SKIP_*` labels are reserved for one extreme case: a group that cannot run o
 | `SKIP_CI_FRONTEND_TEST` | No frontend or UI smoke run |
 | `SKIP_CI_E2E_TEST` | No E2E layer |
 
-All three labels already exist in the repository, and their descriptions are the effects above; adding or removing one reruns this PR.
+All three labels already exist in the repository, and their descriptions are the effects above; they take effect on the next push, reopen, `ready_for_review`, or manual rerun.
 
-Adding or removing **any** label reruns the whole CI round (`pull_request` fires on `labeled` / `unlabeled`, and PR runs are cancel-in-progress), so a new round makes the in-flight one cancelled — therefore add non-CI labels such as `docs-approved` only after CI finishes.
+Label events (`labeled` / `unlabeled`) do not trigger `ci.yml`, so adding or removing review or approval labels such as `docs-approved` will not cancel an in-flight CI run. `SKIP_*` labels take effect on the next push, reopen, `ready_for_review`, or manual rerun.
 
-There is exactly one place that decides: `scripts/ci_policy.py`, which the `changes` job calls while every other job only reads its output. Labels apply to pull request events only: a push to `main` always runs everything (that is the only CI round that has seen the squash commit), and `merge_group` events always run everything too (the ruleset no longer has a merge queue, but the decision is kept for when one returns).
+There is exactly one place that decides: `scripts/ci_policy.py`, which the `changes` job calls while every other job only reads its output. Labels apply to pull request events only: a push to `main` ignores `SKIP_*` labels and follows `.github/ci-paths.yml` (skipping `rust` and `frontend` on docs-only merges), while tag pushes and `workflow_dispatch` always run everything.
 
 Labels only work for people on the allowlist (`ALLOWED_ACTORS`, currently the maintainer account); a label from anyone else is ignored and the default applies — an untrusted label can only make CI stricter. This repository's bots share the maintainer account, so this layer stops outside collaborators, not a permission boundary. Each run records the labels actually in effect, who added them and which groups were skipped in the `CI OK` job's step summary.
 
