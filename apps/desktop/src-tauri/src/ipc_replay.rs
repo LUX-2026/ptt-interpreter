@@ -3,6 +3,7 @@
 use ptt_core::{AppError, Config, ErrorCode};
 use serde::{Deserialize, Serialize};
 use tauri::State;
+use tauri_plugin_dialog::DialogExt;
 
 use crate::ipc::{AppErrorDto, AppState, Res};
 use crate::replay::{
@@ -74,6 +75,28 @@ fn settings_of(cfg: &Config) -> ReplaySettings {
 /// 不能悄悄抬成 1，否则第二句起会把上一句塞进翻译请求。
 fn ctx_turns_of(v: i64) -> usize {
     usize::try_from(v.clamp(0, 20)).unwrap_or(8)
+}
+
+/// 打开系统文件框，只选一个 `.wav`；取消返回 `null`。只做选择，不探活、不写文件。
+#[tauri::command]
+#[specta::specta]
+pub async fn replay_pick_wav(app: tauri::AppHandle) -> Res<Option<String>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter("WAV", &["wav"])
+        .pick_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+    let picked = rx.await.map_err(|_| {
+        AppErrorDto::from(AppError::with_detail(
+            ErrorCode::Internal,
+            "unavailable:replay".to_string(),
+        ))
+    })?;
+    Ok(picked
+        .and_then(|p| p.into_path().ok())
+        .map(|p| p.display().to_string()))
 }
 
 /// 判一段录音能否回放（只读）。`mode` 决定是否要求 `transcript`。

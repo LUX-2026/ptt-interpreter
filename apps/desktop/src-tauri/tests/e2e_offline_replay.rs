@@ -1335,6 +1335,194 @@ fn e2e_offline_replay_rmi3_translate_only_needs_the_transcript_not_the_wav() {
     assert_eq!(written, 3, "三行都要翻译出来");
 }
 
+// ───────────── RSG（#180：续跑对齐输入内容变了 = 失败） ─────────────
+
+/// 内容变、字节数不变：改中间一个字节，证明只比大小/mtime 不够。
+fn flip_middle_byte(path: &Path) {
+    let mut bytes = fs::read(path).expect("read source");
+    assert!(bytes.len() > 8, "夹具要有可改的中间字节");
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 0x01;
+    fs::write(path, bytes).expect("write changed source");
+}
+
+/// 把同一份字节写回去但换一个 mtime（内容不变必须仍可续）。
+fn rewrite_same_bytes_new_mtime(path: &Path) {
+    let bytes = fs::read(path).expect("read source");
+    std::thread::sleep(Duration::from_millis(25));
+    fs::write(path, bytes).expect("rewrite source");
+}
+
+fn interrupt_recognize_run(rig: &HubRig, wav: &Path) -> ptt_app::replay::ReplayRunDto {
+    let run = rig
+        .hub
+        .start(
+            wav.to_path_buf(),
+            ReplayMode::RecognizeTranslate,
+            None,
+            settings(),
+        )
+        .expect("start");
+    rig.wait(&run.run_id, Duration::from_secs(10), |s| s.done >= 1);
+    rig.hub.cancel(&run.run_id).expect("cancel");
+    rig.wait(&run.run_id, Duration::from_secs(10), |s| {
+        s.state == "interrupted"
+    });
+    run
+}
+
+/// RSG-1：续跑前对齐输入内容变了（同字节数、只改中间一个字节）→
+/// `invalid:source_changed`，运行成为 `failed` / `replay_source_changed`，两份产物一个字节都不动。
+#[test]
+fn e2e_offline_replay_rsg1_changed_input_fails_resume() {
+    let dir = tmp("rsg1");
+    let wav = dir.path().join("rsg1.wav");
+    write_pattern_wav(&wav, 10_000);
+    let rig = hub_rig(Duration::from_millis(120));
+    let run = interrupt_recognize_run(&rig, &wav);
+    let before = rig.hub.status(&run.run_id).expect("status");
+    let jsonl_before = fs::read(&run.output_jsonl).expect("read jsonl");
+    let meta_before = fs::read(&run.output_meta).expect("read meta");
+
+    flip_middle_byte(&wav);
+    let err = rig.hub.resume(&run.run_id).expect_err("内容变了不得续跑");
+    assert_eq!(
+        err.detail_code(),
+        "invalid:source_changed",
+        "要报 SourceChanged：{err:?}"
+    );
+
+    let after = rig.hub.status(&run.run_id).expect("status");
+    assert_eq!(after.state, "failed", "内容变了是终止态：{after:?}");
+    assert_eq!(after.failure.as_deref(), Some("replay_source_changed"));
+    assert_eq!(after.done, before.done, "已出句数不动");
+    assert_eq!(
+        fs::read(&run.output_jsonl).expect("read jsonl"),
+        jsonl_before,
+        "失败时结果文件一个字节都不许变"
+    );
+    assert_eq!(
+        fs::read(&run.output_meta).expect("read meta"),
+        meta_before,
+        "失败时元数据一个字节都不许变"
+    );
+    assert!(rig.hub.current().run_id.is_none(), "失败态不再带回入口");
+}
+
+/// RSG-2：同一份内容放回来、mtime 变了 → 仍可续跑（不能只比 mtime / 大小）。
+#[test]
+fn e2e_offline_replay_rsg2_same_bytes_new_mtime_still_resumes() {
+    let dir = tmp("rsg2");
+    let wav = dir.path().join("rsg2.wav");
+    write_pattern_wav(&wav, 10_000);
+    let rig = hub_rig(Duration::from_millis(120));
+    let run = interrupt_recognize_run(&rig, &wav);
+    let before = rig.hub.status(&run.run_id).expect("status");
+
+    rewrite_same_bytes_new_mtime(&wav);
+    let resumed = rig.hub.resume(&run.run_id).expect("同一份内容要能续");
+    assert_eq!(resumed.run_id, run.run_id);
+    let done = rig.wait(&run.run_id, Duration::from_secs(30), |s| {
+        s.state != "running"
+    });
+    assert_eq!(done.state, "complete", "{done:?}");
+    assert!(done.done > before.done, "续跑从断点往后，不重头来");
+}
+
+/// RSG-4：状态不对 + 文件也变了 → 先报 `invalid:replay_state`（状态检查在内容检查之前）。
+#[test]
+fn e2e_offline_replay_rsg4_state_is_checked_before_content() {
+    let dir = tmp("rsg4");
+    let wav = dir.path().join("rsg4.wav");
+    write_pcm_wav(&wav, &pcm_of(&[(0.3, 300)]));
+    let rig = hub_rig(Duration::ZERO);
+    let run = rig
+        .hub
+        .start(
+            wav.clone(),
+            ReplayMode::RecognizeTranslate,
+            None,
+            settings(),
+        )
+        .expect("start");
+    rig.wait(&run.run_id, Duration::from_secs(30), |s| {
+        s.state == "complete"
+    });
+
+    flip_middle_byte(&wav);
+    let err = rig.hub.resume(&run.run_id).expect_err("终态不得续跑");
+    assert!(
+        matches!(err, ReplayError::BadState),
+        "要报 BadState：{err:?}"
+    );
+    assert_eq!(err.detail_code(), "invalid:replay_state");
+}
+
+/// RSG-5：`translate_only` 的对齐输入是上次的 `.jsonl`——换掉它 → `source_changed` 失败；
+/// 只换录音 WAV → 照常续跑（这个模式从不读 WAV）。
+#[test]
+fn e2e_offline_replay_rsg5_translate_only_aligns_against_the_transcript() {
+    let dir = tmp("rsg5");
+    let wav = dir.path().join("rsg5.wav");
+    write_pcm_wav(&wav, &pcm_of(&[(0.3, 300)]));
+    let transcript = dir.path().join("prev.replay-r1.jsonl");
+    write_transcript(&transcript, 200_000);
+    let rig = hub_rig(Duration::ZERO);
+    let run = rig
+        .hub
+        .start(
+            wav.clone(),
+            ReplayMode::TranslateOnly,
+            Some(transcript.clone()),
+            settings(),
+        )
+        .expect("start");
+    rig.hub.cancel(&run.run_id).expect("cancel");
+    rig.wait(&run.run_id, Duration::from_secs(30), |s| {
+        s.state == "interrupted"
+    });
+
+    flip_middle_byte(&transcript);
+    let err = rig
+        .hub
+        .resume(&run.run_id)
+        .expect_err("识别结果变了不得续跑");
+    assert_eq!(
+        err.detail_code(),
+        "invalid:source_changed",
+        "要报 SourceChanged：{err:?}"
+    );
+    let after = rig.hub.status(&run.run_id).expect("status");
+    assert_eq!(after.state, "failed", "{after:?}");
+    assert_eq!(after.failure.as_deref(), Some("replay_source_changed"));
+
+    // 只换 WAV：`translate_only` 不读它，续跑照常完成。
+    let rig2 = hub_rig(Duration::ZERO);
+    let transcript2 = dir.path().join("prev2.replay-r2.jsonl");
+    write_transcript(&transcript2, 200_000);
+    let run2 = rig2
+        .hub
+        .start(
+            wav.clone(),
+            ReplayMode::TranslateOnly,
+            Some(transcript2.clone()),
+            settings(),
+        )
+        .expect("start");
+    rig2.hub.cancel(&run2.run_id).expect("cancel");
+    rig2.wait(&run2.run_id, Duration::from_secs(30), |s| {
+        s.state == "interrupted"
+    });
+    fs::write(&wav, b"not a wav anymore").expect("replace wav");
+    rig2.hub
+        .resume(&run2.run_id)
+        .expect("换 WAV 不挡 translate_only");
+    let done = rig2.wait(&run2.run_id, Duration::from_secs(30), |s| {
+        s.state != "running"
+    });
+    assert_eq!(done.state, "complete", "{done:?}");
+}
+
 /// RMI-4：新跑（没有断点要保）遇到源文件不在，照旧按失败报出去，不留入口记录。
 #[test]
 fn e2e_offline_replay_rmi4_new_run_with_a_missing_wav_still_fails() {

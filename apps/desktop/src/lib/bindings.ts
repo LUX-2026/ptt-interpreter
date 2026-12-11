@@ -464,6 +464,8 @@ export const commands = {
 	historyScrub: () => typedError<null, AppErrorDto>(__TAURI_INVOKE("history_scrub")),
 	/**  判一段录音能否回放（只读）。`mode` 决定是否要求 `transcript`。 */
 	replayProbe: (path: string, mode: string, transcript: string | null) => typedError<ReplayProbeDto, AppErrorDto>(__TAURI_INVOKE("replay_probe", { path, mode, transcript })),
+	/**  打开系统文件框，只选一个 `.wav`；取消返回 `null`。只做选择，不探活、不写文件。 */
+	replayPickWav: () => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("replay_pick_wav")),
 	/**  启动一次离线回放；后台线程执行，返回运行 id 与输出路径。 */
 	replayStart: (path: string, mode: string, transcript: string | null) => typedError<ReplayRunDto, AppErrorDto>(__TAURI_INVOKE("replay_start", { path, mode, transcript })),
 	/**  现在有没有在跑的回放（窗口关掉重开也能回到运行视图）。 */

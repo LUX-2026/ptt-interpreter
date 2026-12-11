@@ -11,11 +11,13 @@ mod runner;
 mod wav;
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ptt_audio::VadConfig;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 pub use hub::{ReplayCurrentDto, ReplayHub, ReplayRunDto, ReplayStatusDto};
 pub use runner::run_replay;
@@ -240,6 +242,9 @@ pub enum ReplayError {
     /// 还有一次没做完（中断）的回放：同一时间只允许一次未完成的回放，换文件先结束它。
     #[error("还有一次没做完的回放，先结束它再开始新的")]
     Unfinished,
+    /// 中断后对齐输入的内容变了：断点对不上，不能再往下写（#180）。
+    #[error("原录音或上次的识别结果在中断后变过了")]
+    SourceChanged,
     #[error("当前状态不能这样操作")]
     BadState,
     #[error("找不到这次回放")]
@@ -263,6 +268,7 @@ impl ReplayError {
             Self::TranscriptMissing => "invalid:transcript_missing",
             Self::Running => "invalid:replay_running",
             Self::Unfinished => "invalid:replay_unfinished",
+            Self::SourceChanged => "invalid:source_changed",
             Self::BadState => "invalid:replay_state",
             Self::NotFound => "not_found:replay_run",
             Self::Io => "replay_io",
@@ -382,6 +388,31 @@ pub fn alignment_input<'a>(
         _ => wav,
     };
     std::fs::File::open(path).ok().map(|_| path)
+}
+
+/// 对齐输入的内容摘要（#180）：开跑时记在内存里，续跑前重算比对。
+///
+/// 只用于同一次应用运行内的比较，不落 `.meta.json`、不跨进程。读不到返回 `None`。
+pub fn alignment_digest(
+    wav: &Path,
+    transcript: Option<&Path>,
+    mode: ReplayMode,
+) -> Option<[u8; 32]> {
+    let path = match mode {
+        ReplayMode::TranslateOnly => transcript?,
+        _ => wav,
+    };
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(hasher.finalize().into())
 }
 
 /// 判断一段录音能否回放（只读，不创建任何文件）。

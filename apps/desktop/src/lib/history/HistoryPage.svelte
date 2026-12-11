@@ -53,6 +53,9 @@
     type ReplaceSaveResult,
   } from './logic';
   import { sessionMarkdown, type HistorySessionExport } from '$lib/export/history-export';
+  import ReplayPanel from './replay/ReplayPanel.svelte';
+  import { ReplayController } from './replay/controller.svelte';
+  import { realReplayApi, type ReplayApi } from './replay/services';
 
   // 历史记录页（主窗口 §3.2–§3.5、§3.7、§3.10–§3.12）：
   // 页顶搜索 + 「清空全部记录」；左列按 今天 / 昨天 / 更早（按月）分组；右列是选中场次的内容（总结与导出归票 54）。
@@ -66,6 +69,7 @@
     focus = null,
     speakersApi,
     readOnly: readOnlyProp,
+    replayApi,
   }: {
     recording: boolean;
     recBusy?: boolean;
@@ -80,7 +84,16 @@
     speakersApi?: SpeakersApi;
     /** 只读（tray_state 到达后由主窗传入；迟到的 tray_state 也要能更新，spec/testing.md §177）。 */
     readOnly?: boolean;
+    /** 重跑入口命令（票 135）；缺省走真实 bindings，测试可注入。 */
+    replayApi?: ReplayApi;
   } = $props();
+
+  // 重跑入口（票 135，界面内容契约 v4.7）：入口字与关闭—重开都靠 `replay_current`。
+  const replay = new ReplayController(untrack(() => replayApi) ?? realReplayApi);
+  onMount(() => {
+    void replay.init();
+  });
+  onDestroy(() => replay.dispose());
 
   const svc = $derived(createHistoryServices(api));
   // 截图/视觉对照（?mock=1 演示数据模式，仅 dev）：右列状态由 URL 预置；生产构建里 DEV 判定把这段剪掉。
@@ -920,6 +933,23 @@
 
 <svelte:window onkeydown={onWindowKey} />
 
+{#snippet replayEntry()}
+  <Button
+    data-testid="hp-replay"
+    aria-expanded={replay.showPanel}
+    aria-controls="replay-panel"
+    onclick={() => void replay.openEntry()}
+  >
+    {#if replay.entry.key === 'replay.entry.running'}
+      {tf('replay.entry.running', { n: String(replay.entry.done) })}
+    {:else if replay.entry.key === 'replay.entry.interrupted'}
+      {t('replay.entry.interrupted')}
+    {:else}
+      {t('replay.entry.idle')}
+    {/if}
+  </Button>
+{/snippet}
+
 <section class="flex flex-col" data-testid="history-page">
   {#if loadFailed}
     <Alert tone="warn" class="mb-3" data-testid="history-load-failed">
@@ -930,7 +960,11 @@
     </Alert>
   {/if}
 
+  <ReplayPanel controller={replay} />
+
   {#if loaded && sessions.length === 0 && !loadFailed}
+    <!-- 空库也保留重跑入口：没有历史记录不代表不能回放一个 WAV。 -->
+    <div class="mb-3 flex justify-end">{@render replayEntry()}</div>
     <EmptyState compact icon={FileClock} title={t('history.empty.title')} data-testid="hp-empty">
       <!-- 票 20（L4-10）：空库态纵向堆叠——图标 → 标题 → 说明 → 独立按钮，不挤成一行。 -->
       <div class="flex w-full flex-col items-center gap-2" data-testid="hp-empty-stack">
@@ -963,6 +997,7 @@
       </label>
       <div class="flex items-center gap-2">
         <span class="whitespace-nowrap text-small text-[var(--ink-2)]" data-testid="hp-usage">{usageNote}</span>
+        {@render replayEntry()}
         <Button data-testid="hp-clear-all" disabled={clearDisabled} onclick={() => (clearOpen = !clearOpen)}>{t('history.clear.button')}</Button>
         {#if clearDisabled}<span class="text-small text-[var(--ink-2)]" data-testid="hp-clear-all-live">{t('history.clear.disabled')}</span>{/if}
       </div>

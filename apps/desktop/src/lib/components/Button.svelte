@@ -57,6 +57,7 @@
 <UiButton
   {...rest as Record<string, unknown>}
   variant={v.ui}
+  data-variant={variant}
   disabled={rest.disabled || loading}
   aria-busy={loading || undefined}
   class={cn('gap-2 whitespace-nowrap', sizes[size], v.cls, full && 'w-full', cls)}
