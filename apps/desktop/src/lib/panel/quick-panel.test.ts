@@ -584,10 +584,30 @@ describe('听、说、记', () => {
 
   it('说组有「常用语」入口，点开进入常用语列表（⌃⌥1–6 与托盘子菜单不变）', async () => {
     const onOpenPhrases = vi.fn();
-    render(PanelBody, props({ onOpenPhrases }));
+    render(
+      PanelBody,
+      props({
+        onOpenPhrases,
+        config: { speak: { phrases: [{ id: 'p1', label: '稍等', text: '请稍等一下' }] } },
+      }),
+    );
     const entry = within(screen.getByTestId('panel-speak-group')).getByTestId('panel-speak-phrases');
     expect(entry).toHaveTextContent('常用语');
     await fireEvent.click(entry);
+    expect(onOpenPhrases).toHaveBeenCalledTimes(1);
+  });
+
+  it('还没有常用语时给一行空状态：说明 + 去设置添加，不铺卡片', async () => {
+    const onOpenPhrases = vi.fn();
+    render(PanelBody, props({ onOpenPhrases }));
+    const group = within(screen.getByTestId('panel-speak-group'));
+    // 空列表不渲染入口链接，改渲染一行说明 + 文字链。
+    expect(group.queryByTestId('panel-speak-phrases')).toBeNull();
+    const empty = group.getByTestId('panel-speak-phrases-empty');
+    expect(empty).toHaveTextContent('还没有常用语');
+    const add = group.getByTestId('panel-speak-phrases-add');
+    expect(add).toHaveTextContent('去设置添加');
+    await fireEvent.click(add);
     expect(onOpenPhrases).toHaveBeenCalledTimes(1);
   });
 
@@ -635,6 +655,30 @@ describe('语言与术语表', () => {
     render(PanelBody, props());
     expect(countTitle(screen.getByTestId('panel-glossary-group'))).toBe(1);
     expect(screen.getByTestId('panel-glossary-toggle')).toHaveTextContent('6 个词在用');
+  });
+
+  it('默认折叠行带「管理」入口：点它去设置，且不展开列表', async () => {
+    const onOpenGlossarySettings = vi.fn();
+    render(PanelBody, props({ onOpenGlossarySettings }));
+    const manage = screen.getByTestId('panel-glossary-manage');
+    expect(manage).toHaveTextContent('管理');
+    await fireEvent.click(manage);
+    expect(onOpenGlossarySettings).toHaveBeenCalledTimes(1);
+    // 「管理」不是展开动作：列表仍折叠。
+    expect(screen.queryByTestId('panel-glossary-mine')).toBeNull();
+  });
+
+  it('展开后列全部术语表，不设条数上限、不组内滚动', async () => {
+    const many = Array.from({ length: 30 }, (_, i) => ({
+      id: `t${i}`,
+      name: `表${i}`,
+      direction: 'mine',
+      on: true,
+      words: [],
+    }));
+    render(PanelBody, props({ tables: many }));
+    await fireEvent.click(screen.getByTestId('panel-glossary-toggle'));
+    expect(screen.getAllByTestId(/^panel-glossary-table-/)).toHaveLength(30);
   });
 
   it('展开后按我说 / 对方说两栏列已有表，勾整表即回调', async () => {
@@ -874,12 +918,12 @@ describe('运行组：停止运行立即生效（2026-11-18 用户反馈）', ()
   });
 });
 
-describe('窗口高度随内容（票 47）与 70% 上限（票 56 / §8 / U-25）', () => {
-  it('屏幕可用高度 800 / 1200 → 面板上限 560 / 840', () => {
-    expect(panelMaxHeight(800)).toBe(560);
-    expect(panelMaxHeight(1200)).toBe(840);
-    // 向上取整到整数像素；不足以取整时仍给至少 1。
-    expect(panelMaxHeight(801)).toBe(560);
+describe('窗口高度随内容，上限 = 屏幕可用高 − 48', () => {
+  it('屏幕可用高度 800 / 1200 → 面板上限 752 / 1152', () => {
+    expect(panelMaxHeight(800)).toBe(752);
+    expect(panelMaxHeight(1200)).toBe(1152);
+    // 向下取整到整数像素；可用高不足 48 时仍给至少 1。
+    expect(panelMaxHeight(801)).toBe(753);
     expect(panelMaxHeight(1)).toBe(1);
     // 拿不到可用高度（0 / NaN / Infinity）＝不限高，退化为随内容。
     expect(panelMaxHeight(0)).toBe(Number.POSITIVE_INFINITY);
@@ -887,10 +931,11 @@ describe('窗口高度随内容（票 47）与 70% 上限（票 56 / §8 / U-25�
     expect(panelMaxHeight(Number.POSITIVE_INFINITY)).toBe(Number.POSITIVE_INFINITY);
   });
 
-  it('clampPanelHeight 向上取整、最小 1、不超过可用高度的 70%', () => {
+  it('clampPanelHeight 向上取整、最小 1、不超过可用高 − 48', () => {
     expect(clampPanelHeight(537.2, 800)).toBe(538);
-    expect(clampPanelHeight(900, 800)).toBe(560);
-    expect(clampPanelHeight(900, 1200)).toBe(840);
+    expect(clampPanelHeight(900, 800)).toBe(752);
+    // 900 未超过 1200 − 48 = 1152，按内容走。
+    expect(clampPanelHeight(900, 1200)).toBe(900);
     // 内容不足时按内容收缩，不留空滚动区。
     expect(clampPanelHeight(400, 800)).toBe(400);
     expect(clampPanelHeight(0, 800)).toBe(1);
@@ -931,9 +976,9 @@ describe('窗口高度随内容（票 47）与 70% 上限（票 56 / §8 / U-25�
   });
 
   it('高度上限落到面板元素；不传 maxHeight 时以 100vh 兜底（不超出窗口）', () => {
-    const first = render(PanelBody, props({ maxHeight: 560 }));
-    // min(70% 可用高, 100vh)：即使 setSize 失败、窗口停在默认高度，也不会把出口切在窗口外。
-    expect(screen.getByTestId('panel-shell').style.maxHeight).toBe('min(560px, 100vh)');
+    const first = render(PanelBody, props({ maxHeight: 752 }));
+    // min(可用高 − 48, 100vh)：即使 setSize 失败、窗口停在默认高度，也不会把出口切在窗口外。
+    expect(screen.getByTestId('panel-shell').style.maxHeight).toBe('min(752px, 100vh)');
     first.unmount();
 
     render(PanelBody, props());
@@ -950,7 +995,7 @@ describe('窗口高度随内容（票 47）与 70% 上限（票 56 / §8 / U-25�
   it('内容高度报告给宿主（窗口据此 setSize）', async () => {
     const onHeight = vi.fn();
     const rect = (height: number) =>
-      ({ height, width: 320, top: 0, left: 0, right: 320, bottom: height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+      ({ height, width: 360, top: 0, left: 0, right: 360, bottom: height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
     // item 194：报的是三块之和（固定区上 + 滚动区内容 + 固定区下），不是 `<main>` 的盒子。
     const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: HTMLElement,
@@ -969,7 +1014,7 @@ describe('窗口高度随内容（票 47）与 70% 上限（票 56 / §8 / U-25�
     spy.mockRestore();
   });
 
-  // item 194：占位阶段报高度会把窗口钉死在占位矮值上（真机 320×193，内容约 700）。
+  // item 194：占位阶段报高度会把窗口钉死在占位矮值上（真机 360×193，内容约 700）。
   it('加载占位阶段不上报高度（窗口保留建窗高度，等真实内容出现）', async () => {
     const onHeight = vi.fn();
     render(PanelBody, props({ onHeight, configState: 'loading' }));
@@ -982,7 +1027,7 @@ describe('窗口高度随内容（票 47）与 70% 上限（票 56 / §8 / U-25�
     // 每块给不同的高度：主元素 386 = 100 + 193(滚动区视口) + 93，内容 404 比视口高。
     // 这样「主元素盒子 + scrollHeight」会算成 790，只有三块口径才是 597。
     const rect = (height: number) =>
-      ({ height, width: 320, top: 0, left: 0, right: 320, bottom: height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+      ({ height, width: 360, top: 0, left: 0, right: 360, bottom: height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
     const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: HTMLElement,
     ) {
@@ -1003,11 +1048,11 @@ describe('窗口高度随内容（票 47）与 70% 上限（票 56 / §8 / U-25�
     spy.mockRestore();
   });
 
-  // item 194：`.panel` 的上下内边距与边框（本面板 10+10+1+1）不在三块内容里，也要装进窗口。
+  // item 194：`.panel` 的上下内边距与边框（本面板 12+12+1+1）不在三块内容里，也要装进窗口。
   it('就绪后把面板自身的竖向内边距与边框加进窗口高度', async () => {
     const onHeight = vi.fn();
     const rect = (height: number) =>
-      ({ height, width: 320, top: 0, left: 0, right: 320, bottom: height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+      ({ height, width: 360, top: 0, left: 0, right: 360, bottom: height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
     const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: HTMLElement,
     ) {
@@ -1022,8 +1067,8 @@ describe('窗口高度随内容（票 47）与 70% 上限（票 56 / §8 / U-25�
       .mockImplementation((el: Element, pseudo?: string | null) => {
         if (el instanceof HTMLElement && el.classList.contains('panel')) {
           return {
-            paddingTop: '10px',
-            paddingBottom: '10px',
+            paddingTop: '12px',
+            paddingBottom: '12px',
             borderTopWidth: '1px',
             borderBottomWidth: '1px',
           } as CSSStyleDeclaration;
@@ -1035,7 +1080,7 @@ describe('窗口高度随内容（票 47）与 70% 上限（票 56 / §8 / U-25�
     Object.defineProperty(scroll, 'scrollHeight', { value: 404, configurable: true });
     scroll.append(document.createElement('div'));
     await new Promise((r) => setTimeout(r, 0));
-    expect(onHeight.mock.calls.at(-1)?.[0]).toBe(100 + 404 + 93 + 22);
+    expect(onHeight.mock.calls.at(-1)?.[0]).toBe(100 + 404 + 93 + 26);
     styleSpy.mockRestore();
     rectSpy.mockRestore();
   });

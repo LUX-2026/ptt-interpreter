@@ -26,8 +26,8 @@ export const OVERLAY: WindowLayout = {
 /** 首次设置向导（票 73 / N-253）：默认 560×640，与 L5 定稿帧一致；可缩放，最小 480×480。 */
 export const WIZARD: WindowLayout = { size: { w: 560, h: 640 }, min: { w: 480, h: 480 } };
 
-/** 快捷面板 L3（票 08）：宽固定 320、默认高 640；高度随内容增长，上限屏幕可用高度的 70%。 */
-export const PANEL: WindowLayout = { size: { w: 320, h: 640 }, min: null };
+/** 快捷面板 L3：宽固定 360、默认高 640；高度随内容增长，上限 = 屏幕可用高 − 48。 */
+export const PANEL: WindowLayout = { size: { w: 360, h: 640 }, min: null };
 
 /** 首次关窗气泡（票 41 / V6）：锚在菜单栏图标下方的一次性轻提示，固定 320×96，不可缩放。 */
 export const CLOSE_HINT: WindowLayout = { size: { w: 320, h: 96 }, min: null };

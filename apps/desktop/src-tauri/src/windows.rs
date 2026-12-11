@@ -158,7 +158,7 @@ impl WindowKind {
                 title: "快捷面板",
                 size,
                 min_size,
-                // 宽固定 320、高随内容（由面板宿主按内容/屏高 70% 调），不让用户拖边框改宽。
+                // 宽固定 360、高随内容（由面板宿主按内容与屏幕可用高 − 48 调），不让用户拖边框改宽。
                 resizable: false,
                 decorations: false,
                 transparent: true,
@@ -287,6 +287,20 @@ fn open_inner<R: Runtime>(app: &AppHandle<R>, kind: WindowKind, show: bool) -> t
     Ok(())
 }
 
+/// 一块屏的**可用区**（逻辑像素、全局坐标；已扣菜单栏/Dock）：物理像素 / 该屏自己的缩放。
+/// 仓库里唯一的 physical work area → logical 换算；字幕窗（`work_areas_of`）与面板（`platform.rs`）共用（PWC-6）。
+pub(crate) fn work_area_of(m: &tauri::Monitor) -> crate::overlay::Rect {
+    let sf = m.scale_factor().max(0.1);
+    let wa = m.work_area();
+    let (p, s) = (wa.position, wa.size);
+    crate::overlay::Rect {
+        x: f64::from(p.x) / sf,
+        y: f64::from(p.y) / sf,
+        w: f64::from(s.width) / sf,
+        h: f64::from(s.height) / sf,
+    }
+}
+
 /// 各屏**可用区**（逻辑像素、全局坐标；已扣菜单栏/Dock）。`Monitor.frame` 放的是可用区而不是整屏。
 pub fn work_areas_of<R: Runtime>(app: &AppHandle<R>) -> Vec<crate::overlay::Monitor> {
     let Ok(list) = app.available_monitors() else {
@@ -294,25 +308,15 @@ pub fn work_areas_of<R: Runtime>(app: &AppHandle<R>) -> Vec<crate::overlay::Moni
     };
     let primary = app.primary_monitor().ok().flatten();
     list.into_iter()
-        .map(|m| {
-            let sf = m.scale_factor().max(0.1);
-            let wa = m.work_area();
-            let (p, s) = (wa.position, wa.size);
-            crate::overlay::Monitor {
-                id: m
-                    .name()
-                    .cloned()
-                    .unwrap_or_else(|| format!("{},{}", m.position().x, m.position().y)),
-                frame: crate::overlay::Rect {
-                    x: f64::from(p.x) / sf,
-                    y: f64::from(p.y) / sf,
-                    w: f64::from(s.width) / sf,
-                    h: f64::from(s.height) / sf,
-                },
-                primary: primary
-                    .as_ref()
-                    .is_some_and(|pm| pm.position() == m.position() && pm.size() == m.size()),
-            }
+        .map(|m| crate::overlay::Monitor {
+            id: m
+                .name()
+                .cloned()
+                .unwrap_or_else(|| format!("{},{}", m.position().x, m.position().y)),
+            frame: work_area_of(&m),
+            primary: primary
+                .as_ref()
+                .is_some_and(|pm| pm.position() == m.position() && pm.size() == m.size()),
         })
         .collect()
 }
@@ -424,7 +428,7 @@ fn close_hint_plan<R: Runtime>(
         .primary_monitor()
         .ok()
         .flatten()
-        .map(|m| f64::from(m.work_area().size.width) / scale)
+        .map(|m| work_area_of(&m).w)
         .unwrap_or(size.0);
     let tray = app
         .tray_by_id("main")
@@ -672,14 +676,14 @@ mod tests {
         );
     }
 
-    /// 票 08：快捷面板宿主规格。非激活面板、宽固定 320、层级低于字幕窗、创建即隐藏。
+    /// 票 08：快捷面板宿主规格。非激活面板、宽固定 360、层级低于字幕窗、创建即隐藏。
     #[test]
     fn panel_window_is_nonactivating_and_hidden_on_create() {
         let k = WindowKind::Panel;
         let s = k.spec();
         assert_eq!(s.label, "panel");
         assert_eq!(s.url, "src/windows/panel/index.html");
-        assert_eq!(s.size.0, 320.0, "面板宽固定 320");
+        assert_eq!(s.size.0, 360.0, "面板宽固定 360");
         assert!(s.size.1 > 0.0 && s.size.1 <= 640.0);
         assert!(!s.resizable, "宽固定、高由宿主按内容调");
         assert!(s.transparent && s.always_on_top);

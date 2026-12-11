@@ -6,6 +6,7 @@
   import { t } from '$lib/i18n';
   import { rovingKeydown } from '$lib/a11y/roving';
   import Group from '$lib/panel/Group.svelte';
+  import { phraseCount } from '$lib/panel/panel-model';
   import SchemePicker from '$lib/link/SchemePicker.svelte';
   import type { CloudStatusDto } from '$lib/bindings';
   import { modeOf, type LinkConfigView, type Provider, type Scheme } from '$lib/link/scheme';
@@ -111,6 +112,8 @@
 
   /** 发言整组不可用：同室收音占用麦克风，或麦克风权限被拒（票 132 PERM-3）。 */
   const blocked = $derived(roomBlocked || micDenied);
+  /** 常用语条数：面板只决定入口形态（空态一行 vs 入口链接），编辑留在设置。 */
+  const phrases = $derived(phraseCount(config));
 
   function requestMode(next: SpeakMode): void {
     // 置灰时不吃点击：同室收音 / 麦克风被拒都不该从这里改发言方式。
@@ -226,9 +229,19 @@
   {/if}
 
   {#if onOpenPhrases}
-    <button type="button" class="link phrases panel-link" data-testid="panel-speak-phrases" onclick={onOpenPhrases}>
-      {t('panel.phrases')}
-    </button>
+    {#if phrases > 0}
+      <button type="button" class="link phrases panel-link" data-testid="panel-speak-phrases" onclick={onOpenPhrases}>
+        {t('panel.phrases')}
+      </button>
+    {:else}
+      <!-- 还没有常用语：一行 28px 说明 + 文字链，不铺卡片、不画插画。 -->
+      <p class="phrases-empty" data-testid="panel-speak-phrases-empty">
+        <span>{t('quick.speak.phrases_empty')}</span>
+        <button type="button" class="link panel-link" data-testid="panel-speak-phrases-add" onclick={onOpenPhrases}>
+          {t('quick.speak.phrases_add')}
+        </button>
+      </p>
+    {/if}
   {/if}
 </Group>
 
@@ -242,7 +255,7 @@
     opacity: 0.4;
   }
   .room-note {
-    margin: 6px 0 0;
+    margin: 0;
     color: var(--ink-2);
     font-size: var(--fs-small);
   }
@@ -313,6 +326,16 @@
     font-size: var(--fs-small);
   }
   .hint {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--fs-small);
+  }
+  /* 常用语空态：一行 28px，说明用 ink-2，动作用 accent 文字链；不做卡片。 */
+  .phrases-empty {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
     margin: 0;
     color: var(--ink-2);
     font-size: var(--fs-small);

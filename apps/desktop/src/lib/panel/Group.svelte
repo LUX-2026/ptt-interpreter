@@ -32,10 +32,10 @@
   .group {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 8px;
     min-width: 0;
-    /* Compress group spacing so primary actions stay above the fold on 320x640. */
-    padding: 6px 0;
+    /* 组内行距与组标题到首行都是 8；上下各 8 让相邻两组之间为 16。 */
+    padding: 8px 0;
     border-top: 1px solid var(--line);
   }
 
@@ -49,11 +49,11 @@
     pointer-events: none;
   }
 
-  /* 分组小标题：ink-2、11px、.06em（DESIGN.md「控件与文字层级」）。 */
+  /* 分组小标题：ink-2、--fs-label（11px）、.06em（令牌 §三 label / DESIGN.md「控件与文字层级」）。 */
   .title {
     margin: 0;
     color: var(--ink-2);
-    font-size: 11px;
+    font-size: var(--fs-label);
     font-weight: 600;
     letter-spacing: 0.06em;
     line-height: 1.25;

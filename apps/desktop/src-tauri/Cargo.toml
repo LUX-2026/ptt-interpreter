@@ -87,6 +87,9 @@ walkdir = "2"
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 # 环路分析写临时 wav（hound，Apache-2.0，事实标准 wav 读写）。C16 已登记 THIRD_PARTY_LICENSES.md。
 hound = "3.5"
+# 续跑前核对对齐输入是否被换过（#180）：只算内存内摘要，不落盘。C16：RustCrypto/hashes，MIT OR Apache-2.0，
+# 极活跃；sha2 0.10 已在 Cargo.lock（ptt-models 的直接依赖），这里不新增第三方包。
+sha2 = "0.10"
 # 会议中退出确认框（Tauri 官方 dialog 插件，MIT/Apache-2.0，随 tauri 2.x 活跃维护）
 tauri-plugin-dialog = "2"
 # rt-multi-thread：`blocking::run_blocking` 用 `block_in_place`（tauri 已启用该特性，这里显式声明依赖关系，不新增依赖）。
