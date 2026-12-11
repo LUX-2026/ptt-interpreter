@@ -48,6 +48,9 @@
         : 'replay.usage.recognize_translate';
 
   const modes: ReplayModeId[] = ['translate_only', 'recognize_translate', 'everything'];
+  // 禁用口径只有一处：模板里的单选与卡片样式都从这里取，避免两处漂移。
+  const modeDisabled = (m: ReplayModeId): boolean =>
+    m === 'translate_only' && !translateOnlyAvailable;
 
   let changeConfirmBox: HTMLDivElement | null = $state(null);
   let discardConfirmBox: HTMLDivElement | null = $state(null);
@@ -133,15 +136,17 @@
               <label
                 data-testid="replay-mode-{mode}"
                 class="flex w-full cursor-pointer items-start gap-2 rounded-[var(--radius-sm)] border px-2 py-1 {controller.mode === mode
-                  ? 'border-[var(--accent-primary)] bg-[var(--surface-2)]'
-                  : 'border-[var(--line)] bg-transparent'} has-[:disabled]:cursor-default has-[:disabled]:opacity-60"
+                  ? 'border-[var(--line-strong)] bg-[var(--surface-2)]'
+                  : 'border-[var(--line)] bg-transparent'} {modeDisabled(mode) && controller.mode !== mode
+                  ? 'opacity-40'
+                  : ''} has-[:disabled]:cursor-default"
               >
                 <input
                   type="radio"
                   name="replay-mode"
                   class="mt-1"
                   checked={controller.mode === mode}
-                  disabled={mode === 'translate_only' && !translateOnlyAvailable}
+                  disabled={modeDisabled(mode)}
                   data-testid="replay-mode-input-{mode}"
                   onchange={() => void controller.selectMode(mode)}
                 />
@@ -181,7 +186,7 @@
         <Button size="sm" data-testid="replay-close" onclick={closePanel}>{t('replay.action.close')}</Button>
       </div>
     {:else if controller.phase === 'running'}
-      <p class="m-0 mb-1 text-body text-[var(--ink)]" data-testid="replay-progress">{tf('replay.progress', { n: String(controller.done) })}</p>
+      <p class="m-0 mb-1 text-body text-[var(--ink)]" role="status" data-testid="replay-progress">{tf('replay.progress', { n: String(controller.done) })}</p>
       <p class="m-0 mb-1 text-small text-[var(--ink-2)]">{t('replay.running.hint')}</p>
       <p class="m-0 mb-2 text-small text-[var(--ink-2)]">{t('replay.list.cap')}</p>
       {#if controller.lines.length > 0}
@@ -313,6 +318,9 @@
         </div>
       {/if}
       <div class="flex flex-wrap gap-2">
+        <Button size="sm" disabled={controller.busy} data-testid="replay-change" onclick={() => void controller.changeFile()}>
+          {t('replay.action.change_file')}
+        </Button>
         <Button size="sm" data-testid="replay-close" onclick={closePanel}>{t('replay.action.close')}</Button>
       </div>
     {:else if controller.phase === 'failed'}

@@ -310,9 +310,14 @@ export class ReplayController {
 
   // ───────── 中断态出口
 
-  /** [换文件]：先选后确认（RUI-17）；选中合法文件才出现确认块，取消或不可用都不结束断点。 */
+  /** [换文件]：已选/完成态直接选新文件并应用探活；中断态先选后确认（RUI-17）。 */
   async changeFile(): Promise<void> {
-    if (this.phase !== 'interrupted' || this.busy) return;
+    if (this.busy) return;
+    if (this.phase === 'selected' || this.phase === 'complete') {
+      await this.pickAndProbe();
+      return;
+    }
+    if (this.phase !== 'interrupted') return;
     this.busy = true;
     this.notice = null;
     const picked = await this.call(this.api.pickWav());

@@ -143,6 +143,39 @@ describe('已选态（RUI-2 / RUI-5 / RUI-20）', () => {
     expect(api.start).toHaveBeenCalledWith(PATH, 'translate_only', '/tmp/talk.wav.replay-old.jsonl');
   });
 
+  it('选中卡片用 surface-2 填充 + line-strong 描边，accent-primary 只留主按钮（门 2 机械 4）', async () => {
+    const api = fakeApi();
+    const c = await selected(api);
+    mount(c);
+
+    const selectedCard = screen.getByTestId('replay-mode-recognize_translate');
+    expect(selectedCard.className).toContain('bg-[var(--surface-2)]');
+    expect(selectedCard.className).toContain('border-[var(--line-strong)]');
+    expect(selectedCard.className).not.toContain('accent-primary');
+
+    const unselectedCard = screen.getByTestId('replay-mode-everything');
+    expect(unselectedCard.className).toContain('border-[var(--line)]');
+    expect(unselectedCard.className).toContain('bg-transparent');
+    expect(unselectedCard.className).not.toContain('opacity-');
+  });
+
+  it('模式卡片禁用未选中 .4、选中项满色（门 2 机械 3）', async () => {
+    const api = fakeApi();
+    const c = await selected(api);
+    mount(c);
+
+    // 默认探活没有旧产物：未选中的「只重新翻译」禁用，整块 .4。
+    const disabledCard = screen.getByTestId('replay-mode-translate_only');
+    expect(disabledCard.className).toContain('border-[var(--line)]');
+    expect(disabledCard.className).toContain('bg-transparent');
+    expect(disabledCard.className).toContain('opacity-40');
+    expect(disabledCard.className).not.toContain('opacity-60');
+
+    // 选中项满色：只有未选中的禁用卡片压暗。
+    const selectedCard = screen.getByTestId('replay-mode-recognize_translate');
+    expect(selectedCard.className).not.toContain('opacity-');
+  });
+
   it('开始前文件被移走（RUI-14）：留在已选态，就地显示 missing 那句', async () => {
     const api = fakeApi({
       start: vi.fn(() => fail('invalid:missing')) as unknown as ReplayApi['start'],
@@ -224,8 +257,10 @@ describe('运行中（RUI-6 / RUI-9 / RUI-19）', () => {
     await fireEvent.click(screen.getByTestId('replay-start'));
     await vi.advanceTimersByTimeAsync(500);
     expect(screen.getByTestId('replay-progress')).toHaveTextContent('已出 2 句');
+    // 运行中的句数变化用 status 播报（不打断当前朗读）。
+    expect(screen.getByTestId('replay-progress')).toHaveAttribute('role', 'status');
     expect(screen.getByText('句子会一句一句出现；长录音要几分钟，随时可以停。')).toBeTruthy();
-    expect(screen.getByText('面板只显示最近 200 句，完整结果在文件里')).toBeTruthy();
+    expect(screen.getByText('面板只显示最近 200 句，完整结果在文件里。')).toBeTruthy();
     expect(screen.queryByText(/%|共 \d+ 句/)).toBeNull();
     // RUI-19：spk5=1、spk9=2，同一个标签全程同号；「我」不显示也不占号。
     const speakers = screen.getAllByTestId('replay-line-speaker').map((n) => n.textContent?.trim());
@@ -453,10 +488,51 @@ describe('完成与失败（RUI-8 / RUI-10）', () => {
     expect(screen.getByTestId('replay-progress')).toHaveTextContent('已出 5 句');
     expect(screen.getByTestId('replay-mode-used')).toHaveTextContent('重新识别并翻译');
     expect(screen.getByTestId('replay-output')).toHaveTextContent(OUT);
-    expect(screen.getByText('面板只显示最近 200 句，完整结果在文件里')).toBeTruthy();
+    expect(screen.getByText('面板只显示最近 200 句，完整结果在文件里。')).toBeTruthy();
     expect(screen.getByText('这次没有可用标注器，没有发言人信息。')).toBeTruthy();
     expect(screen.queryByText(/完成于|语言对/)).toBeNull();
     expect(screen.queryByText('在访达中显示')).toBeNull();
+  });
+
+  it('完成态动作串为 [复制路径][换文件][关闭]；换文件走已选态同一条应用探活，不产生运行、不动产物（RUI-8）', async () => {
+    const api = fakeApi();
+    api.status = vi.fn(() =>
+      ok(
+        status('complete', {
+          done: 5,
+          output_jsonl: OUT,
+          lines: [line(0), line(1), line(2), line(3), line(4)],
+        }),
+      ),
+    ) as unknown as ReplayApi['status'];
+    const c = await selected(api);
+    await c.start();
+    await vi.advanceTimersByTimeAsync(500);
+    mount(c);
+
+    expect(screen.getAllByRole('button').map((b) => b.textContent?.trim())).toEqual([
+      '复制路径',
+      '换文件',
+      '关闭',
+    ]);
+
+    api.pickWav = vi.fn(() => ok<string | null>('/tmp/next.wav')) as unknown as ReplayApi['pickWav'];
+    api.probe = vi.fn((p: string) =>
+      ok(probe({ latest_jsonl: p === '/tmp/next.wav' ? '/tmp/next.wav.replay-old.jsonl' : null })),
+    ) as unknown as ReplayApi['probe'];
+    await fireEvent.click(screen.getByTestId('replay-change'));
+    await vi.advanceTimersByTimeAsync(0);
+
+    // 与已选态同一条应用探活：新文件进已选态，档位按新探活结果重算。
+    expect(api.probe).toHaveBeenCalledWith('/tmp/next.wav', 'recognize_translate', null);
+    expect(c.phase).toBe('selected');
+    expect(screen.getByTestId('replay-file-name')).toHaveTextContent('next.wav');
+    expect(screen.getByTestId('replay-mode-input-translate_only')).toBeEnabled();
+    expect(screen.queryByTestId('replay-output')).toBeNull();
+    // 不产生运行，也不结束/删除刚跑完的那次运行。
+    expect(api.start).toHaveBeenCalledTimes(1);
+    expect(api.abandon).not.toHaveBeenCalled();
+    expect(api.discard).not.toHaveBeenCalled();
   });
 
   it('失败态没有「继续」，路径为 null 时不渲染路径与复制；按码给逐字一句', async () => {

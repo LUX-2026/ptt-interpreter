@@ -3113,7 +3113,7 @@
   "replay.phase.failed": "失败",
   "replay.progress": "已出 {n} 句",
   "replay.running.hint": "句子会一句一句出现；长录音要几分钟，随时可以停。",
-  "replay.list.cap": "面板只显示最近 200 句，完整结果在文件里",
+  "replay.list.cap": "面板只显示最近 200 句，完整结果在文件里。",
   "replay.output.label": "结果文件",
   "replay.mode.used": "模式：{mode}",
   "replay.diarization.unavailable": "这次没有可用标注器，没有发言人信息。",
