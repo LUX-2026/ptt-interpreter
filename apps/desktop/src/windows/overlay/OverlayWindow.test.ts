@@ -613,10 +613,13 @@ describe('票 07 宽度决定每行字数（验收 P1-4）', () => {
       const { unmount } = render(OverlayWindow, { store });
       await tick();
 
-      // height=160 (< 200): compact icon mode with aria-label and svg icon on all 3 speak-mode buttons
-      cb([{ borderBoxSize: { inlineSize: 360, blockSize: 160 } } as unknown as ResizeObserverEntry], {} as ResizeObserver);
-      await tick();
+      // height=0 (initial unmeasured): not compact
       const bar = screen.getByTestId('bottom-bar');
+      expect(bar.hasAttribute('data-compact')).toBe(false);
+
+      // height=160 (< 200, array borderBoxSize like production): compact icon mode with aria-label and svg icon
+      cb([{ borderBoxSize: [{ inlineSize: 360, blockSize: 160 }] } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+      await tick();
       expect(bar.getAttribute('data-compact')).toBe('true');
       for (const id of ['speak-mode-off', 'speak-mode-hold', 'speak-mode-auto']) {
         const btn = screen.getByTestId(id);
@@ -624,7 +627,17 @@ describe('票 07 宽度决定每行字数（验收 P1-4）', () => {
         expect(btn.querySelector('svg')).not.toBeNull();
       }
 
-      // height=240 (>= 200): restores text labels and removes data-compact
+      // height=200 (boundary >= 200): not compact, restores text labels
+      cb([{ borderBoxSize: [{ inlineSize: 360, blockSize: 200 }] } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+      await tick();
+      expect(bar.hasAttribute('data-compact')).toBe(false);
+      for (const id of ['speak-mode-off', 'speak-mode-hold', 'speak-mode-auto']) {
+        const btn = screen.getByTestId(id);
+        expect(btn.querySelector('svg')).toBeNull();
+        expect((btn.textContent ?? '').trim().length).toBeGreaterThan(0);
+      }
+
+      // height=240 (>= 200): not compact, renders text labels
       cb([{ borderBoxSize: { inlineSize: 360, blockSize: 240 } } as unknown as ResizeObserverEntry], {} as ResizeObserver);
       await tick();
       expect(bar.hasAttribute('data-compact')).toBe(false);
