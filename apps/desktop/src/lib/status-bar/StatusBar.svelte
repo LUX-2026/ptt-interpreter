@@ -23,15 +23,23 @@
   // 票 20（L4-02）：设备状态页受限时，「去修」是页面主行动作，「全部重测」降为次级文字动作；
   // 其余情况维持原层级（正常态「全部重测」是唯一页面级动作）。
   const primaryFix = $derived(retestAll !== null && state.level === 'restricted' && state.action === 'fix');
+  const expanded = $derived(
+    (state.level !== 'ready' && state.level !== 'checking') ||
+      state.action !== null ||
+      Boolean(state.sharingText),
+  );
 </script>
 
 <section
-  class="rounded-[var(--radius)] border border-[var(--line)] bg-[var(--surface)] px-4 py-3"
+  class={expanded
+    ? 'rounded-[var(--radius)] border border-[var(--line)] bg-[var(--surface)] px-4 py-3'
+    : 'flex min-h-8 items-center rounded-[var(--radius)] border border-[var(--line)] bg-[var(--surface)] px-3 py-1'}
   aria-label={t('statusbar.aria')}
   data-testid="global-status-bar"
   data-level={state.level}
+  data-compact={expanded ? 'false' : 'true'}
 >
-  <div class="flex flex-wrap items-center gap-x-2 gap-y-2">
+  <div class="flex w-full flex-wrap items-center gap-x-2 gap-y-1">
     <!-- 状态点：与文字结论同组，颜色只是辅助（状态文字始终在场，不只靠颜色表达）。 -->
     <span
       class="dot"
@@ -40,7 +48,7 @@
       style:background={dotColor(state.level)}
       aria-hidden="true"
     ></span>
-    <span class="text-lg font-semibold" data-testid="status-bar-text">{state.text}</span>
+    <span class={expanded ? 'text-lg font-semibold' : 'text-body font-medium'} data-testid="status-bar-text">{state.text}</span>
     {#if state.action === 'fix'}
       {#if primaryFix}
         <Button variant="secondary" size="sm" data-testid="status-bar-fix" onclick={() => onFix?.(state.firstProblemId)}>

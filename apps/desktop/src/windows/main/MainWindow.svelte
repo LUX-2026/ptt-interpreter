@@ -477,15 +477,15 @@
       <!-- AI 服务引导（票 22）：引导走完但 AI 未配置；有 tray 横幅时让位，不并排两条「下一步」。 -->
       <SetupAiBanner visible={showAiBanner} onGo={goSetupAi} />
 
-      <!-- 三页常驻：同一条全局状态条（结论 + 唯一动作；共享事实只在结论下方作次级说明）。
-           设备状态页 = 路由 `home`（旧独立 `status` 页已归一，见 `lib/quick/navigation.ts`）：
-           它在结论条右侧给页面级「全部重测」（票 09，WA-7）；其它页不出现该动作。 -->
-      <StatusBar
-        state={statusState}
-        onFix={(id) => void goFix(id)}
-        onRecheck={recheckPermissions}
-        retestAll={route.page === 'home' ? { disabled: selftest.running, run: () => void selftest.start('manual') } : null}
-      />
+      <!-- Compact 32px header status row on home/settings only; expands into card on failure/action. -->
+      {#if (route.page === 'home' || route.page === 'settings') && !route.subpage}
+        <StatusBar
+          state={statusState}
+          onFix={(id) => void goFix(id)}
+          onRecheck={recheckPermissions}
+          retestAll={route.page === 'home' ? { disabled: selftest.running, run: () => void selftest.start('manual') } : null}
+        />
+      {/if}
 
       {#if route.page === 'home'}
         <!-- 运行时提示行（N-1293 / UI设计 §14 F3）：设备状态页顶部横幅与字幕窗同源（同一 `QuickStateStore.notice`、同一 HealthNotice）；
