@@ -298,10 +298,8 @@ export function installMock(): void {
       click(`[data-testid="voice-slot-${lang}-change"]`, 600);
       if (v?.endsWith('_all')) click(`[data-testid="voice-expand-${lang}"]`, 1000);
     }
-    if (q.get('live') === '1' || q.get('on') === '1') {
-      click('[data-testid="panel-speak-live"] [role="switch"]', 650);
-      click('[data-testid="panel-speak-live"] [role="switch"]', 950);
-    }
+    // 发言方式已是 off/hold/auto 三态单选；旧的 live 开关不存在，改为点 auto 单选。
+    if (q.get('live') === '1') click('[data-testid="panel-speak-auto"]', 650);
     if (q.get('sub') === '1') click('[data-testid="panel-subtitle-row"] [role="switch"]', 700);
     if (q.get('on') === '1') {
       click('[data-testid="panel-subtitle-row"] [role="switch"]', 700);
@@ -319,20 +317,25 @@ export function installMock(): void {
     }
   }
   // N-1155 首页声音两槽：只点界面元素展开该语言列表，不直接改组件状态。
+  // 六组默认折叠在 <details> 里，先点摘要展开详情，否则声音槽的点击落在隐藏内容上、截图没有变化。
   if (location.pathname.includes('/windows/main/') && voiceShot) {
     const lang = voiceShot.startsWith('en') ? 'en' : 'zh';
     setTimeout(() => {
-      document.querySelector<HTMLElement>(`[data-testid="voice-slot-${lang}-change"]`)?.click();
-      if (voiceShot === 'zh_all' || voiceShot === 'en_all') {
-        setTimeout(() => document.querySelector<HTMLElement>(`[data-testid="voice-expand-${lang}"]`)?.click(), 400);
-      }
-      // 试听失败截图：列表展开后点未下载的 Kokoro 项「试听」，行内出现失败原因。
-      if (new URLSearchParams(location.search).get('preview') === 'fail') {
-        setTimeout(
-          () => document.querySelector<HTMLElement>(`[data-testid="voice-preview-${lang}-kokoro-46"]`)?.click(),
-          400,
-        );
-      }
+      const details = document.querySelector<HTMLDetailsElement>('[data-testid="home-groups-details"]');
+      if (details && !details.open) details.querySelector('summary')?.click();
+      setTimeout(() => {
+        document.querySelector<HTMLElement>(`[data-testid="voice-slot-${lang}-change"]`)?.click();
+        if (voiceShot === 'zh_all' || voiceShot === 'en_all') {
+          setTimeout(() => document.querySelector<HTMLElement>(`[data-testid="voice-expand-${lang}"]`)?.click(), 400);
+        }
+        // 试听失败截图：列表展开后点未下载的 Kokoro 项「试听」，行内出现失败原因。
+        if (new URLSearchParams(location.search).get('preview') === 'fail') {
+          setTimeout(
+            () => document.querySelector<HTMLElement>(`[data-testid="voice-preview-${lang}-kokoro-46"]`)?.click(),
+            400,
+          );
+        }
+      }, 300);
     }, 700);
   }
   // 票 33 截图：?terms=table 进第一张表；?terms=delete 再打开整表删除的现行确认。
