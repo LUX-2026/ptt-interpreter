@@ -59,7 +59,7 @@ selftest() {
   git -C "$repo" config user.email selftest@example.com
   git -C "$repo" config user.name selftest
   git -C "$repo" add .gitignore scripts tests
-  git -C "$repo" commit -qm init
+  git -C "$repo" -c commit.gpgsign=false commit -qm init
   git -C "$repo" worktree add -q "$wt" -b wt-selftest
   ( cd "$wt" && bash scripts/setup-worktree.sh --no-index ) || { warn "selftest：首次 setup 失败"; st=1; }
   assert_link() { if [ -L "$1" ] && [ "$(readlink "$1")" = "$2" ]; then :; else warn "selftest：$1 应为指向 $2 的软链"; fail=1; fi; }
