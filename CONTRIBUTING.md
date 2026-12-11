@@ -209,7 +209,7 @@ The required checks are defined by the repository ruleset (not in git); there ar
 
 The gate accepts both `Fixes #N` and `Refs #N`, but this team always writes `Refs #N`: the issue is the only tracker, and the project manager closes it after checking the acceptance criteria.
 
-Two by-hand helpers back that flow and never replace it. `bash scripts/accept-diff.sh <base> <head>` prints one √/× per item — both SHAs, the head tree (optionally required to equal `--tree`), the diff stat and changed files against an `--allow` list, commit identity through `scripts/check-commit-identity.py`, a clean worktree, and whether the head is still on a remote branch. `bash scripts/evidence-index.sh <dir>` writes `索引.md` for a flat folder of evidence screenshots: it takes every `*.png`, reads `<dir>/REPORT.md` (or `--report <file>`) for each image's status and data-source line, keeps the folder's `geometry-*.txt` originals as its geometry evidence, and records a digest per image; it flags a batch with no geometry original, an image with no record, a missing data-source line, a digest that does not match the one the report states, and a report entry with no image file.
+Two by-hand helpers back that flow and never replace it. `bash scripts/accept-diff.sh <base> <head>` prints one √/× per item for a commit range — both SHAs, the head tree, the diff and its changed files, an optional allow list, commit identity, worktree state, and whether the head is still on a remote branch. `bash scripts/evidence-index.sh <dir>` writes `索引.md` for a flat evidence folder and flags an image whose provenance is missing or wrong. Run either with `--help` for the exact options and the rules it applies.
 
 ### Merging
 

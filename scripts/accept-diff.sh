@@ -32,21 +32,22 @@ say_bad()  { printf '× %s\n' "$1"; FAIL=$((FAIL + 1)); }
 say_info() { printf '– %s\n' "$1"; }
 
 BASE=""; HEAD_REV=""; TREE_REV=""
-ALLOW=()
+ALLOW=(); ALLOW_SET=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --help|-h) usage; exit 0 ;;
-    --allow) shift; [ $# -gt 0 ] || die "--allow 需要参数"; ALLOW+=("$1") ;;
+    --allow) shift; [ $# -gt 0 ] || die "--allow 需要参数"; ALLOW+=("$1"); ALLOW_SET=1 ;;
     --allow-file)
       shift; [ $# -gt 0 ] || die "--allow-file 需要参数"
       [ -f "$1" ] || die "找不到允许清单：$1"
-      while IFS= read -r line; do
+      while IFS= read -r line || [ -n "$line" ]; do
         line="${line%%$'\r'}"
         [ -z "$line" ] && continue
         case "$line" in \#*) continue ;; esac
         ALLOW+=("$line")
       done < "$1"
+      ALLOW_SET=1
       ;;
     --tree) shift; [ $# -gt 0 ] || die "--tree 需要参数"; TREE_REV="$1" ;;
     --*) die "未知参数：$1" ;;
@@ -98,8 +99,11 @@ fi
 
 # 3) diff
 echo "---- diff --stat ${BASE_SHORT} ${HEAD_SHORT} ----"
-git --no-pager diff --stat "$BASE_SHA" "$HEAD_SHA" || true
-CHANGED=$(git -c core.quotePath=false diff --name-only "$BASE_SHA" "$HEAD_SHA")
+if ! git --no-pager diff --stat "$BASE_SHA" "$HEAD_SHA"; then
+  say_bad "git diff --stat 执行失败（${BASE_SHORT}..${HEAD_SHORT}）"
+fi
+# --no-renames：清单要看到被删掉的那一侧，重命名只报落地路径会放过「从允许目录搬出文件」。
+CHANGED=$(git -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA" "$HEAD_SHA")
 echo "---- diff --name-only ----"
 if [ -z "$CHANGED" ]; then
   say_info "（没有改动文件）"
@@ -108,6 +112,9 @@ else
 fi
 
 # 4) 允许清单
+if [ "$ALLOW_SET" = 1 ] && [ ${#ALLOW[@]} -eq 0 ]; then
+  die "给了 --allow / --allow-file 但里面没有有效路径（空清单不能当作「全部允许」）"
+fi
 if [ ${#ALLOW[@]} -eq 0 ]; then
   say_info "没给 --allow / --allow-file，跳过「多出的文件」判定"
 elif [ -z "$CHANGED" ]; then
@@ -158,8 +165,13 @@ else
   printf '%s\n' "$DIRTY" | sed 's/^/    /'
 fi
 
-# 7) 分支提示
-REF=$(git branch -r --contains "$HEAD_SHA" 2>/dev/null | sed 's/^ *//' | head -5 || true)
+# 7) 分支提示：查询失败与「查到了但没有」分开报，不把 git 错误当成空结果
+if ! REFS=$(git branch -r --contains "$HEAD_SHA" 2>/dev/null); then
+  say_bad "查询 head 所在远端分支失败（git branch -r --contains 返回非零）"
+  REF=""
+else
+  REF=$(printf '%s\n' "$REFS" | sed 's/^ *//' | head -5)
+fi
 if [ -z "$REF" ]; then
   say_info "head 不在任何远端分支上（分支可能已删，正常：并入后即删）"
 else

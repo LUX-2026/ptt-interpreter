@@ -50,9 +50,11 @@ done
 [ -n "$REPORT" ] || REPORT="$DIR/REPORT.md"
 [ -n "$OUT" ] || OUT="$DIR/索引.md"
 
-digest() {
-  local file="$1"
-  case "$ALGO" in
+digest() { digest_algo "$ALGO" "$1"; }
+
+digest_algo() {
+  local algo="$1" file="$2"
+  case "$algo" in
     md5)
       if command -v md5 >/dev/null 2>&1; then md5 -q "$file"
       elif command -v md5sum >/dev/null 2>&1; then md5sum "$file" | cut -d' ' -f1
@@ -64,7 +66,7 @@ digest() {
       elif command -v sha256sum >/dev/null 2>&1; then sha256sum "$file" | cut -d' ' -f1
       else die "没有 shasum / sha256sum"; fi
       ;;
-    *) die "未知算法：${ALGO}（md5 | sha256）" ;;
+    *) die "未知算法：${algo}（md5 | sha256）" ;;
   esac
 }
 
@@ -83,8 +85,8 @@ if [ -f "$REPORT" ]; then
       if (state == "") state = (size == "" ? "—" : "尺寸 " size)
       if (src == "") src = "—"
       if (sum == "") sum = "—"
-      print img "\t" state "\t" src "\t" sum
-      img = ""; state = ""; src = ""; sum = ""; size = ""
+      print img "\t" state "\t" src "\t" sumalg "\t" sum
+      img = ""; state = ""; src = ""; sum = ""; sumalg = ""; size = ""
     }
     function set_img(path) {
       gsub(/`/, "", path)
@@ -97,33 +99,33 @@ if [ -f "$REPORT" ]; then
       if (match(line, /`[^`]*\.(png|jpg|jpeg|webp)`/)) set_img(substr(line, RSTART + 1, RLENGTH - 2))
       next
     }
-    img == "" && /^[[:space:]]*`[^`]*\.(png|jpg|jpeg|webp)`[[:space:]]*$/ {
+    /^[[:space:]]*`[^`]*\.(png|jpg|jpeg|webp)`[[:space:]]*$/ {
       flush()
       line = $0
       if (match(line, /`[^`]*\.(png|jpg|jpeg|webp)`/)) set_img(substr(line, RSTART + 1, RLENGTH - 2))
       next
     }
-    img != "" && /(尺寸|size|状态|state)[[:space:]]*[:：]/ {
+    # 一行里可能写多个字段（状态：通过；数据来源：真实），逐个取完再进入下一行。
+    img != "" && /(尺寸|size|状态|state|数据来源|source)[[:space:]]*[:：]/ {
       if (match($0, /(尺寸|size)[[:space:]]*[:：]/)) {
         s = substr($0, RSTART + RLENGTH); sub(/[；;].*$/, "", s); if (s != "") size = s
       }
       if (match($0, /(状态|state)[[:space:]]*[:：]/)) {
         s = substr($0, RSTART + RLENGTH); sub(/[；;].*$/, "", s); if (s != "") state = s
       }
-      next
-    }
-    img != "" && /(数据来源|source)[[:space:]]*[:：]/ {
       if (match($0, /(数据来源|source)[[:space:]]*[:：]/)) {
         s = substr($0, RSTART + RLENGTH)
         if (s != "") src = s
       }
       next
     }
+    # 摘要：连同它声明的算法一起记，比较时用声明的那种算，不拿默认算法去对另一种摘要。
     img != "" && /(md5|sha256)[[:space:]]*[:：]/ {
-      s = $0
-      sub(/^.*(md5|sha256)[[:space:]]*[:：][[:space:]]*`?/, "", s)
-      sub(/[^0-9a-fA-F].*$/, "", s)
-      if (length(s) >= 32) sum = tolower(s)
+      if (match($0, /(md5|sha256)[[:space:]]*[:：]/)) {
+        alg = tolower(substr($0, RSTART, RLENGTH)); sub(/[[:space:]]*[:：].*$/, "", alg)
+        s = substr($0, RSTART + RLENGTH); sub(/^[[:space:]]*`?/, "", s); sub(/[^0-9a-fA-F].*$/, "", s)
+        if (length(s) >= 32) { sum = tolower(s); sumalg = alg }
+      }
       next
     }
     END { flush() }
@@ -183,7 +185,10 @@ while IFS= read -r img; do
   fi
   state=$(printf '%s' "$row" | cut -f2)
   src=$(printf '%s' "$row" | cut -f3)
-  want=$(printf '%s' "$row" | cut -f4)
+  sumalg=$(printf '%s' "$row" | cut -f4)
+  want=$(printf '%s' "$row" | cut -f5)
+  # 拼图子图沿用状态与来源，但不沿用别的文件的摘要，只认它自己算出来的值。
+  [ -n "$sub_note" ] && want="—"
   is_stub="否"
   case "$src" in
     *无桩*|*非桩*|*不含桩*) ;;                        # 明确写了无桩，不算桩
@@ -193,10 +198,10 @@ while IFS= read -r img; do
     echo "× 缺数据来源行：${name}" >&2
     RED=$((RED + 1))
   fi
-  if [ "$want" != "—" ]; then
-    got=$(printf '%s' "$sum" | tr 'A-F' 'a-f')
+  if [ "$want" != "—" ] && [ "$sumalg" != "—" ]; then
+    got=$(digest_algo "$sumalg" "$img" | tr 'A-F' 'a-f')
     if [ "$want" != "$got" ]; then
-      echo "× ${ALGO} 对不上：${name}（报告 ${want} / 实算 ${got}）" >&2
+      echo "× ${sumalg} 对不上：${name}（报告 ${want} / 实算 ${got}）" >&2
       RED=$((RED + 1))
       sum="${sum}（报告 ${want}）"
     fi
