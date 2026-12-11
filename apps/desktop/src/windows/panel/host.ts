@@ -3,6 +3,7 @@
 import { LogicalSize } from '@tauri-apps/api/dpi';
 import { currentMonitor, getCurrentWindow } from '@tauri-apps/api/window';
 import { layoutOf } from '$lib/layout';
+import { clampPanelHeight } from '$lib/panel/panel-model';
 
 /** 面板宽固定 320（L3 面板尺寸；见 `docs/design/DESIGN.md`）。从尺寸真源取，不写死。 */
 export const PANEL_WIDTH = layoutOf('panel').size.w;
@@ -34,6 +35,31 @@ export async function screenAvailableHeight(): Promise<number> {
     // 浏览器演示 / 非 Tauri 环境没有 monitor 接口：走下面的 screen 兜底。
   }
   return typeof window !== 'undefined' && window.screen ? window.screen.availHeight : 0;
+}
+
+/** 上次有效值保留：读屏失败 / 非正值时不能把面板压没（PWC-5）；0 是「还不知道」，不是有效屏高。 */
+export function nextAvailableHeight(previous: number, read: number): number {
+  return Number.isFinite(read) && read > 0 ? read : previous;
+}
+
+/**
+ * 按内容定窗口高的一次决策（票 #184）：可用高**每次**都从正在显示的那块屏重读，不再 mount 时算一次。
+ * 换屏后再 show、从隐藏恢复、内容重排都会走到这里；读不到屏时保留上一次有效值，
+ * 高度仍随内容（PWC-1 / PWC-2 / PWC-3 / PWC-5）。
+ */
+export async function resolvePanelHeight(
+  contentHeight: number,
+  previousAvailable: number,
+  readAvailable: () => Promise<number> = screenAvailableHeight,
+): Promise<{ height: number; available: number }> {
+  let read = 0;
+  try {
+    read = await readAvailable();
+  } catch {
+    // 读屏失败按「没有显示器信息」处理：下面保留上一次有效值。
+  }
+  const available = nextAvailableHeight(previousAvailable, read);
+  return { height: clampPanelHeight(contentHeight, available), available };
 }
 
 /**

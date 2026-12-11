@@ -23,7 +23,14 @@
   import { peerDisplay, peerLangPatch, swapLangPatch } from '$lib/lang/swap';
   import { parseAction } from '$lib/selftest/logic';
   import type { CloudStatusDto, DeviceWarningDto, VirtualMicStatusDto } from '$lib/bindings';
-  import { applyPanelWindowSize, availableHeightOverride, isPanelCloseKey, screenAvailableHeight } from './host';
+  import {
+    applyPanelWindowSize,
+    availableHeightOverride,
+    isPanelCloseKey,
+    nextAvailableHeight,
+    resolvePanelHeight,
+    screenAvailableHeight,
+  } from './host';
   import { needsRunOffNotice, tauriQuitApi, QuitFlow } from '$lib/quit/quit.svelte';
 
   interface DeviceRow {
@@ -55,17 +62,24 @@
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let offToast: (() => void) | undefined;
   let lastHeight = 0;
-  // 屏幕可用高度（逻辑像素）：先用 screen 同步兜底，挂载后再用 Tauri workArea 校准（票 56）。
+  /** 最近一次内容高度：每次显示重算可用高后，用它把窗口重新夹到新屏的上限（票 184）。 */
+  let lastContentHeight = 0;
+  /** 只让最后一次内容测量落地，避免读屏的 await 让旧结果后到覆盖新结果。 */
+  let heightRequest = 0;
+  // 屏幕可用高度（逻辑像素）：先用 screen 同步兜底；每次显示 / 内容重排再按当前屏重读（票 56 / 票 184）。
   let available = $state(
     typeof window === 'undefined' ? 0 : (window.screen?.availHeight ?? 0),
   );
   const maxHeight = $derived(panelMaxHeight(available));
 
-  // 面板每次重新显示（获焦 / 从隐藏恢复）重读虚拟麦快照：
-  // 去安装或改系统声音后回到面板，状态不能停在打开时的旧值。
+  // 面板每次重新显示（获焦 / 从隐藏恢复）重读虚拟麦快照与屏幕可用高：
+  // 去安装或改系统声音后回到面板，状态不能停在打开时的旧值；换屏后高度上限也不能停在旧屏。
   $effect(() => {
     const seq = shared.displaySeq;
-    if (seq > 0) void refreshVmicStatus();
+    if (seq > 0) {
+      void refreshVmicStatus();
+      void refreshAvailableHeight();
+    }
   });
 
   const cfg = $derived(shared.config);
@@ -124,14 +138,7 @@
 
   onMount(() => {
     void shared.init();
-    const override = availableHeightOverride(location.search, import.meta.env.DEV);
-    if (override !== null) {
-      available = override;
-    } else {
-      void screenAvailableHeight().then((h) => {
-        if (h > 0) available = h;
-      });
-    }
+    void refreshAvailableHeight();
     void loadDevices();
     void refreshVmicStatus();
     void events.deviceChanged
@@ -410,13 +417,51 @@
     }
   }
 
-  /** 内容高度 → 窗口高度（票 47 / 票 56）：宽度固定 320，高度随内容但 ≤ 屏幕可用高度的 70%。 */
-  async function onHeight(h: number): Promise<void> {
-    const target = clampPanelHeight(h, available);
+  /** 当前屏可用高：dev 演示覆盖优先；读不到时返回 0，由 nextAvailableHeight 保留上一次有效值。 */
+  async function readAvailableHeight(): Promise<number> {
+    const override = availableHeightOverride(location.search, import.meta.env.DEV);
+    if (override !== null) return override;
+    try {
+      return await screenAvailableHeight();
+    } catch {
+      return 0;
+    }
+  }
+
+  /** 按内容重设窗口高度；失败只 console.warn（见 applyPanelWindowSize），内容区自身滚动兜底。 */
+  async function resizeToContent(contentHeight: number): Promise<void> {
+    lastContentHeight = contentHeight;
+    const target = clampPanelHeight(contentHeight, available);
     if (target === lastHeight) return;
     lastHeight = target;
-    // 失败只 console.warn、不抛给用户（见 applyPanelWindowSize）；内容区自身滚动兜底。
     await applyPanelWindowSize(target);
+  }
+
+  /** 每次显示 / 从隐藏恢复都按当前屏重算可用高；上限变了就用最近一次内容高度重新夹窗口（票 184）。 */
+  async function refreshAvailableHeight(): Promise<void> {
+    let read = 0;
+    try {
+      read = await readAvailableHeight();
+    } catch {
+      // 读不到屏：保留上一次有效值（PWC-5）。
+    }
+    const next = nextAvailableHeight(available, read);
+    if (next === available) return;
+    available = next;
+    if (lastContentHeight > 0) await resizeToContent(lastContentHeight);
+  }
+
+  /** 内容高度 → 窗口高度（票 47 / 票 56 / 票 184）：宽度固定 320，高度随内容但 ≤ **当前屏**可用高度的 70%。 */
+  async function onHeight(h: number): Promise<void> {
+    const request = ++heightRequest;
+    // 可用高每次都重读：换屏后不能停在 mount / 上一次显示时的值（PWC-1 / PWC-2）。
+    const { height, available: next } = await resolvePanelHeight(h, available, readAvailableHeight);
+    if (request !== heightRequest) return;
+    available = next;
+    lastContentHeight = h;
+    if (height === lastHeight) return;
+    lastHeight = height;
+    await applyPanelWindowSize(height);
   }
 </script>
 
