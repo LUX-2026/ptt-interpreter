@@ -1,12 +1,12 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 
 // 快环批量截图：不依赖 Rust，页面内 mock（?mock=1 + 各覆盖开关）逐场景出图。
 // 只由 scripts/ui-shots-fast.sh 触发（PTT_SHOT=1），不进入普通冒烟与 CI。
 // 场景真源：src/lib/mock/index.ts（?st=、?voice=、?sp=、?trmode=、?wiz= 等）与 src/lib/mock/commands.ts。
 
-type Shot = { name: string; query: string };
+type Shot = { name: string; query: string; scroll?: string; check?: string };
 
 const SCENARIOS = [
   'listening',
@@ -46,11 +46,11 @@ const SHOTS: Record<string, Shot[]> = {
     { name: 'wiz-2', query: '&wiz=2' },
     { name: 'wiz-3', query: '&wiz=3' },
     { name: 'wiz-4', query: '&wiz=4' },
-    { name: 'voice-missing', query: '&voice=missing#/settings' },
-    { name: 'voice-downloading', query: '&voice=downloading#/settings' },
-    { name: 'voice-melo-missing', query: '&voice=melo_missing#/settings' },
-    { name: 'voice-zh-all', query: '&voice=zh_all#/settings' },
-    { name: 'voice-en-all', query: '&voice=en_all#/settings' },
+    { name: 'voice-missing', query: '&voice=missing' , scroll: '[data-testid="voice-slot-zh-change"]', check: '[data-testid="voice-list-zh"]' },
+    { name: 'voice-downloading', query: '&voice=downloading' , scroll: '[data-testid="voice-slot-zh-change"]', check: '[data-testid="voice-list-zh"]' },
+    { name: 'voice-melo-missing', query: '&voice=melo_missing' , scroll: '[data-testid="voice-slot-zh-change"]', check: '[data-testid="voice-list-zh"]' },
+    { name: 'voice-zh-all', query: '&voice=zh_all' , scroll: '[data-testid="voice-slot-zh-change"]', check: '[data-testid="voice-list-zh"]' },
+    { name: 'voice-en-all', query: '&voice=en_all' , scroll: '[data-testid="voice-slot-en-change"]', check: '[data-testid="voice-list-en"]' },
     { name: 'sp-off', query: '&sp=off#/settings' },
     { name: 'sp-hold', query: '&sp=hold#/settings' },
     { name: 'sp-auto', query: '&sp=auto#/settings' },
@@ -152,6 +152,31 @@ for (const name of windows) {
         await page.goto(`/src/windows/${name}/index.html?mock=1${shot.query}`);
         // mock 里有 700–1500ms 的界面点击与提示定时器，等它们落地再截，避免拍到过渡中间态。
         await page.waitForTimeout(1600);
+        // 场景若靠 mock 点界面展开（如首页声音两槽），先确认展开结果真实可见，避免拍到折叠态。
+        if (shot.check) await expect(page.locator(shot.check).first()).toBeVisible();
+        if (shot.scroll) {
+          // 首页声音槽在折叠区里，展开后由 main-content 滚动承载；把目标居中到最近的可滚动祖先。
+          await page.evaluate((sel) => {
+            const el = document.querySelector(sel) as HTMLElement | null;
+            if (!el) return;
+            let n: HTMLElement | null = el.parentElement;
+            while (n) {
+              const cs = getComputedStyle(n);
+              if (
+                (cs.overflowY === 'auto' || cs.overflowY === 'scroll') &&
+                n.scrollHeight > n.clientHeight
+              ) {
+                const r = el.getBoundingClientRect();
+                const nr = n.getBoundingClientRect();
+                n.scrollTop += r.top - nr.top - nr.height / 2;
+                return;
+              }
+              n = n.parentElement;
+            }
+            el.scrollIntoView({ block: 'center' });
+          }, shot.scroll);
+          await page.waitForTimeout(300);
+        }
         await page.screenshot({ path: join(dir, `${shot.name}-${width}x${height}.png`) });
       }
     }
