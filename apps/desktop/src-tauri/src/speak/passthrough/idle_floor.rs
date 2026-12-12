@@ -12,7 +12,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ptt_core::ptt_ux::squelch::NoiseSource;
 
@@ -49,23 +49,25 @@ impl FloorPacer {
     }
 
     /// Run all due ticks at `now_ms` and return how many milliseconds until the next deadline.
+    /// One call never writes more than [`CATCHUP_MAX_BLOCKS`] blocks (cushion priming included),
+    /// and when the budget runs out at the current instant the next call stays due instead of
+    /// skipping that tick.
     pub(crate) fn step(&mut self, worker: &mut FloorWorker, now_ms: u64) -> u64 {
         let mut due = self.next_due_ms.unwrap_or(now_ms);
         if now_ms < due {
             return due - now_ms;
         }
-        // Reset schedule if we fell behind by more than the catch-up window.
-        if now_ms.saturating_sub(due) > TICK_MS * CATCHUP_MAX_BLOCKS as u64 {
+        // Fell at least one catch-up window behind (OS sleep): restart from now and re-prime,
+        // otherwise the ring would keep running without its cushion.
+        if now_ms.saturating_sub(due) >= TICK_MS * CATCHUP_MAX_BLOCKS as u64 {
             due = now_ms;
+            self.primed = false;
         }
-        let mut wrote_any = false;
-        for _ in 0..CATCHUP_MAX_BLOCKS {
-            if now_ms < due {
-                break;
-            }
+        let mut writes = 0usize;
+        while now_ms >= due && writes < CATCHUP_MAX_BLOCKS {
             match worker.tick(now_ms) {
                 FloorTick::Wrote => {
-                    wrote_any = true;
+                    writes += 1;
                     due = due.saturating_add(TICK_MS);
                 }
                 FloorTick::Inactive | FloorTick::Busy | FloorTick::Backoff => {
@@ -75,17 +77,15 @@ impl FloorPacer {
                 }
             }
         }
-        if wrote_any && !self.primed {
+        // Prime at most one cushion block, and only when this burst still has budget.
+        if writes > 0 && !self.primed && writes < CATCHUP_MAX_BLOCKS {
             self.primed = true;
             if worker.tick(now_ms) != FloorTick::Wrote {
                 self.primed = false;
             }
         }
-        let next = if now_ms < due {
-            due
-        } else {
-            now_ms.saturating_add(TICK_MS)
-        };
+        // `max(now_ms)` keeps a tick that is due right now from being skipped to now + TICK.
+        let next = due.max(now_ms);
         self.next_due_ms = Some(next);
         next.saturating_sub(now_ms).max(1)
     }
@@ -200,17 +200,12 @@ impl IdleFloor {
             .spawn(move || {
                 let mut pacer = FloorPacer::new();
                 while !stop2.load(Ordering::Acquire) {
-                    let wait_ms = pacer.step(&mut w, now());
-                    let deadline = Instant::now() + Duration::from_millis(wait_ms);
-                    loop {
-                        if stop2.load(Ordering::Acquire) {
-                            break;
-                        }
-                        let rem = deadline.saturating_duration_since(Instant::now());
-                        if rem.is_zero() {
-                            break;
-                        }
-                        std::thread::sleep(rem.min(Duration::from_millis(TICK_MS)));
+                    // One clock only: the same injected monotonic millis the pacer schedules on.
+                    let mut remaining = pacer.step(&mut w, now());
+                    while remaining > 0 && !stop2.load(Ordering::Acquire) {
+                        let chunk = remaining.min(TICK_MS);
+                        std::thread::sleep(Duration::from_millis(chunk));
+                        remaining -= chunk;
                     }
                 }
             })
@@ -429,6 +424,33 @@ mod tests {
         assert!(
             written_ms >= elapsed_ms,
             "idle floor fell behind real-time under 3ms sleep jitter: written={written_ms}ms elapsed={elapsed_ms}ms"
+        );
+    }
+
+    #[test]
+    fn pacer_never_writes_more_than_the_catchup_budget_in_one_step() {
+        let (mut w, _ctrl, _meter, rec, t, _running) = rig();
+        let mut pacer = FloorPacer::new();
+        t.store(1_000, Ordering::SeqCst);
+        let _ = pacer.step(&mut w, 1_000);
+        let before = rec.0.lock().unwrap().len();
+        // 59ms behind stays inside the catch-up window (no reset).
+        t.store(1_079, Ordering::SeqCst);
+        let _ = pacer.step(&mut w, 1_079);
+        let after = rec.0.lock().unwrap().len();
+        assert!(
+            after - before <= CATCHUP_MAX_BLOCKS,
+            "one burst wrote {} blocks",
+            after - before
+        );
+        // A full OS-sleep stall (>= one catch-up window) restarts and re-primes a cushion.
+        t.store(1_500, Ordering::SeqCst);
+        let _ = pacer.step(&mut w, 1_500);
+        let stalled = rec.0.lock().unwrap().len();
+        assert_eq!(
+            stalled - after,
+            2,
+            "stall should restart and re-prime one block"
         );
     }
 

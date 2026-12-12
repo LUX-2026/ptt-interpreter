@@ -1350,11 +1350,15 @@ impl PipelineHandle for PlatformLifecycle {
         };
         drop(g);
         if let Some((from, to)) = mic_switch {
-            self.0.apply_device_actions(vec![DeviceAction::SwitchMic {
-                from,
-                to,
-                keep_recorded: false,
-            }]);
+            // 释放锁后再发动作（hook 可能回读状态）；先确认这一轮重建仍是当前选择，
+            // 并发设备事件已经把麦克风换到别处时，以那次动作为准，避免乱序覆盖。
+            if self.0.lock().devices.current_mic().cloned() == to {
+                self.0.apply_device_actions(vec![DeviceAction::SwitchMic {
+                    from,
+                    to,
+                    keep_recorded: false,
+                }]);
+            }
         }
         // 偏好变了：立即补发一次朗读输出状态（LE-1），不等到下一批设备事件。
         if rebuilt {

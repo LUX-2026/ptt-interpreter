@@ -10,6 +10,32 @@ use ptt_platform::{OutFormat, TtsChunk};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
 
+/// 采样块的峰值与平方和（诊断用，只在这里实现一次）。
+pub(crate) fn peak_and_sq(samples: &[f32]) -> (f32, f64) {
+    let mut peak = 0.0_f32;
+    let mut sq = 0.0_f64;
+    for &s in samples {
+        peak = peak.max(s.abs());
+        sq += f64::from(s) * f64::from(s);
+    }
+    (peak, sq)
+}
+
+/// 由平方和与样本数取 RMS；空块为 0。
+pub(crate) fn rms_of(sq_sum: f64, n: usize) -> f32 {
+    if n == 0 {
+        0.0
+    } else {
+        (sq_sum / n as f64).sqrt() as f32
+    }
+}
+
+/// 采样块的峰值与 RMS。
+pub(crate) fn peak_and_rms(samples: &[f32]) -> (f32, f32) {
+    let (peak, sq) = peak_and_sq(samples);
+    (peak, rms_of(sq, samples.len()))
+}
+
 /// 峰值限幅默认（-1 dBFS，audio-pipeline §7.3；`audio.peak_limit_dbfs` 默认值）。
 #[cfg(test)]
 const PEAK_LIMIT: f32 = 0.891_251;

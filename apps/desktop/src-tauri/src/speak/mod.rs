@@ -357,6 +357,8 @@ use ptt_core::{
 };
 use ptt_platform::hotkey_logic::{PttConfig, PttSignal, PttTracker};
 use ptt_translate::prompt::{build_request, Hotword, PromptOptions};
+
+use self::audio::{peak_and_rms, peak_and_sq};
 use ptt_translate::{Clock, TranslateError, Translator};
 use ptt_tts::engine::EngineId;
 use tokio::sync::{mpsc, Notify};
@@ -1640,29 +1642,6 @@ impl CaptureDiag {
             self.muted_frames += 1;
         }
     }
-
-    fn rms(sq_sum: f64, n: usize) -> f32 {
-        if n == 0 {
-            0.0
-        } else {
-            (sq_sum / n as f64).sqrt() as f32
-        }
-    }
-}
-
-fn peak_and_sq(samples: &[f32]) -> (f32, f64) {
-    let mut peak = 0.0_f32;
-    let mut sq = 0.0_f64;
-    for &s in samples {
-        peak = peak.max(s.abs());
-        sq += f64::from(s) * f64::from(s);
-    }
-    (peak, sq)
-}
-
-fn peak_and_rms(samples: &[f32]) -> (f32, f32) {
-    let (peak, sq) = peak_and_sq(samples);
-    (peak, CaptureDiag::rms(sq, samples.len()))
 }
 
 struct Actor {
@@ -4369,9 +4348,9 @@ impl Actor {
                     pre_peak = self.capture_diag.pre_roll_peak,
                     pre_rms = self.capture_diag.pre_roll_rms,
                     raw_peak = self.capture_diag.raw_peak,
-                    raw_rms = CaptureDiag::rms(self.capture_diag.raw_sq_sum, self.capture_diag.raw_samples),
+                    raw_rms = audio::rms_of(self.capture_diag.raw_sq_sum, self.capture_diag.raw_samples),
                     gated_peak = self.capture_diag.gated_peak,
-                    gated_rms = CaptureDiag::rms(self.capture_diag.gated_sq_sum, self.capture_diag.gated_samples),
+                    gated_rms = audio::rms_of(self.capture_diag.gated_sq_sum, self.capture_diag.gated_samples),
                     frames = self.capture_diag.total_frames,
                     muted_frames = self.capture_diag.muted_frames,
                     head_peak,
@@ -4380,13 +4359,16 @@ impl Actor {
                     tail_rms,
                     "capture diag"
                 );
+                // 近静音告警：只在整段（含 pre-roll）都没有麦克风信号时提示，避免把
+                // 只落在 pre-roll 里的语音或用户有意的静音长按误判成设备故障。
                 if self.last_pcm.len() >= ASR_RATE as usize / 2
                     && self.capture_diag.raw_peak < 0.001
+                    && self.capture_diag.pre_roll_peak < 0.001
                 {
                     tracing::warn!(
                         target: "ptt::speak",
                         stage = "diag_speak_capture",
-                        "mic signal near silence"
+                        "no mic signal captured (silent hold or wrong input device)"
                     );
                 }
                 let tag = self.tag(utt);

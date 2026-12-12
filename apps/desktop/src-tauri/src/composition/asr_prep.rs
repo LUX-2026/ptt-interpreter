@@ -10,6 +10,7 @@ use ptt_asr::{AsrEngine, AsrError};
 use ptt_audio::{pad_short, speech_span, SmoothedVad, TrimCfg, VadConfig};
 
 use crate::listen::ports::{DynVad, VadFactory};
+use crate::speak::audio::peak_and_rms;
 
 const RATE: u32 = 16_000;
 /// 补零触发/目标时长（秒）。
@@ -65,19 +66,6 @@ impl LazyTrimVad {
         }
         self.vad.as_mut()
     }
-}
-
-fn peak_and_rms(samples: &[f32]) -> (f32, f32) {
-    if samples.is_empty() {
-        return (0.0, 0.0);
-    }
-    let mut peak = 0.0_f32;
-    let mut sq = 0.0_f64;
-    for &s in samples {
-        peak = peak.max(s.abs());
-        sq += f64::from(s) * f64::from(s);
-    }
-    (peak, (sq / samples.len() as f64).sqrt() as f32)
 }
 
 pub struct PrepAsr {
