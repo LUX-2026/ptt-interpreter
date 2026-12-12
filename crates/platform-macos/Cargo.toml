@@ -11,7 +11,7 @@ description = "v1 平台实现（CoreAudio tap、NSPanel 等）。唯一允许�
 ptt-platform = { path = "../platform" }
 tokio = { workspace = true }
 # 虚拟麦写入重采样（24k→设备采样率）：纯 DSP，无平台 API（C16：成熟活跃，MIT/Apache-2.0；用户 2026-10-27 批准联网）
-rubato = "=5.0.1"
+rubato = "=5.1.0"
 # 实时回调到 worker 的无锁 SPSC 环（替换手写 AtomicU32 环）。C16：mgeier/rtrb，专为实时音频，运行时零依赖，MIT OR Apache-2.0；用户 2026-10-27 批准联网
 rtrb = "=0.4.1"
 # 全局热键（Carbon RegisterEventHotKey）。C16：tauri-apps/global-hotkey，Tauri 官方组织维护、持续发布，MIT OR Apache-2.0；用户 2026-10-28 批准联网。

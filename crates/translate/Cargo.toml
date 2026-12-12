@@ -18,7 +18,7 @@ ptt-platform = { path = "../platform" }
 serde_json = "1.0.154"
 thiserror = { workspace = true }
 # C16：genai 为锁定依赖（=0.7.1，多厂商 + OpenAI 兼容端点，Apache-2/MIT）。
-genai = { version = "=0.7.1", optional = true }
+genai = { version = "=0.7.7", optional = true }
 # 真实 HTTP 探测（本地后端列模型）；已在 Cargo.lock（tts/models 同版本）。只连回环明文地址，不开 TLS。
 reqwest = { version = "0.13", default-features = false }
 # C16：url（MIT/Apache-2，servo 项目，WHATWG URL 解析）：回环地址判定与 URL 拼接，替代手写字符串切分。已在 Cargo.lock（reqwest 依赖）。
