@@ -122,6 +122,14 @@ impl TapBackend for MacMicBackend {
         let sample_rate = asbd.mSampleRate as u32;
         let channels = asbd.mChannelsPerFrame.min(u32::from(u16::MAX)) as u16;
         let noninterleaved = asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0;
+        tracing::info!(
+            target: "ptt::app",
+            device = dev,
+            rate = sample_rate,
+            count = channels,
+            state = if noninterleaved { "noninterleaved" } else { "interleaved" },
+            "mic device opened"
+        );
         if noninterleaved && usize::from(channels) > MAX_PLANES {
             return Err(PlatformError::Os(format!(
                 "non-interleaved mic with {channels} channels exceeds {MAX_PLANES}"
