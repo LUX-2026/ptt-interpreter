@@ -113,3 +113,59 @@ def test_m3mic_real_coreaudio_microphone_capture(case, thresholds, l3_env, run_d
     case.add(thresholds.judge("m3a.confirm_src_error", metrics.text_error(SRC, p["raw"])))
     case.values["raw_len"] = len(p["raw"])
     case.notes.append("真实 CoreAudio 麦克风（H3 关闭），语音经 BlackHole 16ch 数字回环送入，无房间声学。")
+
+
+@pytest.mark.l3
+@pytest.mark.scenario("M3-mic")
+def test_m3mic_runtime_switch_from_blackhole_to_real_mic(case, thresholds, l3_env, run_dir):
+    """M3-mic 运行时热切换麦克风：BlackHole 2ch + passthrough=auto 启动，运行时切到 BlackHole 16ch 后按住说话完整识别"""
+    dev = find_device(DEV, kind="output")
+    uid = device_uid(DEV) if dev is not None else None
+    bh2_uid = device_uid("BlackHole 2ch")
+    if dev is None or not uid or not bh2_uid:
+        case.skip_reasons = [f"{DEV} 或 BlackHole 2ch 不可见/取不到 UID：{dev}/{uid}/{bh2_uid}"]
+        pytest.skip(f"{DEV} 或 BlackHole 2ch 不可见")
+    d = run_dir / "m3mic-switch"
+    d.mkdir(parents=True, exist_ok=True)
+    wav = paths.GOLDEN / "m3a_zh_request.wav"
+    x, sr = read_wav(wav)
+    cfg = _config(bh2_uid)
+    cfg["devices"]["mic"] = "BlackHole 2ch"
+    cfg["speak"]["passthrough"] = "auto"
+    cfg["speak"]["self_monitor"] = True
+    cfg["speak"]["incremental_asr"] = "auto"
+    drv = AppDriver(d, config=cfg, mic_wav=None, translate_map=_map_file(run_dir))
+    try:
+        with drv:
+            perm = drv.action_data("perm_state", perm="microphone").get("state")
+            case.values["mic_permission"] = perm
+            if perm != "granted":
+                case.skip_reasons = [f"被测 app「{paths.APP_NAME}」麦克风未授权（{perm}）"]
+                pytest.skip(f"被测 app 麦克风未授权（{perm}）")
+
+            time.sleep(1.0)
+            drv.action("set_mic", name=DEV, uid=uid)
+            time.sleep(0.6)
+
+            drv.action("hold_down")
+            drv.log.wait_for("mic_ready", lambda e: payload(e).get("ready") is True, timeout=20)
+            _play_16ch(x, sr, dev)
+            try:
+                time.sleep(len(x) / sr + 0.6)
+            finally:
+                import sounddevice as sd
+                sd.stop()
+            drv.action("hold_up")
+            req = drv.log.wait_for("confirm_request", timeout=45)
+        p = payload(req)
+        stubs = [payload(e) for e in drv.log.events if e["event"] == "e2e_stub_translate"]
+        matched = [s for s in stubs if s.get("src") == p.get("raw")]
+        stub_p = matched[-1] if matched else (stubs[-1] if stubs else {})
+    finally:
+        drv.stop()
+
+    case.evidence["events"] = "m3mic-switch/events.ndjson"
+    assert stub_p.get("matched") == "exact", f"热切换麦克风后识别未命中桩映射：{stub_p!r}"
+    assert p["translated"] == DST
+    case.add(thresholds.judge("m3a.confirm_src_error", metrics.text_error(SRC, p["raw"])))
+    case.values["raw_len"] = len(p["raw"])

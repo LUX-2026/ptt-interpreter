@@ -75,6 +75,13 @@ To receive translated speech in a meeting app, install BlackHole 2ch and set the
 
 The system translation helper (`system-mt-helper`) needs no manual build: on the first build `apps/desktop/src-tauri/build.rs` compiles it with `swiftc` into `src-tauri/binaries/`, and Tauri copies it next to the executable. `scripts/build-system-mt-helper.sh` is only for packaging (`build-dmg.sh` calls it) or to refresh the development copy. If the helper is missing or crashes at runtime, only system translation degrades to `E_TR_SYSMT_UNAVAILABLE` (captions keep the source text); startup and the other translation modes are unaffected.
 
+For fast Rust iteration while keeping TCC permissions on an already-built `.app`, rebuild only `ptt-app` with the bundled frontend (no dev server) and swap the binary (no model re-staging, no DMG):
+
+- `pnpm -C apps/desktop build` once so `apps/desktop/dist` exists; without `tauri/custom-protocol` the app keeps `devUrl` and needs the dev server.
+- `cargo build -p ptt-app --target aarch64-apple-darwin --features tauri/custom-protocol`, then replace `Contents/MacOS/ptt-app` inside that `.app`.
+- Re-sign the replaced binary with `codesign -f -s "$PTT_SIGN_SHA1"`, then `open` the `.app` directly.
+- For manual mic verification, check `mic capture stopped` / `mic capture started` and `diag_speak_capture` (`raw_peak`, `raw_rms`) in `app.log`.
+
 ## Tests and checks
 
 ```bash

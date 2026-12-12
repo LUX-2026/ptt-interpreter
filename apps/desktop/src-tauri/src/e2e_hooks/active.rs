@@ -550,6 +550,20 @@ fn run_action(app: &AppHandle, v: &Value) -> Result<Option<Value>, String> {
         feed_wav(std::path::Path::new(p))?;
         return Ok(None);
     }
+    if kind == "set_mic" {
+        let uid = v.get("uid").and_then(Value::as_str).unwrap_or("");
+        let name = v.get("name").and_then(Value::as_str).unwrap_or("");
+        let state = app
+            .try_state::<crate::ipc::AppState>()
+            .ok_or("app state not ready")?;
+        let old = state.services().config.get();
+        let patch = json!({ "devices": { "mic": name, "mic_uid": uid } });
+        // 与设置页同一条落盘 + after_change 路径：只写盘不派发，会让采集中切换收不到配置变更。
+        let new = crate::ipc_settings::set_patch_with_hotkey_preflight(state.services(), &patch)
+            .map_err(|e| e.user_message())?;
+        crate::ipc_settings::after_change(app, state.inner(), &old, &new);
+        return Ok(None);
+    }
     if kind == "window_open" {
         let label = v.get("label").and_then(Value::as_str).unwrap_or("confirm");
         let open = app.get_webview_window(label).is_some();

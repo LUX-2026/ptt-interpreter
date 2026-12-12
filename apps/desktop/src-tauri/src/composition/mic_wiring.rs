@@ -84,8 +84,8 @@ pub type MicDevice = Arc<dyn Fn() -> Option<DeviceId> + Send + Sync>;
 enum Cmd {
     Start,
     Stop,
-    /// 设备切换：采集中则按新设备原地重建（保留已录音频由 actor 的缓冲负责，重建间隙只丢帧）。
-    Switch(Option<DeviceId>),
+    /// 设备切换：采集中则按当前选择原地重建（目标在处理时读，见 `switch_device`）。
+    Switch,
     Shutdown,
 }
 
@@ -210,8 +210,10 @@ impl Worker {
                     self.start(dev);
                 }
                 Cmd::Stop => self.stop(),
-                Cmd::Switch(dev) => {
+                Cmd::Switch => {
                     if self.active.is_some() {
+                        // 排队期间设备事件可能又改了目标（旧目标已失效）：处理这一刻以闭包读到的当前选择为准。
+                        let dev = (self.device)();
                         self.stop();
                         self.start(dev);
                     }
@@ -421,8 +423,11 @@ impl MicPump {
     }
 
     /// 设备切换（`DeviceAction::SwitchMic`）：采集中按新设备重建。
-    pub fn switch_device(&self, dev: Option<DeviceId>) {
-        self.deliver(Cmd::Switch(dev));
+    ///
+    /// 目标参数只为调用方语义保留：worker 在处理切换时读当前选择（`device` 闭包），
+    /// 这样排队期间又被设备事件改过的旧目标不会覆盖新选择。
+    pub fn switch_device(&self, _dev: Option<DeviceId>) {
+        self.deliver(Cmd::Switch);
     }
 
     /// 当前是否被要求开着（测试/诊断；开设备失败时会回落为 false）。
@@ -776,6 +781,8 @@ mod tests {
         assert_eq!(r.mock.mic.start_count(), 0);
         r.pump.set_capture(true);
         wait("open", || r.mock.mic.is_active());
+        // 真实调用方先改 DeviceManager 再发 Switch；闭包此时读到新目标。
+        *r.dev.lock().unwrap() = Some(DeviceId("22".into()));
         r.pump.switch_device(Some(DeviceId("22".into())));
         wait("rebuilt", || r.mock.mic.start_count() == 2);
         assert_eq!(
@@ -785,6 +792,24 @@ mod tests {
         assert!(r.mock.mic.is_active());
         r.pump.panic_stop();
         wait("closed by panic", || !r.mock.mic.is_active());
+        r.pump.shutdown();
+    }
+
+    #[test]
+    fn switch_uses_the_latest_device_when_a_queued_target_goes_stale() {
+        let r = rig();
+        *r.dev.lock().unwrap() = Some(DeviceId("11".into()));
+        r.pump.set_capture(true);
+        wait("open", || r.mock.mic.is_active());
+        // 设备事件先落到 33，随后才处理更早排队的 22：不得开回已失效的 22。
+        *r.dev.lock().unwrap() = Some(DeviceId("33".into()));
+        r.pump.switch_device(Some(DeviceId("22".into())));
+        wait("rebuilt", || r.mock.mic.start_count() == 2);
+        assert_eq!(
+            r.mock.mic.devices().last(),
+            Some(&Some(DeviceId("33".into()))),
+            "处理切换时必须读当前选择，而不是排队时的旧目标"
+        );
         r.pump.shutdown();
     }
 

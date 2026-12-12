@@ -10,6 +10,7 @@ use ptt_asr::{AsrEngine, AsrError};
 use ptt_audio::{pad_short, speech_span, SmoothedVad, TrimCfg, VadConfig};
 
 use crate::listen::ports::{DynVad, VadFactory};
+use crate::speak::audio::peak_and_rms;
 
 const RATE: u32 = 16_000;
 /// 补零触发/目标时长（秒）。
@@ -112,16 +113,22 @@ impl AsrEngine for PrepAsr {
                 .transcribe_labeled(samples, sample_rate);
         }
         let t0 = Instant::now();
+        let (in_peak, in_rms) = peak_and_rms(samples);
         let (pcm, cut) = {
             let mut g = self.vad.lock().unwrap_or_else(PoisonError::into_inner);
             prepare(g.get(), samples, &self.trim)
         };
+        let (out_peak, out_rms) = peak_and_rms(&pcm);
         tracing::info!(
             target: "ptt::speak",
             stage = "latency_speak_asr_trim",
             ms = u32::try_from(t0.elapsed().as_millis()).unwrap_or(u32::MAX),
             cut_ms = u32::try_from(cut * 1000 / RATE as usize).unwrap_or(u32::MAX),
             kept_ms = u32::try_from(pcm.len() * 1000 / RATE as usize).unwrap_or(u32::MAX),
+            in_peak,
+            in_rms,
+            out_peak,
+            out_rms,
             "latency"
         );
         self.inner

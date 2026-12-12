@@ -1339,14 +1339,27 @@ impl PipelineHandle for PlatformLifecycle {
             tracing::warn!(target: "ptt::app", "idle sleep assertion unavailable");
         }
         // `devices.*` 变了：重建设备策略（保持最近一次清单）。
-        let rebuilt = if dcfg_changed(&g.cfg_devices, &dcfg) {
+        let (rebuilt, mic_switch) = if dcfg_changed(&g.cfg_devices, &dcfg) {
+            let from = g.devices.current_mic().cloned();
             g.devices = DeviceManager::new(dcfg.clone(), g.inventory.clone());
             g.cfg_devices = dcfg;
-            true
+            let to = g.devices.current_mic().cloned();
+            (true, (from != to).then_some((from, to)))
         } else {
-            false
+            (false, None)
         };
         drop(g);
+        if let Some((from, to)) = mic_switch {
+            // 释放锁后再发动作（hook 可能回读状态）；先确认这一轮重建仍是当前选择，
+            // 并发设备事件已经把麦克风换到别处时，以那次动作为准，避免乱序覆盖。
+            if self.0.lock().devices.current_mic().cloned() == to {
+                self.0.apply_device_actions(vec![DeviceAction::SwitchMic {
+                    from,
+                    to,
+                    keep_recorded: false,
+                }]);
+            }
+        }
         // 偏好变了：立即补发一次朗读输出状态（LE-1），不等到下一批设备事件。
         if rebuilt {
             self.0.sync_tts_out_state();
@@ -2213,6 +2226,28 @@ mod tests {
             p.default_input_snap().state,
             DefaultInputState::TakenOver,
             "读不到占用 → 不判 Stuck（不弹横幅）"
+        );
+    }
+
+    #[test]
+    fn config_mic_uid_change_triggers_mic_switch_hook() {
+        let (p, _rec, _inv, _h) = rig(vec![
+            dev("mic-a", true, Transport::BuiltIn),
+            dev("mic-b", true, Transport::BuiltIn),
+            dev("out", false, Transport::BuiltIn),
+        ]);
+        let switched: Arc<Mutex<Vec<Option<DeviceId>>>> = Arc::default();
+        let s2 = Arc::clone(&switched);
+        p.on_mic_switch(Arc::new(move |d| s2.lock().unwrap().push(d)));
+
+        let mut v = Config::default().as_value().clone();
+        v["devices"]["mic_uid"] = serde_json::json!("mic-b");
+        PlatformLifecycle::new(Arc::clone(&p)).configure(&Config::from_value(v).unwrap());
+
+        assert_eq!(
+            &*switched.lock().unwrap(),
+            &[Some(DeviceId("mic-b".into()))],
+            "changing devices.mic_uid in config must switch active mic capture"
         );
     }
 }

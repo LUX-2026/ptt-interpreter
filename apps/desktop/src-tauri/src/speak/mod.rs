@@ -357,6 +357,8 @@ use ptt_core::{
 };
 use ptt_platform::hotkey_logic::{PttConfig, PttSignal, PttTracker};
 use ptt_translate::prompt::{build_request, Hotword, PromptOptions};
+
+use self::audio::{peak_and_rms, peak_and_sq};
 use ptt_translate::{Clock, TranslateError, Translator};
 use ptt_tts::engine::EngineId;
 use tokio::sync::{mpsc, Notify};
@@ -1600,6 +1602,48 @@ fn take_release_due(pending: &mut Option<(u64, u32)>, token: u64) -> Option<u32>
     }
 }
 
+#[derive(Default)]
+struct CaptureDiag {
+    raw_peak: f32,
+    raw_sq_sum: f64,
+    raw_samples: usize,
+    gated_peak: f32,
+    gated_sq_sum: f64,
+    gated_samples: usize,
+    muted_frames: u64,
+    total_frames: u64,
+    pre_roll_samples: usize,
+    pre_roll_peak: f32,
+    pre_roll_rms: f32,
+}
+
+impl CaptureDiag {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn record_frame(
+        &mut self,
+        raw_peak: f32,
+        raw_sq: f64,
+        gated_peak: f32,
+        gated_sq: f64,
+        n: usize,
+        muted: bool,
+    ) {
+        self.raw_peak = self.raw_peak.max(raw_peak);
+        self.raw_sq_sum += raw_sq;
+        self.raw_samples += n;
+        self.gated_peak = self.gated_peak.max(gated_peak);
+        self.gated_sq_sum += gated_sq;
+        self.gated_samples += n;
+        self.total_frames += 1;
+        if muted {
+            self.muted_frames += 1;
+        }
+    }
+}
+
 struct Actor {
     deps: SpeakDeps,
     cfg: SpeakCfg,
@@ -1646,6 +1690,7 @@ struct Actor {
     pre_roll: Vec<f32>,
     /// 前导环最后一帧的到达时刻（单调毫秒）：太久没新帧就丢弃，避免沿用上次开麦的旧音频。
     pre_roll_ms: Option<u64>,
+    capture_diag: CaptureDiag,
     last_pcm: Vec<f32>,
     job: CancellationToken,
     rec: CancellationToken,
@@ -1818,6 +1863,7 @@ impl Actor {
             mic_out: Vec::new(),
             pre_roll: Vec::new(),
             pre_roll_ms: None,
+            capture_diag: CaptureDiag::default(),
             last_pcm: Vec::new(),
             job: CancellationToken::new(),
             rec: CancellationToken::new(),
@@ -3640,10 +3686,28 @@ impl Actor {
             return;
         }
         let now = self.now();
+        let (raw_peak, raw_sq) = if !cloud && self.capturing {
+            peak_and_sq(&mono)
+        } else {
+            (0.0, 0.0)
+        };
         // 回声门控：播放期间及冷却内置零（保持时间轴连续）。发言方向云端不经过扬声器（译音进虚拟麦），
         // 不存在回声回灌路径，故不套本地门控（否则旁听/本地播放的冷却会误吞发言人音频）。
-        if !cloud {
-            self.deps.gate.gate_samples(GatePath::Mic, &mut mono, now);
+        let gate_muted = if !cloud {
+            self.deps.gate.gate_samples(GatePath::Mic, &mut mono, now)
+        } else {
+            false
+        };
+        if !cloud && self.capturing {
+            let (gated_peak, gated_sq) = peak_and_sq(&mono);
+            self.capture_diag.record_frame(
+                raw_peak,
+                raw_sq,
+                gated_peak,
+                gated_sq,
+                mono.len(),
+                gate_muted,
+            );
         }
         if self
             .mic_rs
@@ -4228,6 +4292,7 @@ impl Actor {
                 self.press_t0 = Some(tokio::time::Instant::now());
                 self.mic_ready_sent = false;
                 self.buf.clear();
+                self.capture_diag.reset();
                 self.inc.reset();
                 self.inc_on = self.cfg.incremental && self.cfg.step.trigger != Trigger::Live;
                 if let Some(c) = self.cutter.as_mut() {
@@ -4239,6 +4304,10 @@ impl Actor {
                 // N-050：按键前最近 ≤300ms 的帧并进本次录音（首字不丢）；太久没新帧（麦克风关过）则丢弃。
                 let pre = self.take_pre_roll();
                 if !pre.is_empty() {
+                    let (pre_peak, pre_rms) = peak_and_rms(&pre);
+                    self.capture_diag.pre_roll_samples = pre.len();
+                    self.capture_diag.pre_roll_peak = pre_peak;
+                    self.capture_diag.pre_roll_rms = pre_rms;
                     self.mic_out.clear();
                     self.mic_out.extend_from_slice(&pre);
                     self.push_capture();
@@ -4267,6 +4336,41 @@ impl Actor {
             Action::StartAsr(utt) => {
                 self.tr_phrase_live = false;
                 self.last_pcm = std::mem::take(&mut self.buf);
+                let head_end = self.last_pcm.len().min(PRE_ROLL_SAMPLES);
+                let (head_peak, head_rms) = peak_and_rms(&self.last_pcm[..head_end]);
+                let (tail_peak, tail_rms) = peak_and_rms(&self.last_pcm[head_end..]);
+                tracing::info!(
+                    target: "ptt::speak",
+                    stage = "diag_speak_capture",
+                    utt = utt.0,
+                    pcm_len = self.last_pcm.len(),
+                    pre_len = self.capture_diag.pre_roll_samples,
+                    pre_peak = self.capture_diag.pre_roll_peak,
+                    pre_rms = self.capture_diag.pre_roll_rms,
+                    raw_peak = self.capture_diag.raw_peak,
+                    raw_rms = audio::rms_of(self.capture_diag.raw_sq_sum, self.capture_diag.raw_samples),
+                    gated_peak = self.capture_diag.gated_peak,
+                    gated_rms = audio::rms_of(self.capture_diag.gated_sq_sum, self.capture_diag.gated_samples),
+                    frames = self.capture_diag.total_frames,
+                    muted_frames = self.capture_diag.muted_frames,
+                    head_peak,
+                    head_rms,
+                    tail_peak,
+                    tail_rms,
+                    "capture diag"
+                );
+                // 近静音告警：只在整段（含 pre-roll）都没有麦克风信号时提示，避免把
+                // 只落在 pre-roll 里的语音或用户有意的静音长按误判成设备故障。
+                if self.last_pcm.len() >= ASR_RATE as usize / 2
+                    && self.capture_diag.raw_peak < 0.001
+                    && self.capture_diag.pre_roll_peak < 0.001
+                {
+                    tracing::warn!(
+                        target: "ptt::speak",
+                        stage = "diag_speak_capture",
+                        "no mic signal captured (silent hold or wrong input device)"
+                    );
+                }
                 let tag = self.tag(utt);
                 self.start_asr_for_release(tag);
             }
