@@ -35,6 +35,11 @@ enter_root
 need_cmd pnpm "安装 pnpm 后重试（见 CONTRIBUTING.md「环境要求」）"
 need_cmd python3 "安装 Python 3（Diff/宫格与脚本门禁用）"
 [ -d apps/desktop/node_modules ] || die "缺 apps/desktop/node_modules。下一步：pnpm -C apps/desktop install"
+# 宫格与 Diff 依赖 Pillow；在几何与截图之前先查，避免跑完才失败。--no-grid 且无基线时可跳过。
+if [ "$GRID" = 1 ] || [ -n "$BASELINE" ]; then
+  python3 -c 'import PIL' 2>/dev/null ||
+    die "缺少 Pillow（宫格与 Diff 依赖）。下一步：python3 -m pip install Pillow；或加 --no-grid 跳过宫格"
+fi
 [ -n "$OUT" ] || OUT="$PTT_ROOT/.cache/ui-shots/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$OUT"
 # Playwright 在 apps/desktop 下运行；相对 --out 必须先落成绝对路径，否则产物与统计目录不一致。

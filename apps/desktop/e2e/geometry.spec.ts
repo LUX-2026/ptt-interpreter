@@ -79,9 +79,20 @@ if (enabled) {
 
       const viewportWidth = window.innerWidth;
       const viewportHeight = window.innerHeight;
+      // 折叠 <details> 的内容仍有布局矩形但不对用户渲染；第一个 <summary> 始终显示，不算隐藏。
+      const hiddenByClosedDetails = (el: Element): boolean => {
+        let n: Element | null = el;
+        while (n) {
+          if (n.tagName === 'DETAILS' && !(n as HTMLDetailsElement).open) {
+            const summary = n.querySelector(':scope > summary');
+            if (!summary || !summary.contains(el)) return true;
+          }
+          n = n.parentElement;
+        }
+        return false;
+      };
       const visible = (el: Element): boolean => {
-        // 折叠 <details> 里的内容仍有布局矩形但不对用户渲染，按不可见处理。
-        if (el.closest('details:not([open])')) return false;
+        if (hiddenByClosedDetails(el)) return false;
         const cs = getComputedStyle(el);
         if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
         const r = el.getBoundingClientRect();
@@ -172,7 +183,7 @@ if (enabled) {
 
       // 5. 可见文字互相覆盖（按钮上的图标不算；父子嵌套不算）。
       const textBlocks = Array.from(document.querySelectorAll<HTMLElement>('*')).filter((el) => {
-        if (el.closest('details:not([open])')) return false;
+        if (hiddenByClosedDetails(el)) return false;
         const t = textOf(el);
         if (!t) return false;
         const r = el.getBoundingClientRect();
@@ -185,18 +196,10 @@ if (enabled) {
           const a = textBlocks[i];
           const b = textBlocks[j];
           if (a.contains(b) || b.contains(a)) continue;
-          // 模态对话框/弹出层盖在页面文字上是设计行为；只比较同一层里的文字。
-          const layerOf = (el: Element): Element | null => {
-            const modal = el.closest('[role="dialog"], [aria-modal="true"], [role="alertdialog"]');
-            if (modal) return modal;
-            let n: Element | null = el;
-            while (n && n !== document.body) {
-              const pos = getComputedStyle(n).position;
-              if (pos === 'absolute' || pos === 'fixed') return n;
-              n = n.parentElement;
-            }
-            return null;
-          };
+          // 模态对话框/弹出层盖在页面文字上是设计行为；只豁免真实的浮层根节点，
+          // 普通定位（absolute/fixed）的兄弟控件仍要互相比对。
+          const OVERLAY = '[role="dialog"], [aria-modal="true"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"]';
+          const layerOf = (el: Element): Element | null => el.closest(OVERLAY);
           const la = layerOf(a);
           const lb = layerOf(b);
           if (la !== lb) continue;
