@@ -90,17 +90,14 @@ done
 CAPTURED=0
 while IFS=$'\t' read -r id _pid _owner name; do
   [ -n "$id" ] || continue
-  if [ "$ALL" = 0 ]; then
-    if [ -n "$WINDOW" ]; then
-      case "${name:-}" in *"$WINDOW"*) ;; *) continue ;; esac
-    elif [ "$CAPTURED" -gt 0 ]; then
-      break
-    fi
+  if [ "$ALL" = 0 ] && [ -n "$WINDOW" ]; then
+    case "${name:-}" in *"$WINDOW"*) ;; *) continue ;; esac
   fi
   safe="$(printf '%s' "${name:-window-$id}" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-60)"
   case "$safe" in *[A-Za-z0-9]*) ;; *) safe="window" ;; esac
   bash "$PTT_ROOT/scripts/window-shot.sh" --id "$id" --out "$OUT/${safe}-${id}.png"
   CAPTURED=$((CAPTURED + 1))
+  [ "$ALL" = 0 ] && break
 done < <(bash "$PTT_ROOT/scripts/window-shot.sh" --pid "$PID" --list)
 # 只认本次实际拍到的张数：复用输出目录时，旧图不能掩盖「窗口在列举后关掉」的失败。
 [ "$CAPTURED" -gt 0 ] || die "本次没有截到任何窗口（pid ${PID}）。下一步：bash scripts/window-shot.sh --pid ${PID} --list 确认窗口仍在。"

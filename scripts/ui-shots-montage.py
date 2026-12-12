@@ -31,9 +31,9 @@ def _load_pillow():
     return Image, ImageChops, ImageDraw, ImageFont
 
 
-def _label(draw, font, width: int, text: str) -> None:
-    draw.rectangle([0, 0, width, LABEL_H - 1], fill=(234, 234, 234))
-    draw.text((6, 4), text, fill=(20, 20, 20), font=font)
+def _label(draw, font, x: int, y: int, width: int, text: str) -> None:
+    draw.rectangle([x, y, x + width, y + LABEL_H - 1], fill=(234, 234, 234))
+    draw.text((x + 6, y + 4), text, fill=(20, 20, 20), font=font)
 
 
 def _parse_name(path: Path) -> tuple[str, str, str]:
@@ -49,7 +49,10 @@ def _parse_name(path: Path) -> tuple[str, str, str]:
 def build_grid(page: str, files: list[Path], out_file: Path, columns: int) -> None:
     Image, _, ImageDraw, ImageFont = _load_pillow()
     font = ImageFont.load_default()
-    cells = [(f, Image.open(f).convert("RGB")) for f in files]
+    cells = []
+    for f in files:
+        with Image.open(f) as src:
+            cells.append((f, src.convert("RGB")))
     cell_w = max(img.width for _, img in cells)
     cell_h = max(img.height for _, img in cells)
     rows = (len(cells) + columns - 1) // columns
@@ -63,7 +66,7 @@ def build_grid(page: str, files: list[Path], out_file: Path, columns: int) -> No
         x = PAD + (i % columns) * (cell_w + PAD)
         y = PAD + (i // columns) * (cell_h + LABEL_H + PAD)
         draw = ImageDraw.Draw(canvas)
-        _label(draw, font, cell_w, f"{page_name} | {state} | {viewport}")
+        _label(draw, font, x, y, cell_w, f"{page_name} | {state} | {viewport}")
         canvas.paste(img, (x, y + LABEL_H))
         draw.rectangle([x - 1, y - 1, x + cell_w, y + LABEL_H + img.height], outline=(205, 205, 205))
     out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -95,8 +98,10 @@ def _changed_boxes(before, after) -> list[tuple[int, int, int, int]]:
 def build_diff(before_path: Path, after_path: Path, out_file: Path) -> bool:
     """Write before | after | after+red-boxes; return False when pixel-identical."""
     Image, ImageChops, ImageDraw, ImageFont = _load_pillow()
-    before = Image.open(before_path).convert("RGB")
-    after = Image.open(after_path).convert("RGB")
+    with Image.open(before_path) as src:
+        before = src.convert("RGB")
+    with Image.open(after_path) as src:
+        after = src.convert("RGB")
     if before.size == after.size and ImageChops.difference(before, after).getbbox() is None:
         return False
     boxes = _changed_boxes(before, after)
@@ -116,7 +121,7 @@ def build_diff(before_path: Path, after_path: Path, out_file: Path) -> bool:
     ):
         x = PAD + i * cell_w
         d = ImageDraw.Draw(canvas)
-        _label(d, font, img.width, title)
+        _label(d, font, x, PAD, img.width, title)
         canvas.paste(img, (x, PAD + LABEL_H))
         d.rectangle([x - 1, PAD - 1, x + img.width, PAD + LABEL_H + img.height], outline=(205, 205, 205))
     out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -164,11 +169,13 @@ def main(argv: list[str]) -> int:
                 before_path = args.baseline / page_dir.name / after_path.name
                 if not before_path.is_file():
                     Image, _, _, _ = _load_pillow()
-                    before = Image.new("RGB", Image.open(after_path).size, (255, 255, 255))
+                    with Image.open(after_path) as src:
+                        after = src.convert("RGB")
+                    before = Image.new("RGB", after.size, (255, 255, 255))
                     tmp = out / "diffs" / page_dir.name / f"{after_path.stem}-new.png"
                     # 新增场景没有 before：用白底占位，仍按 after | changed 两栏展示。
                     tmp.parent.mkdir(parents=True, exist_ok=True)
-                    build_diff_from_images(before, Image.open(after_path).convert("RGB"), after_path, tmp)
+                    build_diff_from_images(before, after, after_path, tmp)
                     changed += 1
                     continue
                 diff_file = out / "diffs" / page_dir.name / f"{after_path.stem}.png"
@@ -201,7 +208,7 @@ def build_diff_from_images(before, after, after_path: Path, out_file: Path) -> N
     ):
         x = PAD + i * cell_w
         d = ImageDraw.Draw(canvas)
-        _label(d, font, img.width, title)
+        _label(d, font, x, PAD, img.width, title)
         canvas.paste(img, (x, PAD + LABEL_H))
         d.rectangle([x - 1, PAD - 1, x + img.width, PAD + LABEL_H + img.height], outline=(205, 205, 205))
     out_file.parent.mkdir(parents=True, exist_ok=True)

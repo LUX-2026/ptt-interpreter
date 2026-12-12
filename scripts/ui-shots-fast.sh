@@ -33,6 +33,7 @@ case "$COLUMNS" in ''|*[!0-9]*) usage_err "--columns 必须是正整数" ;; esac
 [ "$COLUMNS" -ge 1 ] || usage_err "--columns 必须 ≥ 1"
 enter_root
 need_cmd pnpm "安装 pnpm 后重试（见 CONTRIBUTING.md「环境要求」）"
+need_cmd python3 "安装 Python 3（Diff/宫格与脚本门禁用）"
 [ -d apps/desktop/node_modules ] || die "缺 apps/desktop/node_modules。下一步：pnpm -C apps/desktop install"
 [ -n "$OUT" ] || OUT="$PTT_ROOT/.cache/ui-shots/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$OUT"

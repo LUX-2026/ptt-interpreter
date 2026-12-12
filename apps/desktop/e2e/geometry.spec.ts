@@ -1,5 +1,6 @@
 import { test } from '@playwright/test';
 import { ALL_SIZES, DEFAULT_SIZES, isKnownWindow, parseNames, pickShots, SHOTS } from './shots-data';
+import { revealShot } from './shot-actions';
 
 // 快环几何断言：同一批窗口/场景/视口在截图前先拦溢出、截断、出界与控件重叠。
 // 只由 scripts/ui-shots-fast.sh 触发（PTT_GEOM=1）；失败即红，错误里给出场景与违规元素。
@@ -230,6 +231,7 @@ if (enabled) {
         for (const shot of shots) {
           await page.goto(`/src/windows/${name}/index.html?mock=1${shot.query}`);
           await page.waitForTimeout(1600);
+          await revealShot(page, shot);
           // 面板高度随内容自适应（窗口 setSize 上限 = 屏幕可用高 − 48），640 只是默认值，
           // 不按固定高度判纵向出界；横向、截断与重叠仍然判定。
           const violations = await collectViolations(page, name !== 'panel');
