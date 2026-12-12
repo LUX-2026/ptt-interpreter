@@ -203,7 +203,7 @@ impl VmicWriter {
             return out.len();
         };
         out.len()
-            .saturating_sub(producer.push_frames(out, self.channels)) // 按帧写，不拆 L/R
+            .saturating_sub(producer.push_frames(out, SIGNAL_CHANNELS)) // 按信号声道对齐写，不拆 L/R
     }
     /// 实时回调：不分配、不阻塞（拿不到消费端锁时本次输出静音）。
     /// 信号只写入前两路；设备有更多声道时其余声道补零（不复制同一路信号）。
@@ -420,5 +420,23 @@ mod tests {
             out[200]
         );
         assert!(out[400..].iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn multichannel_writer_aligns_ring_by_signal_channels_without_dropping_tail() {
+        // 16-channel device: ring holds 2-channel signal frames; writing 3 frames (6 samples)
+        // must not truncate to a multiple of 16.
+        let w = VmicWriter::new(24_000, 16);
+        assert_eq!(w.push_pcm24k(&[8192, 8192, 8192]), 0);
+        assert_eq!(w.flush(), 0);
+        let mut out = vec![0.0f32; 3 * 16];
+        w.render(&mut out);
+        for frame in 0..3 {
+            let base = frame * 16;
+            assert!((out[base] - 0.25).abs() < 1e-4, "frame {frame} L");
+            assert!((out[base + 1] - 0.25).abs() < 1e-4, "frame {frame} R");
+            assert!(out[base + 2..base + 16].iter().all(|&x| x == 0.0));
+        }
+        assert_eq!(w.stats().underruns, 0);
     }
 }

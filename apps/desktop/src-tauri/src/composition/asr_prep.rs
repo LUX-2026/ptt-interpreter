@@ -67,6 +67,19 @@ impl LazyTrimVad {
     }
 }
 
+fn peak_and_rms(samples: &[f32]) -> (f32, f32) {
+    if samples.is_empty() {
+        return (0.0, 0.0);
+    }
+    let mut peak = 0.0_f32;
+    let mut sq = 0.0_f64;
+    for &s in samples {
+        peak = peak.max(s.abs());
+        sq += f64::from(s) * f64::from(s);
+    }
+    (peak, (sq / samples.len() as f64).sqrt() as f32)
+}
+
 pub struct PrepAsr {
     inner: Arc<Mutex<dyn AsrEngine + Send>>,
     vad: Mutex<LazyTrimVad>,
@@ -112,16 +125,22 @@ impl AsrEngine for PrepAsr {
                 .transcribe_labeled(samples, sample_rate);
         }
         let t0 = Instant::now();
+        let (in_peak, in_rms) = peak_and_rms(samples);
         let (pcm, cut) = {
             let mut g = self.vad.lock().unwrap_or_else(PoisonError::into_inner);
             prepare(g.get(), samples, &self.trim)
         };
+        let (out_peak, out_rms) = peak_and_rms(&pcm);
         tracing::info!(
             target: "ptt::speak",
             stage = "latency_speak_asr_trim",
             ms = u32::try_from(t0.elapsed().as_millis()).unwrap_or(u32::MAX),
             cut_ms = u32::try_from(cut * 1000 / RATE as usize).unwrap_or(u32::MAX),
             kept_ms = u32::try_from(pcm.len() * 1000 / RATE as usize).unwrap_or(u32::MAX),
+            in_peak,
+            in_rms,
+            out_peak,
+            out_rms,
             "latency"
         );
         self.inner

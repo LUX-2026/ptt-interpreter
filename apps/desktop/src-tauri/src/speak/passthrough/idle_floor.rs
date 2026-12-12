@@ -12,7 +12,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ptt_core::ptt_ux::squelch::NoiseSource;
 
@@ -28,6 +28,68 @@ pub const BLOCK_MS: u64 = 20;
 pub const GAP_MS: u64 = 30;
 /// 写入失败后的退避。
 pub const BACKOFF_MS: u64 = 2_000;
+/// Single wake-up catch-up cap (4 * 20ms = 80ms) so waking from OS sleep does not flood the ring.
+const CATCHUP_MAX_BLOCKS: usize = 4;
+
+/// Wall-clock pacer for [`IdleFloor`]: anchors writes to a fixed 20ms schedule instead of
+/// `sleep(20ms)` after each write (which drifts behind real-time and underruns `VmicWriter`).
+/// Primes one extra cushion block when entering active idle so the first CoreAudio render callback
+/// does not underrun on an empty ring.
+pub(crate) struct FloorPacer {
+    next_due_ms: Option<u64>,
+    primed: bool,
+}
+
+impl FloorPacer {
+    pub(crate) fn new() -> Self {
+        Self {
+            next_due_ms: None,
+            primed: false,
+        }
+    }
+
+    /// Run all due ticks at `now_ms` and return how many milliseconds until the next deadline.
+    pub(crate) fn step(&mut self, worker: &mut FloorWorker, now_ms: u64) -> u64 {
+        let mut due = self.next_due_ms.unwrap_or(now_ms);
+        if now_ms < due {
+            return due - now_ms;
+        }
+        // Reset schedule if we fell behind by more than the catch-up window.
+        if now_ms.saturating_sub(due) > TICK_MS * CATCHUP_MAX_BLOCKS as u64 {
+            due = now_ms;
+        }
+        let mut wrote_any = false;
+        for _ in 0..CATCHUP_MAX_BLOCKS {
+            if now_ms < due {
+                break;
+            }
+            match worker.tick(now_ms) {
+                FloorTick::Wrote => {
+                    wrote_any = true;
+                    due = due.saturating_add(TICK_MS);
+                }
+                FloorTick::Inactive | FloorTick::Busy | FloorTick::Backoff => {
+                    self.primed = false;
+                    self.next_due_ms = Some(now_ms.saturating_add(TICK_MS));
+                    return TICK_MS;
+                }
+            }
+        }
+        if wrote_any && !self.primed {
+            self.primed = true;
+            if worker.tick(now_ms) != FloorTick::Wrote {
+                self.primed = false;
+            }
+        }
+        let next = if now_ms < due {
+            due
+        } else {
+            now_ms.saturating_add(TICK_MS)
+        };
+        self.next_due_ms = Some(next);
+        next.saturating_sub(now_ms).max(1)
+    }
+}
 
 /// 一次检查的结果（测试断言用）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,9 +198,20 @@ impl IdleFloor {
         let thread = std::thread::Builder::new()
             .name("ptt-idle-floor".into())
             .spawn(move || {
+                let mut pacer = FloorPacer::new();
                 while !stop2.load(Ordering::Acquire) {
-                    w.tick(now());
-                    std::thread::sleep(Duration::from_millis(TICK_MS));
+                    let wait_ms = pacer.step(&mut w, now());
+                    let deadline = Instant::now() + Duration::from_millis(wait_ms);
+                    loop {
+                        if stop2.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        if rem.is_zero() {
+                            break;
+                        }
+                        std::thread::sleep(rem.min(Duration::from_millis(TICK_MS)));
+                    }
                 }
             })
             .ok();
@@ -336,5 +409,54 @@ mod tests {
         let db = crate::speak::passthrough::levels::rms_dbfs(&blk);
         assert!((db + 80.0).abs() < 1.5, "{db}");
         let _ = &mut w;
+    }
+
+    #[test]
+    fn pacer_catches_up_under_timer_jitter_and_keeps_buffer_ahead() {
+        let (mut w, _ctrl, _meter, rec, t, _running) = rig();
+        let mut pacer = FloorPacer::new();
+        let mut now_ms = 1_000u64;
+        // Simulate OS timer jitter: wake up every 23ms (slower than 20ms) for 1500ms.
+        while now_ms < 2_500 {
+            t.store(now_ms, Ordering::SeqCst);
+            let wait = pacer.step(&mut w, now_ms);
+            // Simulate actual sleep overshooting by 3ms on every wake-up.
+            now_ms += wait + 3;
+        }
+        let blocks = rec.0.lock().unwrap().len();
+        let written_ms = blocks as u64 * BLOCK_MS;
+        let elapsed_ms = now_ms - 1_000;
+        assert!(
+            written_ms >= elapsed_ms,
+            "idle floor fell behind real-time under 3ms sleep jitter: written={written_ms}ms elapsed={elapsed_ms}ms"
+        );
+    }
+
+    #[test]
+    fn pacer_resets_schedule_after_busy_and_reprimes_on_resume() {
+        let (mut w, _ctrl, meter, rec, t, _running) = rig();
+        let mut pacer = FloorPacer::new();
+        t.store(1_000, Ordering::SeqCst);
+        let _ = pacer.step(&mut w, 1_000);
+        // Entering active idle primes 1 extra cushion block (2 blocks total).
+        assert_eq!(rec.0.lock().unwrap().len(), 2);
+
+        // Real speech arrives at t=1_020 -> pacer yields without accumulating debt.
+        t.store(1_020, Ordering::SeqCst);
+        meter.feed_out(&[0.1; 8]);
+        let wait = pacer.step(&mut w, 1_020);
+        assert_eq!(wait, TICK_MS);
+        assert_eq!(rec.0.lock().unwrap().len(), 2);
+
+        // Still within GAP_MS at 1_040 -> Busy.
+        t.store(1_040, Ordering::SeqCst);
+        let wait = pacer.step(&mut w, 1_040);
+        assert_eq!(wait, TICK_MS);
+        assert_eq!(rec.0.lock().unwrap().len(), 2);
+
+        // After GAP_MS elapses, resuming idle at due=1_060 re-primes 2 blocks.
+        t.store(1_060, Ordering::SeqCst);
+        let _ = pacer.step(&mut w, 1_060);
+        assert_eq!(rec.0.lock().unwrap().len(), 4);
     }
 }

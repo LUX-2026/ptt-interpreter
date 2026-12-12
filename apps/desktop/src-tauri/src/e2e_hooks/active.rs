@@ -550,6 +550,17 @@ fn run_action(app: &AppHandle, v: &Value) -> Result<Option<Value>, String> {
         feed_wav(std::path::Path::new(p))?;
         return Ok(None);
     }
+    if kind == "set_mic" {
+        let uid = v.get("uid").and_then(Value::as_str).unwrap_or("");
+        let name = v.get("name").and_then(Value::as_str).unwrap_or("");
+        let state = app
+            .try_state::<crate::ipc::AppState>()
+            .ok_or("app state not ready")?;
+        let patch = json!({ "devices": { "mic": name, "mic_uid": uid } });
+        crate::ipc_settings::set_patch_with_hotkey_preflight(state.services(), &patch)
+            .map_err(|e| e.user_message())?;
+        return Ok(None);
+    }
     if kind == "window_open" {
         let label = v.get("label").and_then(Value::as_str).unwrap_or("confirm");
         let open = app.get_webview_window(label).is_some();

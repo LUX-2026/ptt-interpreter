@@ -106,6 +106,25 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     "log.module_path",
     "log.file",
     "log.line",
+    // speak capture & asr_prep diagnostics (numeric-only, no text/secrets).
+    "pcm_len",
+    "pre_len",
+    "pre_peak",
+    "pre_rms",
+    "raw_peak",
+    "raw_rms",
+    "gated_peak",
+    "gated_rms",
+    "frames",
+    "muted_frames",
+    "head_peak",
+    "head_rms",
+    "tail_peak",
+    "tail_rms",
+    "in_peak",
+    "in_rms",
+    "out_peak",
+    "out_rms",
 ];
 
 /// 事件的所有字段名都在白名单内才放行；span 元数据不过此闸（本工程不记 span 字段）。
