@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
-# 用法: bash scripts/ui-shots-slow.sh [--out <目录>] [--skip-build] [--keep-open] [--pid <PID>] [--wait <秒>] [--env KEY=VALUE]... [--help]
+# 用法: bash scripts/ui-shots-slow.sh [--out <目录>] [--skip-build] [--keep-open] [--pid <PID>] [--wait <秒>] [--all] [--window <名字片段>] [--env KEY=VALUE]... [--help]
 #
-# 慢环连拍：用 scripts/e2e-setup.sh --debug 准备测试 app（源码没变会跳过构建），启动后按 PID 用
-# scripts/window-shot.sh 逐窗口截真实窗口图。拍的是真实 Tauri 壳、真实窗口尺寸与权限表现。
+# 慢环接线图：用 scripts/e2e-setup.sh --debug 准备测试 app（源码没变会跳过构建），启动后按 PID 用
+# scripts/window-shot.sh 截 1 张真实窗口图（默认第一个可见窗口）。拍的是真实 Tauri 壳、真实窗口尺寸与权限表现；
+# 需要全部窗口时加 --all，或 --window <名字片段> 指定窗口。
 #   --env  透传覆盖开关（如 PTT_E2E_PERM_OVERRIDE=denied），可重复；只在本次启动生效。启动时总会带上 PTT_E2E=1，
 #          否则覆盖开关不生效（见 apps/desktop/e2e/README.md「H9」）。
 #   --pid  不启动新进程，直接截已运行的测试 app（此时不会构建，也不会替你关掉它）。
 #   --wait 等第一个窗口出现的秒数（默认 60）。
+#   --all  截全部可见窗口；--window 只截窗口名包含该片段的窗口（可重复出现时取第一个）。
 # 产物默认 .cache/ui-shots/slow-<时间戳>/（.cache 已被 git 忽略）。只支持 macOS。
 # 退出码：0 成功；1 失败；2 用法错误。
 set -euo pipefail
 . "$(dirname "$0")/lib/common.sh"
-OUT=""; SKIP=0; KEEP=0; PID=""; WAIT=60; ENVS=()
+OUT=""; SKIP=0; KEEP=0; PID=""; WAIT=60; ALL=0; WINDOW=""; ENVS=()
 need_val() { [ $# -ge 2 ] || usage_err "$1 需要值"; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -21,6 +23,8 @@ while [ $# -gt 0 ]; do
     --keep-open) KEEP=1 ;;
     --pid) need_val "$@"; shift; PID="$1" ;;
     --wait) need_val "$@"; shift; WAIT="$1" ;;
+    --all) ALL=1 ;;
+    --window) need_val "$@"; shift; WINDOW="$1" ;;
     --env) need_val "$@"; shift; ENVS+=("$1") ;;
     *) usage_err "未知参数：$1" ;;
   esac
@@ -86,12 +90,16 @@ done
 CAPTURED=0
 while IFS=$'\t' read -r id _pid _owner name; do
   [ -n "$id" ] || continue
+  if [ "$ALL" = 0 ] && [ -n "$WINDOW" ]; then
+    case "${name:-}" in *"$WINDOW"*) ;; *) continue ;; esac
+  fi
   safe="$(printf '%s' "${name:-window-$id}" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-60)"
   case "$safe" in *[A-Za-z0-9]*) ;; *) safe="window" ;; esac
   bash "$PTT_ROOT/scripts/window-shot.sh" --id "$id" --out "$OUT/${safe}-${id}.png"
   CAPTURED=$((CAPTURED + 1))
+  [ "$ALL" = 0 ] && break
 done < <(bash "$PTT_ROOT/scripts/window-shot.sh" --pid "$PID" --list)
 # 只认本次实际拍到的张数：复用输出目录时，旧图不能掩盖「窗口在列举后关掉」的失败。
 [ "$CAPTURED" -gt 0 ] || die "本次没有截到任何窗口（pid ${PID}）。下一步：bash scripts/window-shot.sh --pid ${PID} --list 确认窗口仍在。"
-say "慢环截图完成：${CAPTURED} 张 → ${OUT}"
+say "慢环接线图完成：${CAPTURED} 张 → ${OUT}"
 printf '%s\n' "$OUT"

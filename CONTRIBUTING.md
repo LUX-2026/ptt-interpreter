@@ -40,6 +40,7 @@ This guide covers the development environment, commands, contract rules, the com
 - Basic tools: `jq` (contract checks), `sqlite3` (ships with macOS); install everything with `brew install jq node pnpm uv`.
 - Optional: `cargo-nextest` (faster tests), `cargo-deny` (license check), `cargo-about` (generates the shipped `third-party-notices.html`), `uv` (e2e Python environment), BlackHole 2ch (to feed speech into meetings).
 - Optional: Playwright browsers (frontend smoke). `@playwright/test` is already a pinned devDependency in `apps/desktop/package.json`, so `pnpm install` installs the package but not the browser; run `pnpm -C apps/desktop exec playwright install chromium` once before the first run. How the smoke cases are organized and run is described in [Playwright smoke tests](apps/desktop/e2e/README.md); CI's `ui-smoke` job runs the same cases when frontend paths change.
+- Optional: Pillow for the fast screenshot loop's labeled grids and baseline diffs (`python3 -m pip install Pillow`); `bash scripts/ui-shots-fast.sh --no-grid` runs capture without it.
 
 ## Setup
 

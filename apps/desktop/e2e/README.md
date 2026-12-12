@@ -64,6 +64,6 @@ PTT_E2E=1 PTT_E2E_PERM_OVERRIDE=granted .cache/e2e-app/同传箱E2E.app/Contents
 
 ## 批量截图：快环与慢环
 
-**快环（秒级，不编 Rust）**：`bash scripts/ui-shots-fast.sh` 用 vite dev + 页面内 mock（`?mock=1` 与覆盖开关）逐窗口出图；每个窗口只跑它真实会渲染的场景（清单见 `e2e/shots.spec.ts`：主窗含设置/历史、引导、声音/发言/翻译等开关，字幕窗 20 个 `?st=` 场景）。`--windows` 选窗口，`--only` 按场景名过滤，`--all-sizes` 补最小尺寸。产物在 `.cache/ui-shots/<时间戳>/`。
+**快环（秒级，不编 Rust）**：`bash scripts/ui-shots-fast.sh` 先用 `e2e/geometry.spec.ts` 断言默认视口下无横向溢出、文字截断、控件出界与文字重叠（失败即红），再用 mock 逐场景出图；清单见 `e2e/shots-data.ts`。截完自动拼带 `窗口 | 场景 | 视口` 标签的 `grids/grid-<窗口>.png`；加 `--baseline <旧目录>` 只对变化场景出 `diffs/` 三栏图（改前 | 改后 | 红框），未变跳过。`--windows`/`--only`/`--all-sizes` 过滤，`--no-grid`/`--no-geometry` 跳过对应步骤。产物在 `.cache/ui-shots/<时间戳>/`。
 
-**慢环（真实窗口）**：`bash scripts/ui-shots-slow.sh` 先跑 `e2e-setup.sh --debug`（源码没变会跳过），启动测试 app 后用 `window-shot.sh --pid` 逐窗口截真实图；`--skip-build` 复用现有包，`--keep-open` 截完不关，`--env PTT_E2E_PERM_OVERRIDE=denied` 透传覆盖开关（脚本自动带 `PTT_E2E=1`）。产物在 `.cache/ui-shots/slow-<时间戳>/`。快环用于迭代，慢环用于交真实窗口证据；两者都在 `.cache/` 下，不进 git。
+**慢环（真实窗口）**：`bash scripts/ui-shots-slow.sh` 默认只截 1 张真实窗口接线图；`--all` 截全部，`--window <名字片段>` 指定窗口。先跑 `e2e-setup.sh --debug`（源码没变会跳过），`--skip-build` 复用现有包，`--keep-open` 截完不关，`--env PTT_E2E_PERM_OVERRIDE=denied` 透传覆盖开关（脚本自动带 `PTT_E2E=1`）。产物在 `.cache/ui-shots/slow-<时间戳>/`。快环用于迭代，慢环只交真实接线图。
